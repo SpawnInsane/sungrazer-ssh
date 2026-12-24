@@ -5,6 +5,28 @@ when they are missing. Both are needed before a required check will report at
 all, and a missing one looks exactly like a hung check: `mergeStateStatus:
 BLOCKED` with the check listed as expected and never reported.
 
+## Website and docs hosting
+
+The marketing site (`site/`) and the documentation site (`docs-site/`) are hosted
+on Cloudflare Pages as two separate projects that deploy from this repository.
+Both are static output; neither needs server-side code or secrets in GitHub.
+
+| Pages project | Root directory | Build command | Output directory | Custom domain |
+| --- | --- | --- | --- | --- |
+| `sungrazer-site` | `/` | *(none)* | `site` | `sungrazer.dev` and `www.sungrazer.dev` |
+| `sungrazer-docs` | `docs-site` | `npm ci && npm run build` | `dist` | `docs.sungrazer.dev` |
+
+`sungrazer.dev` already uses Cloudflare nameservers, so Pages attaches the apex
+domain and provisions TLS without manual DNS records. Add `www.sungrazer.dev`
+too and create a Redirect Rule that sends `www` to the apex. The docs project
+needs nothing beyond its custom domain.
+
+`docs-site/package.json` is the only dependency manifest; run
+`npm --prefix docs-site ci && npm run build --prefix docs-site` locally, then
+`node .github/scripts/check-website.mjs` to verify every local link and generated
+file. Preview the marketing site with any static server rooted at `site/` and
+the built docs with one rooted at `docs-site/dist`.
+
 ## Version automation
 
 The branch flow, the release-candidate version rules, the required secrets and

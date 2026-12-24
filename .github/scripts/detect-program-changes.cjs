@@ -20,7 +20,7 @@
 const { appendFileSync, existsSync, readFileSync } = require("node:fs");
 
 // Whole trees whose only job is documentation or repository maintenance.
-const NON_PROGRAM_PREFIXES = [".github/", "docs/", ".vscode/", ".devcontainer/"];
+const NON_PROGRAM_PREFIXES = [".github/", "docs/", "docs-site/", "site/", ".vscode/", ".devcontainer/"];
 
 // Source trees are program even when the file is prose: a markdown file under
 // src-tauri can be pulled into the binary with include_str! or bundled as a

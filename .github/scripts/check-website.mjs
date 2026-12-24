@@ -1,0 +1,98 @@
+#!/usr/bin/env node
+// Validates the static website in site/ and the built documentation site in
+// docs-site/dist. Run after `npm --prefix docs-site run build`.
+//   node .github/scripts/check-website.mjs
+
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const SITE = join(ROOT, "site");
+const DOCS = join(ROOT, "docs-site", "dist");
+const failures = [];
+
+function fail(message) {
+  failures.push(message);
+}
+
+function collectLocalRefs(html) {
+  const refs = new Set();
+  for (const match of html.matchAll(/\b(?:href|src)="([^"]+)"/g)) {
+    const value = match[1].trim();
+    if (!value) continue;
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(value)) continue;
+    if (value.startsWith("{{") || value.startsWith("data:")) continue;
+    refs.add(value);
+  }
+  return refs;
+}
+
+function checkHtmlFile(file, baseDir, { allowAssetsAtRoot = false } = {}) {
+  const html = readFileSync(file, "utf8");
+  for (const ref of collectLocalRefs(html)) {
+    const [pathPart, hash] = ref.split("#");
+    let target;
+    if (pathPart) {
+      if (/\.(?:ts|tsx|js)$/i.test(pathPart)) {
+        // Ignore script URLs inside inline examples; only real files are checked below.
+      }
+      target = pathPart.startsWith("/")
+        ? join(baseDir, pathPart.slice(1))
+        : resolve(dirname(file), pathPart);
+      if (!existsSync(target)) {
+        fail(`${file.replace(ROOT + "/", "")}: missing ${ref}`);
+        continue;
+      }
+    } else {
+      target = file;
+    }
+    if (hash && target.endsWith(".html")) {
+      const targetHtml = readFileSync(target, "utf8");
+      const ids = new Set([...targetHtml.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]));
+      if (!ids.has(hash)) fail(`${file.replace(ROOT + "/", "")}: missing anchor ${ref}`);
+    }
+  }
+}
+
+// Marketing site: every local asset and anchor target must exist.
+const sitePages = readdirSync(SITE).filter((name) => name.endsWith(".html"));
+for (const page of sitePages) {
+  checkHtmlFile(join(SITE, page), SITE);
+}
+for (const asset of ["styles.css", "app.js", "_headers", "robots.txt", "sitemap.xml", "assets/logo.svg"]) {
+  if (!existsSync(join(SITE, asset))) fail(`site/${asset} is missing`);
+}
+for (const required of ["assets/fonts/inter-latin.woff2", "assets/fonts/jetbrains-mono-latin.woff2", "assets/media/hero.png"]) {
+  if (!existsSync(join(SITE, required))) fail(`site/${required} is missing`);
+}
+
+// Documentation site: built output must exist and every internal link must resolve.
+if (!existsSync(DOCS)) {
+  fail("docs-site/dist is missing — run `npm --prefix docs-site run build` first");
+} else {
+  const docPages = readdirSync(DOCS).filter((name) => name.endsWith(".html"));
+  if (docPages.length < 2) fail("docs-site/dist has no generated pages");
+  for (const page of docPages) {
+    checkHtmlFile(join(DOCS, page), DOCS, { allowAssetsAtRoot: true });
+  }
+  for (const required of ["llms.txt", "llms-full.txt", "search-index.json", "sitemap.xml", "404.html", "assets/docs.css", "assets/docs.js"]) {
+    const path = join(DOCS, required);
+    if (!existsSync(path) || statSync(path).size === 0) fail(`docs-site/dist/${required} is missing or empty`);
+  }
+  const index = JSON.parse(readFileSync(join(DOCS, "search-index.json"), "utf8"));
+  if (!Array.isArray(index) || index.length < 2) fail("search-index.json is missing entries");
+  const llms = readFileSync(join(DOCS, "llms.txt"), "utf8");
+  for (const entry of index) {
+    const raw = entry.url.replace(/^\//, "").replace(/\.html$/, ".md");
+    if (!existsSync(join(DOCS, "content", raw))) fail(`docs-site/dist/content/${raw} is missing`);
+    if (!llms.includes("docs.sungrazer.dev" + entry.url)) fail(`llms.txt does not link ${entry.url}`);
+  }
+}
+
+if (failures.length) {
+  console.error("Website checks failed:");
+  for (const failure of failures) console.error(`  - ${failure}`);
+  process.exit(1);
+}
+console.log(`Website checks passed: ${sitePages.length} site pages, docs build verified.`);

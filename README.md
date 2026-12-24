@@ -10,6 +10,8 @@
 </p>
 
 <p align="center">
+  <a href="https://sungrazer.dev">Website</a> ·
+  <a href="https://docs.sungrazer.dev">Docs</a> ·
   <a href="https://github.com/SpawnInsane/sungrazer-ssh/releases">Download</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#command-line">Command line</a>
