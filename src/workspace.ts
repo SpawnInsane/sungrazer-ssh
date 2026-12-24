@@ -1,4 +1,4 @@
-import type { DeviceTerminalPreferences, Endpoint, Profile, ProfileFields, SerialOptions, SessionKind, SshOptions, TerminalTheme } from "./desktop";
+import type { DeviceTerminalPreferences, EncryptedBackupCredentials, Endpoint, Profile, ProfileFields, SerialOptions, SessionKind, SshOptions, TerminalTheme } from "./desktop";
 import { parseSettingsExport } from "./settings-export";
 import type { DeviceImport } from "./settings-export";
 
@@ -226,6 +226,48 @@ export function buildDeviceBackup(profiles: readonly Profile[], redact = false):
   return JSON.stringify({ version: 1, devices }, null, 2);
 }
 
+function readBackupCredentialBinding(entry: unknown): string | null {
+  const key = (entry as Record<string, unknown> | null)?.credentialKey;
+  if (typeof key !== "string") return null;
+  const trimmed = key.trim();
+  return trimmed && [...trimmed].length <= 300 ? trimmed : null;
+}
+
+function readBackupCredentials(value: unknown): EncryptedBackupCredentials | undefined {
+  if (value == null) return undefined;
+  if (typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid backup login data.");
+  const data = value as Record<string, unknown>;
+  if (data.format !== "sungrazer-credentials" || data.version !== 1) {
+    throw new Error("This backup uses unsupported saved-login encryption.");
+  }
+  const text = (key: string) => {
+    const field = data[key];
+    if (typeof field !== "string" || !field) throw new Error("Invalid backup login data.");
+    return field;
+  };
+  const number = (key: string, min: number, max: number) => {
+    const field = data[key];
+    if (typeof field !== "number" || !Number.isInteger(field) || field < min || field > max) {
+      throw new Error("Invalid backup login data.");
+    }
+    return field;
+  };
+  return {
+    format: "sungrazer-credentials",
+    version: 1,
+    kdf: text("kdf"),
+    rounds: number("rounds", 1, 64),
+    salt: text("salt"),
+    iv: text("iv"),
+    cipher: text("cipher"),
+    mac: text("mac"),
+    data: text("data"),
+    tag: text("tag"),
+    exportId: text("exportId"),
+    count: number("count", 0, 5000),
+  };
+}
+
 export function parseDevices(text: string, filename: string): DeviceImport {
   const content = text.replace(/^\uFEFF/, "");
   if (filename.toLowerCase().endsWith(".xml")) return parseSettingsExport(content);
@@ -233,10 +275,20 @@ export function parseDevices(text: string, filename: string): DeviceImport {
   if (filename.toLowerCase().endsWith(".json")) {
     const backup: unknown = JSON.parse(content);
     if (typeof backup !== "object" || backup === null || !("devices" in backup)
-      || !Array.isArray(backup.devices) || !("version" in backup) || backup.version !== 1) {
-      throw new Error("Choose a Sungrazer SSH device backup with version 1.");
+      || !Array.isArray(backup.devices) || !("version" in backup)
+      || (backup.version !== 1 && backup.version !== 2)) {
+      throw new Error("Choose a Sungrazer SSH device backup with version 1 or 2.");
     }
-    return plain(backup.devices.map(readBackupDevice));
+    const raw = backup.devices;
+    const devices = raw.map(readBackupDevice);
+    if (backup.version === 1) return plain(devices);
+    const credentials = readBackupCredentials((backup as Record<string, unknown>).credentials);
+    return {
+      devices,
+      logins: [],
+      bindings: raw.map(readBackupCredentialBinding),
+      ...(credentials ? { backupCredentials: credentials } : {}),
+    };
   }
   const [header, ...rows] = parseDelimited(content, filename.toLowerCase().endsWith(".tsv") ? "\t" : ",");
   const columns = header?.map((cell) => cell.trim().toLowerCase()) ?? [];

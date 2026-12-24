@@ -1,4 +1,4 @@
-import type { ProfileFields, SshOptions } from "./desktop";
+import type { EncryptedBackupCredentials, ProfileFields, SshOptions } from "./desktop";
 
 /**
  * Reads a settings export (an XML document rooted at the format's own tag)
@@ -216,6 +216,8 @@ export interface DeviceImport {
   logins: SettingsLogin[];
   /** One entry per device: the login key it uses, or null. */
   bindings: (string | null)[];
+  /** Encrypted saved logins a version-2 device backup carries. */
+  backupCredentials?: EncryptedBackupCredentials | null;
 }
 
 /** Exports write `Password V2` values as `03:<hex>` or `02:<hex>`. */

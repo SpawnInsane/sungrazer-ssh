@@ -394,10 +394,30 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = Profiles::new(directory.path().to_owned());
         let path = directory.path().join("backup.json");
-        std::fs::write(&path, r#"{"version": 2, "devices": []}"#).unwrap();
+        std::fs::write(&path, r#"{"version": 3, "devices": []}"#).unwrap();
         assert!(store.import_backup(&path).is_err());
         std::fs::write(&path, "not json").unwrap();
         assert!(store.import_backup(&path).is_err());
+    }
+
+    #[test]
+    fn imports_devices_from_a_version_two_backup_and_skips_the_logins() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let path = directory.path().join("backup.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "version": 2,
+                "devices": [
+                    {"name": "Core", "group": "Lab", "host": "core.example", "username": "", "credentialKey": "backup:login:1"}
+                ],
+                "credentials": {"format": "sungrazer-credentials", "version": 1}
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(store.import_backup(&path).unwrap(), (1, 0));
+        assert_eq!(store.summarize().unwrap(), vec!["Lab/Core\tSSH\tcore.example"]);
     }
 
     #[test]

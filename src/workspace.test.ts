@@ -65,6 +65,40 @@ describe("device backups", () => {
       logon: { initialCommand: "", sendInitialCarriageReturn: false, expectSend: steps },
     }), "devices.json")).toThrow(/32/);
   });
+
+  it("reads credential bindings and encrypted logins from a version 2 backup", () => {
+    const text = JSON.stringify({
+      version: 2,
+      devices: [
+        { name: "Core", host: "core.example", credentialKey: "backup:login:1" },
+        { name: "Edge", host: "edge.example" },
+      ],
+      credentials: {
+        format: "sungrazer-credentials",
+        version: 1,
+        kdf: "bcrypt-pbkdf",
+        rounds: 16,
+        salt: "00112233445566778899aabbccddeeff",
+        iv: "ffeeddccbbaa99887766554433221100",
+        cipher: "aes-256-cbc",
+        mac: "hmac-sha256",
+        data: "00",
+        tag: "00",
+        exportId: "5c0d1d31-6a51-4a44-9d3f-6f4cf9a1e9a2",
+        count: 1,
+      },
+    });
+    const imported = parseDevices(text, "backup.json");
+    expect(imported.devices.map(({ name }) => name)).toEqual(["Core", "Edge"]);
+    expect(imported.logins).toEqual([]);
+    expect(imported.bindings).toEqual(["backup:login:1", null]);
+    expect(imported.backupCredentials?.count).toBe(1);
+  });
+
+  it("rejects backups from newer formats", () => {
+    expect(() => parseDevices(JSON.stringify({ version: 3, devices: [] }), "backup.json"))
+      .toThrow(/version 1 or 2/);
+  });
 });
 
 describe("terminal preferences", () => {

@@ -56,6 +56,16 @@ pub struct Vault {
     lock: Mutex<()>,
 }
 
+/// One saved login handed to the backup encoder. The password stays zeroized
+/// in memory and is only serialized inside the encrypted payload.
+pub(crate) struct ExportedVaultCredential {
+    pub id: Uuid,
+    pub name: String,
+    pub username: String,
+    pub scope: CredentialScope,
+    pub password: Zeroizing<String>,
+}
+
 impl Vault {
     pub fn new(directory: PathBuf) -> Self {
         Self {
@@ -123,6 +133,32 @@ impl Vault {
             .ok_or("This saved login is missing. Edit the device or reconnect manually.")?;
         let password = read_password(item.id)?;
         Ok((item.username, password))
+    }
+
+    /// Saved logins an encrypted device backup carries: every shared vault
+    /// login plus each session login one of the exported devices references.
+    pub(crate) fn export_credentials(
+        &self,
+        referenced: &HashSet<Uuid>,
+    ) -> Result<Vec<ExportedVaultCredential>, String> {
+        let _lock = self.transaction()?;
+        let entries = self.read()?;
+        let mut exported = Vec::new();
+        for entry in entries {
+            let included = entry.scope == CredentialScope::Shared || referenced.contains(&entry.id);
+            if !included {
+                continue;
+            }
+            let password = read_password(entry.id)?;
+            exported.push(ExportedVaultCredential {
+                id: entry.id,
+                name: entry.name,
+                username: entry.username,
+                scope: entry.scope,
+                password,
+            });
+        }
+        Ok(exported)
     }
 
     fn save(&self, id: Option<Uuid>, fields: CredentialFields) -> Result<Vec<Credential>, String> {

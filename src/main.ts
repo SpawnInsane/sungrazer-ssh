@@ -7,13 +7,14 @@ import * as desktop from "./desktop";
 import type { Endpoint, KeyExchangePolicy, Profile, SerialOptions, SessionCipher, SessionKind, SshCapabilities } from "./desktop";
 import { icon, type Icon } from "./icons";
 import { bindDeviceManager } from "./device-library";
+import { bindDeviceExport } from "./device-export";
 import { bindSavedSessions } from "./saved-sessions";
 import { bindSidebarLayout } from "./sidebar-layout";
 import { bindCommandLibrary, type CommandTarget } from "./command-library";
 import { bindContextMenu, bindContextMenuControls, openContextMenu, type ContextAction } from "./context-menu";
 import { selectTabsToClose, type TabCloseScope } from "./tab-close";
 import { bindCredentialVault } from "./credential-vault";
-import { buildDeviceBackup, keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
+import { keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
 import type { SettingsLogin } from "./settings-export";
 import type { Layout, SessionDescriptor, Snapshot, TerminalSettings } from "./workspace";
 import { createHighlighter, type Highlighter } from "./highlight";
@@ -1735,8 +1736,9 @@ async function saveText(kind: Parameters<typeof desktop.saveText>[0], text: stri
 element("export-transcript").addEventListener("click", () => {
   if (active) void saveText("transcript", getTranscript(active.terminal));
 });
+const deviceExport = bindDeviceExport({ message });
 element("export-devices").addEventListener("click", () => {
-  void saveText("profiles", buildDeviceBackup(profiles));
+  void deviceExport.open(profiles);
 });
 
 const importFile = element<HTMLInputElement>("import-file");
@@ -1881,6 +1883,72 @@ async function exportFingerprint(text: string): Promise<string> {
 }
 
 /**
+ * A version-2 backup encrypts its saved logins with a passphrase chosen at
+ * export time. Ask until it unlocks, or skip to import the devices alone.
+ */
+function askBackupPassphrase(wrong: boolean): Promise<string | null> {
+  const passphraseDialog = element<HTMLDialogElement>("backup-passphrase");
+  const passphraseForm = element<HTMLFormElement>("backup-passphrase-form");
+  const input = element<HTMLInputElement>("backup-passphrase-value");
+  const error = element("backup-passphrase-error");
+  const skip = element<HTMLButtonElement>("skip-backup-passphrase");
+  element("backup-passphrase-hint").textContent = wrong
+    ? "That passphrase did not unlock the saved logins. Try again, or skip to import the devices without them."
+    : "This backup includes saved logins protected with a passphrase. Enter it to restore them, or skip to import the devices without them.";
+  error.hidden = true;
+  input.value = "";
+  passphraseDialog.showModal();
+  input.focus();
+  return new Promise((resolve) => {
+    const finish = (value: string | null) => {
+      passphraseForm.removeEventListener("submit", submit);
+      skip.removeEventListener("click", cancel);
+      passphraseDialog.removeEventListener("cancel", dismiss);
+      input.value = "";
+      if (passphraseDialog.open) passphraseDialog.close();
+      resolve(value);
+    };
+    const submit = (event: SubmitEvent) => {
+      event.preventDefault();
+      const value = input.value;
+      if (!value) {
+        error.textContent = "Enter the backup passphrase, or skip the logins.";
+        error.hidden = false;
+        return;
+      }
+      finish(value);
+    };
+    const cancel = () => finish(null);
+    const dismiss = (event: Event) => {
+      event.preventDefault();
+      finish(null);
+    };
+    passphraseForm.addEventListener("submit", submit);
+    skip.addEventListener("click", cancel);
+    passphraseDialog.addEventListener("cancel", dismiss);
+  });
+}
+
+async function unlockBackupCredentials(
+  credentials: desktop.EncryptedBackupCredentials,
+): Promise<desktop.BackupCredentialImport | null> {
+  let wrong = false;
+  for (;;) {
+    const passphrase = await askBackupPassphrase(wrong);
+    if (passphrase === null) return null;
+    try {
+      return await desktop.importBackupCredentials(passphrase, credentials);
+    } catch (error) {
+      if (error instanceof desktop.BackupPassphraseError) {
+        wrong = true;
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+/**
  * Store the export's saved logins in batches, keeping the ring's login stage in
  * step and pausing it for the passphrase prompt when a password stays locked.
  * Every store call carries the export fingerprint, so re-importing the same
@@ -1910,16 +1978,42 @@ importFile.addEventListener("change", async () => {
     const text = await readImportFile(file, (read, total) => reportImportProgress("reading", read, Math.max(total, 1)));
     reportImportProgress("parsing");
     await nextPaint();
-    const { devices, logins, bindings } = parseDevices(text, file.name);
+    const { devices, logins, bindings, backupCredentials } = parseDevices(text, file.name);
     const source = await exportFingerprint(text);
-    let ids: (string | null)[] = [];
+    const slots = new Map<string, string | null>();
+    let totalLogins = 0;
+    let importedLogins = 0;
+    let skippedLogins = 0;
     if (logins.length) {
       const stored = logins.filter((login) => login.secret).length;
       reportImportProgress("logins", 0, Math.max(stored, 1));
-      ids = await collectLoginIds(logins, source);
+      const ids = await collectLoginIds(logins, source);
+      logins.forEach((login, index) => slots.set(login.key, ids[index] ?? null));
+      const imported = logins.filter((_login, index) => Boolean(ids[index])).length;
+      totalLogins += logins.length;
+      importedLogins += imported;
+      skippedLogins += logins.length - imported;
+    }
+    if (backupCredentials && backupCredentials.count > 0) {
+      if (desktop.isDesktop()) {
+        reportImportProgress("logins", 1, 1);
+        paintImportProgress("logins", 1, 1, "Unlocking saved logins…");
+        const result = await unlockBackupCredentials(backupCredentials);
+        if (result) {
+          for (const [key, id] of Object.entries(result.ids)) slots.set(key, id);
+          totalLogins += result.imported + result.skipped;
+          importedLogins += result.imported;
+          skippedLogins += result.skipped;
+        } else {
+          totalLogins += backupCredentials.count;
+          skippedLogins += backupCredentials.count;
+        }
+      } else {
+        totalLogins += backupCredentials.count;
+        skippedLogins += backupCredentials.count;
+      }
     }
     reportImportProgress("logins", 1, 1);
-    const slots = new Map(logins.map((login, index) => [login.key, ids[index] ?? null]));
     devices.forEach((device, index) => {
       const key = bindings[index];
       if (!key) return;
@@ -1931,10 +2025,8 @@ importFile.addEventListener("change", async () => {
     setProfiles(await desktop.importProfiles(devices));
     renderDevices();
     const added = profiles.length - before;
-    const imported = logins.filter((_login, index) => Boolean(ids[index])).length;
-    const left = logins.length - imported;
-    const suffix = logins.length
-      ? ` and ${imported} ${imported === 1 ? "login" : "logins"}${left ? ` (${left} password${left === 1 ? "" : "s"} left out)` : ""}.`
+    const suffix = totalLogins
+      ? ` and ${importedLogins} ${importedLogins === 1 ? "login" : "logins"}${skippedLogins ? ` (${skippedLogins} password${skippedLogins === 1 ? "" : "s"} left out)` : ""}.`
       : ".";
     message(`Imported ${added} ${added === 1 ? "device" : "devices"}${suffix}`);
     paintImportProgress("devices", 1, 1, "Import complete");
@@ -2543,7 +2635,7 @@ const savedSessions = bindSavedSessions({
     else deviceManager.editProfiles(targets);
   },
   removeProfile: confirmRemoveProfile,
-  exportProfiles: (targets) => saveText("profiles", buildDeviceBackup(targets, true)),
+  exportProfiles: async (targets) => { await deviceExport.open(targets, true); },
   renderDevice,
   error: () => libraryError,
 });
@@ -2554,7 +2646,7 @@ const deviceManager = bindDeviceManager({
     renderDevices();
   },
   connect: connectProfiles,
-  exportDevices: (devices, redact) => desktop.saveText("profiles", buildDeviceBackup(devices, redact)),
+  exportDevices: (devices, redact) => deviceExport.open(devices, redact),
 });
 function scopeSessions(scope: SendScope): Session[] {
   const open = sessions.filter((session) => session.state === "open");

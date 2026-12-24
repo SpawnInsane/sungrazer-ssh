@@ -225,6 +225,39 @@
         </div></footer>
       </form>
     </dialog>
+    <dialog id="backup-passphrase" aria-labelledby="backup-passphrase-title">
+      <form id="backup-passphrase-form">
+        <header class="dialog-header"><h2 id="backup-passphrase-title">Saved login passphrase</h2></header>
+        <div class="dialog-fields">
+          <p id="backup-passphrase-hint"></p>
+          <label>Passphrase<input id="backup-passphrase-value" type="password" autocomplete="off" required></label>
+          <p class="form-error" id="backup-passphrase-error" role="alert" hidden></p>
+        </div>
+        <footer class="dialog-footer"><div class="dialog-actions">
+          <button type="button" class="button secondary" id="skip-backup-passphrase">Skip logins</button>
+          <button type="submit" class="button primary" id="unlock-backup-passphrase">Unlock</button>
+        </div></footer>
+      </form>
+    </dialog>
+    <dialog id="device-export-dialog" aria-labelledby="device-export-title">
+      <form id="device-export-form">
+        <header class="dialog-header"><h2 id="device-export-title">Export devices</h2></header>
+        <div class="dialog-fields">
+          <p id="device-export-summary"></p>
+          <label class="checkbox-line"><input type="checkbox" id="device-export-credentials"> Include passwords and saved logins</label>
+          <p class="hint">Adds the saved logins used by the exported devices and every login in the vault, including usernames and passwords. The backup is encrypted with the passphrase you enter here.</p>
+          <div id="device-export-passphrase-fields" class="field-row" hidden>
+            <label>Passphrase<input id="device-export-passphrase" type="password" autocomplete="new-password" minlength="8" maxlength="1024"></label>
+            <label>Confirm passphrase<input id="device-export-passphrase-confirm" type="password" autocomplete="new-password" minlength="8" maxlength="1024"></label>
+          </div>
+          <p class="form-error" id="device-export-error" role="alert" hidden></p>
+        </div>
+        <footer class="dialog-footer"><div class="dialog-actions">
+          <button type="button" class="button secondary" id="cancel-device-export">Cancel</button>
+          <button type="submit" class="button primary" id="confirm-device-export">Export</button>
+        </div></footer>
+      </form>
+    </dialog>
     <dialog id="import-progress-dialog" class="import-progress-dialog" aria-labelledby="import-progress-title">
       <h2 class="sr-only" id="import-progress-title">Importing devices</h2>
       <div class="import-progress-body">
@@ -612,7 +645,7 @@
                 </button>
                 <button type="button" class="settings-launch" id="export-devices">
                   <span class="settings-launch-label">Export devices</span>
-                  <span class="settings-launch-hint">Write a JSON backup, optionally protected by a passphrase. Passwords are never included.</span>
+                  <span class="settings-launch-hint">Write a JSON backup, with optional saved passwords protected by a passphrase.</span>
                   <span class="settings-launch-open" aria-hidden="true">Open</span>
                 </button>
               </div>

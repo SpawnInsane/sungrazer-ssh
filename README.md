@@ -94,7 +94,8 @@ platform requirements.
   amber on CBC, 3DES, RC4, MD5, or SHA-1, and labels Telnet, raw TCP, and serial
   as **Unencrypted**. See [Terminal security badge](#terminal-security-badge).
 - **Passwords in the operating system vault.** Saved logins live in Keychain,
-  Credential Manager, or Secret Service, and every export and backup omits them.
+  Credential Manager, or Secret Service. Device backups omit them by default;
+  an export can include them only when protected with a passphrase you choose.
   See [Credentials](#credentials).
 - **Migration from another SSH client.** One import carries over folders,
   transports, jump hosts, identity paths, and the saved logins themselves — each
@@ -266,8 +267,18 @@ while it is open.
 - **Settings → Import and export** reads three formats: a Sungrazer SSH JSON
   backup, CSV/TSV with a header row, and another SSH client's settings export
   XML.
-- **Settings → Import and export** writes a JSON backup. Exports never include
-  passwords or local vault references.
+- **Settings → Import and export** (and **Export selected** in the device
+  manager or the session list) opens an export dialog that writes a JSON
+  backup. By default the backup holds devices only: no passwords and no local
+  vault references. Check **Include passwords and saved logins** to add the
+  passwords saved for the exported devices and every login in the credential
+  vault; the dialog then requires a passphrase of at least 8 characters and
+  encrypts the saved logins with it.
+- Importing a backup that carries saved logins asks for that passphrase,
+  restores the logins into the credential store, and relinks each device to its
+  saved login. Skipping the passphrase imports the devices without the saved
+  logins. Re-importing the same backup refreshes its logins instead of
+  duplicating them.
 
 ### From a settings export
 
@@ -308,6 +319,8 @@ Use a header row. The `host` column is required.
 **Manage devices** opens multiple profiles at once, or changes their
 description, folder, username, or port in bulk. **Export selected** shares just
 the selected profiles and omits usernames, key paths, and jump hosts by default.
+It opens the same export dialog, so saved logins can be included with a
+passphrase there too.
 
 ## Connection defaults
 
@@ -463,7 +476,9 @@ editor. A username on the saved login takes precedence over the device
 username.
 Passwords are stored in the operating system credential store: an unlocked
 Secret Service on Linux, Keychain on macOS, Credential Manager on Windows.
-Device backups omit passwords and local vault references.
+Device backups omit passwords and local vault references unless you choose
+**Include passwords and saved logins** in the export dialog, which requires a
+passphrase and encrypts them.
 
 Saved passwords require a direct SSH or SFTP connection and an OpenSSH client
 with `SSH_ASKPASS` support. On the first connection, compare the fingerprint in
@@ -555,9 +570,12 @@ sungrazer-ssh --import devices.json
 | `--exclude PATTERN` | Leave out matching devices; repeatable, `--export` only. |
 
 Filters match a device name, folder, or `folder/name` and support `*` and `?`.
-Exports never include passwords or local vault references. Set
-`SUNGRAZER_SSH_CONFIG_DIR` to point the headless switches at another device
-library. On Windows, run the executable from a terminal to see output.
+The command-line `--export` never includes passwords or local vault references;
+use the desktop export dialog to include saved logins protected by a passphrase.
+`--import` reads the devices from a version-1 or version-2 backup and does not
+import saved logins. Set `SUNGRAZER_SSH_CONFIG_DIR` to point the headless
+switches at another device library. On Windows, run the executable from a
+terminal to see output.
 
 ## Security and license
 
