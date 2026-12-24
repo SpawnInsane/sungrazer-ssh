@@ -1,24 +1,29 @@
-import { createHash, timingSafeEqual, createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
+
+const encoder = new TextEncoder();
+
+function toBytes(input) {
+  if (typeof input === 'string') return encoder.encode(input);
+  if (input instanceof ArrayBuffer) return new Uint8Array(input);
+  if (ArrayBuffer.isView(input)) {
+    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  }
+  throw new TypeError('unsupported input type');
+}
 
 export function sha256hex(input) {
-  let data;
-  if (typeof input === 'string') {
-    data = Buffer.from(input, 'utf8');
-  } else if (input instanceof ArrayBuffer) {
-    data = Buffer.from(input);
-  } else if (input instanceof Uint8Array) {
-    data = Buffer.from(input);
-  } else {
-    throw new TypeError('unsupported input type');
-  }
-  return createHash('sha256').update(data).digest('hex');
+  return createHash('sha256').update(toBytes(input)).digest('hex');
 }
 
 export function secureEqual(a, b) {
-  const bufA = Buffer.from(String(a));
-  const bufB = Buffer.from(String(b));
-  if (bufA.length !== bufB.length) return false;
-  return timingSafeEqual(bufA, bufB);
+  const bytesA = encoder.encode(String(a));
+  const bytesB = encoder.encode(String(b));
+  if (bytesA.length !== bytesB.length) return false;
+  let diff = 0;
+  for (let i = 0; i < bytesA.length; i += 1) {
+    diff |= bytesA[i] ^ bytesB[i];
+  }
+  return diff === 0;
 }
 
 export function computeEtag(body) {

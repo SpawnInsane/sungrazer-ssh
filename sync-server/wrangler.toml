@@ -5,7 +5,12 @@ compatibility_date = "2024-01-01"
 compatibility_flags = ["nodejs_compat"]
 
 # After `wrangler d1 create sungrazer-sync`, uncomment and fill in the id:
-# [[d1_databases]]
-# binding = "DB"
-# database_name = "sungrazer-sync"
-# database_id = "<d1 database id>"
+[[d1_databases]]
+binding = "DB"
+database_name = "sungrazer-sync"
+database_id = "21407bdd-6d19-44d9-a295-83be16436380"
+
+[vars]
+PUBLIC_URL = "https://sync.sungrazer.dev"
+STRIPE_PRICE_ID = "price_1UqIvYGG0GgBzHzY2Q30IgJU"
+STRIPE_PORTAL_CONFIGURATION_ID = "bpc_1UqJCJGG0GgBzHzYlyGFRLon"

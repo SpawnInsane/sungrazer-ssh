@@ -772,18 +772,20 @@ export function createWorker(config = {}) {
   return handle;
 }
 
-export default function fetchHandler(request, env, ctx) {
-  if (!env || !env.DB || typeof env.DB.prepare !== 'function') {
-    return new Response(JSON.stringify({ error: 'D1 binding DB is not configured' }), {
-      status: 500,
-      headers: { 'Content-Type': 'application/json' }
+export default {
+  async fetch(request, env, ctx) {
+    if (!env || !env.DB || typeof env.DB.prepare !== 'function') {
+      return new Response(JSON.stringify({ error: 'D1 binding DB is not configured' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    const worker = createWorker({
+      env,
+      storage: createD1Storage(env.DB),
+      stripe: createStripeClient(env),
+      email: createEmailClient(env)
     });
+    return worker(request);
   }
-  const worker = createWorker({
-    env,
-    storage: createD1Storage(env.DB),
-    stripe: createStripeClient(env),
-    email: createEmailClient(env)
-  });
-  return worker(request);
-}
+};
