@@ -20,6 +20,7 @@ mod sync_transport;
 mod telnet;
 mod updates;
 mod vault;
+mod window_appearance;
 
 use tauri::{Manager, WindowEvent};
 
@@ -118,6 +119,7 @@ fn main() {
             updates::open_issue_page,
             updates::install_update,
             updates::restart_app,
+            window_appearance::set_window_appearance,
         ])
         .run(tauri::generate_context!())
         .expect("could not launch Sungrazer SSH");
