@@ -40,6 +40,23 @@ By default, exports omit passwords. To include saved logins, the operator checks
 
 Legacy release candidates used a different service name (`com.spawninsane.sungrazer-ssh.vault`); entries under that service are adopted on first read (`src-tauri/src/vault.rs:14-17`).
 
+## Sync across computers
+
+The optional sync feature (`Settings → Sync`, off by default) stores the device library and optionally saved logins as one encrypted document (`format: sungrazer-sync`, version 1, limit 1 MiB, 5,000 records) in a cloud-synced folder, a WebDAV folder, or the Sungrazer Sync relay.
+
+| Layer | Protection |
+| --- | --- |
+| Record payloads | XChaCha20-Poly1305 under a random 256-bit data key; associated data binds each ciphertext to its kind, id, revision, device id, and deletion flag. |
+| Passphrase | Argon2id (64 MiB, 3 iterations, parallelism 1) derives a key-encryption key that wraps the data key. KDF parameters in the document are bounded before use. |
+| Recovery code | A one-time 256-bit hex code wraps the data key a second time; shown once at setup, never stored. |
+| Local storage | Data key and the WebDAV password or relay account key live in the OS credential store under `dev.sungrazer.ssh.sync`; `sync-config.json` holds only provider fields and the device name; `sync-state.json` holds per-record hashes and clock values. |
+| WebDAV | HTTPS only (plain http only for loopback), Basic authentication, conditional `PUT` with `If-Match` / `If-None-Match`. |
+| Relay | HTTPS bearer account key; the Worker stores the encrypted document, account email, Stripe ids, and a SHA-256 hash of the account key — never plaintext library data or the passphrase. |
+| Local changes from remote | Records are validated (schema, size, id) before decryption and re-validated like a device import. Passwords are written straight into the OS credential store and never enter the webview or logs. Local `profiles.json` and `credentials.json` are backed up to `sync/backups/` (ten kept) before remote changes apply. |
+| Conflicts | Last-write-wins on a hybrid logical clock per record; the losing plaintext is archived encrypted under the data key in `sync/conflicts/` (owner-only where supported, fifty kept). |
+
+The transport can observe record ids, record kind, timestamps, device ids, and ciphertext sizes, but not hostnames, usernames, automation, or passwords. Losing both the passphrase and the recovery code is unrecoverable by design; no key is escrowed. Disconnecting removes the config, state, and stored keys while keeping the local library and logins.
+
 ## Host key verification flow
 
 When a new host is connected:

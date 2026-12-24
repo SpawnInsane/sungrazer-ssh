@@ -1,0 +1,68 @@
+---
+title: Sync across computers
+description: Keep the device library and saved logins in step across computers with end-to-end encryption — free cloud-folder or WebDAV sync, or the Sungrazer Sync subscription.
+order: 35
+section: Guide
+---
+
+Sync is off until you set it up. **Settings → Sync** keeps the same device library and — when you choose — the same saved logins on every computer you use. Everything is encrypted on your computer before it is uploaded; the sync passphrase never leaves the device.
+
+## Choose where the encrypted file lives
+
+| Option | Cost | Where the encrypted file goes |
+| --- | --- | --- |
+| **Sync file in a cloud folder** | Free | A folder you pick, such as one inside a Dropbox, OneDrive, iCloud Drive, or Nextcloud folder. Your existing cloud client copies `sungrazer-sync.json` between computers. |
+| **WebDAV server** | Free | A WebDAV folder URL you already run (for example Nextcloud or a NAS), using a username and password. |
+| **Sungrazer Sync** | $5 per month | The Sungrazer Sync relay at `https://sync.sungrazer.dev`. Subscribe on the website to receive an account key, then paste it here. |
+
+The file is a versioned JSON document with a hard limit of 1 MiB and 5,000 records (devices and logins combined). All three options move the same encrypted document and use the same merge rules, so you can move a library between providers by disconnecting and setting sync up again.
+
+## What syncs
+
+- **Devices:** every field of a saved device — name, folder path (`group`), description, protocol, host, port, username, SSH options (including the per-device key exchange policy), terminal preferences, logon automation, logging settings, and the reference to a saved login.
+- **Saved logins:** with **Sync saved logins and passwords** turned on, each login's label, username, scope, and password. Passwords are written into each computer's operating system credential store, never into the sync file or the app's own files.
+- **Login index without passwords:** when saved-login syncing is off, logins are still matched by id and label so devices keep pointing at the right login; each computer keeps its own password.
+
+Not synced: the folder order and collapsed state of the device rail, the command library, keyword sets, keyboard shortcuts, connection defaults, terminal appearance, workspace snapshots, session logs, the OpenSSH `known_hosts` file, and the diagnostic log. They stay local to each computer.
+
+## Set up the first computer
+
+1. Open **Settings → Sync**.
+2. Pick where the encrypted file should live (cloud folder, WebDAV, or Sungrazer Sync) and fill in its fields.
+3. Choose **Create a new sync**.
+4. Enter a sync passphrase of at least 10 characters and confirm it. Decide whether to **Sync saved logins and passwords** — this setting belongs to the sync itself and carries over to every computer that joins.
+5. Select **Set up sync**. The recovery code is shown once. Store it somewhere safe (a password manager or printout): it is the only way back in if you forget the passphrase, and it is not stored by the app or by any server.
+6. The first sync uploads the current device library (and logins, if chosen).
+
+## Add another computer
+
+1. On the new computer, open **Settings → Sync**, pick the same provider and point it at the same location.
+2. Choose **Join an existing sync** and enter the sync passphrase, or tick **Use recovery code instead** and paste the recovery code.
+3. Select **Set up sync**. The new computer adopts the synced library: devices and logins from the sync replace local copies with the same id, and devices that exist only on the new computer are added to the sync. A copy of the local library is saved under `sync/backups/` before anything is replaced.
+
+## Running a sync
+
+Select **Sync now** in **Settings → Sync** to exchange changes at once; the status line shows when the last sync ran and how many records were pulled and pushed. While Sungrazer SSH is open it also syncs in the background shortly after start and about every two minutes after that, refreshing the device list when another computer's changes arrive. Sync sends the difference only: records unchanged since the last sync are not rewritten.
+
+Each record (one device or one login) is compared against the last synced copy on this computer and against the remote file:
+
+- **Changed on one side only:** the change is applied or uploaded.
+- **Changed on both sides:** the edit with the newer hybrid-logical-clock timestamp wins; an exact tie breaks on the device id, so every computer reaches the same result. The losing edit is kept encrypted under the sync key in `sync/conflicts/` (the newest 50 are kept) instead of being discarded.
+- **Deleted on one side:** the device or login is removed everywhere. Deletions leave tombstones so a deleted device cannot reappear from an older computer; a device edited on another computer after the deletion is newer than the tombstone and wins.
+
+If another computer saves the file while this one is uploading, the save is rejected and the merge runs again against the newer file (up to three attempts). Before remote changes are applied, `profiles.json` and `credentials.json` are copied to `sync/backups/` (the newest ten backups are kept).
+
+## Disconnect, reset, and forgotten passphrases
+
+- **Disconnect** stops syncing on that computer, removes the stored sync key and provider secret, and keeps the device library, saved logins, backups, and conflict archives. The remote file is left alone.
+- **Changing computers or starting over** at the same location requires an existing sync: create refuses to overwrite one so it cannot clobber another computer's data. Join the existing sync with its passphrase or recovery code, or remove the remote `sungrazer-sync.json` (cloud folder or WebDAV) before creating a new sync there.
+- **Forgot the passphrase:** join a computer with the recovery code. Without the passphrase and without the recovery code the data cannot be decrypted by anyone — including the developer — because there is no key escrow or reset. Start a new sync at a fresh location (or with a new Sungrazer Sync account) to begin again.
+
+## Guarantees
+
+- Device fields and saved passwords are encrypted with XChaCha20-Poly1305 under a random 256-bit sync key. The passphrase unlocks that key through Argon2id (64 MiB, 3 iterations) and the recovery code wraps it separately.
+- The transport — cloud provider, WebDAV server, or sungrazer.dev — sees only opaque record ids, record kinds, timestamps, device ids, and ciphertext. It never sees hostnames, usernames, automation, or passwords.
+- WebDAV requires HTTPS and uses HTTPS Basic authentication; the password is kept in the operating system credential store. Sungrazer Sync uses HTTPS bearer authentication with the account key.
+- A lapsed Sungrazer Sync subscription pauses syncing (the server answers `402`) and never touches your local devices or logins.
+
+See the [security model](/security.html) for the full trust-boundary description.

@@ -52,6 +52,7 @@ backend is Rust with Tauri 2 and the terminal front end is xterm.js.
 - [Automate logon and logging](#automate-logon-and-logging)
 - [Terminal emulation](#terminal-emulation)
 - [Credentials](#credentials)
+- [Sync across computers](#sync-across-computers)
 - [Legacy host keys](#legacy-host-keys)
 - [Post-quantum key exchange](#post-quantum-key-exchange)
 - [Updates](#updates)
@@ -99,6 +100,10 @@ platform requirements.
   Credential Manager, or Secret Service. Device backups omit them by default;
   an export can include them only when protected with a passphrase you choose.
   See [Credentials](#credentials).
+- **End-to-end encrypted sync.** Keep devices and saved logins in step across
+  computers with a free sync file in your cloud folder or a free WebDAV server,
+  or the $5/month Sungrazer Sync subscription. Everything is encrypted before
+  it leaves your computer. See [Sync across computers](#sync-across-computers).
 - **Migration from another SSH client.** One import carries over folders,
   transports, jump hosts, identity paths, and the saved logins themselves — each
   password decrypted once and written straight to the vault.
@@ -125,7 +130,7 @@ The workspace header carries a **gear** button, a **Tools** menu, and a **Find**
 button. The gear opens a Settings window with a scrollable list of sections and a
 search field pinned at the top of that list; the sections are Terminal,
 Keyboard shortcuts, Connection defaults, Command library, Keyword highlighting,
-Credential vault, Known hosts, Import and export, Diagnostics, and Updates. Open it with the gear button or
+Credential vault, Known hosts, Sync, Import and export, Diagnostics, and Updates. Open it with the gear button or
 **Ctrl+,**; terminal settings apply immediately. **Tools** holds the actions that
 work on the current workspace: local shells, serial consoles, the command
 window, the byte inspector, the input composer, session logs, transcripts, and
@@ -488,6 +493,44 @@ the host key dialog with a trusted source before selecting **Trust host key**.
 OpenSSH records the accepted key and continues the connection with the saved
 password. Use **Connect manually** or **Express connect** for jump hosts,
 keyboard-interactive authentication, or MFA.
+
+## Sync across computers
+
+Open **Settings → Sync** to keep the device library, and optionally the saved
+logins, in step across computers. Sync is off until you set it up and every
+record is encrypted on your computer before it is uploaded. Choose one of three
+providers:
+
+| Provider | Cost | What it needs |
+| --- | --- | --- |
+| **Sync file in a cloud folder** | Free | A folder inside a cloud drive you already sync (Dropbox, OneDrive, iCloud Drive, Nextcloud, …). |
+| **WebDAV server** | Free | A WebDAV folder URL, username, and password over HTTPS. |
+| **Sungrazer Sync** | $5/month | An account key from the Sungrazer Sync subscription; the server only stores the encrypted file. |
+
+To start, pick a provider, choose **Create a new sync**, enter a sync passphrase
+of at least 10 characters, and choose whether to **Sync saved logins and
+passwords**. The one-time recovery code is shown once; store it safely, because
+it is the only way to join another computer if you forget the passphrase. On
+the next computer, choose **Join an existing sync** at the same location and
+enter the passphrase, or the recovery code. Select **Sync now** to exchange
+changes; the pane shows the last result and how many records moved. While
+Sungrazer SSH is open it also checks the sync location about every two
+minutes and refreshes the device list when another computer's changes arrive.
+
+Each device and login is a separate encrypted record. A change made on one
+computer is pushed and pulled on the next sync; when the same record changed on
+two computers, the newer edit wins and the losing edit is kept encrypted under
+`sync/conflicts/` in the app data folder. Deleting a device or login removes it
+from the other computers. Before remote changes are applied, copies of
+`profiles.json` and `credentials.json` are saved under `sync/backups/`.
+
+Not synced: the device rail's folder order and collapsed state, the command
+library, keyword sets, shortcuts, connection defaults, terminal appearance,
+snapshots, logs, `known_hosts`, and the diagnostic log. **Disconnect** stops
+syncing on that computer and removes its sync key while keeping the local
+device library and saved logins. Losing both the passphrase and the recovery
+code is unrecoverable; no key is stored on the server. The
+[security model](SECURITY.md) describes the encryption and transport checks.
 
 ## Legacy host keys
 
