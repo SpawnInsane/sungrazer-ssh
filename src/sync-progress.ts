@@ -45,12 +45,12 @@ export function syncProgressLabel(stage: SyncProgressStage, done = 0, total = 0)
       return "Unlocking the sync file…";
     case "syncing":
       return total > 0
-        ? `Syncing ${done} of ${total} ${total === 1 ? "record" : "records"}…`
-        : "Merging devices and saved logins…";
+        ? `Receiving and sending changes… ${done} of ${total} ${total === 1 ? "record" : "records"}`
+        : "Receiving and sending changes…";
     case "uploading":
-      return "Uploading changes…";
+      return "Sending changes to the sync location…";
     case "finishing":
-      return "Finishing up…";
+      return "Applying incoming changes and saving…";
     case "done":
       return "Sync complete";
   }

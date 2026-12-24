@@ -51,11 +51,11 @@ describe("sync progress", () => {
     expect(syncProgressLabel("connecting")).toBe("Checking the sync location…");
     expect(syncProgressLabel("preparing")).toBe("Preparing encryption keys…");
     expect(syncProgressLabel("unlocking")).toBe("Unlocking the sync file…");
-    expect(syncProgressLabel("syncing")).toBe("Merging devices and saved logins…");
-    expect(syncProgressLabel("syncing", 12, 40)).toBe("Syncing 12 of 40 records…");
-    expect(syncProgressLabel("syncing", 1, 1)).toBe("Syncing 1 of 1 record…");
-    expect(syncProgressLabel("uploading")).toBe("Uploading changes…");
-    expect(syncProgressLabel("finishing")).toBe("Finishing up…");
+    expect(syncProgressLabel("syncing")).toBe("Receiving and sending changes…");
+    expect(syncProgressLabel("syncing", 12, 40)).toBe("Receiving and sending changes… 12 of 40 records");
+    expect(syncProgressLabel("syncing", 1, 1)).toBe("Receiving and sending changes… 1 of 1 record");
+    expect(syncProgressLabel("uploading")).toBe("Sending changes to the sync location…");
+    expect(syncProgressLabel("finishing")).toBe("Applying incoming changes and saving…");
     expect(syncProgressLabel("done")).toBe("Sync complete");
   });
 });
