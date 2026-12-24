@@ -33,7 +33,7 @@ Disconnecting keeps the output visible; reconnecting or cloning starts a fresh t
 
 ## Terminal settings and reopening tabs
 
-**Settings → Terminal** reopens saved SSH and SFTP device tabs at startup. This is off by default. Device and Express connect terminal preferences can override appearance, scrollback, terminal size, and the `TERM` value. The same pane can stop the app from confirming multiline paste.
+**Settings → Appearance** switches the window between a dark and a light appearance, or follows the system setting; the choice applies immediately. **Settings → Terminal** reopens saved SSH and SFTP device tabs at startup. This is off by default. Device and Express connect terminal preferences can override appearance, scrollback, terminal size, and the `TERM` value. The same pane can stop the app from confirming multiline paste.
 
 ## Multiline paste confirmation
 

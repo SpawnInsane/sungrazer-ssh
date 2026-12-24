@@ -37,6 +37,7 @@ import { describeCipher, describeKeyExchange } from "./session-cipher";
 import { importLogins } from "./import-logins";
 import { actionsForChord, chordFromEvent, loadBindings, type ShortcutBindings } from "./shortcuts";
 import { bindShortcutSettings } from "./shortcut-settings";
+import { DEFAULT_APPEARANCE_MODE, parseAppearanceMode, resolveAppearance, themeColor, tokensFor, type AppearanceMode } from "./app-appearance";
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 for (const item of document.querySelectorAll<HTMLElement>("[data-icon]")) {
@@ -93,6 +94,7 @@ async function loadSshCapabilities(): Promise<SshCapabilities | null> {
 let libraryError = "";
 let layout: Layout = "tabs";
 let settings = readStored<TerminalSettings>(keys.settings, { theme: "dark", fontSize: 14, scrollback: 5000, confirmMultilinePaste: true });
+let appearanceMode: AppearanceMode = parseAppearanceMode(readStored<unknown>(keys.appearance, DEFAULT_APPEARANCE_MODE));
 let snapshots = readStored<Snapshot[]>(keys.snapshots, []);
 
 type SessionState = "starting" | "open" | "stopping" | "ended";
@@ -559,6 +561,19 @@ const colors = {
 };
 
 const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+
+/** Apply the resolved appearance tokens, colour scheme, and theme-colour meta tag. */
+function applyAppearance(): void {
+  const resolved = resolveAppearance(appearanceMode, systemTheme.matches);
+  const tokens = tokensFor(resolved);
+  const root = document.documentElement;
+  root.dataset.theme = resolved;
+  root.style.colorScheme = resolved;
+  for (const [name, value] of Object.entries(tokens)) root.style.setProperty(name, value);
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (meta) meta.content = themeColor(resolved);
+}
+applyAppearance();
 
 function terminalTheme(preference = settings.theme) {
   const theme = preference === "system" ? (systemTheme.matches ? "dark" : "light") : preference;
@@ -2219,6 +2234,7 @@ if (desktop.isDesktop() && updatePreferences.auto) {
 }
 
 const settingsWindow = element<HTMLDialogElement>("settings-window");
+const appearanceModeSelect = element<HTMLSelectElement>("appearance-mode");
 const selectedTheme = element<HTMLSelectElement>("terminal-theme");
 const fontSize = element<HTMLInputElement>("terminal-font-size");
 const scrollback = element<HTMLInputElement>("terminal-scrollback");
@@ -2229,6 +2245,16 @@ function clampSetting(value: number, fallback: number, min: number, max: number)
   if (!Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, Math.round(value)));
 }
+
+function refreshAppearanceSettings(): void {
+  appearanceModeSelect.value = appearanceMode;
+}
+
+appearanceModeSelect.addEventListener("change", () => {
+  appearanceMode = parseAppearanceMode(appearanceModeSelect.value);
+  localStorage.setItem(keys.appearance, JSON.stringify(appearanceMode));
+  applyAppearance();
+});
 
 function refreshTerminalSettings(): void {
   selectedTheme.value = settings.theme;
@@ -2266,6 +2292,7 @@ function updateTerminalSettings(): void {
   fitTerminals();
 }
 systemTheme.addEventListener("change", () => {
+  if (appearanceMode === "system") applyAppearance();
   if (settings.theme === "system" || sessions.some(({ endpoint }) => endpoint?.terminal?.theme === "system")) {
     updateTerminalSettings();
   }
@@ -2324,6 +2351,7 @@ const settingsHandle = bindSettingsWindow({
   versionLabel: element("settings-version"),
   version: versionInfo.version,
   onShow: (sectionId) => {
+    refreshAppearanceSettings();
     refreshTerminalSettings();
     if (sectionId === "updates") void checkForUpdates(false);
     else if (sectionId === "connection") prepareDefaultsPane();
