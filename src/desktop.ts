@@ -554,3 +554,66 @@ export async function saveText(kind: keyof typeof exportNames, text: string): Pr
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   return true;
 }
+
+export type SyncProvider = 'folder' | 'webdav' | 'relay';
+
+export interface SyncStatus {
+  configured: boolean;
+  provider: SyncProvider | null;
+  target: string;
+  username: string | null;
+  deviceName: string;
+  includeCredentials: boolean;
+  lastSyncAt: string | null;
+  lastResult: string | null;
+}
+
+export interface SyncSetup {
+  action: 'create' | 'join';
+  provider: SyncProvider;
+  folder?: string | null;
+  webdavUrl?: string | null;
+  username?: string | null;
+  secret?: string | null;
+  relayUrl?: string | null;
+  passphrase: string;
+  useRecoveryCode: boolean;
+  includeCredentials: boolean;
+  deviceName?: string | null;
+}
+
+export interface SyncRunResult {
+  status: SyncStatus;
+  pulled: number;
+  pushed: number;
+  conflicts: number;
+}
+
+export interface SyncSetupResult extends SyncRunResult {
+  recoveryCode: string | null;
+}
+
+export function syncStatus(): Promise<SyncStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to query sync status.");
+  return invoke("sync_status");
+}
+
+export function syncSetup(request: SyncSetup): Promise<SyncSetupResult> {
+  if (!isTauri()) throw new Error("Open the desktop app to set up sync.");
+  return invoke("sync_setup", { request });
+}
+
+export function syncNow(): Promise<SyncRunResult> {
+  if (!isTauri()) throw new Error("Open the desktop app to run sync.");
+  return invoke("sync_now");
+}
+
+export function syncDisconnect(): Promise<SyncStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to disconnect from sync.");
+  return invoke("sync_disconnect");
+}
+
+export function pickSyncFolder(): Promise<string | null> {
+  if (!isTauri()) throw new Error("Open the desktop app to choose a sync folder.");
+  return invoke<string | null>("sync_pick_folder");
+}

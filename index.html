@@ -632,6 +632,102 @@
                 <p class="settings-note">Entries come from <code>~/.ssh/known_hosts</code>. Removing one leaves a comment so the change stays auditable.</p>
               </div>
             </section>
+            <section class="settings-pane" id="settings-pane-sync" data-settings-pane="sync" aria-labelledby="settings-pane-sync-title">
+              <header class="settings-pane-header">
+                <h3 id="settings-pane-sync-title">Sync</h3>
+                <p class="settings-pane-hint">Keep your devices and saved logins in step across computers, end-to-end encrypted.</p>
+              </header>
+              <div class="settings-pane-body">
+                <p id="sync-setup-error" class="form-error" role="alert" hidden></p>
+
+                <div id="sync-status-area" hidden>
+                  <p id="sync-status-summary" class="sync-status-summary" role="status"></p>
+                  <div class="inline-controls">
+                    <button type="button" class="button primary" id="sync-now">Sync now</button>
+                    <button type="button" class="button secondary" id="sync-disconnect">Disconnect</button>
+                  </div>
+                  <p class="settings-note">Devices and saved logins stay on this computer after disconnecting; only syncing stops. The encrypted file at the sync location is left alone.</p>
+                </div>
+
+                <form id="sync-setup-form" class="dialog-fields sync-form">
+                  <label class="settings-field" id="sync-provider-field">Sync with
+                    <select id="sync-provider">
+                      <option value="folder">Sync file in a cloud folder — free</option>
+                      <option value="webdav">WebDAV server — free</option>
+                      <option value="relay">Sungrazer Sync subscription — $5/month</option>
+                    </select>
+                  </label>
+
+                  <div id="sync-field-folder" class="settings-field">
+                    <label for="sync-folder">Cloud folder</label>
+                    <div class="inline-controls">
+                      <input id="sync-folder" type="text" autocomplete="off" spellcheck="false" placeholder="Choose a folder your cloud drive already syncs">
+                      <button type="button" class="button small secondary" id="sync-browse-folder">Browse…</button>
+                    </div>
+                    <p class="settings-note">Sungrazer SSH writes one encrypted file, <code>sungrazer-sync.json</code>, into this folder. Your existing cloud client copies it to your other computers.</p>
+                  </div>
+                  <div id="sync-field-webdav-url" class="settings-field">
+                    <label for="sync-webdav-url">WebDAV folder URL</label>
+                    <input id="sync-webdav-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://cloud.example/remote.php/dav/files/you/Sungrazer/">
+                  </div>
+                  <div id="sync-field-webdav-username" class="settings-field">
+                    <label for="sync-webdav-username">WebDAV username</label>
+                    <input id="sync-webdav-username" autocomplete="username" spellcheck="false">
+                  </div>
+                  <div id="sync-field-webdav-secret" class="settings-field">
+                    <label for="sync-webdav-secret">WebDAV password</label>
+                    <input id="sync-webdav-secret" type="password" autocomplete="off">
+                    <p class="settings-note">Kept in the operating system credential store and sent only to the WebDAV server over HTTPS.</p>
+                  </div>
+                  <div id="sync-field-relay-url" class="settings-field">
+                    <label for="sync-relay-url">Sungrazer Sync server</label>
+                    <input id="sync-relay-url" type="url" value="https://sync.sungrazer.dev" autocomplete="off" spellcheck="false">
+                  </div>
+                  <div id="sync-field-relay-key" class="settings-field">
+                    <label for="sync-relay-key">Account key</label>
+                    <input id="sync-relay-key" type="password" autocomplete="off" spellcheck="false">
+                    <p class="settings-note">The $5/month subscription gives you an account key. The server stores only the encrypted file and your subscription status.</p>
+                  </div>
+
+                  <fieldset class="sync-action-group">
+                    <legend>This computer</legend>
+                    <label class="settings-check"><input type="radio" name="sync-action" id="sync-action-create" value="create" checked> Create a new sync</label>
+                    <label class="settings-check"><input type="radio" name="sync-action" id="sync-action-join" value="join"> Join an existing sync</label>
+                  </fieldset>
+
+                  <label class="settings-field" for="sync-device-name">Device name
+                    <input id="sync-device-name" maxlength="60" autocomplete="off" placeholder="This device">
+                  </label>
+
+                  <div id="sync-create-only" class="sync-field-group">
+                    <div id="sync-field-passphrase" class="settings-field">
+                      <label for="sync-passphrase">Sync passphrase</label>
+                      <input id="sync-passphrase" type="password" minlength="10" maxlength="256" autocomplete="new-password">
+                      <p class="settings-note">At least 10 characters. It encrypts the sync file and never leaves this computer.</p>
+                    </div>
+                    <div id="sync-field-passphrase-confirm" class="settings-field">
+                      <label for="sync-passphrase-confirm">Confirm passphrase</label>
+                      <input id="sync-passphrase-confirm" type="password" minlength="10" maxlength="256" autocomplete="new-password">
+                    </div>
+                    <label class="settings-check"><input type="checkbox" id="sync-include-credentials"> Sync saved logins and passwords</label>
+                    <p class="settings-note">Passwords are end-to-end encrypted inside the sync file and written to each computer's operating system credential store. Set this when you create the sync; every computer that joins follows it.</p>
+                  </div>
+
+                  <div id="sync-join-only-note" class="sync-field-group" hidden>
+                    <div id="sync-field-join-passphrase" class="settings-field">
+                      <label for="sync-join-passphrase" id="sync-join-passphrase-label">Sync passphrase</label>
+                      <input id="sync-join-passphrase" type="password" autocomplete="off">
+                    </div>
+                    <label class="settings-check"><input type="checkbox" id="sync-use-recovery-code"> Use the recovery code instead</label>
+                    <p class="settings-note">Joining adopts the synced library; devices that exist only on this computer are added to it, and a backup of the local library is saved first. Saved-login syncing follows the existing sync.</p>
+                  </div>
+
+                  <div class="inline-controls">
+                    <button type="submit" class="button primary" id="sync-setup-submit">Set up sync</button>
+                  </div>
+                </form>
+              </div>
+            </section>
             <section class="settings-pane" id="settings-pane-transfer" data-settings-pane="transfer" aria-labelledby="settings-pane-transfer-title">
               <header class="settings-pane-header">
                 <h3 id="settings-pane-transfer-title">Import and export</h3>
@@ -881,6 +977,29 @@
           <button type="button" class="button danger" id="remove-confirm">Remove device</button>
         </div>
       </div>
+    </dialog>
+    <dialog id="sync-disconnect-dialog" aria-labelledby="sync-disconnect-title">
+      <header class="dialog-header"><h2 id="sync-disconnect-title">Disconnect sync?</h2></header>
+      <div class="dialog-fields">
+        <p>This computer stops syncing and its sync key is removed. Devices and saved logins stay on this computer, and the encrypted file at the sync location is left alone.</p>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" id="sync-disconnect-cancel">Cancel</button>
+        <button type="button" class="button danger" id="sync-disconnect-confirm">Disconnect</button>
+      </div></footer>
+    </dialog>
+    <dialog id="sync-recovery-code-dialog" aria-labelledby="sync-recovery-code-title">
+      <header class="dialog-header"><h2 id="sync-recovery-code-title">Save your recovery code</h2></header>
+      <div class="dialog-fields">
+        <p>If you forget the sync passphrase, this one-time recovery code is the only way to join another computer. It is not stored anywhere — put it in a password manager or print it now.</p>
+        <label>Recovery code
+          <input id="sync-recovery-code-value" type="text" readonly spellcheck="false">
+        </label>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" id="sync-copy-recovery-code">Copy code</button>
+        <button type="button" class="button primary" id="sync-recovery-code-done">Done</button>
+      </div></footer>
     </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>

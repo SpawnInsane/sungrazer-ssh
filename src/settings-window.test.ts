@@ -156,8 +156,12 @@ describe("filterSettings", () => {
 
   it("query matching passphrase works", () => {
     const passphraseResult = filterSettings("passphrase");
-    expect(passphraseResult).toHaveLength(1);
-    expect(passphraseResult[0].section.id).toBe("transfer");
+    expect(passphraseResult.map((entry) => entry.section.id)).toEqual(["sync", "transfer"]);
+  });
+
+  it("query matching sync finds the sync section", () => {
+    const syncResult = filterSettings("sync");
+    expect(syncResult.some((entry) => entry.section.id === "sync")).toBe(true);
   });
 
   it("unmatchable query returns empty array", () => {

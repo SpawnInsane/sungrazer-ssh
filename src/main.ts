@@ -37,6 +37,8 @@ import { describeCipher, describeKeyExchange } from "./session-cipher";
 import { importLogins } from "./import-logins";
 import { actionsForChord, chordFromEvent, loadBindings, type ShortcutBindings } from "./shortcuts";
 import { bindShortcutSettings } from "./shortcut-settings";
+import { bindSyncSettings } from "./sync-settings";
+import { listen } from "@tauri-apps/api/event";
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 for (const item of document.querySelectorAll<HTMLElement>("[data-icon]")) {
@@ -2314,6 +2316,26 @@ const shortcutSettings = bindShortcutSettings({
 });
 shortcutBindings = shortcutSettings.bindings;
 
+const syncSettings = bindSyncSettings({
+  syncStatus: () => desktop.syncStatus(),
+  syncSetup: (request) => desktop.syncSetup(request),
+  syncNow: () => desktop.syncNow(),
+  syncDisconnect: () => desktop.syncDisconnect(),
+  pickSyncFolder: () => desktop.pickSyncFolder(),
+  onSyncApplied: () => {
+    void refreshDevices().then(() => credentialVault.refresh());
+  },
+});
+
+// Background sync (or a sync triggered elsewhere) can change the library while
+// the window is open, so refresh the device list, vault and Sync pane.
+if (desktop.isDesktop()) {
+  void listen("sync-finished", () => {
+    void refreshDevices().then(() => credentialVault.refresh());
+    void syncSettings.refresh();
+  }).catch(() => {});
+}
+
 const settingsHandle = bindSettingsWindow({
   dialog: settingsWindow,
   rail: element("settings-sections"),
@@ -2331,6 +2353,7 @@ const settingsHandle = bindSettingsWindow({
     else if (sectionId === "keywords") keywordEditor.open();
     else if (sectionId === "vault") credentialVault.open();
     else if (sectionId === "known-hosts") knownHosts.open();
+    else if (sectionId === "sync") void syncSettings.refresh();
     else if (sectionId === "diagnostics") void refreshDiagnostics();
     else if (sectionId === "shortcuts") shortcutSettings.refresh();
   },

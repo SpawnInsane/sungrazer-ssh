@@ -187,6 +187,9 @@ export function bindCredentialVault() {
 
   return {
     open,
+    refresh() {
+      return refresh();
+    },
     showForDevice(id: string | null) {
       fillPicker(id);
       void refresh().catch(() => {});
