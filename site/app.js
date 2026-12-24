@@ -538,4 +538,38 @@
       lightboxImg.removeAttribute("src");
     });
   }
+
+  /* ------------------------------------------------------------ sync checkout */
+  const checkoutButtons = $$("[data-sync-checkout]");
+  if (checkoutButtons.length) {
+    const SYNC_CHECKOUT_ENDPOINT = "https://sync.sungrazer.dev/v1/checkout";
+    const checkoutStatus = $("#sync-checkout-status");
+    const setCheckoutStatus = (message) => {
+      if (checkoutStatus) checkoutStatus.textContent = message || "";
+    };
+    checkoutButtons.forEach((button) => {
+      button.addEventListener("click", async () => {
+        if (button.disabled) return;
+        button.disabled = true;
+        setCheckoutStatus("Opening secure Stripe Checkout...");
+        try {
+          const res = await fetch(SYNC_CHECKOUT_ENDPOINT, {
+            method: "POST",
+            headers: { Accept: "application/json" },
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || typeof data.url !== "string" || !data.url.startsWith("https://")) {
+            throw new Error(data.error || `Checkout responded ${res.status}`);
+          }
+          setCheckoutStatus("Redirecting to Stripe Checkout...");
+          window.location.assign(data.url);
+        } catch {
+          button.disabled = false;
+          setCheckoutStatus(
+            "Checkout is unavailable right now. Try again in a moment, or use the free cloud-folder or WebDAV sync options in Settings → Sync."
+          );
+        }
+      });
+    });
+  }
 })();

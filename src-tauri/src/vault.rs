@@ -28,7 +28,7 @@ pub enum CredentialScope {
     Session,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Credential {
     id: Uuid,
     name: String,
@@ -64,6 +64,16 @@ pub(crate) struct ExportedVaultCredential {
     pub username: String,
     pub scope: CredentialScope,
     pub password: Zeroizing<String>,
+}
+
+/// One saved login handed to the sync engine, with its password only when the
+/// sync is configured to carry saved logins.
+pub(crate) struct SyncVaultEntry {
+    pub id: Uuid,
+    pub name: String,
+    pub username: String,
+    pub scope: CredentialScope,
+    pub password: Option<Zeroizing<String>>,
 }
 
 impl Vault {
@@ -358,6 +368,102 @@ impl Vault {
             .map(|entry| entry.id)
             .ok_or_else(|| "The imported login could not be stored.".to_string())
     }
+
+    /// Every saved login for the sync engine. Passwords are read only when
+    /// `include_passwords` is true; a login whose OS entry is gone yields
+    /// `None` rather than failing the whole sync.
+    pub(crate) fn sync_snapshot(&self, include_passwords: bool) -> Result<Vec<SyncVaultEntry>, String> {
+        let _lock = self.transaction()?;
+        let entries = self.read()?;
+        let mut result = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let password = if include_passwords {
+                password_for_sync(entry.id)?
+            } else {
+                None
+            };
+            result.push(SyncVaultEntry {
+                id: entry.id,
+                name: entry.name,
+                username: entry.username,
+                scope: entry.scope,
+                password,
+            });
+        }
+        Ok(result)
+    }
+
+    /// Apply synced logins: upserts write the index and the OS credential
+    /// store, deletes remove both. Entries the sync did not mention are kept.
+    pub(crate) fn apply_sync(
+        &self,
+        upserts: Vec<SyncVaultEntry>,
+        deletes: Vec<Uuid>,
+    ) -> Result<(), String> {
+        for entry in &upserts {
+            let name = entry.name.trim();
+            if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+                return Err("A synced login has an invalid name.".into());
+            }
+            if !crate::ssh::valid_username(&entry.username) {
+                return Err(format!(
+                    "The synced login \"{name}\" has an invalid username."
+                ));
+            }
+            if let Some(password) = &entry.password {
+                validate_password(password)?;
+            }
+        }
+        let _lock = self.transaction()?;
+        let mut entries = self.read()?;
+        let mut changed_index = false;
+        for id in deletes {
+            if let Some(index) = entries.iter().position(|entry| entry.id == id) {
+                entries.remove(index);
+                changed_index = true;
+            }
+            let secret = key(id)?;
+            delete_password(&secret)?;
+            delete_legacy(id);
+        }
+        for entry in &upserts {
+            let name = entry.name.trim().to_owned();
+            let username = entry.username.trim().to_owned();
+            let stored = Credential {
+                id: entry.id,
+                name,
+                username,
+                scope: entry.scope,
+                import_source: None,
+                import_key: None,
+            };
+            match entries.iter_mut().find(|item| item.id == entry.id) {
+                Some(existing) => {
+                    if *existing != stored {
+                        *existing = stored;
+                        changed_index = true;
+                    }
+                }
+                None => {
+                    entries.push(stored);
+                    changed_index = true;
+                }
+            }
+        }
+        for entry in &upserts {
+            if let Some(password) = &entry.password {
+                let secret = key(entry.id)?;
+                secret
+                    .set_password(password.as_str())
+                    .map_err(keyring_error)?;
+                forget_legacy_if_current_readable(entry.id);
+            }
+        }
+        if changed_index {
+            self.write(&entries)?;
+        }
+        Ok(())
+    }
 }
 
 /// A label the credentials list can show without colliding with another login.
@@ -459,6 +565,32 @@ fn read_password(id: Uuid) -> Result<Zeroizing<String>, String> {
     }
 }
 
+/// Read a login's password for sync; a missing OS entry is reported as `None`
+/// so one absent password does not fail the whole sync.
+fn password_for_sync(id: Uuid) -> Result<Option<Zeroizing<String>>, String> {
+    let entry = key(id)?;
+    match entry.get_password() {
+        Ok(password) => {
+            let password = Zeroizing::new(password);
+            validate_password(&password)?;
+            Ok(Some(password))
+        }
+        Err(keyring::Error::NoEntry) => {
+            let legacy = legacy_key(id)?;
+            match legacy.get_password() {
+                Ok(password) => {
+                    let password = Zeroizing::new(password);
+                    validate_password(&password)?;
+                    Ok(Some(password))
+                }
+                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(error) => Err(keyring_error(error)),
+            }
+        }
+        Err(error) => Err(keyring_error(error)),
+    }
+}
+
 /// Drop the previous-service copy once this one can be read back. A save that
 /// did not take must not cost the only copy of the password.
 fn forget_legacy_if_current_readable(id: Uuid) {
@@ -546,6 +678,45 @@ pub async fn delete_credential(app: tauri::AppHandle, id: Uuid) -> Result<Vec<Cr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_apply_keeps_login_index_without_passwords() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Vault::new(directory.path().to_path_buf());
+        let id = Uuid::new_v4();
+        vault
+            .apply_sync(
+                vec![SyncVaultEntry {
+                    id,
+                    name: "Core login".into(),
+                    username: "netops".into(),
+                    scope: CredentialScope::Shared,
+                    password: None,
+                }],
+                vec![],
+            )
+            .unwrap();
+        let entries = vault.read().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "Core login");
+        let snapshot = vault.sync_snapshot(false).unwrap();
+        assert_eq!(snapshot.len(), 1);
+        assert!(snapshot[0].password.is_none());
+        assert_eq!(snapshot[0].id, id);
+        // A login name that would violate the editor rules is refused before
+        // anything is written.
+        let bad = vault.apply_sync(
+            vec![SyncVaultEntry {
+                id: Uuid::new_v4(),
+                name: "x".repeat(81),
+                username: "netops".into(),
+                scope: CredentialScope::Shared,
+                password: None,
+            }],
+            vec![],
+        );
+        assert!(bad.is_err());
+    }
 
     #[test]
     fn application_metadata_contains_only_login_labels() {

@@ -13,6 +13,10 @@ mod post_quantum;
 mod profiles;
 mod settings_export;
 mod ssh;
+mod sync;
+mod sync_crypto;
+mod sync_model;
+mod sync_transport;
 mod telnet;
 mod updates;
 mod vault;
@@ -51,7 +55,19 @@ fn main() {
             // library and saved logins under the old identifier.
             cli::adopt_legacy_library(&directory);
             app.manage(profiles::Profiles::new(directory.clone()));
+            app.manage(sync::SyncManager::new(directory.clone()));
             app.manage(vault::Vault::new(directory));
+            // Poll the configured sync in the background so another computer's
+            // edits arrive without opening Settings. The first tick waits a
+            // little so startup stays quick.
+            let auto_sync = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                loop {
+                    sync::auto_sync_tick(&auto_sync);
+                    std::thread::sleep(std::time::Duration::from_secs(120));
+                }
+            });
             diagnostics::info_message("app", "Device library and credential vault are ready");
             Ok(())
         })
@@ -72,6 +88,11 @@ fn main() {
             vault::list_credentials,
             vault::save_credential,
             vault::delete_credential,
+            sync::sync_status,
+            sync::sync_setup,
+            sync::sync_now,
+            sync::sync_disconnect,
+            sync::sync_pick_folder,
             settings_export::import_settings_logins,
             device_backup::export_device_backup,
             device_backup::import_backup_credentials,

@@ -126,7 +126,7 @@ pub fn glob(pattern: &str, value: &str) -> bool {
     p == pattern.len()
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Profile {
     id: Uuid,
     #[serde(flatten)]
@@ -409,6 +409,69 @@ impl Profiles {
         let total = backup.devices.len();
         let (_, added) = self.import_entries(backup.devices, &HashSet::new())?;
         Ok((added, total - added))
+    }
+
+    /// Serialized devices for the sync engine: `(id, canonical JSON payload)`.
+    pub(crate) fn sync_snapshot(&self) -> Result<Vec<(Uuid, Vec<u8>)>, String> {
+        let _lock = self.lock.lock().map_err(|err| err.to_string())?;
+        let mut items = Vec::new();
+        for profile in self.read()? {
+            let payload = serde_json::to_vec(&profile)
+                .map_err(|_| "Could not prepare a device for sync.".to_string())?;
+            items.push((profile.id, payload));
+        }
+        Ok(items)
+    }
+
+    /// Apply synced devices by id: payloads replace or add, deletes remove.
+    /// Every payload is validated before anything is written, and devices the
+    /// sync did not mention stay untouched.
+    pub(crate) fn apply_sync(
+        &self,
+        upserts: Vec<(Uuid, Vec<u8>)>,
+        deletes: Vec<Uuid>,
+    ) -> Result<(), String> {
+        let mut validated = Vec::with_capacity(upserts.len());
+        for (expected_id, payload) in upserts {
+            let profile: Profile = serde_json::from_slice(&payload)
+                .map_err(|_| "A synced device could not be read.".to_string())?;
+            if profile.id != expected_id {
+                return Err("A synced device does not match its identifier.".into());
+            }
+            let name = profile.fields.name.clone();
+            let fields = profile
+                .fields
+                .validated()
+                .map_err(|err| format!("{name}: {err}"))?;
+            validated.push(Profile {
+                id: profile.id,
+                fields,
+            });
+        }
+        let _lock = self.lock.lock().map_err(|err| err.to_string())?;
+        let mut profiles = self.read()?;
+        let mut changed = false;
+        for id in deletes {
+            if let Some(index) = profiles.iter().position(|profile| profile.id == id) {
+                profiles.remove(index);
+                changed = true;
+            }
+        }
+        for profile in validated {
+            if let Some(existing) = profiles.iter_mut().find(|item| item.id == profile.id) {
+                if existing.fields != profile.fields {
+                    existing.fields = profile.fields;
+                    changed = true;
+                }
+            } else {
+                profiles.push(profile);
+                changed = true;
+            }
+        }
+        if changed {
+            self.write(&profiles)?;
+        }
+        Ok(())
     }
 
     /// One line per device: `folder/name`, transport and host, sorted by name.
@@ -723,6 +786,50 @@ pub fn import_profiles(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_snapshot_and_apply_round_trip_devices_by_id() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let id = Uuid::new_v4();
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "id": id, "name": "Core", "group": "Lab", "host": "10.0.0.1", "username": "netops"
+        }))
+        .unwrap();
+        store.apply_sync(vec![(id, payload)], vec![]).unwrap();
+        let snapshot = store.sync_snapshot().unwrap();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].0, id);
+        let value: serde_json::Value = serde_json::from_slice(&snapshot[0].1).unwrap();
+        assert_eq!(value["host"], "10.0.0.1");
+
+        let updated = serde_json::to_vec(&serde_json::json!({
+            "id": id, "name": "Core", "group": "Lab", "host": "10.0.0.2", "username": "netops"
+        }))
+        .unwrap();
+        store.apply_sync(vec![(id, updated)], vec![]).unwrap();
+        let snapshot = store.sync_snapshot().unwrap();
+        assert_eq!(snapshot.len(), 1);
+        let value: serde_json::Value = serde_json::from_slice(&snapshot[0].1).unwrap();
+        assert_eq!(value["host"], "10.0.0.2");
+
+        let other = Uuid::new_v4();
+        let other_payload = serde_json::to_vec(&serde_json::json!({
+            "id": other, "name": "Edge", "group": "", "host": "10.0.0.9", "username": "netops"
+        }))
+        .unwrap();
+        store.apply_sync(vec![(other, other_payload)], vec![]).unwrap();
+        store.apply_sync(vec![], vec![id]).unwrap();
+        let snapshot = store.sync_snapshot().unwrap();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].0, other);
+
+        let mismatch = serde_json::to_vec(&serde_json::json!({
+            "id": Uuid::new_v4(), "name": "Bad", "group": "", "host": "10.0.0.3", "username": "netops"
+        }))
+        .unwrap();
+        assert!(store.apply_sync(vec![(id, mismatch)], vec![]).is_err());
+    }
 
     #[test]
     fn imported_devices_keep_logon_automation_disabled() {
