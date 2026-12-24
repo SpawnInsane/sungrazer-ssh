@@ -102,6 +102,13 @@ describe("default bindings", () => {
   it("leaves reset unbound", () => {
     expect(defaultBindings()["terminal.reset"]).toEqual([]);
   });
+
+  it("opens terminal search with Ctrl+F", () => {
+    const bindings = defaultBindings();
+    expect(bindings["terminal.find"]).toEqual(["Ctrl+F"]);
+    expect(actionsForChord(bindings, "Ctrl+F")).toEqual(["terminal.find"]);
+    expect(actionsForChord(bindings, "Ctrl+Shift+F")).toEqual([]);
+  });
 });
 
 describe("loading stored bindings", () => {
