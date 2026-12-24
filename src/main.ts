@@ -37,7 +37,10 @@ import { describeCipher, describeKeyExchange } from "./session-cipher";
 import { importLogins } from "./import-logins";
 import { actionsForChord, chordFromEvent, loadBindings, type ShortcutBindings } from "./shortcuts";
 import { bindShortcutSettings } from "./shortcut-settings";
-import { DEFAULT_APPEARANCE_MODE, parseAppearanceMode, resolveAppearance, themeColor, tokensFor, type AppearanceMode } from "./app-appearance";
+import {
+  accentContrastWarning, accentPresets, normalizeHexColor, parseAccent, parseAppThemeId,
+  resolveAppTheme, themeFromLegacyMode, withAccent, type AppThemeId,
+} from "./app-themes";
 
 import { DEFAULT_BRIGHT_BOLD, DEFAULT_MINIMUM_CONTRAST_RATIO, isKnownSchemeId, resolveScheme, type SchemeId } from "./terminal-schemes";
 
@@ -96,7 +99,11 @@ async function loadSshCapabilities(): Promise<SshCapabilities | null> {
 let libraryError = "";
 let layout: Layout = "tabs";
 let settings = readStored<TerminalSettings>(keys.settings, { theme: "dark", fontSize: 14, scrollback: 5000, confirmMultilinePaste: true });
-let appearanceMode: AppearanceMode = parseAppearanceMode(readStored<unknown>(keys.appearance, DEFAULT_APPEARANCE_MODE));
+const storedAppTheme = readStored<string>(keys.appTheme, "");
+let appThemeId: AppThemeId = storedAppTheme
+  ? parseAppThemeId(storedAppTheme)
+  : themeFromLegacyMode(readStored<unknown>(keys.appearance, null));
+let accentColor = parseAccent(readStored<unknown>(keys.appAccent, ""));
 let snapshots = readStored<Snapshot[]>(keys.snapshots, []);
 
 type SessionState = "starting" | "open" | "stopping" | "ended";
@@ -549,16 +556,22 @@ removeConfirm.addEventListener("click", async () => {
 
 const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 
-/** Apply the resolved appearance tokens, colour scheme, and theme-colour meta tag. */
+/** Apply the resolved theme and accent tokens, colour scheme, and theme-colour meta tag. */
 function applyAppearance(): void {
-  const resolved = resolveAppearance(appearanceMode, systemTheme.matches);
-  const tokens = tokensFor(resolved);
+  const theme = resolveAppTheme(appThemeId, systemTheme.matches);
+  const tokens = withAccent(theme.tokens, accentColor);
   const root = document.documentElement;
-  root.dataset.theme = resolved;
-  root.style.colorScheme = resolved;
+  root.dataset.theme = theme.base;
+  root.style.colorScheme = theme.base;
   for (const [name, value] of Object.entries(tokens)) root.style.setProperty(name, value);
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (meta) meta.content = themeColor(resolved);
+  if (meta) meta.content = tokens["--bg"];
+  const warning = accentContrastWarning(accentColor, tokens);
+  const warningEl = document.getElementById("appearance-accent-warning");
+  if (warningEl) {
+    warningEl.hidden = !warning;
+    warningEl.textContent = warning ?? "";
+  }
 }
 applyAppearance();
 
@@ -2215,7 +2228,9 @@ if (desktop.isDesktop() && updatePreferences.auto) {
 }
 
 const settingsWindow = element<HTMLDialogElement>("settings-window");
-const appearanceModeSelect = element<HTMLSelectElement>("appearance-mode");
+const appearanceThemeSelect = element<HTMLSelectElement>("appearance-theme");
+const appearanceAccentPreset = element<HTMLSelectElement>("appearance-accent-preset");
+const appearanceAccentCustom = element<HTMLInputElement>("appearance-accent-custom");
 const selectedTheme = element<HTMLSelectElement>("terminal-theme");
 const fontSize = element<HTMLInputElement>("terminal-font-size");
 const scrollback = element<HTMLInputElement>("terminal-scrollback");
@@ -2229,14 +2244,43 @@ function clampSetting(value: number, fallback: number, min: number, max: number)
   return Math.min(max, Math.max(min, Math.round(value)));
 }
 
-function refreshAppearanceSettings(): void {
-  appearanceModeSelect.value = appearanceMode;
+function saveAppearance(): void {
+  localStorage.setItem(keys.appTheme, JSON.stringify(appThemeId));
+  localStorage.setItem(keys.appAccent, JSON.stringify(accentColor));
+  applyAppearance();
 }
 
-appearanceModeSelect.addEventListener("change", () => {
-  appearanceMode = parseAppearanceMode(appearanceModeSelect.value);
-  localStorage.setItem(keys.appearance, JSON.stringify(appearanceMode));
-  applyAppearance();
+function refreshAppearanceSettings(): void {
+  appearanceThemeSelect.value = appThemeId;
+  const isPreset = accentColor !== "" && accentPresets.some((preset) => preset.value === accentColor);
+  const isCustom = accentColor !== "" && !isPreset;
+  appearanceAccentPreset.value = accentColor === "" ? "" : isPreset ? accentColor : "custom";
+  appearanceAccentCustom.disabled = !isCustom;
+  appearanceAccentCustom.value = accentColor || resolveAppTheme(appThemeId, systemTheme.matches).tokens["--accent"];
+}
+
+appearanceThemeSelect.addEventListener("change", () => {
+  appThemeId = parseAppThemeId(appearanceThemeSelect.value);
+  saveAppearance();
+  refreshAppearanceSettings();
+});
+
+appearanceAccentPreset.addEventListener("change", () => {
+  const choice = appearanceAccentPreset.value;
+  if (choice === "custom") {
+    accentColor = normalizeHexColor(appearanceAccentCustom.value) ?? "";
+    appearanceAccentCustom.disabled = false;
+  } else {
+    accentColor = parseAccent(choice);
+    appearanceAccentCustom.disabled = true;
+  }
+  saveAppearance();
+  refreshAppearanceSettings();
+});
+
+appearanceAccentCustom.addEventListener("input", () => {
+  accentColor = parseAccent(appearanceAccentCustom.value);
+  saveAppearance();
 });
 
 function refreshTerminalSettings(): void {
@@ -2280,7 +2324,7 @@ function updateTerminalSettings(): void {
   fitTerminals();
 }
 systemTheme.addEventListener("change", () => {
-  if (appearanceMode === "system") applyAppearance();
+  if (appThemeId === "system") applyAppearance();
   if (settings.theme === "system" || sessions.some(({ endpoint }) => endpoint?.terminal?.theme === "system")) {
     updateTerminalSettings();
   }

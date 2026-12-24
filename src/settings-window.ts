@@ -36,10 +36,12 @@ export const settingsSections: SettingsSection[] = [
     label: "Appearance",
     group: "App preferences",
     icon: "gear",
-    hint: "Dark or light window colours, or follow the system.",
-    terms: ["theme", "dark", "light", "colours", "colors", "mode", "system", "appearance"],
+    hint: "Named window themes, accent colour, or follow the system.",
+    terms: ["theme", "dark", "light", "colours", "colors", "mode", "system", "appearance", "accent"],
     items: [
-      { anchor: "appearance-mode", label: "Appearance", terms: ["theme", "dark", "light", "system", "mode"] },
+      { anchor: "appearance-theme", label: "App theme", terms: ["theme", "midnight", "graphite", "paper", "high contrast", "dark", "light", "system"] },
+      { anchor: "appearance-accent-preset", label: "Accent colour", terms: ["accent", "colour", "color", "highlight", "preset"] },
+      { anchor: "appearance-accent-custom", label: "Custom accent", terms: ["accent", "colour", "color", "hex"] },
     ],
   },
   {
