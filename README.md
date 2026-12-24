@@ -337,8 +337,9 @@ in the terminal.
 <p align="center"><img src="docs/media/active-sessions.png" alt="The active sessions dialog listing open sessions with disconnect and reconnect actions" width="475"></p>
 
 - Right-click a tab to clone, disconnect, reconnect, rename, save, or edit the
-  session. Right-click terminal output to copy, review a clipboard paste, find
-  text, or open the command library for that terminal.
+  session, or to close the tab, other tabs, tabs to its right, disconnected
+  tabs, or all tabs. Right-click terminal output to copy, review a clipboard
+  paste, find text, or open the command library for that terminal.
 - **Layout** switches between tabs, columns, and rows.
 - **Active sessions** filters sessions, disconnects, reconnects, or closes them
   in bulk, and clones or reorders a selected session. Disconnecting keeps the
