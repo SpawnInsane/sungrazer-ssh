@@ -8,10 +8,18 @@
 
   document.documentElement.classList.remove("no-js");
 
-  /* ------------------------------------------------------------ version badge */
+  /* ------------------------------------------------------------ version badge + direct downloads */
   const REPO = "SpawnInsane/sungrazer-ssh";
-  const CACHE_KEY = "sungrazer:latest-release";
+  const CACHE_KEY = "sungrazer:latest-release:v2";
   const FALLBACK = "v0.8.0";
+
+  // Matches assets by suffix so an installer keeps resolving if the file name
+  // gains a prefix; the ".sig" signatures never match these endings.
+  const DOWNLOAD_PATTERNS = {
+    windows: /x64-setup\.exe$/i,
+    macos: /universal\.dmg$/i,
+    linux: /amd64\.AppImage$/i,
+  };
 
   function paintVersion(version) {
     if (!version) return;
@@ -20,31 +28,59 @@
     });
   }
 
-  function readCachedVersion() {
+  function paintDownloads(downloads) {
+    if (!downloads) return;
+    for (const [platform, href] of Object.entries(downloads)) {
+      if (!href) continue;
+      $$(`[data-platform="${platform}"]`).forEach((link) => {
+        link.href = href;
+      });
+    }
+  }
+
+  function pickPlatformAssets(assets) {
+    const downloads = {};
+    if (!Array.isArray(assets)) return downloads;
+    for (const [platform, pattern] of Object.entries(DOWNLOAD_PATTERNS)) {
+      const asset = assets.find(
+        (item) =>
+          item &&
+          typeof item.name === "string" &&
+          typeof item.browser_download_url === "string" &&
+          pattern.test(item.name) &&
+          !item.name.endsWith(".sig")
+      );
+      if (asset) downloads[platform] = asset.browser_download_url;
+    }
+    return downloads;
+  }
+
+  function readCachedRelease() {
     try {
       const raw = sessionStorage.getItem(CACHE_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed.version !== "string") return null;
       if (Date.now() - parsed.at > 30 * 60 * 1000) return null;
-      return parsed.version;
+      return parsed;
     } catch {
       return null;
     }
   }
 
-  function writeCachedVersion(version) {
+  function writeCachedRelease(release) {
     try {
-      sessionStorage.setItem(CACHE_KEY, JSON.stringify({ version, at: Date.now() }));
+      sessionStorage.setItem(CACHE_KEY, JSON.stringify({ ...release, at: Date.now() }));
     } catch {
       /* storage can be unavailable in private modes */
     }
   }
 
-  async function loadVersion() {
-    const cached = readCachedVersion();
+  async function loadLatestRelease() {
+    const cached = readCachedRelease();
     if (cached) {
-      paintVersion(cached);
+      paintVersion(cached.version);
+      paintDownloads(cached.downloads);
       return;
     }
     try {
@@ -55,14 +91,16 @@
       const data = await res.json();
       const version = typeof data.tag_name === "string" && data.tag_name ? data.tag_name : null;
       if (!version) throw new Error("No tag on latest release");
+      const downloads = pickPlatformAssets(data.assets);
       paintVersion(version);
-      writeCachedVersion(version);
+      paintDownloads(downloads);
+      writeCachedRelease({ version, downloads });
     } catch {
       paintVersion(FALLBACK);
     }
   }
   paintVersion(FALLBACK);
-  loadVersion();
+  loadLatestRelease();
 
   /* ------------------------------------------------------------ nav */
   const nav = $("#site-nav");
