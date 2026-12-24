@@ -496,6 +496,10 @@ test('POST /v1/checkout starts a monthly subscription session with an unclaimed 
   assert.equal(data.url, 'https://checkout.stripe.com/c/pay/cs_test_1');
   assert.equal(seenParams.mode, 'subscription');
   assert.equal(seenParams.line_items[0].price, 'price_5_month');
+  assert.equal(seenParams.branding_settings.display_name, 'Sungrazer Sync');
+  assert.equal(seenParams.branding_settings.background_color, '#070c14');
+  assert.equal(seenParams.branding_settings.button_color, '#6be6b7');
+  assert.equal(seenParams.branding_settings.font_family, 'inter');
   assert.equal(seenParams.success_url, 'https://example.com/claim.html?session_id={CHECKOUT_SESSION_ID}');
   assert.equal(seenParams.cancel_url, 'https://example.com');
   assert.ok(seenParams.metadata.accountId);

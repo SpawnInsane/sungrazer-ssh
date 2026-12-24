@@ -551,7 +551,14 @@ export function createWorker(config = {}) {
       line_items: [{ price: env.STRIPE_PRICE_ID, quantity: 1 }],
       success_url: `${env.PUBLIC_URL}/claim.html?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: env.PUBLIC_URL,
-      metadata: { accountId }
+      metadata: { accountId },
+      branding_settings: {
+        display_name: 'Sungrazer Sync',
+        font_family: 'inter',
+        border_style: 'rounded',
+        background_color: '#070c14',
+        button_color: '#6be6b7'
+      }
     };
 
     let session;
