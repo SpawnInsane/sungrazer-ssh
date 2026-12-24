@@ -1,0 +1,11 @@
+name = "sync-server"
+main = "src/index.js"
+compatibility_date = "2024-01-01"
+# src/util.js uses node:crypto (SHA-256, HMAC, timingSafeEqual) and Buffer.
+compatibility_flags = ["nodejs_compat"]
+
+# After `wrangler d1 create sungrazer-sync`, uncomment and fill in the id:
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "sungrazer-sync"
+# database_id = "<d1 database id>"

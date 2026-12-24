@@ -1,0 +1,90 @@
+# sync-server — Sungrazer Sync relay
+
+A small Cloudflare Worker implementing the paid relay transport for the Sungrazer SSH desktop client's end-to-end encrypted device sync. The Worker only ever stores the client-encrypted JSON document; it has no key material and cannot read hostnames, usernames, automation, or passwords.
+
+The $5/month subscription price only covers the cost of running this relay. The desktop app also ships two free sync options — a file in a cloud-synced folder and a WebDAV folder — that use the same encrypted document and the same merge rules. No sync feature is reserved for the paid relay.
+
+## Quick start
+
+From the repository root:
+
+```bash
+node --test sync-server/test/index.test.js
+```
+
+Or from `sync-server/`:
+
+```bash
+npm test
+```
+
+The Worker is plain ES modules and the test suite injects an in-memory storage adapter and fake Stripe client, so no network or Cloudflare account is needed.
+
+## Files
+
+| File | Purpose |
+|------|---------|
+| `wrangler.toml` | Worker configuration (`nodejs_compat` is required for `node:crypto`). |
+| `schema.sql` | D1 tables: `accounts`, `documents`, `checkout_sessions`, `stripe_subscriptions`. |
+| `src/index.js` | Request handler. Exports `createWorker({ env, storage, stripe })` for tests and a default `fetch(request, env)` for Cloudflare; the default refuses to serve without a D1 `DB` binding. |
+| `src/util.js` | `sha256hex`, `computeEtag`, `secureEqual` (constant-time), `hmacHex`. |
+| `src/storage.js` | `InMemoryStorage`, mirroring the D1 adapter for tests. |
+| `src/d1storage.js` | `createD1Storage(db)` using `db.prepare().bind().first()/run()`. |
+| `src/stripe.js` | Stripe Checkout session creation against `https://api.stripe.com/v1/checkout/sessions`. |
+| `test/index.test.js` | Test suite. |
+
+## Deployment
+
+1. `wrangler d1 create sungrazer-sync`, then copy the database id into a `[[d1_databases]]` block in `wrangler.toml` with `binding = "DB"` and `database_name = "sungrazer-sync"`.
+2. Apply the schema: `wrangler d1 execute sungrazer-sync --remote --file=schema.sql`.
+3. Set secrets: `wrangler secret put ADMIN_TOKEN`, `STRIPE_API_KEY`, `STRIPE_WEBHOOK_SECRET`.
+4. Set `PUBLIC_URL` (for example `https://sync.sungrazer.dev`) and `STRIPE_PRICE_ID` as Worker vars in `wrangler.toml`.
+5. `wrangler deploy`.
+
+## Environment variables
+
+| Variable | Description |
+|----------|-------------|
+| `ADMIN_TOKEN` | Bearer token for `POST /v1/admin/accounts`. When unset the route returns 404. |
+| `PUBLIC_URL` | Public origin used for checkout success/cancel URLs. The success URL is `<PUBLIC_URL>/claim.html?session_id={CHECKOUT_SESSION_ID}`. |
+| `STRIPE_API_KEY` | Stripe secret key used to create Checkout sessions. |
+| `STRIPE_WEBHOOK_SECRET` | Signing secret for `Stripe-Signature` verification. |
+| `STRIPE_PRICE_ID` | Stripe price id for the $5/month subscription. |
+
+## Stripe setup
+
+Create a recurring price of `$5` per month and set `STRIPE_PRICE_ID`. Register a webhook for `https://<worker>/v1/stripe/webhook` subscribing to:
+
+- `checkout.session.completed`
+- `customer.subscription.updated`
+- `customer.subscription.deleted`
+
+The webhook verifies the `t=<timestamp>,v1=<hmac-sha256>` signature against the raw body, rejects timestamps older than five minutes, activates the account on a completed checkout, marks the account `active` or `inactive` from `customer.subscription.updated` (`active`/`trialing` vs anything else), and deactivates it on deletion. The subscription's customer id and subscription id are recorded so later events find the account.
+
+## API reference
+
+All URLs are relative to `https://<worker>/`.
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| GET | `/health` | none | `200` text `ok`. |
+| GET | `/v1/doc` | `Authorization: Bearer <accountKey>` | Return the stored document with an `ETag` header. `401` bad/missing key; `402` subscription inactive; `404` no document yet. |
+| PUT | `/v1/doc` | Bearer key, `Content-Type: application/json` | Store the document (`<= 1 MiB`, valid JSON) if the precondition holds: `If-Match: <etag>` requires a matching existing document (`412` on mismatch, `404` if missing); `If-None-Match: *` requires no document (`409` if one exists). Returns `204` with the new `ETag`. Missing preconditions are `400`. |
+| POST | `/v1/admin/accounts` | `Bearer <ADMIN_TOKEN>` | Create an account (`{"email"?: string, "status"?: "active"\|"inactive"}`; default status is `inactive`). Returns `201` `{"accountId", "accountKey", "status"}`; the key is shown once. |
+| POST | `/v1/checkout` | none | Create a Stripe Checkout subscription session. Returns `200` `{"sessionId"}`. |
+| POST | `/v1/stripe/webhook` | Stripe signature | Verify and apply webhook events. `401` bad signature, `400` stale timestamp or bad event, `200` otherwise. |
+| GET | `/v1/claim?session_id=` | none | Return `{"accountKey"}` once for a paid, unclaimed session; later calls return `404`. |
+| GET | `/claim.html` | same-origin | Static page that claims the key for a Checkout session and shows it, plus the pricing disclosure. |
+
+### Security notes
+
+- Account keys are 32 random bytes (base64url). The `accounts` table stores only the SHA-256 hex of the key; the raw key is never logged. A **pending `checkout_sessions` row holds the one-time account key until the buyer opens the claim page**, then the `account_key` column is cleared and only the `claimed` flag remains. Protect D1 access accordingly.
+- Admin and signature comparisons are constant-time (`crypto.timingSafeEqual`); signature timestamps older than five minutes are rejected.
+- Request bodies are limited to 1 MiB before JSON parsing (`413`).
+- The Worker is stateless beyond D1 and needs no CORS headers; only `claim.html` calls `/v1/claim` from the same origin.
+- ETags are the quoted SHA-256 hex of the stored body.
+- There is no rate limiting in the Worker; put Cloudflare rate limiting or WAF rules in front of `/v1/checkout` and `/v1/claim` if abuse becomes a problem.
+
+### Client expectations
+
+The desktop client stores the `accountKey` in the operating system credential store and puts its already-encrypted sync document in the request bodies. It derives no key material on the server and the server never sees the sync passphrase. `401` means the account key is wrong, `402` means the subscription lapsed and the client pauses syncing while keeping its local library, and `412`/`409` mean another computer saved first so the client fetches, merges and retries.
