@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeUpdate, downloadProgress, formatReleaseNotes, parseUpdatePreferences, publishedLabel, releasePageUrl, stripHtmlComments, type UpdateInfo } from "./updates";
+import { describeUpdate, downloadProgress, formatReleaseNotes, parseReleaseNotes, parseUpdatePreferences, publishedLabel, releasePageUrl, stripHtmlComments, type UpdateInfo } from "./updates";
 
 const release = (overrides: Partial<UpdateInfo> = {}): UpdateInfo => ({
   tag: "v0.2.0",
@@ -62,6 +62,51 @@ describe("update presentation", () => {
     expect(stripHtmlComments("<!-<!--x-->- -->")).toBe("");
     expect(stripHtmlComments("a <!-- b --> c")).toBe("a  c");
     expect(formatReleaseNotes("<!-<!--x-->- -->\n- note")).toBe("- note");
+  });
+
+  it("keeps the release note Markdown formatting", () => {
+    const notes = [
+      "# Release notes",
+      "",
+      "- **Bold** text and `code`",
+      "- A [link](https://example.test/docs)",
+      "",
+      "1. First",
+      "2. Second",
+      "",
+      "A wrapped",
+      "paragraph",
+      "",
+      "## What's Changed",
+      "* commit",
+    ].join("\n");
+    expect(parseReleaseNotes(notes)).toEqual([
+      { kind: "heading", level: 1, content: [{ kind: "text", value: "Release notes" }] },
+      {
+        kind: "list",
+        ordered: false,
+        items: [
+          [{ kind: "bold", value: "Bold" }, { kind: "text", value: " text and " }, { kind: "code", value: "code" }],
+          [{ kind: "text", value: "A " }, { kind: "link", text: "link", href: "https://example.test/docs" }],
+        ],
+      },
+      {
+        kind: "list",
+        ordered: true,
+        items: [
+          [{ kind: "text", value: "First" }],
+          [{ kind: "text", value: "Second" }],
+        ],
+      },
+      { kind: "paragraph", content: [{ kind: "text", value: "A wrapped paragraph" }] },
+    ]);
+  });
+
+  it("leaves unsafe links as text and returns no blocks for empty notes", () => {
+    expect(parseReleaseNotes("- [bad](javascript:alert(1))")).toEqual([
+      { kind: "list", ordered: false, items: [[{ kind: "text", value: "[bad](javascript:alert(1))" }]] },
+    ]);
+    expect(parseReleaseNotes("   \n\n")).toEqual([]);
   });
 
   it("reports download progress with and without a total size", () => {
