@@ -12,6 +12,10 @@ export interface TerminalSettings {
   reopenDevices?: boolean;
   /** Ask before a clipboard paste submits more than one line. Absent means yes. */
   confirmMultilinePaste?: boolean;
+  /** Minimum contrast ratio for terminal text: 0 off, 4.5 AA, 7 AAA. */
+  minimumContrastRatio?: number;
+  /** Draw bold text in the bright ANSI colours. Absent means yes. */
+  brightBold?: boolean;
 }
 
 export interface SessionDescriptor {
