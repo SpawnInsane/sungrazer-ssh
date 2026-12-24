@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { appearanceForExport, parseExportedAppearance, type ExportedAppearance } from "./appearance-export";
+import { createCustomScheme, importScheme } from "./custom-schemes";
 import { buildDeviceBackup, parseDevices } from "./workspace";
 
 const valid: ExportedAppearance = {
@@ -46,6 +47,24 @@ describe("exported appearance settings", () => {
     const parsed = parseDevices(backup, "backup.json");
     expect(parsed.devices).toEqual([]);
     expect(parsed.appearance).toEqual(valid);
+  });
+
+  it("carries custom colour schemes in the appearance block", () => {
+    const scheme = createCustomScheme(importScheme(JSON.stringify({ name: "Soft", background: "#101010", foreground: "#eeeeee" })), []);
+    const exported = appearanceForExport({
+      theme: "midnight",
+      accent: "",
+      fontSize: 14,
+      lineHeight: 1.45,
+      density: "comfortable",
+      customSchemes: [scheme],
+    });
+    expect(exported.customSchemes).toEqual([scheme]);
+    expect(parseExportedAppearance(exported).customSchemes).toEqual([scheme]);
+    expect(() => parseExportedAppearance({ ...valid, customSchemes: [{ id: "bad", name: "X", theme: {} }] }))
+      .toThrow(/id/i);
+    expect(() => parseExportedAppearance({ ...valid, customSchemes: [{ ...scheme, extra: true }] }))
+      .toThrow(/Unknown custom colour scheme setting/);
   });
 
   it("keeps backups without appearance valid and unchanged", () => {

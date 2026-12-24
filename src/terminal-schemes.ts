@@ -20,8 +20,8 @@ export type SchemeId = "dark" | "light" | "solarized" | "system";
 
 /** A complete colour scheme with provenance notes. */
 export interface ColourScheme {
-  /** Registry key; matches the legacy stored `theme` value. */
-  id: Exclude<SchemeId, "system">;
+  /** Registry key; bundled ids match the legacy stored `theme` value. */
+  id: string;
   /** Human-readable scheme name shown in the settings UI. */
   name: string;
   /** Where the palette comes from. */
