@@ -38,9 +38,11 @@ import { importLogins } from "./import-logins";
 import { actionsForChord, chordFromEvent, loadBindings, type ShortcutBindings } from "./shortcuts";
 import { bindShortcutSettings } from "./shortcut-settings";
 import {
-  accentContrastWarning, accentPresets, normalizeHexColor, parseAccent, parseAppThemeId,
-  resolveAppTheme, themeFromLegacyMode, withAccent, type AppThemeId,
+  accentContrastWarning, accentPresets, normalizeHexColor, parseAccent, parseThemeSelection,
+  resolveAppTheme, themeFromLegacyMode, withAccent, type ThemeSelection,
 } from "./app-themes";
+import type { AppearanceTokens, ResolvedAppearance } from "./app-appearance";
+import { chromeBaseForScheme, chromeTokensForScheme } from "./scheme-chrome";
 import {
   clampCursorWidth, clampFontWeight, clampFontWeightBold, clampLetterSpacing, clampLineHeight,
   clampTerminalPadding, DEFAULT_TERMINAL_APPEARANCE, FONT_FAMILY_SUGGESTIONS,
@@ -105,8 +107,8 @@ let libraryError = "";
 let layout: Layout = "tabs";
 let settings = readStored<TerminalSettings>(keys.settings, { theme: "dark", fontSize: 14, scrollback: 5000, confirmMultilinePaste: true });
 const storedAppTheme = readStored<string>(keys.appTheme, "");
-let appThemeId: AppThemeId = storedAppTheme
-  ? parseAppThemeId(storedAppTheme)
+let appThemeId: ThemeSelection = storedAppTheme
+  ? parseThemeSelection(storedAppTheme)
   : themeFromLegacyMode(readStored<unknown>(keys.appearance, null));
 let accentColor = parseAccent(readStored<unknown>(keys.appAccent, ""));
 let snapshots = readStored<Snapshot[]>(keys.snapshots, []);
@@ -561,13 +563,23 @@ removeConfirm.addEventListener("click", async () => {
 
 const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 
+/** Tokens and base mode for the currently selected app theme. */
+function currentAppearanceTheme(): { tokens: AppearanceTokens; base: ResolvedAppearance } {
+  if (appThemeId === "terminal") {
+    const scheme = resolveScheme(storedScheme(settings.theme), systemTheme.matches);
+    return { tokens: chromeTokensForScheme(scheme), base: chromeBaseForScheme(scheme) };
+  }
+  const theme = resolveAppTheme(appThemeId, systemTheme.matches);
+  return { tokens: theme.tokens, base: theme.base };
+}
+
 /** Apply the resolved theme and accent tokens, colour scheme, and theme-colour meta tag. */
 function applyAppearance(): void {
-  const theme = resolveAppTheme(appThemeId, systemTheme.matches);
-  const tokens = withAccent(theme.tokens, accentColor);
+  const { tokens: themeTokens, base } = currentAppearanceTheme();
+  const tokens = withAccent(themeTokens, accentColor);
   const root = document.documentElement;
-  root.dataset.theme = theme.base;
-  root.style.colorScheme = theme.base;
+  root.dataset.theme = base;
+  root.style.colorScheme = base;
   for (const [name, value] of Object.entries(tokens)) root.style.setProperty(name, value);
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   if (meta) meta.content = tokens["--bg"];
@@ -2283,11 +2295,11 @@ function refreshAppearanceSettings(): void {
   const isCustom = accentColor !== "" && !isPreset;
   appearanceAccentPreset.value = accentColor === "" ? "" : isPreset ? accentColor : "custom";
   appearanceAccentCustom.disabled = !isCustom;
-  appearanceAccentCustom.value = accentColor || resolveAppTheme(appThemeId, systemTheme.matches).tokens["--accent"];
+  appearanceAccentCustom.value = accentColor || currentAppearanceTheme().tokens["--accent"];
 }
 
 appearanceThemeSelect.addEventListener("change", () => {
-  appThemeId = parseAppThemeId(appearanceThemeSelect.value);
+  appThemeId = parseThemeSelection(appearanceThemeSelect.value);
   saveAppearance();
   refreshAppearanceSettings();
 });
@@ -2369,6 +2381,7 @@ function applyTerminalSettings(): void {
   else localStorage.removeItem(keys.reopen);
   applyTerminalPadding();
   updateTerminalSettings();
+  if (appThemeId === "terminal") applyAppearance();
 }
 
 // Terminal settings apply as soon as each control changes; there is no Apply button.
