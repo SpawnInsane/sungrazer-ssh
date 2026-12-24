@@ -22,6 +22,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -971,6 +972,22 @@ pub fn sync_status(manager: State<'_, SyncManager>) -> Result<SyncStatus, String
     };
     let state = load_state(&manager)?;
     Ok(status_from_parts(&config, state.as_ref()))
+}
+
+/// Open the system folder picker for the sync-folder provider. The dialog runs
+/// in Rust so the webview needs no plugin permissions for it.
+#[tauri::command]
+pub async fn sync_pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(app
+            .dialog()
+            .file()
+            .blocking_pick_folder()
+            .and_then(|file| file.into_path().ok())
+            .map(|path| path.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|_| "Could not open the folder picker.".to_string())?
 }
 
 #[tauri::command]

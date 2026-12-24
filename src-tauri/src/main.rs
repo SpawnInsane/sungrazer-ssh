@@ -91,6 +91,7 @@ fn main() {
             sync::sync_setup,
             sync::sync_now,
             sync::sync_disconnect,
+            sync::sync_pick_folder,
             settings_export::import_settings_logins,
             device_backup::export_device_backup,
             device_backup::import_backup_credentials,
