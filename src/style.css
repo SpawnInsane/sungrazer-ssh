@@ -151,8 +151,10 @@ button { cursor: pointer; }
    button whose own action is in flight, not to every disabled one. */
 button:disabled { cursor: default; opacity: .62; }
 button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible {
+  /* Draw the ring inside the control so overflow clipping at scroll and
+     window edges cannot cut it off or overlap scrollbars. */
   outline: 2px solid var(--accent);
-  outline-offset: 3px;
+  outline-offset: -2px;
 }
 [hidden] { display: none !important; }
 h1, h2, h3, p { margin: 0; }
@@ -689,8 +691,8 @@ input::placeholder { color: var(--placeholder); opacity: 1; }
 .settings-launch:hover:not(:disabled) .settings-launch-open { text-decoration: underline; }
 .settings-flash { animation: settings-flash 1.2s ease-out; }
 @keyframes settings-flash {
-  0%, 55% { outline: 2px solid var(--accent); outline-offset: 3px; }
-  100% { outline: 2px solid transparent; outline-offset: 3px; }
+  0%, 55% { outline: 2px solid var(--accent); outline-offset: -2px; }
+  100% { outline: 2px solid transparent; outline-offset: -2px; }
 }
 @media (max-width: 720px) {
   .settings-window-body { grid-template-columns: 190px minmax(0, 1fr); }
@@ -1201,7 +1203,7 @@ dialog::backdrop { background: var(--backdrop); }
   cursor: pointer;
 }
 .keycap:hover { border-color: var(--line-hover); color: var(--text-strong); }
-.keycap:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.keycap:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .keycap.capturing {
   border-color: var(--accent);
   background: var(--accent-tint-strong);
