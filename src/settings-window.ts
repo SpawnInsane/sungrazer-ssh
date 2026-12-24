@@ -32,6 +32,17 @@ export const settingsLastSectionKey = "sungrazer-ssh.settings.section";
 
 export const settingsSections: SettingsSection[] = [
   {
+    id: "appearance",
+    label: "Appearance",
+    group: "App preferences",
+    icon: "gear",
+    hint: "Dark or light window colours, or follow the system.",
+    terms: ["theme", "dark", "light", "colours", "colors", "mode", "system", "appearance"],
+    items: [
+      { anchor: "appearance-mode", label: "Appearance", terms: ["theme", "dark", "light", "system", "mode"] },
+    ],
+  },
+  {
     id: "terminal",
     label: "Terminal",
     group: "App preferences",

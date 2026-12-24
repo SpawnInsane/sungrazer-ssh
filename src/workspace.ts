@@ -41,6 +41,7 @@ export const keys = {
   defaults: "sungrazer-ssh-connection-defaults-v1",
   deviceLibrary: "sungrazer-ssh-device-library-v1",
   sidebar: "sungrazer-ssh-sidebar-v1",
+  appearance: "sungrazer-ssh-appearance-v1",
   keywords: "sungrazer-ssh-keywords-v1",
   updates: "sungrazer-ssh-updates-v1",
   shortcuts: "sungrazer-ssh-shortcuts-v1",

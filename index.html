@@ -382,6 +382,18 @@
             <p class="settings-no-results" id="settings-no-results" role="status" hidden>No settings match that search.</p>
           </aside>
           <div id="settings-panes" class="settings-panes">
+            <section class="settings-pane" id="settings-pane-appearance" data-settings-pane="appearance" aria-labelledby="settings-pane-appearance-title">
+              <header class="settings-pane-header">
+                <h3 id="settings-pane-appearance-title">Appearance</h3>
+                <p class="settings-pane-hint">Choose a dark or light window, or follow the system. The terminal colour scheme is separate, under Terminal.</p>
+              </header>
+              <div class="settings-pane-body">
+                <label class="settings-field">Appearance
+                  <select id="appearance-mode"><option value="dark">Dark</option><option value="light">Light</option><option value="system">Follow system</option></select>
+                </label>
+                <p class="settings-note">Changes apply immediately.</p>
+              </div>
+            </section>
             <section class="settings-pane" id="settings-pane-terminal" data-settings-pane="terminal" aria-labelledby="settings-pane-terminal-title">
               <header class="settings-pane-header">
                 <h3 id="settings-pane-terminal-title">Terminal</h3>
