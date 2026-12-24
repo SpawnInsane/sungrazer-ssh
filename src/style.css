@@ -820,7 +820,21 @@ input::placeholder { color: var(--placeholder); opacity: 1; }
   grid-auto-rows: minmax(180px, 1fr);
 }
 .terminal-pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.terminal-content { flex: 1; min-height: 0; overflow: hidden; padding: var(--terminal-padding, 4px) var(--terminal-padding, 4px) 0; }
+.terminal-content { position: relative; isolation: isolate; flex: 1; min-height: 0; overflow: hidden; padding: var(--terminal-padding, 4px) var(--terminal-padding, 4px) 0; }
+.terminal-content::before {
+  content: "";
+  position: absolute;
+  inset: calc(var(--terminal-bg-blur, 0px) * -1);
+  z-index: -1;
+  pointer-events: none;
+  background-image: var(--terminal-bg-image, none);
+  background-size: var(--terminal-bg-size, cover);
+  background-position: center;
+  background-repeat: var(--terminal-bg-repeat, no-repeat);
+  filter: blur(var(--terminal-bg-blur, 0px)) brightness(calc(1 - var(--terminal-bg-dim, 0)));
+}
+/* Windows desktop translucency: clear the shell backdrop only while a terminal background is translucent. */
+:root.terminal-translucent, :root.terminal-translucent body { background: transparent; }
 .fixed-terminal-grid { overflow: auto; }
 .fixed-terminal-width > .xterm { width: max-content; padding-right: 14px; }
 .tile-label { display: none; }

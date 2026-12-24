@@ -39,6 +39,16 @@ export interface TerminalSettings {
   unicode11?: boolean;
   /** Use the WebGL renderer with automatic DOM fallback. Absent means no. */
   webgl?: boolean;
+  /** Terminal background opacity, 0.2–1. Absent means 1. */
+  backgroundOpacity?: number;
+  /** Blur radius for the terminal background layer, in pixels. */
+  backgroundBlur?: number;
+  /** Dimming applied to a terminal background image, 0–0.9. */
+  backgroundDim?: number;
+  /** Image fit mode: cover, contain, stretch, or tile. */
+  backgroundFit?: string;
+  /** Raster background image as a data URL. */
+  backgroundImage?: string;
 }
 
 export interface SessionDescriptor {

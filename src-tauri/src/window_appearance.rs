@@ -27,8 +27,16 @@ pub async fn set_window_appearance(
     app: tauri::AppHandle,
     theme: NativeTheme,
     background: String,
+    translucent: bool,
 ) -> Result<(), String> {
-    let colour = parse_hex(&background)?;
+    let parsed = parse_hex(&background)?;
+    // A zero alpha lets the webview show the desktop while a translucent
+    // terminal background is active; any other alpha is opaque on Windows.
+    let colour = if translucent {
+        tauri::window::Color(0, 0, 0, 0)
+    } else {
+        parsed
+    };
     let window = app
         .get_webview_window("main")
         .ok_or("The main window is not open.")?;
