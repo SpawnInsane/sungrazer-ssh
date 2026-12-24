@@ -888,3 +888,132 @@ test('a completed checkout stores the buyer email for recovery', async () => {
   assert.equal(sent.length, 1);
   assert.equal(sent[0].to, 'stripe-buyer@example.com');
 });
+
+test('GET /billing.html returns the billing portal page and the claim page links to it', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://example.com' });
+  const storage = new InMemoryStorage();
+  const worker = createWorker({ env, storage });
+  const res = await worker(new Request('https://billing.sungrazer.dev/billing.html'));
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('Content-Type'), 'text/html; charset=utf-8');
+  const html = await res.text();
+  assert.ok(html.includes('Billing for Sungrazer Sync'));
+  assert.ok(html.includes('Account key'));
+  assert.ok(html.includes('/recover.html'));
+  assert.ok(html.includes('https://sungrazer.dev/#sync'));
+  const claim = await worker(new Request('https://example.com/claim.html'));
+  assert.ok((await claim.text()).includes('/billing.html'));
+});
+
+test('POST /v1/billing/portal opens a Stripe portal session for the account key', async () => {
+  const env = createEnv({
+    PUBLIC_URL: 'https://sync.sungrazer.dev',
+    STRIPE_PORTAL_CONFIGURATION_ID: 'bpc_test_123'
+  });
+  const storage = new InMemoryStorage();
+  let seenParams = null;
+  const stripe = {
+    billingPortal: {
+      sessions: {
+        create: async (params) => {
+          seenParams = params;
+          return { id: 'bps_1', url: 'https://billing.stripe.com/p/session/bps_1' };
+        }
+      }
+    }
+  };
+  const worker = createWorker({ env, storage, stripe });
+  await storage.createAccount({
+    id: 'acct_billing',
+    keyHash: sha256hex('billing-key'),
+    status: 'inactive',
+    email: 'billing@example.com'
+  });
+  await storage.createStripeSubscription({
+    id: 'sub_billing',
+    accountId: 'acct_billing',
+    customerId: 'cus_billing',
+    status: 'canceled'
+  });
+
+  const res = await worker(
+    new Request('https://billing.sungrazer.dev/v1/billing/portal', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer billing-key' }
+    })
+  );
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.url, 'https://billing.stripe.com/p/session/bps_1');
+  assert.equal(seenParams.customer, 'cus_billing');
+  assert.equal(seenParams.return_url, 'https://billing.sungrazer.dev/billing.html');
+  assert.equal(seenParams.configuration, 'bpc_test_123');
+});
+
+test('POST /v1/billing/portal rejects bad keys, accounts without Stripe billing and Stripe errors', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://sync.sungrazer.dev' });
+  const storage = new InMemoryStorage();
+  let stripeError = false;
+  const stripe = {
+    billingPortal: {
+      sessions: {
+        create: async () => {
+          if (stripeError) throw new Error('Stripe API error: 400');
+          return { url: 'https://billing.stripe.com/p/session/ok' };
+        }
+      }
+    }
+  };
+  const worker = createWorker({ env, storage, stripe });
+  await storage.createAccount({
+    id: 'acct_comp',
+    keyHash: sha256hex('comp-key'),
+    status: 'active',
+    email: null
+  });
+
+  const missing = await worker(new Request('https://billing.sungrazer.dev/v1/billing/portal', { method: 'POST' }));
+  assert.equal(missing.status, 401);
+  const badKey = await worker(
+    new Request('https://billing.sungrazer.dev/v1/billing/portal', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer wrong-key' }
+    })
+  );
+  assert.equal(badKey.status, 401);
+  const noCustomer = await worker(
+    new Request('https://billing.sungrazer.dev/v1/billing/portal', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer comp-key' }
+    })
+  );
+  assert.equal(noCustomer.status, 404);
+  const wrongMethod = await worker(
+    new Request('https://billing.sungrazer.dev/v1/billing/portal', {
+      headers: { Authorization: 'Bearer comp-key' }
+    })
+  );
+  assert.equal(wrongMethod.status, 405);
+
+  await storage.createStripeSubscription({
+    id: 'sub_comp',
+    accountId: 'acct_comp',
+    customerId: 'cus_comp',
+    status: 'active'
+  });
+  stripeError = true;
+  const failed = await worker(
+    new Request('https://billing.sungrazer.dev/v1/billing/portal', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer comp-key' }
+    })
+  );
+  assert.equal(failed.status, 502);
+  const noConfig = await worker(
+    new Request('https://billing.sungrazer.dev/v1/billing/portal', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer comp-key' }
+    })
+  );
+  assert.equal(noConfig.status, 502);
+});

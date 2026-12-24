@@ -97,6 +97,15 @@ export function createD1Storage(db) {
         .run();
       return next;
     },
+    async findStripeCustomerId(accountId) {
+      const row = await db
+        .prepare(
+          'SELECT customer_id AS customerId FROM stripe_subscriptions WHERE account_id = ?1 AND customer_id IS NOT NULL ORDER BY created_at DESC LIMIT 1'
+        )
+        .bind(accountId)
+        .first();
+      return row ? row.customerId : null;
+    },
     async findAccountByEmail(email) {
       const wanted = String(email).trim();
       if (!wanted) return null;

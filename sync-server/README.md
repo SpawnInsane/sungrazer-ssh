@@ -42,6 +42,17 @@ The Worker is plain ES modules and the test suite injects an in-memory storage a
 4. Set `PUBLIC_URL` (for example `https://sync.sungrazer.dev`), `STRIPE_PRICE_ID` and optionally `MAIL_FROM` / `SITE_ORIGINS` as Worker vars in `wrangler.toml`.
 5. `wrangler deploy`.
 
+### Billing portal at `billing.sungrazer.dev`
+
+Customers manage or cancel their subscription through Stripe's Customer Portal, served behind our own free Cloudflare custom domain (no Stripe custom-domain fee, which is $10/month; the actual portal pages stay on `billing.stripe.com`):
+
+1. In the Stripe Dashboard open **Settings → Billing → Customer portal**: enable the portal, choose the actions customers may take (cancel subscription, update payment method, view invoice history, etc.), add your terms/privacy URLs if prompted, and save. Optionally copy the configuration id (`bpc_…`) into `STRIPE_PORTAL_CONFIGURATION_ID` as a Worker var; otherwise Stripe uses the default configuration.
+2. Deploy the Worker, then in the Cloudflare Dashboard open **Workers & Pages → sungrazer-sync → Settings → Domains & Routes → Add → Custom domain** and enter `billing.sungrazer.dev`. Cloudflare creates the DNS record and certificate automatically on the `sungrazer.dev` zone; no CNAME has to be added by hand. The Worker keeps answering on `sync.sungrazer.dev` as before.
+3. The claim page links to `/billing.html`; the marketing site and docs link to `https://billing.sungrazer.dev/billing.html`. A customer enters their account key there, the Worker finds their Stripe customer id from `stripe_subscriptions` and redirects them to a fresh portal session; inactive (lapsed) accounts can still open the portal to fix their card.
+4. Test after deploying: subscribe with a Stripe test card, open `https://billing.sungrazer.dev/billing.html`, enter the test account key, confirm the portal loads, update/cancel and confirm the webhook flips the account to `inactive` and `/v1/doc` returns `402`.
+
+If you already have a Stripe portal login link (`https://billing.stripe.com/p/login/…`), you can also link it on the website as a no-account-key fallback; the `/billing.html` flow above doesn't require the customer to log in by email because it identifies the Stripe customer from the account key.
+
 ### Resend (account-key recovery email)
 
 Recovery links are sent from **`Sungrazer Sync <noreply@sungrazer.dev>`** (overridable with `MAIL_FROM`) through [Resend](https://resend.com):
@@ -61,6 +72,7 @@ The Worker collects the buyer's email from the Stripe `checkout.session.complete
 | `STRIPE_API_KEY` | Stripe secret key used to create Checkout sessions. |
 | `STRIPE_WEBHOOK_SECRET` | Signing secret for `Stripe-Signature` verification. |
 | `STRIPE_PRICE_ID` | Stripe price id for the $5/month subscription. |
+| `STRIPE_PORTAL_CONFIGURATION_ID` | Optional Stripe Customer Portal configuration id (`bpc_…`). When unset, Stripe uses the account's default portal configuration. |
 | `RESEND_API_KEY` | Resend API key used to send account-key recovery emails. |
 | `MAIL_FROM` | Optional sender; defaults to `Sungrazer Sync <noreply@sungrazer.dev>`. |
 | `SITE_ORIGINS` | Optional comma-separated browser origins allowed to call `POST /v1/checkout` cross-origin; defaults to `https://sungrazer.dev,https://www.sungrazer.dev`. |
@@ -90,7 +102,9 @@ All URLs are relative to `https://<worker>/`.
 | POST | `/v1/checkout` | none | Create a Stripe Checkout subscription session. Returns `200` `{"sessionId","url"}` where `url` is the hosted Checkout page. Called cross-origin from the marketing site; origins in `SITE_ORIGINS` get CORS headers, and `OPTIONS` preflight returns `204` (not authenticated). |
 | POST | `/v1/stripe/webhook` | Stripe signature | Verify and apply webhook events. `401` bad signature, `400` stale timestamp or bad event, `200` otherwise. |
 | GET | `/v1/claim?session_id=` | none | Return `{"accountKey"}` once for a paid, unclaimed session; later calls return `404`. |
-| GET | `/claim.html` | same-origin | Static page that claims the key for a Checkout session and shows it, plus the pricing disclosure and a link to recovery. |
+| GET | `/claim.html` | same-origin | Static page that claims the key for a Checkout session and shows it, plus the pricing disclosure and links to recovery and billing. |
+| POST | `/v1/billing/portal` | `Authorization: Bearer <accountKey>` | Look up the account's Stripe customer from `stripe_subscriptions` and create a Stripe Customer Portal session (`return_url` = `<request origin>/billing.html`, optional `configuration` from `STRIPE_PORTAL_CONFIGURATION_ID`). Returns `200` `{"url"}`; `401` bad/missing key; `404` no Stripe customer linked; `502` Stripe/config error. Works for inactive accounts too so lapsed subscribers can update their card. |
+| GET | `/billing.html` | same-origin | Page where a customer pastes their account key and is redirected to the Stripe Customer Portal to manage or cancel, update the card, or view invoices. |
 | POST | `/v1/account/recover` | none | Body `{"email"}`. Emails a single-use reset link if an account matches; always returns `200` with the same generic message so accounts cannot be enumerated (`400` only for malformed email/JSON). Throttled per account. |
 | POST | `/v1/account/reset` | none | Body `{"token"}` from the emailed link. Consumes the single-use, 30-minute token, replaces the account key hash with a freshly generated key, invalidates other outstanding tokens, and returns `200` `{"accountKey"}` once. Invalid/used/expired tokens return `400`. |
 | GET | `/recover.html` | same-origin | Form to request a recovery email. |

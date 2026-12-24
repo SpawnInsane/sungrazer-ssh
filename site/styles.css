@@ -1359,6 +1359,7 @@ code {
 }
 .sync-disclosure strong { color: var(--text); font-weight: 600; }
 .sync-card .text-link { font-size: 13.5px; align-self: flex-start; }
+.sync-card-links { display: flex; flex-wrap: wrap; gap: 10px 18px; }
 
 /* ---------------------------------------------------------------- whats new */
 

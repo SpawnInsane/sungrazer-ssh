@@ -20,6 +20,7 @@ const CLAIM_HTML = `<!doctype html>
   <p id="status">Loading...</p>
   <pre id="key"></pre>
   <p><a href="/recover.html">Lost your account key? Recover it by email</a></p>
+  <p><a href="/billing.html">Manage or cancel your subscription</a></p>
   <script>
     (async () => {
       const params = new URLSearchParams(location.search);
@@ -134,6 +135,55 @@ const RESET_HTML = `<!doctype html>
         } catch (err) {
           status.textContent = 'Could not reach the server.';
         }
+      });
+    })();
+  </script>
+</body>
+</html>`;
+
+const BILLING_HTML = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Billing — Sungrazer Sync</title>
+</head>
+<body>
+  <h1>Billing for Sungrazer Sync</h1>
+  <p>Manage or cancel your subscription, update your payment method, and view invoices in Stripe's secure customer portal.</p>
+  <p>Enter the account key from Sungrazer SSH (Settings &rarr; Sync &rarr; Sungrazer Sync &rarr; Account key). Lost it? <a href="/recover.html">Recover it by email</a>.</p>
+  <form id="billing-form">
+    <label>Account key <input id="account-key" type="password" autocomplete="off" spellcheck="false" required></label>
+    <button type="submit" id="open-portal">Open billing portal</button>
+  </form>
+  <p id="status" role="status"></p>
+  <p>Sungrazer Sync is $5/month and only covers the relay's operating costs; cloud-folder and WebDAV sync in the app are <a href="https://sungrazer.dev/#sync">free</a>.</p>
+  <script>
+    (async () => {
+      const status = document.getElementById('status');
+      const button = document.getElementById('open-portal');
+      document.getElementById('billing-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const key = document.getElementById('account-key').value.trim();
+        if (!key) return;
+        button.disabled = true;
+        status.textContent = 'Opening Stripe billing portal...';
+        try {
+          const res = await fetch('/v1/billing/portal', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + key }
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && typeof data.url === 'string' && data.url.startsWith('https://')) {
+            status.textContent = 'Redirecting to Stripe...';
+            window.location.assign(data.url);
+            return;
+          }
+          status.textContent = (data && data.error) || ('Could not open billing (' + res.status + ').');
+        } catch (err) {
+          status.textContent = 'Could not reach the server.';
+        }
+        button.disabled = false;
       });
     })();
   </script>
@@ -663,6 +713,36 @@ export function createWorker(config = {}) {
     return jsonResponse(200, { accountKey });
   }
 
+  async function handleBillingPortal(request) {
+    if (request.method !== 'POST') return jsonResponse(405, { error: 'method not allowed' });
+    const auth = request.headers.get('Authorization') || '';
+    const accountKey = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    if (!accountKey) return jsonResponse(401, { error: 'account key required' });
+    const account = await storage.findAccountByKeyHash(sha256hex(accountKey));
+    if (!account) return jsonResponse(401, { error: 'account key was not accepted' });
+    const customerId = await storage.findStripeCustomerId(account.id);
+    if (!customerId) {
+      return jsonResponse(404, { error: 'No Stripe billing account is linked to this account key yet.' });
+    }
+    const params = {
+      customer: customerId,
+      return_url: new URL(request.url).origin + '/billing.html'
+    };
+    if (env.STRIPE_PORTAL_CONFIGURATION_ID) {
+      params.configuration = env.STRIPE_PORTAL_CONFIGURATION_ID;
+    }
+    let session;
+    try {
+      session = await stripe.billingPortal.sessions.create(params);
+    } catch {
+      return jsonResponse(502, { error: 'stripe error' });
+    }
+    if (!session || typeof session.url !== 'string' || !session.url.startsWith('https://')) {
+      return jsonResponse(502, { error: 'stripe error' });
+    }
+    return jsonResponse(200, { url: session.url });
+  }
+
   async function handle(request) {
     let url;
     try {
@@ -681,9 +761,11 @@ export function createWorker(config = {}) {
     if (path === '/v1/claim') return handleClaim(request, url);
     if (path === '/v1/account/recover') return handleRecover(request);
     if (path === '/v1/account/reset') return handleReset(request);
+    if (path === '/v1/billing/portal') return handleBillingPortal(request);
     if (path === '/claim.html') return htmlResponse(200, CLAIM_HTML);
     if (path === '/recover.html') return htmlResponse(200, RECOVER_HTML);
     if (path === '/reset.html') return htmlResponse(200, RESET_HTML);
+    if (path === '/billing.html') return htmlResponse(200, BILLING_HTML);
     return jsonResponse(404, { error: 'not found' });
   }
 

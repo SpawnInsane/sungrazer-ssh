@@ -20,8 +20,8 @@ function formEncode(params, prefix = '', parts = []) {
   return parts.join('&');
 }
 
-async function createStripeCheckoutSession(env, params) {
-  const res = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+async function stripePost(env, path, params) {
+  const res = await fetch(`https://api.stripe.com${path}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
@@ -41,7 +41,12 @@ export function createStripeClient(env) {
   return {
     checkout: {
       sessions: {
-        create: (params) => createStripeCheckoutSession(env, params)
+        create: (params) => stripePost(env, '/v1/checkout/sessions', params)
+      }
+    },
+    billingPortal: {
+      sessions: {
+        create: (params) => stripePost(env, '/v1/billing_portal/sessions', params)
       }
     }
   };

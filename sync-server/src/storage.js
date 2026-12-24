@@ -84,6 +84,14 @@ export class InMemoryStorage {
     return sub;
   }
 
+  async findStripeCustomerId(accountId) {
+    let customerId = null;
+    for (const sub of this.stripeSubscriptions.values()) {
+      if (sub.accountId === accountId && sub.customerId) customerId = sub.customerId;
+    }
+    return customerId;
+  }
+
   async findAccountByEmail(email) {
     const wanted = String(email).trim().toLowerCase();
     if (!wanted) return null;
