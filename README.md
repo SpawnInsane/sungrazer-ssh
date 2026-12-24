@@ -281,6 +281,13 @@ while it is open.
   saved login. Skipping the passphrase imports the devices without the saved
   logins. Re-importing the same backup refreshes its logins instead of
   duplicating them.
+- A backup written from the desktop app also carries the appearance settings —
+  the app theme, accent colour, UI font size, line height, and density — and
+  importing it applies them. An appearance block is validated strictly: unknown
+  keys, unknown themes, invalid colours, or out-of-range values reject the file
+  with a clear message instead of falling back silently, and appearance never
+  touches credentials or connections. Backups without an appearance block leave
+  the current appearance alone.
 
 ### From a settings export
 

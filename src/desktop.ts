@@ -1,4 +1,5 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import type { ExportedAppearance } from "./appearance-export";
 import type { UpdateInfo } from "./updates";
 
 export { isTauri as isDesktop };
@@ -167,6 +168,8 @@ export interface DeviceExportRequest {
   redact: boolean;
   includeCredentials: boolean;
   passphrase: string;
+  /** Appearance settings carried in the backup, or null. */
+  appearance?: ExportedAppearance | null;
 }
 
 export interface DeviceBackupExport {
@@ -182,6 +185,7 @@ export function exportDeviceBackup(request: DeviceExportRequest): Promise<Device
     redact: request.redact,
     includeCredentials: request.includeCredentials,
     passphrase: request.passphrase,
+    appearance: request.appearance ?? null,
   });
 }
 

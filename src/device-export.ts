@@ -1,5 +1,6 @@
 import * as desktop from "./desktop";
 import type { DeviceBackupExport, Profile } from "./desktop";
+import type { ExportedAppearance } from "./appearance-export";
 import { buildDeviceBackup } from "./workspace";
 
 /** Minimum passphrase length when saved logins are included in an export. */
@@ -28,6 +29,8 @@ export function exportResultMessage(result: DeviceBackupExport): string {
 interface DeviceExportActions {
   /** Show a one-line result in the workspace status area. */
   message(text: string): void;
+  /** Appearance settings to carry in the backup; absent means leave them out. */
+  appearance?(): ExportedAppearance | null;
 }
 
 interface PendingExport {
@@ -118,6 +121,7 @@ export function bindDeviceExport(actions: DeviceExportActions) {
     setError();
     const request = pending;
     try {
+      const appearance = actions.appearance?.() ?? null;
       let result: DeviceBackupExport;
       if (desktop.isDesktop()) {
         result = await desktop.exportDeviceBackup({
@@ -125,10 +129,11 @@ export function bindDeviceExport(actions: DeviceExportActions) {
           redact: request.redact,
           includeCredentials: include,
           passphrase: secret,
+          appearance,
         });
       } else {
         if (include) throw new Error("Open the desktop app to export saved logins.");
-        const saved = await desktop.saveText("profiles", buildDeviceBackup(request.targets, request.redact));
+        const saved = await desktop.saveText("profiles", buildDeviceBackup(request.targets, request.redact, appearance ?? undefined));
         result = { saved, devices: request.targets.length, credentials: 0 };
       }
       if (result.saved) {

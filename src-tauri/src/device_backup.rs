@@ -363,6 +363,62 @@ pub(crate) fn decrypt_credentials(
     Ok(credentials)
 }
 
+/// Appearance settings carried in a device/settings backup.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExportedAppearance {
+    pub theme: String,
+    pub accent: String,
+    pub ui: ExportedUiAppearance,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExportedUiAppearance {
+    pub font_size: u8,
+    pub line_height: f64,
+    pub density: String,
+}
+
+impl ExportedAppearance {
+    fn validate(&self) -> Result<(), String> {
+        const THEMES: [&str; 6] = ["midnight", "graphite", "paper", "high-contrast", "system", "terminal"];
+        if !THEMES.contains(&self.theme.as_str()) {
+            return Err(format!("Unknown appearance theme \"{}\".", self.theme));
+        }
+        let accent = self.accent.as_str();
+        let hex = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_hexdigit());
+        if !accent.is_empty() && !(accent.len() == 7 && accent.starts_with('#') && hex(&accent[1..])) {
+            return Err(format!("Invalid accent colour \"{accent}\"."));
+        }
+        if !(12..=18).contains(&self.ui.font_size) {
+            return Err("UI font size must be between 12 and 18.".into());
+        }
+        if !(1.2..=1.8).contains(&self.ui.line_height) {
+            return Err("UI line height must be between 1.2 and 1.8.".into());
+        }
+        if !matches!(self.ui.density.as_str(), "comfortable" | "compact") {
+            return Err(format!("Unknown UI density \"{}\".", self.ui.density));
+        }
+        Ok(())
+    }
+}
+
+fn attach_appearance(
+    mut document: Value,
+    appearance: Option<ExportedAppearance>,
+) -> Result<Value, String> {
+    if let Some(appearance) = appearance {
+        appearance.validate()?;
+        let value = serde_json::to_value(appearance)
+            .map_err(|err| format!("Could not encode appearance settings: {err}"))?;
+        if let Some(object) = document.as_object_mut() {
+            object.insert("appearance".into(), value);
+        }
+    }
+    Ok(document)
+}
+
 /// Build the backup document. `credentials` present means the operator chose
 /// to include saved logins, so the backup becomes version 2 and every exported
 /// device that used one keeps an export-local credential key.
@@ -370,10 +426,11 @@ pub(crate) fn build_backup_document(
     devices: Vec<BackupDevice>,
     credentials: Option<Vec<ExportedVaultCredential>>,
     passphrase: &str,
+    appearance: Option<ExportedAppearance>,
 ) -> Result<(Value, usize), String> {
     let Some(credentials) = credentials else {
         let values: Vec<_> = devices.into_iter().map(|device| device.fields).collect();
-        return Ok((json!({ "version": 1, "devices": values }), 0));
+        return Ok((attach_appearance(json!({ "version": 1, "devices": values }), appearance)?, 0));
     };
     validate_export_passphrase(passphrase)?;
     let keys: HashMap<Uuid, String> = credentials
@@ -399,7 +456,10 @@ pub(crate) fn build_backup_document(
     let encrypted = encrypt_credentials(&credentials, passphrase, Uuid::new_v4())?;
     let count = encrypted.count as usize;
     Ok((
-        json!({ "version": 2, "devices": values, "credentials": encrypted }),
+        attach_appearance(
+            json!({ "version": 2, "devices": values, "credentials": encrypted }),
+            appearance,
+        )?,
         count,
     ))
 }
@@ -441,6 +501,7 @@ pub async fn export_device_backup(
     redact: bool,
     include_credentials: bool,
     passphrase: String,
+    appearance: Option<ExportedAppearance>,
 ) -> Result<ExportOutcome, String> {
     let passphrase = Zeroizing::new(passphrase);
     tauri::async_runtime::spawn_blocking(move || {
@@ -487,7 +548,7 @@ pub async fn export_device_backup(
             None
         };
         let (document, credential_count) =
-            build_backup_document(devices, credentials, &passphrase)?;
+            build_backup_document(devices, credentials, &passphrase, appearance)?;
         write_document(&path, &document)?;
         let device_count = document["devices"]
             .as_array()
@@ -663,7 +724,7 @@ mod tests {
     #[test]
     fn a_plain_backup_stays_version_one() {
         let stored = device(json!({"name": "Core", "host": "core.example"}), Some(Uuid::new_v4()));
-        let (document, count) = build_backup_document(vec![stored], None, "").unwrap();
+        let (document, count) = build_backup_document(vec![stored], None, "", None).unwrap();
         assert_eq!(count, 0);
         assert_eq!(document["version"], 1);
         assert!(document.get("credentials").is_none());
@@ -679,7 +740,7 @@ mod tests {
             device(json!({"name": "Edge", "host": "edge.example"}), None),
         ];
         let (document, count) =
-            build_backup_document(devices, Some(vec![login]), "correct horse").unwrap();
+            build_backup_document(devices, Some(vec![login]), "correct horse", None).unwrap();
         assert_eq!(count, 1);
         assert_eq!(document["version"], 2);
         assert_eq!(document["devices"][0]["credentialKey"], "backup:login:1");
@@ -696,7 +757,30 @@ mod tests {
     fn including_saved_logins_requires_a_passphrase() {
         let login = credential("Core login", "admin", "secret-password", CredentialScope::Shared);
         let devices = vec![device(json!({"name": "Core"}), Some(login.id))];
-        let error = build_backup_document(devices, Some(vec![login]), "").unwrap_err();
+        let error = build_backup_document(devices, Some(vec![login]), "", None).unwrap_err();
         assert!(error.contains("passphrase"));
+    }
+
+    #[test]
+    fn a_backup_carries_and_validates_appearance_settings() {
+        let appearance = ExportedAppearance {
+            theme: "graphite".into(),
+            accent: "#7aa2f7".into(),
+            ui: ExportedUiAppearance {
+                font_size: 16,
+                line_height: 1.6,
+                density: "compact".into(),
+            },
+        };
+        let (document, _) =
+            build_backup_document(Vec::new(), None, "", Some(appearance.clone())).unwrap();
+        assert_eq!(document["appearance"]["theme"], "graphite");
+        assert_eq!(document["appearance"]["ui"]["fontSize"], 16);
+        let parsed: ExportedAppearance =
+            serde_json::from_value(document["appearance"].clone()).unwrap();
+        assert_eq!(parsed, appearance);
+
+        let bad = ExportedAppearance { theme: "unknown".into(), ..appearance };
+        assert!(build_backup_document(Vec::new(), None, "", Some(bad)).is_err());
     }
 }

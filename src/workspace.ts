@@ -1,6 +1,8 @@
 import type { DeviceTerminalPreferences, EncryptedBackupCredentials, Endpoint, Profile, ProfileFields, SerialOptions, SessionKind, SshOptions, TerminalTheme } from "./desktop";
 import { parseSettingsExport } from "./settings-export";
 import type { DeviceImport } from "./settings-export";
+import type { ExportedAppearance } from "./appearance-export";
+import { parseExportedAppearance } from "./appearance-export";
 
 export type Layout = "tabs" | "columns" | "rows";
 export type Theme = TerminalTheme;
@@ -236,14 +238,16 @@ function readBackupDevice(entry: unknown): ProfileFields {
   } };
 }
 
-export function buildDeviceBackup(profiles: readonly Profile[], redact = false): string {
+export function buildDeviceBackup(profiles: readonly Profile[], redact = false, appearance?: ExportedAppearance): string {
   const devices = profiles.map(({ id: _id, credentialId: _credentialId, username, options, ...fields }) => {
     if (!redact) return { ...fields, username, options };
     if (!options) return fields;
     const { identityFile: _identity, certificateFile: _certificate, jumpHost: _jump, ...transferable } = options;
     return { ...fields, options: transferable };
   });
-  return JSON.stringify({ version: 1, devices }, null, 2);
+  const document: Record<string, unknown> = { version: 1, devices };
+  if (appearance) document.appearance = appearance;
+  return JSON.stringify(document, null, 2);
 }
 
 function readBackupCredentialBinding(entry: unknown): string | null {
@@ -301,13 +305,16 @@ export function parseDevices(text: string, filename: string): DeviceImport {
     }
     const raw = backup.devices;
     const devices = raw.map(readBackupDevice);
-    if (backup.version === 1) return plain(devices);
-    const credentials = readBackupCredentials((backup as Record<string, unknown>).credentials);
+    const record = backup as Record<string, unknown>;
+    const appearance = record.appearance === undefined ? undefined : parseExportedAppearance(record.appearance);
+    if (backup.version === 1) return { ...plain(devices), ...(appearance ? { appearance } : {}) };
+    const credentials = readBackupCredentials(record.credentials);
     return {
       devices,
       logins: [],
       bindings: raw.map(readBackupCredentialBinding),
       ...(credentials ? { backupCredentials: credentials } : {}),
+      ...(appearance ? { appearance } : {}),
     };
   }
   const [header, ...rows] = parseDelimited(content, filename.toLowerCase().endsWith(".tsv") ? "\t" : ",");

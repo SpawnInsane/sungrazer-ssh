@@ -1,4 +1,5 @@
 import type { EncryptedBackupCredentials, ProfileFields, SshOptions } from "./desktop";
+import type { ExportedAppearance } from "./appearance-export";
 
 /**
  * Reads a settings export (an XML document rooted at the format's own tag)
@@ -218,6 +219,8 @@ export interface DeviceImport {
   bindings: (string | null)[];
   /** Encrypted saved logins a version-2 device backup carries. */
   backupCredentials?: EncryptedBackupCredentials | null;
+  /** Appearance settings a Sungrazer SSH device backup carries, pre-validated. */
+  appearance?: ExportedAppearance;
 }
 
 /** Exports write `Password V2` values as `03:<hex>` or `02:<hex>`. */

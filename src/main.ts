@@ -50,6 +50,7 @@ import {
   parseCursorInactiveStyle, parseCursorStyle, terminalFontFamily,
 } from "./terminal-typography";
 
+import { appearanceForExport } from "./appearance-export";
 import { DEFAULT_BRIGHT_BOLD, DEFAULT_MINIMUM_CONTRAST_RATIO, isKnownSchemeId, resolveScheme, type SchemeId } from "./terminal-schemes";
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -1778,7 +1779,16 @@ async function saveText(kind: Parameters<typeof desktop.saveText>[0], text: stri
 element("export-transcript").addEventListener("click", () => {
   if (active) void saveText("transcript", getTranscript(active.terminal));
 });
-const deviceExport = bindDeviceExport({ message });
+const deviceExport = bindDeviceExport({
+  message,
+  appearance: () => appearanceForExport({
+    theme: appThemeId,
+    accent: accentColor,
+    fontSize: uiAppearance.fontSize,
+    lineHeight: uiAppearance.lineHeight,
+    density: uiAppearance.density,
+  }),
+});
 element("export-devices").addEventListener("click", () => {
   void deviceExport.open(profiles);
 });
@@ -2020,7 +2030,7 @@ importFile.addEventListener("change", async () => {
     const text = await readImportFile(file, (read, total) => reportImportProgress("reading", read, Math.max(total, 1)));
     reportImportProgress("parsing");
     await nextPaint();
-    const { devices, logins, bindings, backupCredentials } = parseDevices(text, file.name);
+    const { devices, logins, bindings, backupCredentials, appearance } = parseDevices(text, file.name);
     const source = await exportFingerprint(text);
     const slots = new Map<string, string | null>();
     let totalLogins = 0;
@@ -2070,7 +2080,18 @@ importFile.addEventListener("change", async () => {
     const suffix = totalLogins
       ? ` and ${importedLogins} ${importedLogins === 1 ? "login" : "logins"}${skippedLogins ? ` (${skippedLogins} password${skippedLogins === 1 ? "" : "s"} left out)` : ""}.`
       : ".";
-    message(`Imported ${added} ${added === 1 ? "device" : "devices"}${suffix}`);
+    if (appearance) {
+      appThemeId = appearance.theme;
+      accentColor = appearance.accent;
+      uiAppearance = { fontSize: appearance.ui.fontSize, lineHeight: appearance.ui.lineHeight, density: appearance.ui.density };
+      localStorage.setItem(keys.appTheme, JSON.stringify(appThemeId));
+      localStorage.setItem(keys.appAccent, JSON.stringify(accentColor));
+      localStorage.setItem(keys.ui, JSON.stringify(uiAppearance));
+      applyAppearance();
+      applyUiAppearance();
+      refreshAppearanceSettings();
+    }
+    message(`Imported ${added} ${added === 1 ? "device" : "devices"}${suffix}${appearance ? " Appearance settings were applied." : ""}`);
     paintImportProgress("devices", 1, 1, "Import complete");
     // Let the full ring read as finished before the window goes away.
     if (importProgressOpen) await new Promise((resolve) => window.setTimeout(resolve, 260));
