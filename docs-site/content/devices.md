@@ -43,6 +43,8 @@ Settings → Import and export reads three formats:
 
 Opens an export dialog that writes a JSON backup. By default the backup holds devices only — no passwords and no local vault references. Check **Include passwords and saved logins** to add the passwords saved for the exported devices and every login in the credential store; the dialog then requires a passphrase of at least 8 characters and encrypts the saved logins with it. Skipping the passphrase imports devices without the saved logins. Re-importing the same backup refreshes those logins instead of duplicating them.
 
+A backup written from the desktop app also carries the appearance settings — app theme, accent colour, UI font size, line height, and density — and importing it applies them. The appearance block is validated strictly: unknown keys, unknown themes, invalid colours, or out-of-range values reject the file with a clear message rather than falling back silently, and appearance never affects credentials or connections. Older backups without an appearance block leave the current appearance unchanged.
+
 From a settings export (JSON or XML) also carries over:
 
 - Session and folder names
