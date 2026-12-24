@@ -23,8 +23,12 @@ needs nothing beyond its custom domain.
 
 The two Pages projects are direct uploads created from the CLI, not Pages Git
 integrations: `.github/workflows/deploy-website.yml` deploys both with Wrangler
-whenever a change under `site/` or `docs-site/` reaches `main`. The workflow
-needs two repository secrets:
+whenever a change under `site/` or `docs-site/` reaches `main`, and again on
+every published stable release (`release: published`, prereleases skipped). The
+release run rebuilds the docs changelog from the GitHub Releases feed and
+redeploys the site and docs as they stand on `main`, so the published website
+always matches the newest stable release. The workflow needs two repository
+secrets:
 
 | Secret | Value |
 | --- | --- |

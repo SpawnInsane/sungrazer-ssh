@@ -10,7 +10,7 @@
 
   /* ------------------------------------------------------------ version badge + direct downloads */
   const REPO = "SpawnInsane/sungrazer-ssh";
-  const CACHE_KEY = "sungrazer:latest-release:v2";
+  const CACHE_KEY = "sungrazer:latest-release:v3";
   const FALLBACK = "v0.8.0";
 
   // The release workflows stage version-less copies of each installer beside
@@ -58,6 +58,53 @@
     return downloads;
   }
 
+  // Turn the release body's bullet list into short plain-text highlights for
+  // the landing page; formatting markers are stripped, never injected as HTML.
+  function extractReleaseNotes(body) {
+    const notes = [];
+    for (const line of String(body || "").split(/\r?\n/)) {
+      const match = /^\s*[-*]\s+(.*\S)\s*$/.exec(line);
+      if (match) notes.push(match[1]);
+    }
+    return notes;
+  }
+
+  function stripMarkdown(text) {
+    return String(text)
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/\*([^*]+)\*/g, "$1")
+      .replace(/_([^_]+)_/g, "$1")
+      .trim();
+  }
+
+  function paintWhatsNew(release) {
+    const section = $("#whats-new");
+    if (!section || !release) return;
+    const list = $("[data-release-notes]", section);
+    const notes = Array.isArray(release.notes) ? release.notes : [];
+    list.innerHTML = "";
+    notes.slice(0, 6).forEach((note) => {
+      const text = stripMarkdown(note);
+      if (!text) return;
+      const item = document.createElement("li");
+      item.textContent = text;
+      list.appendChild(item);
+    });
+    if (!list.children.length) {
+      section.hidden = true;
+      return;
+    }
+    $$("[data-release-version]", section).forEach((el) => {
+      el.textContent = release.version || FALLBACK;
+    });
+    const link = $("[data-release-link]", section);
+    if (link && release.htmlUrl) link.href = release.htmlUrl;
+    section.hidden = false;
+  }
+
   function readCachedRelease() {
     try {
       const raw = sessionStorage.getItem(CACHE_KEY);
@@ -84,6 +131,7 @@
     if (cached) {
       paintVersion(cached.version);
       paintDownloads(cached.downloads);
+      paintWhatsNew(cached);
       return;
     }
     try {
@@ -95,9 +143,16 @@
       const version = typeof data.tag_name === "string" && data.tag_name ? data.tag_name : null;
       if (!version) throw new Error("No tag on latest release");
       const downloads = pickPlatformAssets(data.assets);
+      const release = {
+        version,
+        downloads,
+        notes: extractReleaseNotes(data.body),
+        htmlUrl: typeof data.html_url === "string" ? data.html_url : "",
+      };
       paintVersion(version);
       paintDownloads(downloads);
-      writeCachedRelease({ version, downloads });
+      paintWhatsNew(release);
+      writeCachedRelease(release);
     } catch {
       paintVersion(FALLBACK);
     }

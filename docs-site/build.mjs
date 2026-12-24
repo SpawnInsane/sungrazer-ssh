@@ -25,6 +25,7 @@ const OUT_DIR = join(ROOT, "dist");
 const SITE = "https://docs.sungrazer.dev";
 const MAIN_SITE = "https://sungrazer.dev";
 const REPO = "https://github.com/SpawnInsane/sungrazer-ssh";
+const REPO_API = "https://api.github.com/repos/SpawnInsane/sungrazer-ssh";
 const BRANCH = "develop";
 const REPO_RE = /^https:\/\/github\.com\/SpawnInsane\/sungrazer-ssh\/(?:blob|tree)\/(?:develop|main)\//;
 
@@ -438,14 +439,101 @@ function notFoundTemplate(pages) {
 `;
 }
 
+/* ------------------------------------------------------------------ changelog */
+
+// Stable releases come straight from the GitHub Releases feed at build time so
+// the changelog page follows every stable release without a content commit.
+// Network or API failures degrade to a link instead of breaking the build.
+async function fetchStableReleases() {
+  const headers = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "sungrazer-docs-build",
+  };
+  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+  if (token) headers.Authorization = `Bearer ${token}`;
+  try {
+    const res = await fetch(`${REPO_API}/releases?per_page=30`, { headers });
+    if (!res.ok) throw new Error(`GitHub responded ${res.status}`);
+    const data = await res.json();
+    if (!Array.isArray(data)) throw new Error("Unexpected releases payload");
+    return data.filter((release) => release && !release.draft && !release.prerelease);
+  } catch (error) {
+    console.warn(`Changelog: could not read GitHub releases (${error.message}); linking to GitHub instead.`);
+    return null;
+  }
+}
+
+function renderReleaseBody(body) {
+  const marked = new Marked(
+    markedHighlight({
+      emptyLangClass: "hljs",
+      langPrefix: "hljs language-",
+      highlight(code, lang) {
+        const language = hljs.getLanguage(lang) ? lang : "plaintext";
+        try {
+          return hljs.highlight(code, { language, ignoreIllegals: true }).value;
+        } catch {
+          return escapeHtml(code);
+        }
+      },
+    })
+  );
+  marked.use({
+    gfm: true,
+    renderer: {
+      heading({ tokens }) {
+        return `<h4 class="release-heading">${this.parser.parseInline(tokens)}</h4>\n`;
+      },
+      link({ href, title, tokens }) {
+        const inner = this.parser.parseInline(tokens);
+        const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+        return `<a href="${escapeHtml(href || "")}"${titleAttr} rel="noopener">${inner}</a>`;
+      },
+    },
+  });
+  return marked.parse(body || "");
+}
+
+function releaseBodyText(body) {
+  // The release body ends with an auto-generated link; the version heading
+  // already links to the release, so drop it from the rendered notes.
+  return String(body || "")
+    .replace(/\n+\*\*Full Changelog\*\*:.*$/s, "")
+    .trim();
+}
+
+function renderChangelog(releases) {
+  if (releases === null || releases.length === 0) {
+    return `<p class="release-fallback">Release notes are published on <a href="${REPO}/releases" rel="noopener">GitHub Releases</a>.</p>`;
+  }
+  const items = releases
+    .map((release, index) => {
+      const tag = escapeHtml(release.tag_name || release.name || "release");
+      const href = escapeHtml(release.html_url || `${REPO}/releases`);
+      const date = release.published_at || release.created_at || "";
+      const dateLabel = date ? new Date(date).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" }) : "";
+      const badge = index === 0 ? '<span class="release-badge">Latest stable</span>' : "";
+      return `<article class="release" id="${tag}">
+  <header class="release-head">
+    <h2 class="release-version"><a href="${href}" rel="noopener">${tag}</a></h2>
+    <span class="release-meta">${badge}<time datetime="${escapeHtml(date)}">${escapeHtml(dateLabel)}</time></span>
+  </header>
+  <div class="release-body">${renderReleaseBody(releaseBodyText(release.body))}</div>
+</article>`;
+    })
+    .join("\n");
+  return `<div class="release-list">\n${items}\n</div>`;
+}
+
 /* ------------------------------------------------------------------ build */
 
-function build() {
+async function build() {
   const pages = loadPages();
   if (!pages.length) {
     console.error("No markdown pages found in content/");
     process.exit(1);
   }
+  const releases = await fetchStableReleases();
 
   rmSync(OUT_DIR, { recursive: true, force: true });
   mkdirSync(OUT_DIR, { recursive: true });
@@ -457,6 +545,9 @@ function build() {
   for (const page of pages) {
     const { html, toc } = renderPage(page.body, page.slug);
     let rendered = html;
+    if (page.slug === "changelog") {
+      rendered += renderChangelog(releases);
+    }
 
     // index.md already opens with generated cards; it has no H1 in the body.
     const doc = pageTemplate({ page, pages, html: rendered, toc });
@@ -541,4 +632,4 @@ function build() {
   for (const page of pages) console.log(`  ${page.url.padEnd(24)} ${page.title}`);
 }
 
-build();
+await build();
