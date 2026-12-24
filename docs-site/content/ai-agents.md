@@ -20,7 +20,7 @@ Sungrazer SSH is a Tauri 2 desktop client for SSH, SFTP, Telnet, raw TCP, and se
 
 | Path | Purpose |
 |---|---|
-| `docs-site/content/` | Published Markdown pages (ai-agents.md, architecture.md, contributing.md, cli.md, devices.md, getting-started.md, index.md, security.md, sessions.md, troubleshooting.md) |
+| `docs-site/content/` | Published Markdown pages (ai-agents.md, architecture.md, changelog.md, contributing.md, cli.md, devices.md, getting-started.md, index.md, security.md, sessions.md, troubleshooting.md) |
 | `src/` | TypeScript frontend source + `*.test.ts` unit tests |
 | `src-tauri/` | Rust backend (Cargo.toml, cli.rs, vault.rs, ssh.rs, diagnostics.rs, etc.) |
 | `.github/workflows/` | CI: `ai-review.yml`, `branch-flow.yml`, `build-installers.yml`, `bumpversion.yml`, `codeql.yml`, `deploy-website.yml`, `pre-release.yml`, `sync-release-version.yml`, `website.yml` |
