@@ -244,9 +244,14 @@ pub(crate) fn encrypt_credentials(
     let iv = Uuid::new_v4().into_bytes();
     let derived = derive_keys(passphrase, &salt);
     let (key, mac_key) = derived.split_at(32);
+    // Allocate the padded output ourselves: `encrypt_padded_vec` is gated on
+    // cipher's `alloc` feature, which is not enabled on every platform.
+    let mut padded = Zeroizing::new(vec![0u8; plaintext.len() + 16]);
     let ciphertext = cbc::Encryptor::<Aes256>::new_from_slices(key, &iv)
         .map_err(|_| "Could not protect the saved logins.".to_string())?
-        .encrypt_padded_vec::<Pkcs7>(plaintext.as_slice());
+        .encrypt_padded_b2b::<Pkcs7>(plaintext.as_slice(), &mut padded[..])
+        .map_err(|_| "Could not protect the saved logins.".to_string())?
+        .to_vec();
     let export_id = export_id.to_string();
     let count = u32::try_from(entries.len())
         .map_err(|_| "Too many saved logins to export.".to_string())?;
@@ -320,11 +325,13 @@ pub(crate) fn decrypt_credentials(
     if !constant_time_eq(&expected, &tag) {
         return Err(WRONG_PASSPHRASE.into());
     }
+    let mut buffer = Zeroizing::new(data);
     let plaintext = Zeroizing::new(
         cbc::Decryptor::<Aes256>::new_from_slices(key, &iv)
             .map_err(|_| damaged())?
-            .decrypt_padded_vec::<Pkcs7>(&data)
-            .map_err(|_| damaged())?,
+            .decrypt_padded::<Pkcs7>(&mut buffer[..])
+            .map_err(|_| damaged())?
+            .to_vec(),
     );
     if plaintext.len() > MAX_PAYLOAD {
         return Err(damaged());
