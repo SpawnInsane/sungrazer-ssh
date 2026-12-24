@@ -507,6 +507,11 @@ providers:
 | **WebDAV server** | Free | A WebDAV folder URL, username, and password over HTTPS. |
 | **Sungrazer Sync** | $5/month | An account key from the Sungrazer Sync subscription; the server only stores the encrypted file. |
 
+The $5/month Sungrazer Sync price only covers the cost of running the sync
+relay server. Two free options — a cloud folder or your own WebDAV server —
+are available and do the same sync with the same encryption; no sync feature is
+reserved for the paid option.
+
 To start, pick a provider, choose **Create a new sync**, enter a sync passphrase
 of at least 10 characters, and choose whether to **Sync saved logins and
 passwords**. The one-time recovery code is shown once; store it safely, because

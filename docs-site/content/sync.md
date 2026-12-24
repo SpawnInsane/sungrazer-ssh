@@ -15,6 +15,8 @@ Sync is off until you set it up. **Settings → Sync** keeps the same device lib
 | **WebDAV server** | Free | A WebDAV folder URL you already run (for example Nextcloud or a NAS), using a username and password. |
 | **Sungrazer Sync** | $5 per month | The Sungrazer Sync relay at `https://sync.sungrazer.dev`. Subscribe on the website to receive an account key, then paste it here. |
 
+The $5/month price for Sungrazer Sync only covers the cost of running the relay server. The cloud-folder and WebDAV options are free and do the same sync with the same end-to-end encryption — no sync feature is held back for the paid option.
+
 The file is a versioned JSON document with a hard limit of 1 MiB and 5,000 records (devices and logins combined). All three options move the same encrypted document and use the same merge rules, so you can move a library between providers by disconnecting and setting sync up again.
 
 ## What syncs
