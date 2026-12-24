@@ -654,36 +654,40 @@ fn run_sync_loop(
             pulled,
             pushed,
         } = sync_model::reconcile(&local, &document, &mut working_state, key, now)?;
-        document.records = records;
-        let bytes = sync_model::encode_document(&document)?;
+        if pushed > 0 {
+            // Only write when this device has something new to say. A poll
+            // that only pulled remote changes (or found nothing) leaves the
+            // remote document untouched, saving a request and a D1 write.
+            document.records = records;
+            let bytes = sync_model::encode_document(&document)?;
+            match tauri::async_runtime::block_on(sync_transport::store(
+                &config.provider,
+                secret_str(&secret),
+                &bytes,
+                etag.as_deref(),
+            )) {
+                Ok(()) => {}
+                Err(TransportError::Conflict) => continue,
+                Err(TransportError::Message(message)) => return Err(message),
+            }
+        }
+        let conflict_count = conflicts.len();
         if !local_changes.is_empty() {
             backup_local_library(manager)?;
         }
-        match tauri::async_runtime::block_on(sync_transport::store(
-            &config.provider,
-            secret_str(&secret),
-            &bytes,
-            etag.as_deref(),
-        )) {
-            Ok(()) => {
-                let conflict_count = conflicts.len();
-                apply_local_changes(profiles, vault, local_changes)?;
-                archive_conflicts(manager, key, &conflicts)?;
-                working_state.records = state_records;
-                working_state.last_sync_at = Some(timestamp());
-                working_state.last_result = Some(summary_line(pulled, pushed, conflict_count));
-                save_state(manager, &working_state)?;
-                save_config(manager, &config)?;
-                return Ok(SyncRunResult {
-                    status: status_from_parts(&config, Some(&working_state)),
-                    pulled,
-                    pushed,
-                    conflicts: conflict_count,
-                });
-            }
-            Err(TransportError::Conflict) => continue,
-            Err(TransportError::Message(message)) => return Err(message),
-        }
+        apply_local_changes(profiles, vault, local_changes)?;
+        archive_conflicts(manager, key, &conflicts)?;
+        working_state.records = state_records;
+        working_state.last_sync_at = Some(timestamp());
+        working_state.last_result = Some(summary_line(pulled, pushed, conflict_count));
+        save_state(manager, &working_state)?;
+        save_config(manager, &config)?;
+        return Ok(SyncRunResult {
+            status: status_from_parts(&config, Some(&working_state)),
+            pulled,
+            pushed,
+            conflicts: conflict_count,
+        });
     }
     Err("The sync file kept changing on another device. Try again.".into())
 }
