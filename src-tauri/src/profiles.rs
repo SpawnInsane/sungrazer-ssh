@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::ssh::{Endpoint, SessionKind};
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileFields {
     name: String,

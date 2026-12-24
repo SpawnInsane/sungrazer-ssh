@@ -1,4 +1,5 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import type { ExportedAppearance } from "./appearance-export";
 import type { UpdateInfo } from "./updates";
 
 export { isTauri as isDesktop };
@@ -167,6 +168,8 @@ export interface DeviceExportRequest {
   redact: boolean;
   includeCredentials: boolean;
   passphrase: string;
+  /** Appearance settings carried in the backup, or null. */
+  appearance?: ExportedAppearance | null;
 }
 
 export interface DeviceBackupExport {
@@ -182,6 +185,7 @@ export function exportDeviceBackup(request: DeviceExportRequest): Promise<Device
     redact: request.redact,
     includeCredentials: request.includeCredentials,
     passphrase: request.passphrase,
+    appearance: request.appearance ?? null,
   });
 }
 
@@ -215,6 +219,7 @@ export async function importBackupCredentials(
 
 export type TerminalTheme = "dark" | "light" | "solarized" | "system";
 export type TerminalCursor = "bar" | "block" | "underline";
+export type TerminalCursorInactive = "outline" | "block" | "bar" | "underline" | "none";
 export type TerminalType = "xterm-256color" | "xterm" | "vt100" | "vt102" | "vt220" | "vt320" | "ansi" | "scoansi" | "linux" | "dumb";
 
 export interface DeviceTerminalPreferences {
@@ -225,6 +230,16 @@ export interface DeviceTerminalPreferences {
   rows?: number | null;
   cursor?: TerminalCursor | null;
   term?: TerminalType | null;
+  fontFamily?: string | null;
+  fontWeight?: number | null;
+  fontWeightBold?: number | null;
+  lineHeight?: number | null;
+  letterSpacing?: number | null;
+  padding?: number | null;
+  cursorBlink?: boolean | null;
+  cursorWidth?: number | null;
+  cursorInactive?: TerminalCursorInactive | null;
+  minimumContrastRatio?: number | null;
 }
 
 /** How a device chooses its key exchange methods. */

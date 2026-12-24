@@ -52,6 +52,7 @@ import {
   parseCursorInactiveStyle, parseCursorStyle, terminalFontFamily,
 } from "./terminal-typography";
 
+import { appearanceForExport } from "./appearance-export";
 import { DEFAULT_BRIGHT_BOLD, DEFAULT_MINIMUM_CONTRAST_RATIO, isKnownSchemeId, resolveScheme, type SchemeId } from "./terminal-schemes";
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -93,6 +94,10 @@ const forwardDirection = element<HTMLSelectElement>("forward-direction");
 const terminalFields = {
   theme: "terminalTheme", cursor: "terminalCursor", fontSize: "terminalFontSize", scrollback: "terminalScrollback",
   columns: "terminalColumns", rows: "terminalRows", term: "terminalTerm",
+  fontFamily: "terminalFontFamily", fontWeight: "terminalFontWeight", fontWeightBold: "terminalFontWeightBold",
+  lineHeight: "terminalLineHeight", letterSpacing: "terminalLetterSpacing", padding: "terminalPadding",
+  cursorBlink: "terminalCursorBlink", cursorWidth: "terminalCursorWidth", cursorInactive: "terminalCursorInactive",
+  minimumContrastRatio: "terminalContrastFloor",
 } as const;
 
 let profiles: Profile[] = [];
@@ -623,15 +628,15 @@ function terminalOptions(endpoint: Endpoint | null) {
     fontSize: prefs?.fontSize ?? settings.fontSize,
     scrollback: prefs?.scrollback ?? settings.scrollback,
     cursorStyle: prefs?.cursor ?? parseCursorStyle(settings.cursorStyle),
-    cursorBlink: settings.cursorBlink ?? DEFAULT_TERMINAL_APPEARANCE.cursorBlink,
-    cursorWidth: clampCursorWidth(settings.cursorWidth),
-    cursorInactiveStyle: parseCursorInactiveStyle(settings.cursorInactiveStyle),
-    fontFamily: terminalFontFamily(settings.fontFamily),
-    fontWeight: clampFontWeight(settings.fontWeight),
-    fontWeightBold: clampFontWeightBold(settings.fontWeightBold),
-    lineHeight: clampLineHeight(settings.lineHeight),
-    letterSpacing: clampLetterSpacing(settings.letterSpacing),
-    minimumContrastRatio: contrastFloor(settings.minimumContrastRatio),
+    cursorBlink: prefs?.cursorBlink ?? settings.cursorBlink ?? DEFAULT_TERMINAL_APPEARANCE.cursorBlink,
+    cursorWidth: clampCursorWidth(prefs?.cursorWidth ?? settings.cursorWidth),
+    cursorInactiveStyle: parseCursorInactiveStyle(prefs?.cursorInactive ?? settings.cursorInactiveStyle),
+    fontFamily: terminalFontFamily(prefs?.fontFamily ?? settings.fontFamily),
+    fontWeight: clampFontWeight(prefs?.fontWeight ?? settings.fontWeight),
+    fontWeightBold: clampFontWeightBold(prefs?.fontWeightBold ?? settings.fontWeightBold),
+    lineHeight: clampLineHeight(prefs?.lineHeight ?? settings.lineHeight),
+    letterSpacing: clampLetterSpacing(prefs?.letterSpacing ?? settings.letterSpacing),
+    minimumContrastRatio: contrastFloor(prefs?.minimumContrastRatio ?? settings.minimumContrastRatio),
     drawBoldTextInBrightColors: settings.brightBold ?? DEFAULT_BRIGHT_BOLD,
   } as const;
 }
@@ -932,6 +937,7 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
   const surface = make("div", "terminal-content");
   surface.classList.toggle("fixed-terminal-grid", columns != null || rows != null);
   surface.classList.toggle("fixed-terminal-width", columns != null);
+  surface.style.setProperty("--terminal-padding", `${sessionPadding(endpoint)}px`);
   pane.append(paneLabel, surface);
   panes.append(pane);
   const session: Session = {
@@ -1780,7 +1786,16 @@ async function saveText(kind: Parameters<typeof desktop.saveText>[0], text: stri
 element("export-transcript").addEventListener("click", () => {
   if (active) void saveText("transcript", getTranscript(active.terminal));
 });
-const deviceExport = bindDeviceExport({ message });
+const deviceExport = bindDeviceExport({
+  message,
+  appearance: () => appearanceForExport({
+    theme: appThemeId,
+    accent: accentColor,
+    fontSize: uiAppearance.fontSize,
+    lineHeight: uiAppearance.lineHeight,
+    density: uiAppearance.density,
+  }),
+});
 element("export-devices").addEventListener("click", () => {
   void deviceExport.open(profiles);
 });
@@ -2022,7 +2037,7 @@ importFile.addEventListener("change", async () => {
     const text = await readImportFile(file, (read, total) => reportImportProgress("reading", read, Math.max(total, 1)));
     reportImportProgress("parsing");
     await nextPaint();
-    const { devices, logins, bindings, backupCredentials } = parseDevices(text, file.name);
+    const { devices, logins, bindings, backupCredentials, appearance } = parseDevices(text, file.name);
     const source = await exportFingerprint(text);
     const slots = new Map<string, string | null>();
     let totalLogins = 0;
@@ -2072,7 +2087,18 @@ importFile.addEventListener("change", async () => {
     const suffix = totalLogins
       ? ` and ${importedLogins} ${importedLogins === 1 ? "login" : "logins"}${skippedLogins ? ` (${skippedLogins} password${skippedLogins === 1 ? "" : "s"} left out)` : ""}.`
       : ".";
-    message(`Imported ${added} ${added === 1 ? "device" : "devices"}${suffix}`);
+    if (appearance) {
+      appThemeId = appearance.theme;
+      accentColor = appearance.accent;
+      uiAppearance = { fontSize: appearance.ui.fontSize, lineHeight: appearance.ui.lineHeight, density: appearance.ui.density };
+      localStorage.setItem(keys.appTheme, JSON.stringify(appThemeId));
+      localStorage.setItem(keys.appAccent, JSON.stringify(accentColor));
+      localStorage.setItem(keys.ui, JSON.stringify(uiAppearance));
+      applyAppearance();
+      applyUiAppearance();
+      refreshAppearanceSettings();
+    }
+    message(`Imported ${added} ${added === 1 ? "device" : "devices"}${suffix}${appearance ? " Appearance settings were applied." : ""}`);
     paintImportProgress("devices", 1, 1, "Import complete");
     // Let the full ring read as finished before the window goes away.
     if (importProgressOpen) await new Promise((resolve) => window.setTimeout(resolve, 260));
@@ -2428,9 +2454,14 @@ for (const input of [
   input.addEventListener("change", applyTerminalSettings);
 }
 
+function sessionPadding(endpoint: Endpoint | null): number {
+  return clampTerminalPadding(endpoint?.terminal?.padding ?? settings.padding);
+}
+
 function updateTerminalSettings(): void {
-  for (const { terminal, endpoint } of sessions) {
+  for (const { terminal, endpoint, pane } of sessions) {
     terminal.options = terminalOptions(endpoint);
+    pane.querySelector<HTMLElement>(".terminal-content")?.style.setProperty("--terminal-padding", `${sessionPadding(endpoint)}px`);
   }
   fitTerminals();
 }
