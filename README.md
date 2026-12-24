@@ -561,7 +561,10 @@ passwords**. The one-time recovery code is shown once; store it safely, because
 it is the only way to join another computer if you forget the passphrase. On
 the next computer, choose **Join an existing sync** at the same location and
 enter the passphrase, or the recovery code. Select **Sync now** to exchange
-changes; the pane shows the last result and how many records moved. While
+changes; a ring-style progress window shows the current stage (checking the
+location, syncing records, uploading, finishing) and the pane shows the last
+result and how many records moved. Setting up a sync shows the same progress
+window while keys are prepared or unlocked and records are exchanged. While
 Sungrazer SSH is open it also checks the sync location about every two
 minutes and refreshes the device list when another computer's changes arrive.
 

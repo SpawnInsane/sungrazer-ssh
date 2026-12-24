@@ -118,6 +118,30 @@ pub struct SyncSetupResult {
     recovery_code: Option<String>,
 }
 
+/// Progress emitted on the `sync-progress` event while a manual setup or sync
+/// runs. `stage` is one of connecting / preparing / unlocking / syncing /
+/// uploading / finishing / done; `done`/`total` count record keys for the
+/// syncing stage (and 0/1 steps for the rest).
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncProgress {
+    stage: String,
+    done: usize,
+    total: usize,
+}
+
+type ProgressCallback<'a> = &'a dyn Fn(SyncProgress);
+
+fn report_progress(callback: Option<ProgressCallback<'_>>, stage: &str, done: usize, total: usize) {
+    if let Some(callback) = callback {
+        callback(SyncProgress {
+            stage: stage.to_string(),
+            done,
+            total,
+        });
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CredentialPayloadRef<'a> {
@@ -623,16 +647,30 @@ fn run_sync_loop(
     manager: &SyncManager,
     profiles: &Profiles,
     vault: &Vault,
-    mut config: SyncConfig,
+    config: SyncConfig,
     state: SyncState,
     key: &SyncKey,
 ) -> Result<SyncRunResult, String> {
+    run_sync_loop_with_progress(manager, profiles, vault, config, state, key, None)
+}
+
+fn run_sync_loop_with_progress(
+    manager: &SyncManager,
+    profiles: &Profiles,
+    vault: &Vault,
+    mut config: SyncConfig,
+    state: SyncState,
+    key: &SyncKey,
+    progress: Option<ProgressCallback<'_>>,
+) -> Result<SyncRunResult, String> {
     let secret = provider_secret(&config)?;
     for _attempt in 0..MAX_ATTEMPTS {
+        report_progress(progress, "connecting", 0, 1);
         let fetched = tauri::async_runtime::block_on(sync_transport::fetch(
             &config.provider,
             secret_str(&secret),
         ))?;
+        report_progress(progress, "connecting", 1, 1);
         let (mut document, etag) = match fetched {
             Fetched::Missing => {
                 return Err(
@@ -653,13 +691,21 @@ fn run_sync_loop(
             conflicts,
             pulled,
             pushed,
-        } = sync_model::reconcile(&local, &document, &mut working_state, key, now)?;
+        } = sync_model::reconcile_with_progress(
+            &local,
+            &document,
+            &mut working_state,
+            key,
+            now,
+            |done, total| report_progress(progress, "syncing", done, total),
+        )?;
         if pushed > 0 {
             // Only write when this device has something new to say. A poll
             // that only pulled remote changes (or found nothing) leaves the
             // remote document untouched, saving a request and a D1 write.
             document.records = records;
             let bytes = sync_model::encode_document(&document)?;
+            report_progress(progress, "uploading", 0, 1);
             match tauri::async_runtime::block_on(sync_transport::store(
                 &config.provider,
                 secret_str(&secret),
@@ -670,8 +716,10 @@ fn run_sync_loop(
                 Err(TransportError::Conflict) => continue,
                 Err(TransportError::Message(message)) => return Err(message),
             }
+            report_progress(progress, "uploading", 1, 1);
         }
         let conflict_count = conflicts.len();
+        report_progress(progress, "finishing", 0, 1);
         if !local_changes.is_empty() {
             backup_local_library(manager)?;
         }
@@ -682,6 +730,7 @@ fn run_sync_loop(
         working_state.last_result = Some(summary_line(pulled, pushed, conflict_count));
         save_state(manager, &working_state)?;
         save_config(manager, &config)?;
+        report_progress(progress, "finishing", 1, 1);
         return Ok(SyncRunResult {
             status: status_from_parts(&config, Some(&working_state)),
             pulled,
@@ -698,21 +747,26 @@ fn create_sync(
     profiles: &Profiles,
     vault: &Vault,
     request: &SyncSetupRequest,
+    progress: Option<ProgressCallback<'_>>,
 ) -> Result<SyncSetupResult, String> {
     let (provider, secret) = build_provider(request)?;
     let device_name = normalize_device_name(request.device_name.clone())?;
     sync_crypto::validate_new_passphrase(&request.passphrase)?;
+    report_progress(progress, "connecting", 0, 1);
     let fetched = tauri::async_runtime::block_on(sync_transport::fetch(
         &provider,
         secret_str(&secret),
     ))?;
+    report_progress(progress, "connecting", 1, 1);
     if matches!(fetched, Fetched::Present { .. }) {
         return Err(
             "A sync already exists at this location. Join it instead of creating a new one."
                 .to_string(),
         );
     }
+    report_progress(progress, "preparing", 0, 1);
     let (key, envelope, recovery_code) = sync_crypto::create_envelope(&request.passphrase)?;
+    report_progress(progress, "preparing", 1, 1);
     let include_credentials = request.include_credentials;
     let config = SyncConfig {
         provider,
@@ -736,9 +790,17 @@ fn create_sync(
         conflicts,
         pulled,
         pushed,
-    } = sync_model::reconcile(&local, &document, &mut state, &key, now)?;
+    } = sync_model::reconcile_with_progress(
+        &local,
+        &document,
+        &mut state,
+        &key,
+        now,
+        |done, total| report_progress(progress, "syncing", done, total),
+    )?;
     document.records = records;
     let bytes = sync_model::encode_document(&document)?;
+    report_progress(progress, "uploading", 0, 1);
     store_secrets(&config, &key, &secret)?;
     match tauri::async_runtime::block_on(sync_transport::store(
         &config.provider,
@@ -755,7 +817,9 @@ fn create_sync(
         }
         Err(error) => return Err(error.message()),
     }
+    report_progress(progress, "uploading", 1, 1);
     let conflict_count = conflicts.len();
+    report_progress(progress, "finishing", 0, 1);
     apply_local_changes(profiles, vault, local_changes)?;
     archive_conflicts(manager, &key, &conflicts)?;
     state.records = state_records;
@@ -763,6 +827,8 @@ fn create_sync(
     state.last_result = Some(summary_line(pulled, pushed, conflict_count));
     save_state(manager, &state)?;
     save_config(manager, &config)?;
+    report_progress(progress, "finishing", 1, 1);
+    report_progress(progress, "done", 1, 1);
     Ok(SyncSetupResult {
         run: SyncRunResult {
             status: status_from_parts(&config, Some(&state)),
@@ -781,6 +847,7 @@ fn join_sync(
     profiles: &Profiles,
     vault: &Vault,
     request: &SyncSetupRequest,
+    progress: Option<ProgressCallback<'_>>,
 ) -> Result<SyncSetupResult, String> {
     let (provider, secret) = build_provider(request)?;
     let device_name = normalize_device_name(request.device_name.clone())?;
@@ -791,10 +858,12 @@ fn join_sync(
             "Enter the sync passphrase.".into()
         });
     }
+    report_progress(progress, "connecting", 0, 1);
     let fetched = tauri::async_runtime::block_on(sync_transport::fetch(
         &provider,
         secret_str(&secret),
     ))?;
+    report_progress(progress, "connecting", 1, 1);
     let bytes = match fetched {
         Fetched::Missing => {
             return Err(
@@ -804,11 +873,13 @@ fn join_sync(
         Fetched::Present { bytes, .. } => bytes,
     };
     let document = sync_model::decode_document(&bytes)?;
+    report_progress(progress, "unlocking", 0, 1);
     let key = if request.use_recovery_code {
         sync_crypto::unlock_envelope_with_recovery(&document.envelope, &request.passphrase)?
     } else {
         sync_crypto::unlock_envelope(&document.envelope, &request.passphrase)?
     };
+    report_progress(progress, "unlocking", 1, 1);
     let include_credentials = document.include_credentials;
     let config = SyncConfig {
         provider,
@@ -818,6 +889,9 @@ fn join_sync(
     let mut state = SyncState::new(Uuid::new_v4().to_string());
     let mut changes = Vec::new();
     let mut state_records = BTreeMap::new();
+    let total = document.records.len();
+    let mut done = 0usize;
+    report_progress(progress, "syncing", 0, total);
     for (map_key, record) in &document.records {
         let payload = sync_model::decrypt_record(record, &key)?;
         let hash = payload
@@ -847,14 +921,19 @@ fn join_sync(
             });
         }
         state.clock = state.clock.max(record.updated_at);
+        done += 1;
+        report_progress(progress, "syncing", done, total);
     }
     state.records = state_records;
+    report_progress(progress, "finishing", 0, 1);
     store_secrets(&config, &key, &secret)?;
     backup_local_library(manager)?;
     apply_local_changes(profiles, vault, changes)?;
     save_state(manager, &state)?;
     save_config(manager, &config)?;
-    let run = run_sync_loop(manager, profiles, vault, config, state, &key)?;
+    let run = run_sync_loop_with_progress(manager, profiles, vault, config, state, &key, None)?;
+    report_progress(progress, "finishing", 1, 1);
+    report_progress(progress, "done", 1, 1);
     Ok(SyncSetupResult {
         run,
         recovery_code: None,
@@ -866,6 +945,7 @@ fn setup_sync(
     profiles: &Profiles,
     vault: &Vault,
     request: SyncSetupRequest,
+    progress: Option<ProgressCallback<'_>>,
 ) -> Result<SyncSetupResult, String> {
     let _guard = manager
         .lock
@@ -878,8 +958,8 @@ fn setup_sync(
         );
     }
     match request.action.trim() {
-        "create" => create_sync(manager, profiles, vault, &request),
-        "join" => join_sync(manager, profiles, vault, &request),
+        "create" => create_sync(manager, profiles, vault, &request, progress),
+        "join" => join_sync(manager, profiles, vault, &request, progress),
         _ => Err("Choose whether to create a new sync or join an existing one.".into()),
     }
 }
@@ -889,10 +969,19 @@ fn sync_now_locked(
     profiles: &Profiles,
     vault: &Vault,
 ) -> Result<SyncRunResult, String> {
+    sync_now_locked_with_progress(manager, profiles, vault, None)
+}
+
+fn sync_now_locked_with_progress(
+    manager: &SyncManager,
+    profiles: &Profiles,
+    vault: &Vault,
+    progress: Option<ProgressCallback<'_>>,
+) -> Result<SyncRunResult, String> {
     let config = load_config(manager)?.ok_or("Sync is not set up on this device.")?;
     let state = load_state(manager)?.ok_or("The sync state is missing. Set up sync again.")?;
     let key = load_data_key()?;
-    run_sync_loop(manager, profiles, vault, config, state, &key)
+    run_sync_loop_with_progress(manager, profiles, vault, config, state, &key, progress)
 }
 
 fn sync_now_blocking(
@@ -900,11 +989,20 @@ fn sync_now_blocking(
     profiles: &Profiles,
     vault: &Vault,
 ) -> Result<SyncRunResult, String> {
+    sync_now_blocking_with_progress(manager, profiles, vault, None)
+}
+
+fn sync_now_blocking_with_progress(
+    manager: &SyncManager,
+    profiles: &Profiles,
+    vault: &Vault,
+    progress: Option<ProgressCallback<'_>>,
+) -> Result<SyncRunResult, String> {
     let _guard = manager
         .lock
         .lock()
         .map_err(|_| "Could not lock sync.".to_string())?;
-    sync_now_locked(manager, profiles, vault)
+    sync_now_locked_with_progress(manager, profiles, vault, progress)
 }
 
 /// Background poll: exchange changes when sync is configured and no other
@@ -1000,11 +1098,15 @@ pub async fn sync_setup(
     request: SyncSetupRequest,
 ) -> Result<SyncSetupResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let app_progress = app.clone();
+        let progress = move |event: SyncProgress| {
+            let _ = app_progress.emit("sync-progress", &event);
+        };
         let result = {
             let manager = app.state::<SyncManager>();
             let profiles = app.state::<Profiles>();
             let vault = app.state::<Vault>();
-            setup_sync(&manager, &profiles, &vault, request)
+            setup_sync(&manager, &profiles, &vault, request, Some(&progress))
         };
         if let Err(error) = &result {
             let manager = app.state::<SyncManager>();
@@ -1019,11 +1121,15 @@ pub async fn sync_setup(
 #[tauri::command]
 pub async fn sync_now(app: tauri::AppHandle) -> Result<SyncRunResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let app_progress = app.clone();
+        let progress = move |event: SyncProgress| {
+            let _ = app_progress.emit("sync-progress", &event);
+        };
         let result = {
             let manager = app.state::<SyncManager>();
             let profiles = app.state::<Profiles>();
             let vault = app.state::<Vault>();
-            sync_now_blocking(&manager, &profiles, &vault)
+            sync_now_blocking_with_progress(&manager, &profiles, &vault, Some(&progress))
         };
         if let Err(error) = &result {
             let manager = app.state::<SyncManager>();
@@ -1385,6 +1491,63 @@ mod tests {
         .unwrap();
         assert_eq!(steady.pulled, 0);
         assert_eq!(steady.pushed, 0);
+    }
+
+    #[test]
+    fn run_sync_loop_reports_progress_stages() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cloud");
+        fs::create_dir_all(&folder).unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base);
+        let provider = ProviderConfig {
+            provider: "folder".into(),
+            folder: Some(folder.to_string_lossy().to_string()),
+            webdav_url: None,
+            relay_url: None,
+            username: None,
+        };
+        let config = SyncConfig {
+            provider,
+            device_name: "A".into(),
+            include_credentials: false,
+        };
+        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1).unwrap();
+        let empty = SyncDocument {
+            format: DOCUMENT_FORMAT.to_string(),
+            version: DOCUMENT_VERSION,
+            include_credentials: false,
+            envelope,
+            records: BTreeMap::new(),
+        };
+        let bytes = sync_model::encode_document(&empty).unwrap();
+        tauri::async_runtime::block_on(sync_transport::store(&config.provider, None, &bytes, None))
+            .unwrap();
+
+        let events = std::cell::RefCell::new(Vec::new());
+        let progress = |event: SyncProgress| {
+            events.borrow_mut().push((event.stage, event.done, event.total));
+        };
+        run_sync_loop_with_progress(
+            &manager,
+            &profiles,
+            &vault,
+            config,
+            SyncState::new(Uuid::new_v4().to_string()),
+            &key,
+            Some(&progress),
+        )
+        .unwrap();
+        let captured = events.borrow();
+        let stages: Vec<&str> = captured.iter().map(|(stage, _, _)| stage.as_str()).collect();
+        assert!(stages.contains(&"connecting"));
+        assert!(stages.contains(&"syncing"));
+        assert!(stages.contains(&"finishing"));
+        let syncing = captured.iter().find(|(stage, _, _)| stage == "syncing").unwrap();
+        assert_eq!((syncing.1, syncing.2), (0, 0), "empty library reports an empty record total");
     }
 
     #[test]
