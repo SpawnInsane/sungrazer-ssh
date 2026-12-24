@@ -385,12 +385,36 @@
             <section class="settings-pane" id="settings-pane-appearance" data-settings-pane="appearance" aria-labelledby="settings-pane-appearance-title">
               <header class="settings-pane-header">
                 <h3 id="settings-pane-appearance-title">Appearance</h3>
-                <p class="settings-pane-hint">Choose a dark or light window, or follow the system. The terminal colour scheme is separate, under Terminal.</p>
+                <p class="settings-pane-hint">Pick a named window theme, an accent colour, or follow the system. The terminal colour scheme is separate, under Terminal.</p>
               </header>
               <div class="settings-pane-body">
-                <label class="settings-field">Appearance
-                  <select id="appearance-mode"><option value="dark">Dark</option><option value="light">Light</option><option value="system">Follow system</option></select>
+                <label class="settings-field">App theme
+                  <select id="appearance-theme">
+                    <option value="midnight">Midnight</option>
+                    <option value="graphite">Graphite</option>
+                    <option value="paper">Paper</option>
+                    <option value="high-contrast">High contrast</option>
+                    <option value="system">Follow system</option>
+                    <option value="terminal">Match terminal colour scheme</option>
+                  </select>
                 </label>
+                <div class="settings-field-row">
+                  <label class="settings-field">Accent colour
+                    <select id="appearance-accent-preset">
+                      <option value="">Theme default</option>
+                      <option value="#6be6b7">Mint</option>
+                      <option value="#7aa2f7">Blue</option>
+                      <option value="#c8a2ff">Violet</option>
+                      <option value="#f7a072">Amber</option>
+                      <option value="#f471b5">Pink</option>
+                      <option value="custom">Custom…</option>
+                    </select>
+                  </label>
+                  <label class="settings-field">Custom accent
+                    <input id="appearance-accent-custom" type="color" value="#6be6b7" disabled>
+                  </label>
+                </div>
+                <p class="settings-note" id="appearance-accent-warning" role="status" hidden></p>
                 <p class="settings-note">Changes apply immediately.</p>
               </div>
             </section>
@@ -404,9 +428,26 @@
                   <select id="terminal-theme"><option value="dark">Sungrazer SSH dark</option><option value="light">Light</option><option value="solarized">Solarized dark</option><option value="system">Follow system</option></select>
                 </label>
                 <div class="settings-field-row">
+                  <label class="settings-field">Font family<input id="terminal-font-family" type="text" list="terminal-font-families" placeholder="Bundled stack" autocomplete="off" spellcheck="false"></label>
+                  <label class="settings-field">Line height<input id="terminal-line-height" type="number" min="0.8" max="2" step="0.05" required></label>
+                  <datalist id="terminal-font-families"></datalist>
+                </div>
+                <div class="settings-field-row">
+                  <label class="settings-field">Font weight<input id="terminal-font-weight" type="number" min="100" max="900" step="100" required></label>
+                  <label class="settings-field">Bold weight<input id="terminal-font-weight-bold" type="number" min="100" max="900" step="100" required></label>
+                  <label class="settings-field">Letter spacing<input id="terminal-letter-spacing" type="number" min="-1" max="5" step="0.1" required></label>
+                </div>
+                <div class="settings-field-row">
                   <label class="settings-field">Font size<input id="terminal-font-size" type="number" min="10" max="32" required></label>
                   <label class="settings-field">Scrollback lines<input id="terminal-scrollback" type="number" min="100" max="128000" required></label>
+                  <label class="settings-field">Padding (px)<input id="terminal-padding" type="number" min="0" max="24" step="1" required></label>
                 </div>
+                <div class="settings-field-row">
+                  <label class="settings-field">Cursor style<select id="terminal-cursor-style"><option value="bar">Bar</option><option value="block">Block</option><option value="underline">Underline</option></select></label>
+                  <label class="settings-field">Inactive cursor<select id="terminal-cursor-inactive"><option value="outline">Outline</option><option value="block">Block</option><option value="bar">Bar</option><option value="underline">Underline</option><option value="none">Hidden</option></select></label>
+                  <label class="settings-field">Cursor width<input id="terminal-cursor-width" type="number" min="1" max="10" step="1" required></label>
+                </div>
+                <label class="settings-check"><input type="checkbox" id="terminal-cursor-blink" checked> Blink the cursor</label>
                 <label class="settings-field">Minimum contrast ratio
                   <select id="terminal-contrast-floor"><option value="0">Off</option><option value="4.5">AA (4.5:1)</option><option value="7">AAA (7:1)</option></select>
                 </label>

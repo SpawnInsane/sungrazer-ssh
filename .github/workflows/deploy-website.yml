@@ -13,6 +13,9 @@ on:
       - "site/**"
       - "docs-site/**"
       - ".github/workflows/deploy-website.yml"
+  release:
+    types:
+      - published
   workflow_dispatch:
 
 permissions:
@@ -26,12 +29,16 @@ concurrency:
 jobs:
   deploy:
     name: Deploy to Cloudflare Pages
+    # Redeploy on every stable release so the docs changelog (built from the
+    # release feed) and the published docs/site always match the latest stable.
+    if: github.event_name != 'release' || github.event.release.prerelease == false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Check out main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: main
           persist-credentials: false
 
       - name: Set up Node.js
@@ -42,6 +49,8 @@ jobs:
           cache-dependency-path: docs-site/package-lock.json
 
       - name: Build the documentation site
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           npm ci --prefix docs-site
           npm run build --prefix docs-site

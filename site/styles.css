@@ -1290,6 +1290,66 @@ code {
 .download-foot p strong { color: var(--text); font-weight: 600; }
 .download-links { display: flex; gap: 22px; flex-wrap: wrap; }
 
+/* ---------------------------------------------------------------- whats new */
+
+.whats-new { padding-bottom: 0; }
+.whats-new-panel {
+  padding: clamp(24px, 3.4vw, 42px);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  background:
+    radial-gradient(90% 120% at 100% 0%, rgba(255, 183, 101, 0.07), transparent 55%),
+    linear-gradient(180deg, rgba(17, 26, 38, 0.86), rgba(10, 16, 25, 0.92));
+}
+.whats-new-head h2 {
+  font-size: clamp(1.55rem, 2.8vw, 2.2rem);
+  line-height: 1.1;
+  letter-spacing: -0.028em;
+  font-weight: 730;
+  color: var(--text-strong);
+  margin-bottom: 14px;
+}
+.whats-new-head h2 [data-release-version] {
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  font-weight: 500;
+  color: var(--accent);
+  letter-spacing: -0.02em;
+}
+.whats-new-head .section-note { max-width: 60ch; }
+.whats-new-list {
+  margin-top: 26px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 11px 30px;
+}
+.whats-new-list li {
+  position: relative;
+  padding-left: 24px;
+  font-size: 14.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.whats-new-list li::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 0.55em;
+  width: 7px;
+  height: 4px;
+  border-left: 1.6px solid var(--accent);
+  border-bottom: 1.6px solid var(--accent);
+  transform: rotate(-45deg);
+}
+.whats-new-links {
+  margin-top: 24px;
+  padding-top: 18px;
+  border-top: 1px solid rgba(34, 48, 68, 0.8);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 26px;
+}
+
 /* ---------------------------------------------------------------- docs cta */
 
 .docs-cta { padding-bottom: clamp(72px, 10vw, 124px); }
@@ -1479,6 +1539,7 @@ code {
   .panel-shot { order: 2; }
   .library-layout { grid-template-columns: 110px minmax(0, 1fr); }
   .docs-links { grid-template-columns: minmax(0, 1fr); }
+  .whats-new-list { grid-template-columns: minmax(0, 1fr); }
   .security-steps li { grid-template-columns: 40px minmax(0, 1fr); gap: 10px; }
   .pq-chip { left: 10px; bottom: -18px; }
 }

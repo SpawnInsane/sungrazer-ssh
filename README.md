@@ -369,14 +369,21 @@ in the terminal.
   current** captures the current sessions and layout under the selected
   snapshot name. **Open on startup** makes that snapshot take precedence over
   reopening the last saved device tabs.
-- **Settings → Appearance** switches the window between a dark and a light
-  appearance, or follows the system setting; changes apply immediately.
+- **Settings → Appearance** picks a named window theme (Midnight, Graphite,
+  Paper, or High contrast), follows the system, or matches the terminal colour
+  scheme, and sets an accent colour from presets or a custom colour. Button and
+  focus colours are derived to stay readable, and a warning appears when a
+  custom accent has too little contrast against the background; changes apply
+  immediately.
 - **Settings → Terminal** reopens saved SSH and SFTP device tabs at startup;
   this is off by default. It also chooses a terminal colour scheme (including
   following the system), enforces a minimum text contrast ratio (off, WCAG AA,
-  or WCAG AAA), toggles bright bold text, and can stop the app from confirming
-  a multiline paste. Device and Express connect terminal preferences can
-  override appearance, scrollback, terminal size, and the SSH `TERM` value.
+  or WCAG AAA), picks the font family, weight, bold weight, line height and
+  letter spacing, sets the cursor style, blink, width and inactive look, adjusts
+  the padding around the terminal, toggles bright bold text, and can stop the
+  app from confirming a multiline paste. Device and Express connect terminal
+  preferences can override appearance, scrollback, terminal size, and the SSH
+  `TERM` value.
 - Pasting text with line breaks opens **Confirm multi-line paste**, which shows
   the destination and the clipboard contents, how many lines the paste would
   run, and a **Do not show this dialog again** choice. Tick **Override line

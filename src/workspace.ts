@@ -16,6 +16,18 @@ export interface TerminalSettings {
   minimumContrastRatio?: number;
   /** Draw bold text in the bright ANSI colours. Absent means yes. */
   brightBold?: boolean;
+  /** Custom font family, or empty/absent for the bundled stack. */
+  fontFamily?: string;
+  fontWeight?: number;
+  fontWeightBold?: number;
+  lineHeight?: number;
+  letterSpacing?: number;
+  cursorStyle?: "bar" | "block" | "underline";
+  cursorBlink?: boolean;
+  cursorWidth?: number;
+  cursorInactiveStyle?: "outline" | "block" | "bar" | "underline" | "none";
+  /** Padding around the terminal surface, in pixels. */
+  padding?: number;
 }
 
 export interface SessionDescriptor {
@@ -42,6 +54,8 @@ export const keys = {
   deviceLibrary: "sungrazer-ssh-device-library-v1",
   sidebar: "sungrazer-ssh-sidebar-v1",
   appearance: "sungrazer-ssh-appearance-v1",
+  appTheme: "sungrazer-ssh-app-theme-v1",
+  appAccent: "sungrazer-ssh-app-accent-v1",
   keywords: "sungrazer-ssh-keywords-v1",
   updates: "sungrazer-ssh-updates-v1",
   shortcuts: "sungrazer-ssh-shortcuts-v1",
