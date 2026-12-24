@@ -2886,14 +2886,11 @@ const syncProgressRingBox = element("sync-progress-ring");
 const syncProgressPercentText = element("sync-progress-percent");
 const syncProgressStageText = element("sync-progress-stage");
 const syncProgressCircumference = 2 * Math.PI * Number(syncProgressRing.getAttribute("r") ?? 40);
-/** Don't flash a window for a setup or sync that finishes in a blink. */
-const syncProgressDelay = 220;
 
 syncProgressRing.setAttribute("stroke-dasharray", `${syncProgressCircumference}`);
 syncProgressRing.setAttribute("stroke-dashoffset", `${syncProgressCircumference}`);
 syncProgressDialog.addEventListener("cancel", (event) => event.preventDefault());
 
-let syncProgressTimer = 0;
 let syncProgressOpen = false;
 let syncProgressActive = false;
 let syncProgressValue = 0;
@@ -2912,20 +2909,19 @@ function paintSyncProgress(stage: SyncProgressStage, done = 1, total = 1) {
   syncProgressStageText.textContent = syncProgressLabel(stage, done, total);
 }
 
+function openSyncProgress() {
+  if (syncProgressOpen || syncProgressDialog.open) return;
+  if (document.querySelector("dialog[open]:not(#settings-window)")) return;
+  syncProgressDialog.showModal();
+  syncProgressOpen = true;
+}
+
 function reportSyncProgress(stage: SyncProgressStage, done = 1, total = 1) {
   paintSyncProgress(stage, done, total);
-  if (syncProgressOpen || syncProgressTimer) return;
-  syncProgressTimer = window.setTimeout(() => {
-    syncProgressTimer = 0;
-    if (syncProgressDialog.open || document.querySelector("dialog[open]:not(#settings-window)")) return;
-    syncProgressDialog.showModal();
-    syncProgressOpen = true;
-  }, syncProgressDelay);
+  openSyncProgress();
 }
 
 function closeSyncProgress() {
-  window.clearTimeout(syncProgressTimer);
-  syncProgressTimer = 0;
   syncProgressOpen = false;
   if (syncProgressDialog.open) syncProgressDialog.close();
 }
@@ -2946,6 +2942,9 @@ async function runSyncWithProgress<T>(title: string, work: () => Promise<T>): Pr
   syncProgressValue = 0;
   syncProgressTitle.textContent = title;
   paintSyncProgress("connecting", 0, 1);
+  // Show immediately: a cloud-folder sync with no local changes can finish in
+  // a few milliseconds, and waiting for a delay would hide the feedback.
+  openSyncProgress();
   try {
     const result = await work();
     await finishSyncProgress(true);
@@ -2973,7 +2972,7 @@ if (desktop.isDesktop()) {
   void listen<{ stage: SyncProgressStage; done?: number; total?: number }>("sync-progress", (event) => {
     if (!syncProgressActive) return;
     reportSyncProgress(event.payload.stage, event.payload.done ?? 0, event.payload.total ?? 0);
-  }).catch(() => {});
+  }).catch((error) => console.error("sync-progress listener failed", error));
   void listen("sync-finished", () => {
     void refreshDevices().then(() => credentialVault.refresh());
     void syncSettings.refresh();
