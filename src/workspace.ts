@@ -140,6 +140,30 @@ export function readTerminalPreferences(value: unknown): DeviceTerminalPreferenc
     }
     return number;
   };
+  const decimal = (label: string, input: unknown, min: number, max: number) => {
+    if (input == null || input === "") return null;
+    const number = typeof input === "string" ? Number(input) : input;
+    if (typeof number !== "number" || !Number.isFinite(number) || number < min || number > max) {
+      throw new Error(`Terminal ${label} must be between ${min} and ${max}.`);
+    }
+    return number;
+  };
+  const flag = (label: string, input: unknown) => {
+    if (input == null || input === "") return null;
+    if (typeof input === "boolean") return input;
+    if (input === "true") return true;
+    if (input === "false") return false;
+    throw new Error(`Invalid terminal ${label}.`);
+  };
+  const family = (() => {
+    if (data.fontFamily == null || data.fontFamily === "") return null;
+    if (typeof data.fontFamily !== "string") throw new Error("Invalid terminal font family.");
+    const trimmed = data.fontFamily.trim();
+    if ([...trimmed].length > 120 || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+      throw new Error("Use a terminal font family of at most 120 characters without control characters.");
+    }
+    return trimmed || null;
+  })();
   return {
     theme: choice("theme", data.theme, ["dark", "light", "solarized", "system"] as const),
     fontSize: integer("font size", data.fontSize, 10, 32),
@@ -148,6 +172,16 @@ export function readTerminalPreferences(value: unknown): DeviceTerminalPreferenc
     rows: integer("rows", data.rows, 1, 500),
     cursor: choice("cursor", data.cursor, ["bar", "block", "underline"] as const),
     term: choice("type", data.term, ["xterm-256color", "xterm", "vt100", "vt102", "vt220", "vt320", "ansi", "scoansi", "linux", "dumb"] as const),
+    fontFamily: family,
+    fontWeight: integer("font weight", data.fontWeight, 100, 900),
+    fontWeightBold: integer("bold weight", data.fontWeightBold, 100, 900),
+    lineHeight: decimal("line height", data.lineHeight, 0.8, 2),
+    letterSpacing: decimal("letter spacing", data.letterSpacing, -1, 5),
+    padding: integer("padding", data.padding, 0, 24),
+    cursorBlink: flag("cursor blink", data.cursorBlink),
+    cursorWidth: integer("cursor width", data.cursorWidth, 1, 10),
+    cursorInactive: choice("inactive cursor", data.cursorInactive, ["outline", "block", "bar", "underline", "none"] as const),
+    minimumContrastRatio: decimal("minimum contrast ratio", data.minimumContrastRatio, 0, 7),
   };
 }
 

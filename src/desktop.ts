@@ -219,6 +219,7 @@ export async function importBackupCredentials(
 
 export type TerminalTheme = "dark" | "light" | "solarized" | "system";
 export type TerminalCursor = "bar" | "block" | "underline";
+export type TerminalCursorInactive = "outline" | "block" | "bar" | "underline" | "none";
 export type TerminalType = "xterm-256color" | "xterm" | "vt100" | "vt102" | "vt220" | "vt320" | "ansi" | "scoansi" | "linux" | "dumb";
 
 export interface DeviceTerminalPreferences {
@@ -229,6 +230,16 @@ export interface DeviceTerminalPreferences {
   rows?: number | null;
   cursor?: TerminalCursor | null;
   term?: TerminalType | null;
+  fontFamily?: string | null;
+  fontWeight?: number | null;
+  fontWeightBold?: number | null;
+  lineHeight?: number | null;
+  letterSpacing?: number | null;
+  padding?: number | null;
+  cursorBlink?: boolean | null;
+  cursorWidth?: number | null;
+  cursorInactive?: TerminalCursorInactive | null;
+  minimumContrastRatio?: number | null;
 }
 
 /** How a device chooses its key exchange methods. */
