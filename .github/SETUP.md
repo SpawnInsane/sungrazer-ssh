@@ -5,6 +5,43 @@ when they are missing. Both are needed before a required check will report at
 all, and a missing one looks exactly like a hung check: `mergeStateStatus:
 BLOCKED` with the check listed as expected and never reported.
 
+## Website and docs hosting
+
+The marketing site (`site/`) and the documentation site (`docs-site/`) are hosted
+on Cloudflare Pages as two separate projects that deploy from this repository.
+Both are static output; neither needs server-side code or secrets in GitHub.
+
+| Pages project | Root directory | Build command | Output directory | Custom domain |
+| --- | --- | --- | --- | --- |
+| `sungrazer-site` | `/` | *(none)* | `site` | `sungrazer.dev` and `www.sungrazer.dev` |
+| `sungrazer-docs` | `docs-site` | `npm ci && npm run build` | `dist` | `docs.sungrazer.dev` |
+
+`sungrazer.dev` already uses Cloudflare nameservers, so Pages attaches the apex
+domain and provisions TLS without manual DNS records. Add `www.sungrazer.dev`
+too and create a Redirect Rule that sends `www` to the apex. The docs project
+needs nothing beyond its custom domain.
+
+The two Pages projects are direct uploads created from the CLI, not Pages Git
+integrations: `.github/workflows/deploy-website.yml` deploys both with Wrangler
+whenever a change under `site/` or `docs-site/` reaches `main`. The workflow
+needs two repository secrets:
+
+| Secret | Value |
+| --- | --- |
+| `CLOUDFLARE_API_TOKEN` | API token scoped to the account's Pages (edit), account settings (read), zone DNS (edit), zone (read), and zone rules (edit, for the `www` redirect) |
+| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account ID that owns the `sungrazer.dev` zone and both Pages projects |
+
+To redeploy manually, build the docs and run
+`npx wrangler@4 pages deploy site --project-name sungrazer-site --branch main`
+and `npx wrangler@4 pages deploy docs-site/dist --project-name sungrazer-docs --branch main`
+with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` exported.
+
+`docs-site/package.json` is the only dependency manifest; run
+`npm --prefix docs-site ci && npm run build --prefix docs-site` locally, then
+`node .github/scripts/check-website.mjs` to verify every local link and generated
+file. Preview the marketing site with any static server rooted at `site/` and
+the built docs with one rooted at `docs-site/dist`.
+
 ## Version automation
 
 The branch flow, the release-candidate version rules, the required secrets and

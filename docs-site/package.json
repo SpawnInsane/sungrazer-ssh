@@ -1,0 +1,16 @@
+{
+  "name": "sungrazer-docs",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Static documentation site for Sungrazer SSH, published to docs.sungrazer.dev",
+  "scripts": {
+    "build": "node build.mjs",
+    "serve": "node build.mjs && node serve.mjs"
+  },
+  "dependencies": {
+    "highlight.js": "^11.11.1",
+    "marked": "^18.4.4",
+    "marked-highlight": "^2.2.2"
+  }
+}
