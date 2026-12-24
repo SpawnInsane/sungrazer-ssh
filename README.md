@@ -390,6 +390,12 @@ in the terminal.
   height, letter spacing, padding, cursor style, blink, width and inactive
   look, contrast floor, scrollback, terminal size, and the SSH `TERM` value —
   leaving any field blank inherits the app default.
+- **Settings → Colour schemes** imports a palette from an iTerm2
+  `.itermcolors` file, a Windows Terminal scheme JSON, plain ANSI-slot JSON, or
+  a scheme copied from this app, by paste or file. Edit any custom scheme per
+  colour (with a reset on each slot), duplicate a built-in scheme, copy a
+  scheme as JSON to share, or delete it. Custom schemes join the terminal
+  colour scheme list and travel in device backups.
 - Pasting text with line breaks opens **Confirm multi-line paste**, which shows
   the destination and the clipboard contents, how many lines the paste would
   run, and a **Do not show this dialog again** choice. Tick **Override line

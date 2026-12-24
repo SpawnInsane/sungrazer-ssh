@@ -1286,3 +1286,9 @@ dialog::backdrop { background: var(--backdrop); }
 :root[data-density="compact"] .sidebar .device-folder-header { gap: 0; }
 :root[data-density="compact"] .sidebar .folder-toggle { padding: 3px 4px; font-size: 11px; }
 :root[data-density="compact"] .sidebar .folder-content > .device-group { margin-left: 6px; }
+
+/* Custom colour scheme editor: one row per colour slot. */
+.scheme-editor { display: grid; gap: 6px; }
+.scheme-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; font-size: 12px; }
+.scheme-row input[type="color"] { width: 44px; height: 28px; padding: 0; margin: 0; background: none; border: 1px solid var(--line-strong); border-radius: 6px; }
+.scheme-row code { color: var(--text-soft); font: 11px ui-monospace, monospace; }

@@ -8,7 +8,8 @@ export type Layout = "tabs" | "columns" | "rows";
 export type Theme = TerminalTheme;
 
 export interface TerminalSettings {
-  theme: Theme;
+  /** Bundled scheme id, `system`, or a custom scheme id. */
+  theme: string;
   fontSize: number;
   scrollback: number;
   reopenDevices?: boolean;
@@ -62,6 +63,7 @@ export const keys = {
   keywords: "sungrazer-ssh-keywords-v1",
   updates: "sungrazer-ssh-updates-v1",
   shortcuts: "sungrazer-ssh-shortcuts-v1",
+  customSchemes: "sungrazer-ssh-custom-schemes-v1",
 };
 
 export function readStored<T>(key: string, initial: T): T {

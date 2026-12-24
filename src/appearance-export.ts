@@ -7,6 +7,7 @@
  * falling back silently. Appearance never touches credentials or connections.
  */
 import { isThemeSelection, normalizeHexColor, type ThemeSelection } from "./app-themes";
+import { parseCustomSchemes, type CustomScheme } from "./custom-schemes";
 import {
   UI_DENSITIES,
   UI_FONT_SIZE_MAX,
@@ -25,9 +26,11 @@ export interface ExportedAppearance {
     lineHeight: number;
     density: UiDensity;
   };
+  /** Custom colour schemes the user imported or edited. */
+  customSchemes?: CustomScheme[];
 }
 
-const topKeys = new Set(["theme", "accent", "ui"]);
+const topKeys = new Set(["theme", "accent", "ui", "customSchemes"]);
 const uiKeys = new Set(["fontSize", "lineHeight", "density"]);
 
 function requireObject(value: unknown, label: string): Record<string, unknown> {
@@ -71,6 +74,16 @@ export function parseExportedAppearance(value: unknown): ExportedAppearance {
   if (typeof density !== "string" || !(UI_DENSITIES as readonly string[]).includes(density)) {
     throw new Error(`Unknown UI density "${String(density)}".`);
   }
+  const customSchemes = data.customSchemes === undefined ? undefined : (() => {
+    if (!Array.isArray(data.customSchemes)) throw new Error("Invalid custom colour schemes in the backup.");
+    for (const entry of data.customSchemes) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)
+        || Object.keys(entry).some((key) => !["id", "name", "theme"].includes(key))) {
+        throw new Error("Unknown custom colour scheme setting in the backup.");
+      }
+    }
+    return parseCustomSchemes(data.customSchemes);
+  })();
   return {
     theme: theme as ThemeSelection,
     accent: normalizeHexColor(accent) ?? "",
@@ -79,6 +92,7 @@ export function parseExportedAppearance(value: unknown): ExportedAppearance {
       lineHeight,
       density: density as UiDensity,
     },
+    ...(customSchemes ? { customSchemes } : {}),
   };
 }
 
@@ -89,10 +103,13 @@ export function appearanceForExport(state: {
   fontSize: number;
   lineHeight: number;
   density: UiDensity;
+  customSchemes?: readonly CustomScheme[];
 }): ExportedAppearance {
-  return parseExportedAppearance({
+  const payload: Record<string, unknown> = {
     theme: state.theme,
     accent: normalizeHexColor(state.accent) ?? "",
     ui: { fontSize: state.fontSize, lineHeight: state.lineHeight, density: state.density },
-  });
+  };
+  if (state.customSchemes?.length) payload.customSchemes = state.customSchemes;
+  return parseExportedAppearance(payload);
 }

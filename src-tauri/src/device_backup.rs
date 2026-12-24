@@ -370,6 +370,16 @@ pub struct ExportedAppearance {
     pub theme: String,
     pub accent: String,
     pub ui: ExportedUiAppearance,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_schemes: Vec<ExportedCustomScheme>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExportedCustomScheme {
+    pub id: String,
+    pub name: String,
+    pub theme: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -399,6 +409,41 @@ impl ExportedAppearance {
         }
         if !matches!(self.ui.density.as_str(), "comfortable" | "compact") {
             return Err(format!("Unknown UI density \"{}\".", self.ui.density));
+        }
+        if self.custom_schemes.len() > 100 {
+            return Err("A backup can carry up to 100 custom colour schemes.".into());
+        }
+        const SLOTS: [&str; 26] = [
+            "foreground", "background", "cursor", "cursorAccent",
+            "selectionBackground", "selectionForeground", "selectionInactiveBackground",
+            "scrollbarSliderBackground", "scrollbarSliderHoverBackground", "scrollbarSliderActiveBackground",
+            "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+            "brightBlack", "brightRed", "brightGreen", "brightYellow",
+            "brightBlue", "brightMagenta", "brightCyan", "brightWhite",
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for scheme in &self.custom_schemes {
+            let valid_id = scheme.id.starts_with("custom-")
+                && scheme.id.len() <= 100
+                && scheme.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+            if !valid_id || !seen.insert(scheme.id.as_str()) {
+                return Err(format!("Invalid custom colour scheme id \"{}\".", scheme.id));
+            }
+            if scheme.name.trim().is_empty() || scheme.name.chars().count() > 80 {
+                return Err("Use custom colour scheme names of at most 80 characters.".into());
+            }
+            if scheme.theme.is_empty() {
+                return Err("A custom colour scheme carried no colours.".into());
+            }
+            for (slot, value) in &scheme.theme {
+                let valid_slot = SLOTS.iter().any(|known| known == slot);
+                let valid_hex = value.len() == 7
+                    && value.starts_with('#')
+                    && value[1..].chars().all(|c| c.is_ascii_hexdigit());
+                if !valid_slot || !valid_hex {
+                    return Err(format!("Invalid custom colour scheme entry \"{slot}\"."));
+                }
+            }
         }
         Ok(())
     }
@@ -771,6 +816,7 @@ mod tests {
                 line_height: 1.6,
                 density: "compact".into(),
             },
+            custom_schemes: Vec::new(),
         };
         let (document, _) =
             build_backup_document(Vec::new(), None, "", Some(appearance.clone())).unwrap();
@@ -780,7 +826,32 @@ mod tests {
             serde_json::from_value(document["appearance"].clone()).unwrap();
         assert_eq!(parsed, appearance);
 
-        let bad = ExportedAppearance { theme: "unknown".into(), ..appearance };
+        let bad = ExportedAppearance {
+            theme: "unknown".into(),
+            accent: appearance.accent.clone(),
+            ui: appearance.ui.clone(),
+            custom_schemes: Vec::new(),
+        };
         assert!(build_backup_document(Vec::new(), None, "", Some(bad)).is_err());
+
+        let mut with_scheme = appearance.clone();
+        with_scheme.custom_schemes.push(ExportedCustomScheme {
+            id: "custom-soft".into(),
+            name: "Softy".into(),
+            theme: std::collections::BTreeMap::from([
+                ("background".to_string(), "#101010".to_string()),
+                ("foreground".to_string(), "#eeeeee".to_string()),
+            ]),
+        });
+        let (document, _) =
+            build_backup_document(Vec::new(), None, "", Some(with_scheme)).unwrap();
+        assert_eq!(document["appearance"]["customSchemes"][0]["id"], "custom-soft");
+        let mut broken_scheme = appearance.clone();
+        broken_scheme.custom_schemes.push(ExportedCustomScheme {
+            id: "custom-soft".into(),
+            name: "Softy".into(),
+            theme: std::collections::BTreeMap::from([("background".to_string(), "nope".to_string())]),
+        });
+        assert!(build_backup_document(Vec::new(), None, "", Some(broken_scheme)).is_err());
     }
 }
