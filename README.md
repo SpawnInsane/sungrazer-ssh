@@ -367,9 +367,11 @@ in the terminal.
 - **Settings → Appearance** switches the window between a dark and a light
   appearance, or follows the system setting; changes apply immediately.
 - **Settings → Terminal** reopens saved SSH and SFTP device tabs at startup;
-  this is off by default. Device and Express connect terminal preferences can
-  override appearance, scrollback, terminal size, and the SSH `TERM` value. The
-  same pane can stop the app from confirming a multiline paste.
+  this is off by default. It also chooses a terminal colour scheme (including
+  following the system), enforces a minimum text contrast ratio (off, WCAG AA,
+  or WCAG AAA), toggles bright bold text, and can stop the app from confirming
+  a multiline paste. Device and Express connect terminal preferences can
+  override appearance, scrollback, terminal size, and the SSH `TERM` value.
 - Pasting text with line breaks opens **Confirm multi-line paste**, which shows
   the destination and the clipboard contents, how many lines the paste would
   run, and a **Do not show this dialog again** choice. Tick **Override line

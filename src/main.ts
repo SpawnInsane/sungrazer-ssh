@@ -39,6 +39,8 @@ import { actionsForChord, chordFromEvent, loadBindings, type ShortcutBindings } 
 import { bindShortcutSettings } from "./shortcut-settings";
 import { DEFAULT_APPEARANCE_MODE, parseAppearanceMode, resolveAppearance, themeColor, tokensFor, type AppearanceMode } from "./app-appearance";
 
+import { DEFAULT_BRIGHT_BOLD, DEFAULT_MINIMUM_CONTRAST_RATIO, isKnownSchemeId, resolveScheme, type SchemeId } from "./terminal-schemes";
+
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 for (const item of document.querySelectorAll<HTMLElement>("[data-icon]")) {
   item.innerHTML = icon(item.dataset.icon as Icon);
@@ -545,21 +547,6 @@ removeConfirm.addEventListener("click", async () => {
   }
 });
 
-const colors = {
-  background: "#0b111a",
-  foreground: "#d7e1ee",
-  cursor: "#6be6b7",
-  selectionBackground: "#2a4456",
-  black: "#1b2735",
-  red: "#f48586",
-  green: "#81deb3",
-  yellow: "#f1cb87",
-  blue: "#88b7f3",
-  magenta: "#c6a8ee",
-  cyan: "#83d4e4",
-  white: "#e8edf4",
-};
-
 const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 
 /** Apply the resolved appearance tokens, colour scheme, and theme-colour meta tag. */
@@ -575,32 +562,26 @@ function applyAppearance(): void {
 }
 applyAppearance();
 
-function terminalTheme(preference = settings.theme) {
-  const theme = preference === "system" ? (systemTheme.matches ? "dark" : "light") : preference;
-  if (theme === "light") {
-    return {
-      background: "#f6f8fb", foreground: "#102033", cursor: "#0c6149", selectionBackground: "#c1d9ef",
-      black: "#163047", red: "#a42232", green: "#287044", yellow: "#775400", blue: "#245ea6",
-      magenta: "#754694", cyan: "#146376", white: "#eef1f5",
-    };
-  }
-  if (theme === "solarized") {
-    return {
-      background: "#002b36", foreground: "#93a1a1", cursor: "#eee8d5", selectionBackground: "#294f58",
-      black: "#073642", red: "#dc322f", green: "#859900", yellow: "#b58900", blue: "#268bd2",
-      magenta: "#d33682", cyan: "#2aa198", white: "#eee8d5",
-    };
-  }
-  return colors;
+/** A stored scheme id, falling back to the default when the value is unknown. */
+function storedScheme(id: string | null | undefined): SchemeId {
+  return id && isKnownSchemeId(id) ? id as SchemeId : "dark";
+}
+
+/** The legibility floor as an xterm contrast ratio; 0 disables enforcement. */
+function contrastFloor(value: number | undefined): number {
+  return value === 4.5 || value === 7 ? value : DEFAULT_MINIMUM_CONTRAST_RATIO;
 }
 
 function terminalOptions(endpoint: Endpoint | null) {
   const prefs = endpoint?.terminal;
+  const scheme = storedScheme(prefs?.theme ?? settings.theme);
   return {
-    theme: terminalTheme(prefs?.theme ?? settings.theme),
+    theme: resolveScheme(scheme, systemTheme.matches).theme,
     fontSize: prefs?.fontSize ?? settings.fontSize,
     scrollback: prefs?.scrollback ?? settings.scrollback,
     cursorStyle: prefs?.cursor ?? "bar",
+    minimumContrastRatio: contrastFloor(settings.minimumContrastRatio),
+    drawBoldTextInBrightColors: settings.brightBold ?? DEFAULT_BRIGHT_BOLD,
   } as const;
 }
 
@@ -2238,6 +2219,8 @@ const appearanceModeSelect = element<HTMLSelectElement>("appearance-mode");
 const selectedTheme = element<HTMLSelectElement>("terminal-theme");
 const fontSize = element<HTMLInputElement>("terminal-font-size");
 const scrollback = element<HTMLInputElement>("terminal-scrollback");
+const contrastFloorSelect = element<HTMLSelectElement>("terminal-contrast-floor");
+const brightBoldToggle = element<HTMLInputElement>("terminal-bright-bold");
 const reopenDevices = element<HTMLInputElement>("reopen-devices");
 const confirmPaste = element<HTMLInputElement>("confirm-multiline-paste");
 
@@ -2257,21 +2240,26 @@ appearanceModeSelect.addEventListener("change", () => {
 });
 
 function refreshTerminalSettings(): void {
-  selectedTheme.value = settings.theme;
+  selectedTheme.value = storedScheme(settings.theme);
   fontSize.value = String(settings.fontSize);
   scrollback.value = String(settings.scrollback);
   reopenDevices.checked = Boolean(settings.reopenDevices);
   confirmPaste.checked = confirmMultilinePaste();
+  contrastFloorSelect.value = String(contrastFloor(settings.minimumContrastRatio));
+  brightBoldToggle.checked = settings.brightBold ?? DEFAULT_BRIGHT_BOLD;
 }
 
 function applyTerminalSettings(): void {
   settings = {
-    theme: selectedTheme.value as TerminalSettings["theme"],
+    theme: storedScheme(selectedTheme.value),
     fontSize: clampSetting(fontSize.valueAsNumber, settings.fontSize, 10, 32),
     scrollback: clampSetting(scrollback.valueAsNumber, settings.scrollback, 100, 128000),
-    reopenDevices: reopenDevices.checked,
     confirmMultilinePaste: confirmPaste.checked,
+    reopenDevices: reopenDevices.checked,
+    minimumContrastRatio: contrastFloor(Number(contrastFloorSelect.value)),
+    brightBold: brightBoldToggle.checked,
   };
+  contrastFloorSelect.value = String(settings.minimumContrastRatio);
   fontSize.value = String(settings.fontSize);
   scrollback.value = String(settings.scrollback);
   localStorage.setItem(keys.settings, JSON.stringify(settings));
@@ -2281,7 +2269,7 @@ function applyTerminalSettings(): void {
 }
 
 // Terminal settings apply as soon as each control changes; there is no Apply button.
-for (const input of [selectedTheme, fontSize, scrollback, reopenDevices, confirmPaste]) {
+for (const input of [selectedTheme, fontSize, scrollback, contrastFloorSelect, brightBoldToggle, reopenDevices, confirmPaste]) {
   input.addEventListener("change", applyTerminalSettings);
 }
 

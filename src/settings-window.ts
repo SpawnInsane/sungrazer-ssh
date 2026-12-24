@@ -53,6 +53,8 @@ export const settingsSections: SettingsSection[] = [
       { anchor: "terminal-theme", label: "Colour scheme", terms: ["theme", "dark", "light", "solarized", "system"] },
       { anchor: "terminal-font-size", label: "Font size", terms: ["text", "type", "size"] },
       { anchor: "terminal-scrollback", label: "Scrollback lines", terms: ["history", "buffer", "lines"] },
+      { anchor: "terminal-contrast-floor", label: "Minimum contrast ratio", terms: ["legibility", "accessibility", "wcag", "aa", "aaa", "readable", "contrast"] },
+      { anchor: "terminal-bright-bold", label: "Bold text in bright colours", terms: ["bold", "bright", "bold-in-bright", "boldface"] },
       { anchor: "reopen-devices", label: "Reopen saved device tabs", terms: ["startup", "launch", "restore"] },
     ],
   },
