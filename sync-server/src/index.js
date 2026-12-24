@@ -324,10 +324,42 @@ export function createWorker(config = {}) {
     return jsonResponse(201, { accountId, accountKey, status });
   }
 
+  function allowedSiteOrigins() {
+    const configured = env.SITE_ORIGINS || 'https://sungrazer.dev,https://www.sungrazer.dev';
+    return configured
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean);
+  }
+
+  function checkoutCorsHeaders(request) {
+    const headers = { Vary: 'Origin' };
+    const origin = request.headers.get('Origin');
+    if (origin && allowedSiteOrigins().includes(origin)) {
+      headers['Access-Control-Allow-Origin'] = origin;
+    }
+    return headers;
+  }
+
+  function handleCheckoutPreflight(request) {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        ...checkoutCorsHeaders(request),
+        'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Accept',
+        'Access-Control-Max-Age': '600'
+      }
+    });
+  }
+
   async function handleCheckout(request) {
-    if (request.method !== 'POST') return jsonResponse(405, { error: 'method not allowed' });
+    const cors = checkoutCorsHeaders(request);
+    if (request.method !== 'POST') {
+      return jsonResponse(405, { error: 'method not allowed' }, cors);
+    }
     if (!env.STRIPE_PRICE_ID || !env.PUBLIC_URL) {
-      return jsonResponse(500, { error: 'missing configuration' });
+      return jsonResponse(500, { error: 'missing configuration' }, cors);
     }
 
     const accountId = crypto.randomUUID();
@@ -344,10 +376,10 @@ export function createWorker(config = {}) {
     try {
       session = await stripe.checkout.sessions.create(params);
     } catch {
-      return jsonResponse(502, { error: 'stripe error' });
+      return jsonResponse(502, { error: 'stripe error' }, cors);
     }
-    if (!session || !session.id) {
-      return jsonResponse(502, { error: 'stripe error' });
+    if (!session || !session.id || typeof session.url !== 'string' || !session.url.startsWith('https://')) {
+      return jsonResponse(502, { error: 'stripe error' }, cors);
     }
 
     await storage.createCheckoutSession({
@@ -357,7 +389,7 @@ export function createWorker(config = {}) {
       status: 'pending',
       claimed: 0
     });
-    return jsonResponse(200, { sessionId: session.id });
+    return jsonResponse(200, { sessionId: session.id, url: session.url }, cors);
   }
 
   async function verifyWebhookSignature(request, secret) {
@@ -643,6 +675,7 @@ export function createWorker(config = {}) {
     if (path === '/health') return textResponse(200, 'ok');
     if (path === '/v1/doc') return handleDoc(request);
     if (path === '/v1/admin/accounts') return handleAdminAccounts(request);
+    if (path === '/v1/checkout' && request.method === 'OPTIONS') return handleCheckoutPreflight(request);
     if (path === '/v1/checkout') return handleCheckout(request);
     if (path === '/v1/stripe/webhook') return handleStripeWebhook(request);
     if (path === '/v1/claim') return handleClaim(request, url);

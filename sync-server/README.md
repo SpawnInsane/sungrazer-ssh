@@ -39,7 +39,7 @@ The Worker is plain ES modules and the test suite injects an in-memory storage a
 1. `wrangler d1 create sungrazer-sync`, then copy the database id into a `[[d1_databases]]` block in `wrangler.toml` with `binding = "DB"` and `database_name = "sungrazer-sync"`.
 2. Apply the schema: `wrangler d1 execute sungrazer-sync --remote --file=schema.sql`.
 3. Set secrets: `wrangler secret put ADMIN_TOKEN`, `STRIPE_API_KEY`, `STRIPE_WEBHOOK_SECRET`, `RESEND_API_KEY`.
-4. Set `PUBLIC_URL` (for example `https://sync.sungrazer.dev`), `STRIPE_PRICE_ID` and optionally `MAIL_FROM` as Worker vars in `wrangler.toml`.
+4. Set `PUBLIC_URL` (for example `https://sync.sungrazer.dev`), `STRIPE_PRICE_ID` and optionally `MAIL_FROM` / `SITE_ORIGINS` as Worker vars in `wrangler.toml`.
 5. `wrangler deploy`.
 
 ### Resend (account-key recovery email)
@@ -63,6 +63,7 @@ The Worker collects the buyer's email from the Stripe `checkout.session.complete
 | `STRIPE_PRICE_ID` | Stripe price id for the $5/month subscription. |
 | `RESEND_API_KEY` | Resend API key used to send account-key recovery emails. |
 | `MAIL_FROM` | Optional sender; defaults to `Sungrazer Sync <noreply@sungrazer.dev>`. |
+| `SITE_ORIGINS` | Optional comma-separated browser origins allowed to call `POST /v1/checkout` cross-origin; defaults to `https://sungrazer.dev,https://www.sungrazer.dev`. |
 | `RECOVERY_TOKEN_TTL_MINUTES` | Optional recovery-link lifetime; default 30, clamped to 240. |
 | `RECOVERY_COOLDOWN_SECONDS` | Optional delay between recovery emails per account; default 60. |
 
@@ -86,7 +87,7 @@ All URLs are relative to `https://<worker>/`.
 | GET | `/v1/doc` | `Authorization: Bearer <accountKey>` | Return the stored document with an `ETag` header. `401` bad/missing key; `402` subscription inactive; `404` no document yet. |
 | PUT | `/v1/doc` | Bearer key, `Content-Type: application/json` | Store the document (`<= 1 MiB`, valid JSON) if the precondition holds: `If-Match: <etag>` requires a matching existing document (`412` on mismatch, `404` if missing); `If-None-Match: *` requires no document (`409` if one exists). Returns `204` with the new `ETag`. Missing preconditions are `400`. |
 | POST | `/v1/admin/accounts` | `Bearer <ADMIN_TOKEN>` | Create an account (`{"email"?: string, "status"?: "active"\|"inactive"}`; default status is `inactive`). Returns `201` `{"accountId", "accountKey", "status"}`; the key is shown once. |
-| POST | `/v1/checkout` | none | Create a Stripe Checkout subscription session. Returns `200` `{"sessionId"}`. |
+| POST | `/v1/checkout` | none | Create a Stripe Checkout subscription session. Returns `200` `{"sessionId","url"}` where `url` is the hosted Checkout page. Called cross-origin from the marketing site; origins in `SITE_ORIGINS` get CORS headers, and `OPTIONS` preflight returns `204` (not authenticated). |
 | POST | `/v1/stripe/webhook` | Stripe signature | Verify and apply webhook events. `401` bad signature, `400` stale timestamp or bad event, `200` otherwise. |
 | GET | `/v1/claim?session_id=` | none | Return `{"accountKey"}` once for a paid, unclaimed session; later calls return `404`. |
 | GET | `/claim.html` | same-origin | Static page that claims the key for a Checkout session and shows it, plus the pricing disclosure and a link to recovery. |
@@ -102,7 +103,7 @@ All URLs are relative to `https://<worker>/`.
 - Recovery email addresses come from Stripe Checkout; Stripe and Resend both process the address. The Worker never emails the account key itself, only a one-time reset link, and returns the same response whether or not an account matches.
 - Admin and signature comparisons are constant-time (`crypto.timingSafeEqual`); signature timestamps older than five minutes are rejected.
 - Request bodies are limited to 1 MiB before JSON parsing (`413`).
-- The Worker is stateless beyond D1 and needs no CORS headers; only `claim.html` calls `/v1/claim` from the same origin.
+- The Worker is stateless beyond D1. CORS is granted only on `POST /v1/checkout` (and its `OPTIONS` preflight) and only to origins listed in `SITE_ORIGINS` (default `https://sungrazer.dev,https://www.sungrazer.dev`), so the static marketing site can start Stripe Checkout without opening any other endpoint to browsers; `claim.html` and `reset.html`/`recover.html` call the Worker on the same origin. Set `SITE_ORIGINS` if the site moves to a preview domain or a `www` redirect you want to allow.
 - ETags are the quoted SHA-256 hex of the stored body.
 - There is no rate limiting in the Worker; put Cloudflare rate limiting or WAF rules in front of `/v1/checkout` and `/v1/claim` if abuse becomes a problem.
 

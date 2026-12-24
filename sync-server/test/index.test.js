@@ -483,7 +483,7 @@ test('POST /v1/checkout starts a monthly subscription session with an unclaimed 
       sessions: {
         create: async (params) => {
           seenParams = params;
-          return { id: 'cs_test_1' };
+          return { id: 'cs_test_1', url: 'https://checkout.stripe.com/c/pay/cs_test_1' };
         }
       }
     }
@@ -493,6 +493,7 @@ test('POST /v1/checkout starts a monthly subscription session with an unclaimed 
   assert.equal(res.status, 200);
   const data = await res.json();
   assert.equal(data.sessionId, 'cs_test_1');
+  assert.equal(data.url, 'https://checkout.stripe.com/c/pay/cs_test_1');
   assert.equal(seenParams.mode, 'subscription');
   assert.equal(seenParams.line_items[0].price, 'price_5_month');
   assert.equal(seenParams.success_url, 'https://example.com/claim.html?session_id={CHECKOUT_SESSION_ID}');
@@ -502,6 +503,78 @@ test('POST /v1/checkout starts a monthly subscription session with an unclaimed 
   assert.equal(session.status, 'pending');
   assert.equal(session.accountId, seenParams.metadata.accountId);
   assert.ok(session.accountKey);
+});
+
+test('POST /v1/checkout supports the marketing site origin and rejects other origins', async () => {
+  const env = createEnv({
+    PUBLIC_URL: 'https://sync.sungrazer.dev',
+    STRIPE_PRICE_ID: 'price_5_month'
+  });
+  const storage = new InMemoryStorage();
+  let checkoutCount = 0;
+  const stripe = {
+    checkout: {
+      sessions: {
+        create: async () => {
+          checkoutCount += 1;
+          const id = `cs_cors_${checkoutCount}`;
+          return { id, url: `https://checkout.stripe.com/c/pay/${id}` };
+        }
+      }
+    }
+  };
+  const worker = createWorker({ env, storage, stripe });
+
+  const preflight = await worker(
+    new Request('https://sync.sungrazer.dev/v1/checkout', {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://sungrazer.dev',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'content-type'
+      }
+    })
+  );
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), 'https://sungrazer.dev');
+  assert.ok(preflight.headers.get('Access-Control-Allow-Methods').includes('POST'));
+
+  const allowed = await worker(
+    new Request('https://sync.sungrazer.dev/v1/checkout', {
+      method: 'POST',
+      headers: { Origin: 'https://sungrazer.dev' }
+    })
+  );
+  assert.equal(allowed.status, 200);
+  assert.equal(allowed.headers.get('Access-Control-Allow-Origin'), 'https://sungrazer.dev');
+  assert.ok((await allowed.json()).url.startsWith('https://checkout.stripe.com/'));
+
+  const disallowed = await worker(
+    new Request('https://sync.sungrazer.dev/v1/checkout', {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example' }
+    })
+  );
+  assert.equal(disallowed.headers.get('Access-Control-Allow-Origin'), null);
+});
+
+test('POST /v1/checkout rejects a Stripe session without a Checkout URL', async () => {
+  const env = createEnv({
+    PUBLIC_URL: 'https://sync.sungrazer.dev',
+    STRIPE_PRICE_ID: 'price_5_month'
+  });
+  const storage = new InMemoryStorage();
+  const stripe = {
+    checkout: {
+      sessions: {
+        create: async () => ({ id: 'cs_no_url' })
+      }
+    }
+  };
+  const worker = createWorker({ env, storage, stripe });
+  const res = await worker(new Request('https://sync.sungrazer.dev/v1/checkout', { method: 'POST' }));
+  assert.equal(res.status, 502);
+  assert.equal(await storage.findCheckoutSession('cs_no_url'), null);
 });
 
 test('customer.subscription.updated maps the Stripe status to account access', async () => {

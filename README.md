@@ -516,7 +516,7 @@ providers:
 | --- | --- | --- |
 | **Sync file in a cloud folder** | Free | A folder inside a cloud drive you already sync (Dropbox, OneDrive, iCloud Drive, Nextcloud, …). |
 | **WebDAV server** | Free | A WebDAV folder URL, username, and password over HTTPS. |
-| **Sungrazer Sync** | $5/month | An account key from the Sungrazer Sync subscription; the server only stores the encrypted file. |
+| **Sungrazer Sync** | $5/month | An account key from the Sungrazer Sync subscription ([subscribe on the website](https://sungrazer.dev/#sync)); the server only stores the encrypted file. |
 
 The $5/month Sungrazer Sync price only covers the cost of running the sync
 relay server. Two free options — a cloud folder or your own WebDAV server —
