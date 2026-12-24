@@ -382,6 +382,18 @@
             <p class="settings-no-results" id="settings-no-results" role="status" hidden>No settings match that search.</p>
           </aside>
           <div id="settings-panes" class="settings-panes">
+            <section class="settings-pane" id="settings-pane-appearance" data-settings-pane="appearance" aria-labelledby="settings-pane-appearance-title">
+              <header class="settings-pane-header">
+                <h3 id="settings-pane-appearance-title">Appearance</h3>
+                <p class="settings-pane-hint">Choose a dark or light window, or follow the system. The terminal colour scheme is separate, under Terminal.</p>
+              </header>
+              <div class="settings-pane-body">
+                <label class="settings-field">Appearance
+                  <select id="appearance-mode"><option value="dark">Dark</option><option value="light">Light</option><option value="system">Follow system</option></select>
+                </label>
+                <p class="settings-note">Changes apply immediately.</p>
+              </div>
+            </section>
             <section class="settings-pane" id="settings-pane-terminal" data-settings-pane="terminal" aria-labelledby="settings-pane-terminal-title">
               <header class="settings-pane-header">
                 <h3 id="settings-pane-terminal-title">Terminal</h3>
@@ -395,6 +407,10 @@
                   <label class="settings-field">Font size<input id="terminal-font-size" type="number" min="10" max="32" required></label>
                   <label class="settings-field">Scrollback lines<input id="terminal-scrollback" type="number" min="100" max="128000" required></label>
                 </div>
+                <label class="settings-field">Minimum contrast ratio
+                  <select id="terminal-contrast-floor"><option value="0">Off</option><option value="4.5">AA (4.5:1)</option><option value="7">AAA (7:1)</option></select>
+                </label>
+                <label class="settings-check"><input type="checkbox" id="terminal-bright-bold" checked> Draw bold text in the bright ANSI colours</label>
                 <label class="settings-check"><input type="checkbox" id="reopen-devices"> Reconnect to open saved device tabs on startup</label>
                 <label class="settings-check"><input type="checkbox" id="confirm-multiline-paste" checked> Confirm before a paste runs more than one line</label>
                 <p class="settings-note">Changes apply immediately. A saved device can override these values with its own terminal preferences.</p>

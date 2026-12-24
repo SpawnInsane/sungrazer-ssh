@@ -74,7 +74,7 @@ describe("Settings registry integrity", () => {
   });
 
   it("registry covers the expected section ids", () => {
-    const expectedIds = ["terminal", "connection", "commands", "keywords", "vault", "known-hosts", "transfer", "updates", "diagnostics"];
+    const expectedIds = ["appearance", "terminal", "connection", "commands", "keywords", "vault", "known-hosts", "transfer", "updates", "diagnostics"];
     for (const id of expectedIds) {
       expect(settingsSections.some(s => s.id === id)).toBe(true);
     }
@@ -82,7 +82,8 @@ describe("Settings registry integrity", () => {
 
   it("registry anchors the controls the settings panes own", () => {
     const settingsIds = [
-      "terminal-theme","terminal-font-size","terminal-scrollback","reopen-devices",
+      "appearance-mode",
+      "terminal-theme","terminal-font-size","terminal-scrollback","terminal-contrast-floor","terminal-bright-bold","reopen-devices",
       "connection-options","device-terminal-options","dialog-submit","reset-connection-defaults",
       "saved-commands","command-filter","new-command","keyword-sets","vault-entries","known-hosts-list",
       "import-devices","export-devices","update-check","update-auto","update-prereleases",

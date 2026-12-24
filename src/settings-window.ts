@@ -32,6 +32,17 @@ export const settingsLastSectionKey = "sungrazer-ssh.settings.section";
 
 export const settingsSections: SettingsSection[] = [
   {
+    id: "appearance",
+    label: "Appearance",
+    group: "App preferences",
+    icon: "gear",
+    hint: "Dark or light window colours, or follow the system.",
+    terms: ["theme", "dark", "light", "colours", "colors", "mode", "system", "appearance"],
+    items: [
+      { anchor: "appearance-mode", label: "Appearance", terms: ["theme", "dark", "light", "system", "mode"] },
+    ],
+  },
+  {
     id: "terminal",
     label: "Terminal",
     group: "App preferences",
@@ -42,6 +53,8 @@ export const settingsSections: SettingsSection[] = [
       { anchor: "terminal-theme", label: "Colour scheme", terms: ["theme", "dark", "light", "solarized", "system"] },
       { anchor: "terminal-font-size", label: "Font size", terms: ["text", "type", "size"] },
       { anchor: "terminal-scrollback", label: "Scrollback lines", terms: ["history", "buffer", "lines"] },
+      { anchor: "terminal-contrast-floor", label: "Minimum contrast ratio", terms: ["legibility", "accessibility", "wcag", "aa", "aaa", "readable", "contrast"] },
+      { anchor: "terminal-bright-bold", label: "Bold text in bright colours", terms: ["bold", "bright", "bold-in-bright", "boldface"] },
       { anchor: "reopen-devices", label: "Reopen saved device tabs", terms: ["startup", "launch", "restore"] },
     ],
   },

@@ -12,6 +12,10 @@ export interface TerminalSettings {
   reopenDevices?: boolean;
   /** Ask before a clipboard paste submits more than one line. Absent means yes. */
   confirmMultilinePaste?: boolean;
+  /** Minimum contrast ratio for terminal text: 0 off, 4.5 AA, 7 AAA. */
+  minimumContrastRatio?: number;
+  /** Draw bold text in the bright ANSI colours. Absent means yes. */
+  brightBold?: boolean;
 }
 
 export interface SessionDescriptor {
@@ -37,6 +41,7 @@ export const keys = {
   defaults: "sungrazer-ssh-connection-defaults-v1",
   deviceLibrary: "sungrazer-ssh-device-library-v1",
   sidebar: "sungrazer-ssh-sidebar-v1",
+  appearance: "sungrazer-ssh-appearance-v1",
   keywords: "sungrazer-ssh-keywords-v1",
   updates: "sungrazer-ssh-updates-v1",
   shortcuts: "sungrazer-ssh-shortcuts-v1",
