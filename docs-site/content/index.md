@@ -21,7 +21,7 @@ It is built with [Tauri 2](https://v2.tauri.app/), a Rust backend, and an [xterm
     <span>Folders, imports, exports, connection defaults, credentials and SSH options.</span>
   </a>
   <a class="doc-card" href="sessions.html">
-    <strong>Sessions &amp; workspaces</strong>
+    <strong>Sessions &amp; tabs</strong>
     <span>Layouts, snapshots, command broadcast, logging, highlighting, shortcuts and emulations.</span>
   </a>
   <a class="doc-card" href="security.html">
