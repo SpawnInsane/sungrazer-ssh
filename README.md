@@ -378,7 +378,8 @@ in the terminal.
   custom accent has too little contrast against the background. UI font size
   (12–18 px), line height, and a Comfortable or Compact density are set in the
   same pane; compact density tightens list rows, dialog padding, and toolbar
-  heights across the window. Changes apply immediately.
+  heights across the window, and the native window title bar and background
+  follow the active theme. Changes apply immediately.
 - **Settings → Terminal** reopens saved SSH and SFTP device tabs at startup;
   this is off by default. It also chooses a terminal colour scheme (including
   following the system), enforces a minimum text contrast ratio (off, WCAG AA,
