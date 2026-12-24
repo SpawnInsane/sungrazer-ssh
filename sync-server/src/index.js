@@ -2,8 +2,11 @@ import { sha256hex, secureEqual, hmacHex } from './util.js';
 import { InMemoryStorage } from './storage.js';
 import { createStripeClient } from './stripe.js';
 import { createD1Storage } from './d1storage.js';
+import { createEmailClient } from './email.js';
 
 const MAX_BODY_SIZE = 1024 * 1024; // 1 MiB
+const DEFAULT_RECOVERY_TTL_MINUTES = 30;
+const DEFAULT_RECOVERY_COOLDOWN_SECONDS = 60;
 
 const CLAIM_HTML = `<!doctype html>
 <html>
@@ -16,6 +19,7 @@ const CLAIM_HTML = `<!doctype html>
   <p>Sungrazer Sync costs $5/month only to cover the cost of running this relay server. The cloud-folder and WebDAV sync options in the Sungrazer SSH app are free and do the same end-to-end encrypted sync.</p>
   <p id="status">Loading...</p>
   <pre id="key"></pre>
+  <p><a href="/recover.html">Lost your account key? Recover it by email</a></p>
   <script>
     (async () => {
       const params = new URLSearchParams(location.search);
@@ -43,6 +47,111 @@ const CLAIM_HTML = `<!doctype html>
 </body>
 </html>`;
 
+const RECOVER_HTML = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Recover your Sungrazer Sync account key</title>
+</head>
+<body>
+  <h1>Recover your Sungrazer Sync account key</h1>
+  <p>Enter the email address you used at checkout. If an account exists for it, we will email a one-time link that issues a new account key. The old key stops working after the reset.</p>
+  <p>The $5/month price only covers the cost of running this relay; cloud-folder and WebDAV sync in the app are free.</p>
+  <form id="recover">
+    <label>Email <input id="email" type="email" autocomplete="email" required></label>
+    <button type="submit" id="send">Email me a recovery link</button>
+  </form>
+  <p id="status" role="status"></p>
+  <script>
+    (async () => {
+      const status = document.getElementById('status');
+      document.getElementById('recover').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const email = document.getElementById('email').value;
+        status.textContent = 'Sending...';
+        try {
+          const res = await fetch('/v1/account/recover', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: email })
+          });
+          const data = await res.json().catch(() => ({}));
+          status.textContent = (data && data.message) || 'If an account exists for that email, a recovery link has been sent.';
+        } catch (err) {
+          status.textContent = 'Could not reach the server.';
+        }
+      });
+    })();
+  </script>
+</body>
+</html>`;
+
+const RESET_HTML = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reset your Sungrazer Sync account key</title>
+</head>
+<body>
+  <h1>Reset your Sungrazer Sync account key</h1>
+  <p>This issues a new account key and stops the old one from working. Your encrypted sync file is not changed.</p>
+  <p id="status">Checking the recovery link...</p>
+  <button type="button" id="reset" disabled>Generate a new account key</button>
+  <pre id="key"></pre>
+  <p id="next" hidden>Paste this key into Sungrazer SSH under Settings &rarr; Sync &rarr; Sungrazer Sync &rarr; Account key. Keep it safe; it is shown only once.</p>
+  <script>
+    (async () => {
+      const status = document.getElementById('status');
+      const key = document.getElementById('key');
+      const next = document.getElementById('next');
+      const button = document.getElementById('reset');
+      const token = new URLSearchParams(location.search).get('token') || '';
+      if (!token) {
+        status.textContent = 'This page needs the recovery link from your email.';
+        return;
+      }
+      status.textContent = 'Select the button to replace your account key.';
+      button.disabled = false;
+      button.addEventListener('click', async () => {
+        button.disabled = true;
+        status.textContent = 'Generating a new key...';
+        try {
+          const res = await fetch('/v1/account/reset', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: token })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data.accountKey) {
+            key.textContent = data.accountKey;
+            next.hidden = false;
+            status.textContent = 'Your new account key (shown only once):';
+          } else {
+            status.textContent = (data && data.error) || ('Could not reset the key (' + res.status + ').');
+          }
+        } catch (err) {
+          status.textContent = 'Could not reach the server.';
+        }
+      });
+    })();
+  </script>
+</body>
+</html>`;
+
+function normalizeEmail(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed.length < 3 || trimmed.length > 254) return null;
+  if (trimmed.includes(' ') || trimmed.includes('	')) return null;
+  const at = trimmed.indexOf('@');
+  if (at <= 0 || at !== trimmed.lastIndexOf('@')) return null;
+  const domain = trimmed.slice(at + 1);
+  if (!domain.includes('.') || domain.startsWith('.') || domain.endsWith('.')) return null;
+  return trimmed;
+}
+
 function generateAccountKey() {
   const bytes = new Uint8Array(32);
   crypto.getRandomValues(bytes);
@@ -65,7 +174,8 @@ export function createWorker(config = {}) {
   const {
     env = {},
     storage = new InMemoryStorage(),
-    stripe = createStripeClient(env)
+    stripe = createStripeClient(env),
+    email = createEmailClient(env)
   } = config;
 
   const jsonResponse = (status, obj, headers = {}) =>
@@ -196,6 +306,11 @@ export function createWorker(config = {}) {
     if (email !== undefined && email !== null && typeof email !== 'string') {
       return jsonResponse(400, { error: 'email must be a string' });
     }
+    if (typeof email === 'string') {
+      const normalized = normalizeEmail(email);
+      if (!normalized) return jsonResponse(400, { error: 'email is not valid' });
+      email = normalized;
+    }
     if (status === undefined || status === null) status = 'inactive';
     if (status !== 'active' && status !== 'inactive') {
       return jsonResponse(400, { error: 'status must be active or inactive' });
@@ -283,6 +398,9 @@ export function createWorker(config = {}) {
     if (!obj || !obj.id) return;
     const sessionRec = await storage.findCheckoutSession(obj.id);
     if (!sessionRec) return;
+    const customerEmail =
+      normalizeEmail(obj.customer_details && obj.customer_details.email) ||
+      normalizeEmail(obj.customer_email);
 
     let account = await storage.findAccountById(sessionRec.accountId);
     if (!account) {
@@ -291,11 +409,14 @@ export function createWorker(config = {}) {
         id: sessionRec.accountId,
         keyHash,
         status: 'active',
-        email: null
+        email: customerEmail
       };
       await storage.createAccount(account);
     } else {
-      await storage.updateAccount(account.id, { status: 'active' });
+      await storage.updateAccount(account.id, {
+        status: 'active',
+        email: account.email || customerEmail || null
+      });
     }
 
     if (obj.subscription) {
@@ -419,6 +540,97 @@ export function createWorker(config = {}) {
     return jsonResponse(200, { accountKey });
   }
 
+  async function handleRecover(request) {
+    if (request.method !== 'POST') return jsonResponse(405, { error: 'method not allowed' });
+    if (request.headers.get('Content-Length') && Number(request.headers.get('Content-Length')) > 4096) {
+      return jsonResponse(413, { error: 'payload too large' });
+    }
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse(400, { error: 'invalid JSON' });
+    }
+    const emailAddress = normalizeEmail(body && body.email);
+    if (!emailAddress) return jsonResponse(400, { error: 'Enter a valid email address.' });
+    const generic = {
+      ok: true,
+      message: 'If an account exists for that email, a recovery link has been sent.'
+    };
+    const account = await storage.findAccountByEmail(emailAddress);
+    if (!account) return jsonResponse(200, generic);
+    const now = Date.now();
+    const configuredCooldown = Number(env.RECOVERY_COOLDOWN_SECONDS);
+    const cooldownSeconds = Number.isFinite(configuredCooldown) && configuredCooldown > 0
+      ? configuredCooldown
+      : DEFAULT_RECOVERY_COOLDOWN_SECONDS;
+    const latest = await storage.findLatestRecoveryToken(account.id);
+    if (latest && now - latest.createdAt < cooldownSeconds * 1000) {
+      return jsonResponse(200, generic);
+    }
+    const configuredTtl = Number(env.RECOVERY_TOKEN_TTL_MINUTES);
+    const ttlMinutes = Number.isFinite(configuredTtl) && configuredTtl > 0
+      ? Math.min(configuredTtl, 240)
+      : DEFAULT_RECOVERY_TTL_MINUTES;
+    const token = generateAccountKey();
+    await storage.createRecoveryToken({
+      tokenHash: sha256hex(token),
+      accountId: account.id,
+      expiresAt: now + ttlMinutes * 60 * 1000,
+      createdAt: now
+    });
+    const base = (env.PUBLIC_URL || 'https://sync.sungrazer.dev').replace(/\/+$/, '');
+    const link = base + '/reset.html?token=' + encodeURIComponent(token);
+    try {
+      await email.send({
+        to: account.email,
+        subject: 'Reset your Sungrazer Sync account key',
+        text:
+          'Someone asked to recover the Sungrazer Sync account key for this address.\n\n' +
+          'Open this link within ' + ttlMinutes + ' minutes to generate a new key. The link works once, and the old key stops working after the reset:\n' +
+          link + '\n\n' +
+          'If you did not ask for this, ignore this email and your key stays the same.\n',
+        html:
+          '<p>Someone asked to recover the Sungrazer Sync account key for this address.</p>' +
+          '<p><a href="' + link + '">Generate a new account key</a> — the link works once and expires in ' +
+          ttlMinutes + ' minutes. The old key stops working after the reset.</p>' +
+          '<p>If you did not ask for this, ignore this email and your key stays the same.</p>'
+      });
+    } catch (error) {
+      console.error('recovery email could not be sent');
+    }
+    return jsonResponse(200, generic);
+  }
+
+  async function handleReset(request) {
+    if (request.method !== 'POST') return jsonResponse(405, { error: 'method not allowed' });
+    if (request.headers.get('Content-Length') && Number(request.headers.get('Content-Length')) > 4096) {
+      return jsonResponse(413, { error: 'payload too large' });
+    }
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse(400, { error: 'invalid JSON' });
+    }
+    const token = body && typeof body.token === 'string' ? body.token.trim() : '';
+    if (!token || token.length > 256) {
+      return jsonResponse(400, { error: 'This recovery link is invalid or has expired.' });
+    }
+    const accountId = await storage.consumeRecoveryToken(sha256hex(token), Date.now());
+    if (!accountId) {
+      return jsonResponse(400, { error: 'This recovery link is invalid or has expired.' });
+    }
+    const account = await storage.findAccountById(accountId);
+    if (!account) {
+      return jsonResponse(400, { error: 'This recovery link is invalid or has expired.' });
+    }
+    const accountKey = generateAccountKey();
+    await storage.updateAccount(account.id, { keyHash: sha256hex(accountKey) });
+    await storage.invalidateRecoveryTokens(account.id);
+    return jsonResponse(200, { accountKey });
+  }
+
   async function handle(request) {
     let url;
     try {
@@ -434,7 +646,11 @@ export function createWorker(config = {}) {
     if (path === '/v1/checkout') return handleCheckout(request);
     if (path === '/v1/stripe/webhook') return handleStripeWebhook(request);
     if (path === '/v1/claim') return handleClaim(request, url);
+    if (path === '/v1/account/recover') return handleRecover(request);
+    if (path === '/v1/account/reset') return handleReset(request);
     if (path === '/claim.html') return htmlResponse(200, CLAIM_HTML);
+    if (path === '/recover.html') return htmlResponse(200, RECOVER_HTML);
+    if (path === '/reset.html') return htmlResponse(200, RESET_HTML);
     return jsonResponse(404, { error: 'not found' });
   }
 
@@ -451,7 +667,8 @@ export default function fetchHandler(request, env, ctx) {
   const worker = createWorker({
     env,
     storage: createD1Storage(env.DB),
-    stripe: createStripeClient(env)
+    stripe: createStripeClient(env),
+    email: createEmailClient(env)
   });
   return worker(request);
 }

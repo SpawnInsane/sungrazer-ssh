@@ -31,3 +31,14 @@ CREATE TABLE IF NOT EXISTS stripe_subscriptions (
   status TEXT NOT NULL DEFAULT 'active',
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS recovery_tokens (
+  token_hash TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_recovery_tokens_account ON recovery_tokens(account_id);
+CREATE INDEX IF NOT EXISTS idx_accounts_email ON accounts(email);

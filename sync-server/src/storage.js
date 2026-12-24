@@ -6,6 +6,7 @@ export class InMemoryStorage {
     this.documents = new Map(); // accountId -> { body, etag }
     this.checkoutSessions = new Map(); // id -> session
     this.stripeSubscriptions = new Map(); // id -> subscription
+    this.recoveryTokens = new Map(); // tokenHash -> token
   }
 
   async findAccountByKeyHash(keyHash) {
@@ -81,5 +82,46 @@ export class InMemoryStorage {
     if (!sub) return null;
     Object.assign(sub, patch);
     return sub;
+  }
+
+  async findAccountByEmail(email) {
+    const wanted = String(email).trim().toLowerCase();
+    if (!wanted) return null;
+    const matches = [...this.accounts.values()].filter(
+      (account) => account.email && String(account.email).trim().toLowerCase() === wanted
+    );
+    if (!matches.length) return null;
+    return matches.find((account) => account.status === 'active') || matches[matches.length - 1];
+  }
+
+  async createRecoveryToken(token) {
+    if (this.recoveryTokens.has(token.tokenHash)) {
+      throw new Error('recovery token already exists');
+    }
+    this.recoveryTokens.set(token.tokenHash, token);
+    return token;
+  }
+
+  async findLatestRecoveryToken(accountId) {
+    let latest = null;
+    for (const token of this.recoveryTokens.values()) {
+      if (token.accountId === accountId && (!latest || token.createdAt > latest.createdAt)) {
+        latest = token;
+      }
+    }
+    return latest;
+  }
+
+  async consumeRecoveryToken(tokenHash, now) {
+    const token = this.recoveryTokens.get(tokenHash);
+    if (!token || token.used || token.expiresAt <= now) return null;
+    token.used = 1;
+    return token.accountId;
+  }
+
+  async invalidateRecoveryTokens(accountId) {
+    for (const token of this.recoveryTokens.values()) {
+      if (token.accountId === accountId) token.used = 1;
+    }
   }
 }

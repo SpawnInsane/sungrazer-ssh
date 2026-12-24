@@ -556,4 +556,262 @@ test('GET /claim.html returns HTML page', async () => {
   assert.ok(html.includes('Claim your sync account key'), 'HTML should contain claim heading');
   assert.ok(html.includes('$5/month only to cover'), 'HTML should disclose the relay cost');
   assert.ok(html.includes('free'), 'HTML should mention the free options');
+  assert.ok(html.includes('/recover.html'), 'HTML should link to account recovery');
+});
+
+test('GET /recover.html and /reset.html return the recovery pages', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://example.com' });
+  const storage = new InMemoryStorage();
+  const worker = createWorker({ env, storage });
+  const recover = await worker(new Request('https://example.com/recover.html'));
+  assert.equal(recover.status, 200);
+  const recoverHtml = await recover.text();
+  assert.ok(recoverHtml.includes('Recover your Sungrazer Sync account key'));
+  assert.ok(recoverHtml.includes('free'), 'recovery page should mention the free options');
+  const reset = await worker(new Request('https://example.com/reset.html'));
+  assert.equal(reset.status, 200);
+  const resetHtml = await reset.text();
+  assert.ok(resetHtml.includes('Reset your Sungrazer Sync account key'));
+  assert.ok(resetHtml.includes('Settings'), 'reset page explains where to paste the key');
+});
+
+test('recover emails a one-time link and reset replaces the account key', async () => {
+  const env = createEnv({
+    PUBLIC_URL: 'https://example.com',
+    RECOVERY_TOKEN_TTL_MINUTES: '10'
+  });
+  const storage = new InMemoryStorage();
+  const sent = [];
+  const email = {
+    async send(message) {
+      sent.push(message);
+    }
+  };
+  const worker = createWorker({ env, storage, email });
+  await storage.createAccount({
+    id: 'acct_recover',
+    keyHash: sha256hex('old-account-key'),
+    status: 'active',
+    email: 'buyer@example.com'
+  });
+
+  const recover = await worker(new Request('https://example.com/v1/account/recover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: ' BUYER@example.com ' })
+  }));
+  assert.equal(recover.status, 200);
+  const recoverData = await recover.json();
+  assert.equal(recoverData.ok, true);
+  assert.ok(recoverData.message.includes('If an account exists'));
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].to, 'buyer@example.com');
+  assert.ok(sent[0].subject.includes('Reset your Sungrazer Sync account key'));
+  const linkLine = sent[0].text
+    .split('\n')
+    .find((line) => line.startsWith('https://example.com/reset.html?token='));
+  assert.ok(linkLine, 'email should carry the reset link');
+  const token = new URL(linkLine).searchParams.get('token');
+  assert.ok(token && token.length >= 40);
+  const tokenHash = sha256hex(token);
+  assert.equal(storage.recoveryTokens.has(token), false, 'only the token hash is stored');
+  const storedToken = await storage.findLatestRecoveryToken('acct_recover');
+  assert.equal(storedToken.tokenHash, tokenHash);
+  assert.equal(storedToken.expiresAt - storedToken.createdAt, 10 * 60 * 1000);
+
+  const reset = await worker(new Request('https://example.com/v1/account/reset', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token })
+  }));
+  assert.equal(reset.status, 200);
+  const resetData = await reset.json();
+  assert.ok(resetData.accountKey && resetData.accountKey.length >= 40);
+  assert.notEqual(resetData.accountKey, 'old-account-key');
+  assert.equal(await storage.findAccountByKeyHash(sha256hex('old-account-key')), null);
+  assert.ok(await storage.findAccountByKeyHash(sha256hex(resetData.accountKey)));
+
+  // The new key opens the document endpoint and the old one is rejected.
+  const oldAuth = await worker(new Request('https://example.com/v1/doc', {
+    headers: { Authorization: 'Bearer old-account-key' }
+  }));
+  assert.equal(oldAuth.status, 401);
+  const newAuth = await worker(new Request('https://example.com/v1/doc', {
+    headers: { Authorization: 'Bearer ' + resetData.accountKey }
+  }));
+  assert.equal(newAuth.status, 404, 'authenticated, with no document yet');
+
+  // The link works once.
+  const again = await worker(new Request('https://example.com/v1/account/reset', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token })
+  }));
+  assert.equal(again.status, 400);
+});
+
+test('recover answers generically, ignores unknown emails and cools down', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://example.com' });
+  const storage = new InMemoryStorage();
+  const sent = [];
+  const email = {
+    async send(message) {
+      sent.push(message);
+    }
+  };
+  const worker = createWorker({ env, storage, email });
+  await storage.createAccount({
+    id: 'acct_cool',
+    keyHash: sha256hex('key-cool'),
+    status: 'active',
+    email: 'cool@example.com'
+  });
+
+  const unknown = await worker(new Request('https://example.com/v1/account/recover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'nobody@example.com' })
+  }));
+  assert.equal(unknown.status, 200);
+  const unknownData = await unknown.json();
+  assert.ok(unknownData.message.includes('If an account exists'));
+  assert.equal(sent.length, 0);
+
+  const invalid = await worker(new Request('https://example.com/v1/account/recover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'not-an-email' })
+  }));
+  assert.equal(invalid.status, 400);
+
+  const first = await worker(new Request('https://example.com/v1/account/recover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'cool@example.com' })
+  }));
+  assert.equal(first.status, 200);
+  assert.equal(sent.length, 1);
+  const second = await worker(new Request('https://example.com/v1/account/recover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'cool@example.com' })
+  }));
+  assert.equal(second.status, 200);
+  assert.equal(sent.length, 1, 'a second request inside the cooldown sends no email');
+});
+
+test('recover stays generic when the email provider fails', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://example.com' });
+  const storage = new InMemoryStorage();
+  const email = {
+    async send() {
+      throw new Error('Resend responded 500');
+    }
+  };
+  const worker = createWorker({ env, storage, email });
+  await storage.createAccount({
+    id: 'acct_fail',
+    keyHash: sha256hex('key-fail'),
+    status: 'active',
+    email: 'fail@example.com'
+  });
+  const res = await worker(new Request('https://example.com/v1/account/recover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'fail@example.com' })
+  }));
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.ok(data.message.includes('If an account exists'));
+});
+
+test('reset rejects expired, unknown and missing tokens', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://example.com' });
+  const storage = new InMemoryStorage();
+  const worker = createWorker({ env, storage });
+  await storage.createAccount({
+    id: 'acct_expired',
+    keyHash: sha256hex('key-expired'),
+    status: 'active',
+    email: 'expired@example.com'
+  });
+  await storage.createRecoveryToken({
+    tokenHash: sha256hex('expired-token'),
+    accountId: 'acct_expired',
+    expiresAt: Date.now() - 1000,
+    createdAt: Date.now() - 60 * 60 * 1000,
+    used: 0
+  });
+  const expired = await worker(new Request('https://example.com/v1/account/reset', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: 'expired-token' })
+  }));
+  assert.equal(expired.status, 400);
+  const unknown = await worker(new Request('https://example.com/v1/account/reset', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: 'never-issued' })
+  }));
+  assert.equal(unknown.status, 400);
+  const missing = await worker(new Request('https://example.com/v1/account/reset', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({})
+  }));
+  assert.equal(missing.status, 400);
+});
+
+test('a completed checkout stores the buyer email for recovery', async () => {
+  const env = createEnv({
+    PUBLIC_URL: 'https://example.com',
+    STRIPE_WEBHOOK_SECRET: 'whsec_test_123'
+  });
+  const storage = new InMemoryStorage();
+  const sent = [];
+  const email = {
+    async send(message) {
+      sent.push(message);
+    }
+  };
+  const worker = createWorker({ env, storage, email });
+  await storage.createCheckoutSession({
+    id: 'cs_email_1',
+    accountId: 'acct_email',
+    accountKey: 'purchased-account-key',
+    status: 'pending',
+    claimed: 0
+  });
+  const payload = {
+    type: 'checkout.session.completed',
+    data: {
+      object: {
+        id: 'cs_email_1',
+        subscription: 'sub_email',
+        customer: 'cus_email',
+        customer_details: { email: 'stripe-buyer@example.com' }
+      }
+    }
+  };
+  const timestamp = Math.floor(Date.now() / 1000);
+  const body = JSON.stringify(payload);
+  const sig = hmacHex(env.STRIPE_WEBHOOK_SECRET, `${timestamp}.${body}`);
+  const webhook = await worker(new Request('https://example.com/v1/stripe/webhook', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Stripe-Signature': `t=${timestamp},v1=${sig}` },
+    body
+  }));
+  assert.equal(webhook.status, 200);
+  const account = await storage.findAccountById('acct_email');
+  assert.equal(account.status, 'active');
+  assert.equal(account.email, 'stripe-buyer@example.com');
+
+  const recover = await worker(new Request('https://example.com/v1/account/recover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'stripe-buyer@example.com' })
+  }));
+  assert.equal(recover.status, 200);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].to, 'stripe-buyer@example.com');
 });

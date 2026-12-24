@@ -96,6 +96,66 @@ export function createD1Storage(db) {
         .bind(next.accountId, next.customerId || null, next.status || 'active', id)
         .run();
       return next;
+    },
+    async findAccountByEmail(email) {
+      const wanted = String(email).trim();
+      if (!wanted) return null;
+      return (
+        await db
+          .prepare(
+            "SELECT * FROM accounts WHERE email IS NOT NULL AND lower(email) = lower(?1) " +
+              "ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, created_at DESC LIMIT 1"
+          )
+          .bind(wanted)
+          .first()
+      ) || null;
+    },
+    async createRecoveryToken(token) {
+      await db
+        .prepare(
+          'INSERT INTO recovery_tokens (token_hash, account_id, expires_at, created_at, used) VALUES (?1, ?2, ?3, ?4, 0)'
+        )
+        .bind(token.tokenHash, token.accountId, token.expiresAt, token.createdAt)
+        .run();
+      return token;
+    },
+    async findLatestRecoveryToken(accountId) {
+      const row = await db
+        .prepare(
+          'SELECT token_hash, account_id, expires_at, created_at, used FROM recovery_tokens WHERE account_id = ?1 ORDER BY created_at DESC LIMIT 1'
+        )
+        .bind(accountId)
+        .first();
+      return row
+        ? {
+            tokenHash: row.token_hash,
+            accountId: row.account_id,
+            expiresAt: row.expires_at,
+            createdAt: row.created_at,
+            used: row.used,
+          }
+        : null;
+    },
+    async consumeRecoveryToken(tokenHash, now) {
+      const row = await db
+        .prepare('SELECT account_id FROM recovery_tokens WHERE token_hash = ?1')
+        .bind(tokenHash)
+        .first();
+      if (!row) return null;
+      const result = await db
+        .prepare(
+          'UPDATE recovery_tokens SET used = 1 WHERE token_hash = ?1 AND used = 0 AND expires_at > ?2'
+        )
+        .bind(tokenHash, now)
+        .run();
+      const changes = result && result.meta ? result.meta.changes : 0;
+      return changes === 1 ? row.account_id : null;
+    },
+    async invalidateRecoveryTokens(accountId) {
+      await db
+        .prepare('UPDATE recovery_tokens SET used = 1 WHERE account_id = ?1 AND used = 0')
+        .bind(accountId)
+        .run();
     }
   };
 }

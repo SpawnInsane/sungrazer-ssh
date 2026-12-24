@@ -526,6 +526,8 @@ changes; the pane shows the last result and how many records moved. While
 Sungrazer SSH is open it also checks the sync location about every two
 minutes and refreshes the device list when another computer's changes arrive.
 
+Lost the Sungrazer Sync account key? Enter the email used at checkout at `https://sync.sungrazer.dev/recover.html` and follow the one-time link emailed from `noreply@sungrazer.dev`. It issues a new account key and stops the old one from working; the encrypted sync file and your sync passphrase or recovery code are unchanged, so you still need that passphrase or recovery code to decrypt the library on the new key.
+
 Each device and login is a separate encrypted record. A change made on one
 computer is pushed and pulled on the next sync; when the same record changed on
 two computers, the newer edit wins and the losing edit is kept encrypted under

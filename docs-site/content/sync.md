@@ -59,6 +59,7 @@ If another computer saves the file while this one is uploading, the save is reje
 - **Disconnect** stops syncing on that computer, removes the stored sync key and provider secret, and keeps the device library, saved logins, backups, and conflict archives. The remote file is left alone.
 - **Changing computers or starting over** at the same location requires an existing sync: create refuses to overwrite one so it cannot clobber another computer's data. Join the existing sync with its passphrase or recovery code, or remove the remote `sungrazer-sync.json` (cloud folder or WebDAV) before creating a new sync there.
 - **Forgot the passphrase:** join a computer with the recovery code. Without the passphrase and without the recovery code the data cannot be decrypted by anyone — including the developer — because there is no key escrow or reset. Start a new sync at a fresh location (or with a new Sungrazer Sync account) to begin again.
+- **Lost the Sungrazer Sync account key:** open `https://sync.sungrazer.dev/recover.html`, enter the email used at Stripe Checkout, and follow the one-time link emailed from `noreply@sungrazer.dev`. It issues a fresh account key and stops the old one from working; the encrypted file is unchanged, so the sync passphrase or recovery code is still needed to decrypt it on the new key. Only the reset-link token is stored on the server (hashed, single-use, 30-minute expiry), and the request always returns the same message whether or not an account matches.
 
 ## Guarantees
 

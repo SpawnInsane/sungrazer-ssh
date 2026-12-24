@@ -25,21 +25,32 @@ The Worker is plain ES modules and the test suite injects an in-memory storage a
 | File | Purpose |
 |------|---------|
 | `wrangler.toml` | Worker configuration (`nodejs_compat` is required for `node:crypto`). |
-| `schema.sql` | D1 tables: `accounts`, `documents`, `checkout_sessions`, `stripe_subscriptions`. |
-| `src/index.js` | Request handler. Exports `createWorker({ env, storage, stripe })` for tests and a default `fetch(request, env)` for Cloudflare; the default refuses to serve without a D1 `DB` binding. |
+| `schema.sql` | D1 tables: `accounts`, `documents`, `checkout_sessions`, `stripe_subscriptions`, `recovery_tokens`. |
+| `src/index.js` | Request handler. Exports `createWorker({ env, storage, stripe, email })` for tests and a default `fetch(request, env)` for Cloudflare; the default refuses to serve without a D1 `DB` binding. |
 | `src/util.js` | `sha256hex`, `computeEtag`, `secureEqual` (constant-time), `hmacHex`. |
 | `src/storage.js` | `InMemoryStorage`, mirroring the D1 adapter for tests. |
 | `src/d1storage.js` | `createD1Storage(db)` using `db.prepare().bind().first()/run()`. |
 | `src/stripe.js` | Stripe Checkout session creation against `https://api.stripe.com/v1/checkout/sessions`. |
+| `src/email.js` | Recovery email delivery through Resend (`https://api.resend.com/emails`). |
 | `test/index.test.js` | Test suite. |
 
 ## Deployment
 
 1. `wrangler d1 create sungrazer-sync`, then copy the database id into a `[[d1_databases]]` block in `wrangler.toml` with `binding = "DB"` and `database_name = "sungrazer-sync"`.
 2. Apply the schema: `wrangler d1 execute sungrazer-sync --remote --file=schema.sql`.
-3. Set secrets: `wrangler secret put ADMIN_TOKEN`, `STRIPE_API_KEY`, `STRIPE_WEBHOOK_SECRET`.
-4. Set `PUBLIC_URL` (for example `https://sync.sungrazer.dev`) and `STRIPE_PRICE_ID` as Worker vars in `wrangler.toml`.
+3. Set secrets: `wrangler secret put ADMIN_TOKEN`, `STRIPE_API_KEY`, `STRIPE_WEBHOOK_SECRET`, `RESEND_API_KEY`.
+4. Set `PUBLIC_URL` (for example `https://sync.sungrazer.dev`), `STRIPE_PRICE_ID` and optionally `MAIL_FROM` as Worker vars in `wrangler.toml`.
 5. `wrangler deploy`.
+
+### Resend (account-key recovery email)
+
+Recovery links are sent from **`Sungrazer Sync <noreply@sungrazer.dev>`** (overridable with `MAIL_FROM`) through [Resend](https://resend.com):
+
+1. Add `sungrazer.dev` as a sending domain in Resend and publish the SPF/DKIM records it gives you in Cloudflare DNS; wait until the domain shows verified.
+2. Create an API key with sending permission and store it as `RESEND_API_KEY` (`wrangler secret put RESEND_API_KEY`).
+3. Verify a real recovery email end to end in production before relying on it; the test suite injects a fake email client and never calls Resend.
+
+The Worker collects the buyer's email from the Stripe `checkout.session.completed` event (`customer_details.email`, falling back to `customer_email`) and stores it on the account. `POST /v1/account/recover` emails one single-use link (`<PUBLIC_URL>/reset.html?token=…`) that expires after 30 minutes; `POST /v1/account/reset` consumes the link, issues a new account key and replaces the stored hash, so the old key stops working immediately. Requests are throttled to one email per account per 60 seconds and always answer with the same generic message so the endpoint cannot be used to enumerate accounts. If several accounts share one email address, recovery picks the active one, else the newest; ask buyers to use one address per account.
 
 ## Environment variables
 
@@ -50,6 +61,10 @@ The Worker is plain ES modules and the test suite injects an in-memory storage a
 | `STRIPE_API_KEY` | Stripe secret key used to create Checkout sessions. |
 | `STRIPE_WEBHOOK_SECRET` | Signing secret for `Stripe-Signature` verification. |
 | `STRIPE_PRICE_ID` | Stripe price id for the $5/month subscription. |
+| `RESEND_API_KEY` | Resend API key used to send account-key recovery emails. |
+| `MAIL_FROM` | Optional sender; defaults to `Sungrazer Sync <noreply@sungrazer.dev>`. |
+| `RECOVERY_TOKEN_TTL_MINUTES` | Optional recovery-link lifetime; default 30, clamped to 240. |
+| `RECOVERY_COOLDOWN_SECONDS` | Optional delay between recovery emails per account; default 60. |
 
 ## Stripe setup
 
@@ -74,11 +89,17 @@ All URLs are relative to `https://<worker>/`.
 | POST | `/v1/checkout` | none | Create a Stripe Checkout subscription session. Returns `200` `{"sessionId"}`. |
 | POST | `/v1/stripe/webhook` | Stripe signature | Verify and apply webhook events. `401` bad signature, `400` stale timestamp or bad event, `200` otherwise. |
 | GET | `/v1/claim?session_id=` | none | Return `{"accountKey"}` once for a paid, unclaimed session; later calls return `404`. |
-| GET | `/claim.html` | same-origin | Static page that claims the key for a Checkout session and shows it, plus the pricing disclosure. |
+| GET | `/claim.html` | same-origin | Static page that claims the key for a Checkout session and shows it, plus the pricing disclosure and a link to recovery. |
+| POST | `/v1/account/recover` | none | Body `{"email"}`. Emails a single-use reset link if an account matches; always returns `200` with the same generic message so accounts cannot be enumerated (`400` only for malformed email/JSON). Throttled per account. |
+| POST | `/v1/account/reset` | none | Body `{"token"}` from the emailed link. Consumes the single-use, 30-minute token, replaces the account key hash with a freshly generated key, invalidates other outstanding tokens, and returns `200` `{"accountKey"}` once. Invalid/used/expired tokens return `400`. |
+| GET | `/recover.html` | same-origin | Form to request a recovery email. |
+| GET | `/reset.html?token=` | same-origin | Page that exchanges the emailed token for a new account key on an explicit button click (so mail scanners opening the link do not consume it). |
 
 ### Security notes
 
 - Account keys are 32 random bytes (base64url). The `accounts` table stores only the SHA-256 hex of the key; the raw key is never logged. A **pending `checkout_sessions` row holds the one-time account key until the buyer opens the claim page**, then the `account_key` column is cleared and only the `claimed` flag remains. Protect D1 access accordingly.
+- Recovery tokens are also stored only as SHA-256 hashes (`recovery_tokens`) and are single-use with a default 30-minute expiry. A new reset invalidates every outstanding recovery token for the account and the previous account key. The emailed link is only exchanged for a key by a `POST` from `reset.html` on a button click, so link scanners that `GET` the page cannot burn it.
+- Recovery email addresses come from Stripe Checkout; Stripe and Resend both process the address. The Worker never emails the account key itself, only a one-time reset link, and returns the same response whether or not an account matches.
 - Admin and signature comparisons are constant-time (`crypto.timingSafeEqual`); signature timestamps older than five minutes are rejected.
 - Request bodies are limited to 1 MiB before JSON parsing (`413`).
 - The Worker is stateless beyond D1 and needs no CORS headers; only `claim.html` calls `/v1/claim` from the same origin.
