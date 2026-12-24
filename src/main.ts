@@ -1,6 +1,9 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
+import { WebglAddon } from "@xterm/addon-webgl";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
+import { LigaturesAddon } from "@xterm/addon-ligatures";
 import "@xterm/xterm/css/xterm.css";
 import "./style.css";
 import * as desktop from "./desktop";
@@ -53,6 +56,12 @@ import {
 } from "./terminal-typography";
 
 import { appearanceForExport } from "./appearance-export";
+import {
+  backgroundLayerStyle, backgroundWithAlpha, clampBackgroundBlur, clampBackgroundDim, clampBackgroundOpacity,
+  DEFAULT_TERMINAL_BACKGROUND, effectiveContrastFloor, effectiveThemeAlpha, isTranslucent,
+  normalizeTerminalBackground, parseBackgroundFit, parseBackgroundImage, validateBackgroundImage,
+  type BackgroundFit, type TerminalBackground,
+} from "./terminal-background";
 import { DEFAULT_BRIGHT_BOLD, DEFAULT_MINIMUM_CONTRAST_RATIO, colourSchemes } from "./terminal-schemes";
 import {
   createCustomScheme, EDITABLE_SLOTS, importScheme, isKnownScheme, MAX_CUSTOM_SCHEMES, parseCustomSchemes,
@@ -147,6 +156,8 @@ interface Session extends SessionDescriptor {
   terminal: Terminal;
   fit: FitAddon;
   find: SearchAddon;
+  webgl: WebglAddon | null;
+  ligatures: LigaturesAddon | null;
   state: SessionState;
   detail: string;
   id: string | null;
@@ -594,6 +605,21 @@ function currentAppearanceTheme(): { tokens: AppearanceTokens; base: ResolvedApp
 }
 
 /** Apply the resolved theme and accent tokens, colour scheme, and theme-colour meta tag. */
+function terminalBackground(): TerminalBackground {
+  return normalizeTerminalBackground({
+    opacity: settings.backgroundOpacity,
+    blur: settings.backgroundBlur,
+    dim: settings.backgroundDim,
+    fit: parseBackgroundFit(settings.backgroundFit),
+    image: parseBackgroundImage(settings.backgroundImage),
+  });
+}
+
+/** Desktop windows can only be truly transparent on Windows without private APIs. */
+function supportsDesktopTransparency(): boolean {
+  return desktop.isDesktop() && /Windows/i.test(navigator.userAgent);
+}
+
 function applyAppearance(): void {
   const { tokens: themeTokens, base } = currentAppearanceTheme();
   const tokens = withAccent(themeTokens, accentColor);
@@ -603,7 +629,9 @@ function applyAppearance(): void {
   for (const [name, value] of Object.entries(tokens)) root.style.setProperty(name, value);
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   if (meta) meta.content = tokens["--bg"];
-  void desktop.setWindowAppearance(base, tokens["--bg"]).catch(() => {});
+  const translucent = isTranslucent(terminalBackground()) && supportsDesktopTransparency();
+  root.classList.toggle("terminal-translucent", translucent);
+  void desktop.setWindowAppearance(base, tokens["--bg"], translucent).catch(() => {});
   const warning = accentContrastWarning(accentColor, tokens);
   const warningEl = document.getElementById("appearance-accent-warning");
   if (warningEl) {
@@ -635,20 +663,31 @@ function contrastFloor(value: number | undefined): number {
 function terminalOptions(endpoint: Endpoint | null) {
   const prefs = endpoint?.terminal;
   const scheme = storedScheme(prefs?.theme ?? settings.theme);
+  const background = terminalBackground();
+  const baseTheme = resolveSchemeWithCustom(customSchemes, scheme, systemTheme.matches).theme;
+  const alpha = effectiveThemeAlpha(background);
+  const baseColour = String(baseTheme.background ?? "#0b111a");
+  const theme = alpha < 1
+    ? { ...baseTheme, background: backgroundWithAlpha(baseColour, alpha) }
+    : baseTheme;
   return {
-    theme: resolveSchemeWithCustom(customSchemes, scheme, systemTheme.matches).theme,
+    theme,
+    allowTransparency: true,
     fontSize: prefs?.fontSize ?? settings.fontSize,
     scrollback: prefs?.scrollback ?? settings.scrollback,
     cursorStyle: prefs?.cursor ?? parseCursorStyle(settings.cursorStyle),
     cursorBlink: prefs?.cursorBlink ?? settings.cursorBlink ?? DEFAULT_TERMINAL_APPEARANCE.cursorBlink,
     cursorWidth: clampCursorWidth(prefs?.cursorWidth ?? settings.cursorWidth),
     cursorInactiveStyle: parseCursorInactiveStyle(prefs?.cursorInactive ?? settings.cursorInactiveStyle),
-    fontFamily: terminalFontFamily(prefs?.fontFamily ?? settings.fontFamily),
+    fontFamily: terminalFontFamily(prefs?.fontFamily ?? settings.fontFamily, settings.bundledFont !== false),
     fontWeight: clampFontWeight(prefs?.fontWeight ?? settings.fontWeight),
     fontWeightBold: clampFontWeightBold(prefs?.fontWeightBold ?? settings.fontWeightBold),
     lineHeight: clampLineHeight(prefs?.lineHeight ?? settings.lineHeight),
     letterSpacing: clampLetterSpacing(prefs?.letterSpacing ?? settings.letterSpacing),
-    minimumContrastRatio: contrastFloor(prefs?.minimumContrastRatio ?? settings.minimumContrastRatio),
+    minimumContrastRatio: effectiveContrastFloor(
+      contrastFloor(prefs?.minimumContrastRatio ?? settings.minimumContrastRatio),
+      background,
+    ),
     drawBoldTextInBrightColors: settings.brightBold ?? DEFAULT_BRIGHT_BOLD,
   } as const;
 }
@@ -941,6 +980,8 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
   const find = new SearchAddon();
   terminal.loadAddon(fit);
   terminal.loadAddon(find);
+  terminal.loadAddon(new Unicode11Addon());
+  terminal.unicode.activeVersion = settings.unicode11 === false ? "6" : "11";
   // Keep URLs received from SSH hosts as terminal text.
   terminal.parser.registerOscHandler(8, () => true);
   const pane = make("div", "terminal-pane");
@@ -953,7 +994,7 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
   pane.append(paneLabel, surface);
   panes.append(pane);
   const session: Session = {
-    endpoint, name, originalName: name, kind, serial, pane, terminal, fit, find, state: "starting", detail: `Starting ${sessionKinds[kind]}`,
+    endpoint, name, originalName: name, kind, serial, pane, terminal, fit, find, webgl: null, ligatures: null, state: "starting", detail: `Starting ${sessionKinds[kind]}`,
     id: null, removed: false, inputQueue: Promise.resolve(), pendingInput: [], logging: false, logPath: null, logPending: false,
     cipher: null,
     logSettings: endpoint?.logging ?? defaultLogSettings(),
@@ -979,6 +1020,8 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
   active = session;
   renderSessions();
   terminal.open(surface);
+  applyRendererAddons(session);
+  applyTerminalBackdrop(pane);
   fitTerminals(true);
   if (!findBar.hidden) findInTerminal();
   terminal.onData((text) => {
@@ -2329,6 +2372,18 @@ const cursorWidthInput = element<HTMLInputElement>("terminal-cursor-width");
 const cursorBlinkInput = element<HTMLInputElement>("terminal-cursor-blink");
 const contrastFloorSelect = element<HTMLSelectElement>("terminal-contrast-floor");
 const brightBoldToggle = element<HTMLInputElement>("terminal-bright-bold");
+const bundledFontToggle = element<HTMLInputElement>("terminal-bundled-font");
+const ligaturesToggle = element<HTMLInputElement>("terminal-ligatures");
+const unicode11Toggle = element<HTMLInputElement>("terminal-unicode11");
+const webglToggle = element<HTMLInputElement>("terminal-webgl");
+const bgOpacityInput = element<HTMLInputElement>("terminal-bg-opacity");
+const bgBlurInput = element<HTMLInputElement>("terminal-bg-blur");
+const bgDimInput = element<HTMLInputElement>("terminal-bg-dim");
+const bgFitSelect = element<HTMLSelectElement>("terminal-bg-fit");
+const bgImageButton = element<HTMLButtonElement>("terminal-bg-image");
+const bgImageClearButton = element<HTMLButtonElement>("terminal-bg-image-clear");
+const bgFileInput = element<HTMLInputElement>("terminal-bg-file");
+const bgStatus = element("terminal-bg-status");
 const reopenDevices = element<HTMLInputElement>("reopen-devices");
 const confirmPaste = element<HTMLInputElement>("confirm-multiline-paste");
 
@@ -2426,6 +2481,16 @@ function refreshTerminalSettings(): void {
   confirmPaste.checked = confirmMultilinePaste();
   contrastFloorSelect.value = String(contrastFloor(settings.minimumContrastRatio));
   brightBoldToggle.checked = settings.brightBold ?? DEFAULT_BRIGHT_BOLD;
+  bundledFontToggle.checked = settings.bundledFont !== false;
+  ligaturesToggle.checked = settings.ligatures === true;
+  unicode11Toggle.checked = settings.unicode11 !== false;
+  webglToggle.checked = settings.webgl === true;
+  const background = terminalBackground();
+  bgOpacityInput.value = String(background.opacity);
+  bgBlurInput.value = String(background.blur);
+  bgDimInput.value = String(background.dim);
+  bgFitSelect.value = background.fit;
+  bgImageClearButton.disabled = !background.image;
 }
 
 function applyTerminalSettings(): void {
@@ -2447,7 +2512,20 @@ function applyTerminalSettings(): void {
     reopenDevices: reopenDevices.checked,
     minimumContrastRatio: contrastFloor(Number(contrastFloorSelect.value)),
     brightBold: brightBoldToggle.checked,
+    bundledFont: bundledFontToggle.checked,
+    ligatures: ligaturesToggle.checked,
+    unicode11: unicode11Toggle.checked,
+    webgl: webglToggle.checked,
+    backgroundOpacity: clampBackgroundOpacity(bgOpacityInput.value),
+    backgroundBlur: clampBackgroundBlur(bgBlurInput.value),
+    backgroundDim: clampBackgroundDim(bgDimInput.value),
+    backgroundFit: parseBackgroundFit(bgFitSelect.value),
+    backgroundImage: parseBackgroundImage(settings.backgroundImage),
   };
+  bgOpacityInput.value = String(settings.backgroundOpacity);
+  bgBlurInput.value = String(settings.backgroundBlur);
+  bgDimInput.value = String(settings.backgroundDim);
+  bgFitSelect.value = String(settings.backgroundFit);
   contrastFloorSelect.value = String(settings.minimumContrastRatio);
   fontSize.value = String(settings.fontSize);
   scrollback.value = String(settings.scrollback);
@@ -2469,10 +2547,56 @@ function applyTerminalSettings(): void {
 for (const input of [
   selectedTheme, fontFamilyInput, lineHeightInput, fontWeightInput, fontWeightBoldInput, letterSpacingInput,
   fontSize, scrollback, paddingInput, cursorStyleSelect, cursorInactiveSelect, cursorWidthInput, cursorBlinkInput,
-  contrastFloorSelect, brightBoldToggle, reopenDevices, confirmPaste,
+  contrastFloorSelect, brightBoldToggle, bundledFontToggle, ligaturesToggle, unicode11Toggle, webglToggle,
+  contrastFloorSelect, brightBoldToggle, bgOpacityInput, bgBlurInput, bgDimInput, bgFitSelect,
+  reopenDevices, confirmPaste,
 ]) {
   input.addEventListener("change", applyTerminalSettings);
 }
+
+const BG_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+const BG_IMAGE_MAX_BYTES = 1_500_000;
+
+function setBackgroundStatus(text: string): void {
+  bgStatus.textContent = text || "With translucency or an image set, at least WCAG AA text contrast is kept automatically and text never sits on an image at full brightness. Images are stored locally as PNG, JPEG, WebP, or GIF data (up to 1.5 MB).";
+}
+
+bgImageButton.addEventListener("click", () => bgFileInput.click());
+bgFileInput.addEventListener("change", () => {
+  const file = bgFileInput.files?.[0];
+  bgFileInput.value = "";
+  if (!file) return;
+  if (!BG_IMAGE_TYPES.includes(file.type)) {
+    setBackgroundStatus("Choose a PNG, JPEG, WebP, or GIF image. SVG and other formats are not accepted.");
+    return;
+  }
+  if (file.size > BG_IMAGE_MAX_BYTES) {
+    setBackgroundStatus("That image is larger than 1.5 MB; choose a smaller one.");
+    return;
+  }
+  const reader = new FileReader();
+  reader.addEventListener("load", () => {
+    try {
+      const image = validateBackgroundImage(reader.result);
+      settings = { ...settings, backgroundImage: image };
+      localStorage.setItem(keys.settings, JSON.stringify(settings));
+      refreshTerminalSettings();
+      updateTerminalSettings();
+      setBackgroundStatus("Background image set.");
+    } catch (error) {
+      setBackgroundStatus(errorMessage(error));
+    }
+  });
+  reader.addEventListener("error", () => setBackgroundStatus("Could not read that image file."));
+  reader.readAsDataURL(file);
+});
+bgImageClearButton.addEventListener("click", () => {
+  settings = { ...settings, backgroundImage: "" };
+  localStorage.setItem(keys.settings, JSON.stringify(settings));
+  refreshTerminalSettings();
+  updateTerminalSettings();
+  setBackgroundStatus("Background image removed.");
+});
 
 // ---- Custom colour schemes ----------------------------------------------
 const schemeImportText = element<HTMLTextAreaElement>("scheme-import-text");
@@ -2645,12 +2769,63 @@ function sessionPadding(endpoint: Endpoint | null): number {
   return clampTerminalPadding(endpoint?.terminal?.padding ?? settings.padding);
 }
 
+/** Enable or dispose the optional ligatures and WebGL renderer addons. */
+function applyRendererAddons(session: Session): void {
+  const { terminal } = session;
+  if (!terminal.element) return;
+  if (settings.ligatures === true && !session.ligatures) {
+    try {
+      const addon = new LigaturesAddon();
+      terminal.loadAddon(addon);
+      session.ligatures = addon;
+    } catch {
+      session.ligatures = null;
+    }
+  } else if (settings.ligatures !== true && session.ligatures) {
+    session.ligatures.dispose();
+    session.ligatures = null;
+  }
+  if (settings.webgl === true && !session.webgl) {
+    try {
+      const addon = new WebglAddon();
+      addon.onContextLoss(() => {
+        addon.dispose();
+        session.webgl = null;
+      });
+      terminal.loadAddon(addon);
+      session.webgl = addon;
+    } catch {
+      session.webgl = null;
+    }
+  } else if (settings.webgl !== true && session.webgl) {
+    session.webgl.dispose();
+    session.webgl = null;
+  }
+}
+
+/** Paint the blur/dim/image backdrop layer behind a terminal pane. */
+function applyTerminalBackdrop(pane: HTMLElement): void {
+  const content = pane.querySelector<HTMLElement>(".terminal-content");
+  if (!content) return;
+  const style = backgroundLayerStyle(terminalBackground());
+  content.style.setProperty("--terminal-bg-image", style.image);
+  content.style.setProperty("--terminal-bg-size", style.size);
+  content.style.setProperty("--terminal-bg-repeat", style.repeat);
+  content.style.setProperty("--terminal-bg-blur", style.blur);
+  content.style.setProperty("--terminal-bg-dim", style.dim);
+}
+
 function updateTerminalSettings(): void {
-  for (const { terminal, endpoint, pane } of sessions) {
+  for (const session of sessions) {
+    const { terminal, endpoint, pane } = session;
     terminal.options = terminalOptions(endpoint);
+    terminal.unicode.activeVersion = settings.unicode11 === false ? "6" : "11";
+    applyRendererAddons(session);
+    applyTerminalBackdrop(pane);
     pane.querySelector<HTMLElement>(".terminal-content")?.style.setProperty("--terminal-padding", `${sessionPadding(endpoint)}px`);
   }
   fitTerminals();
+  applyAppearance();
 }
 systemTheme.addEventListener("change", () => {
   if (appThemeId === "system") applyAppearance();

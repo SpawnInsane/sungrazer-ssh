@@ -486,6 +486,22 @@
                   <select id="terminal-contrast-floor"><option value="0">Off</option><option value="4.5">AA (4.5:1)</option><option value="7">AAA (7:1)</option></select>
                 </label>
                 <label class="settings-check"><input type="checkbox" id="terminal-bright-bold" checked> Draw bold text in the bright ANSI colours</label>
+                <label class="settings-check"><input type="checkbox" id="terminal-bundled-font" checked> Use the bundled monospace font (JetBrains Mono, OFL)</label>
+                <label class="settings-check"><input type="checkbox" id="terminal-ligatures"> Programming ligatures — requires a font with ligatures and can affect column alignment</label>
+                <label class="settings-check"><input type="checkbox" id="terminal-unicode11" checked> Unicode 11 character widths</label>
+                <label class="settings-check"><input type="checkbox" id="terminal-webgl"> WebGL renderer — falls back to the DOM renderer automatically</label>
+                <label class="settings-field">Background opacity<input type="number" id="terminal-bg-opacity" min="0.2" max="1" step="0.05" value="1"></label>
+                <label class="settings-field">Background blur (px)<input type="number" id="terminal-bg-blur" min="0" max="40" step="1" value="0"></label>
+                <label class="settings-field">Image dim<input type="number" id="terminal-bg-dim" min="0" max="0.9" step="0.05" value="0.35"></label>
+                <label class="settings-field">Image fit
+                  <select id="terminal-bg-fit"><option value="cover">Cover</option><option value="contain">Contain</option><option value="stretch">Stretch</option><option value="tile">Tile</option></select>
+                </label>
+                <div class="inline-controls">
+                  <button type="button" class="button small secondary" id="terminal-bg-image">Choose image…</button>
+                  <input type="file" id="terminal-bg-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+                  <button type="button" class="button small secondary" id="terminal-bg-image-clear">Remove image</button>
+                </div>
+                <p class="settings-note" id="terminal-bg-status" role="status">With translucency or an image set, at least WCAG AA text contrast is kept automatically and text never sits on an image at full brightness. Images are stored locally as PNG, JPEG, WebP, or GIF data (up to 1.5 MB).</p>
                 <label class="settings-check"><input type="checkbox" id="reopen-devices"> Reconnect to open saved device tabs on startup</label>
                 <label class="settings-check"><input type="checkbox" id="confirm-multiline-paste" checked> Confirm before a paste runs more than one line</label>
                 <p class="settings-note">Changes apply immediately. A saved device can override these values with its own terminal preferences.</p>

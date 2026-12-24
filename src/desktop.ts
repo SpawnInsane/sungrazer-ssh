@@ -39,9 +39,9 @@ export function restartApp(): Promise<void> {
 }
 
 /** Match the native window theme and background to the resolved app appearance. */
-export function setWindowAppearance(theme: "dark" | "light", background: string): Promise<void> {
+export function setWindowAppearance(theme: "dark" | "light", background: string, translucent = false): Promise<void> {
   if (!isTauri()) return Promise.resolve();
-  return invoke("set_window_appearance", { theme, background });
+  return invoke("set_window_appearance", { theme, background, translucent });
 }
 
 export interface ExpectSend {

@@ -1,3 +1,20 @@
+/* Bundled monospace face (JetBrains Mono, SIL OFL 1.1 — see assets/fonts/OFL-JetBrainsMono.txt)
+   so a machine without a system monospace font still renders terminals identically. */
+@font-face {
+  font-family: "Sungrazer Mono";
+  src: url("./assets/fonts/jetbrains-mono-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Sungrazer Mono";
+  src: url("./assets/fonts/jetbrains-mono-latin-700-normal.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
   font-family: Inter, "Segoe UI", system-ui, sans-serif;
@@ -805,7 +822,21 @@ input::placeholder { color: var(--placeholder); opacity: 1; }
   grid-auto-rows: minmax(180px, 1fr);
 }
 .terminal-pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.terminal-content { flex: 1; min-height: 0; overflow: hidden; padding: var(--terminal-padding, 4px) var(--terminal-padding, 4px) 0; }
+.terminal-content { position: relative; isolation: isolate; flex: 1; min-height: 0; overflow: hidden; padding: var(--terminal-padding, 4px) var(--terminal-padding, 4px) 0; }
+.terminal-content::before {
+  content: "";
+  position: absolute;
+  inset: calc(var(--terminal-bg-blur, 0px) * -1);
+  z-index: -1;
+  pointer-events: none;
+  background-image: var(--terminal-bg-image, none);
+  background-size: var(--terminal-bg-size, cover);
+  background-position: center;
+  background-repeat: var(--terminal-bg-repeat, no-repeat);
+  filter: blur(var(--terminal-bg-blur, 0px)) brightness(calc(1 - var(--terminal-bg-dim, 0)));
+}
+/* Windows desktop translucency: clear the shell backdrop only while a terminal background is translucent. */
+:root.terminal-translucent, :root.terminal-translucent body { background: transparent; }
 .fixed-terminal-grid { overflow: auto; }
 .fixed-terminal-width > .xterm { width: max-content; padding-right: 14px; }
 .tile-label { display: none; }

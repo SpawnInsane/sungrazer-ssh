@@ -31,6 +31,24 @@ export interface TerminalSettings {
   cursorInactiveStyle?: "outline" | "block" | "bar" | "underline" | "none";
   /** Padding around the terminal surface, in pixels. */
   padding?: number;
+  /** Use the bundled monospace face first. Absent means yes. */
+  bundledFont?: boolean;
+  /** Enable programming ligatures in terminals. Absent means no. */
+  ligatures?: boolean;
+  /** Use Unicode 11 character widths. Absent means yes. */
+  unicode11?: boolean;
+  /** Use the WebGL renderer with automatic DOM fallback. Absent means no. */
+  webgl?: boolean;
+  /** Terminal background opacity, 0.2–1. Absent means 1. */
+  backgroundOpacity?: number;
+  /** Blur radius for the terminal background layer, in pixels. */
+  backgroundBlur?: number;
+  /** Dimming applied to a terminal background image, 0–0.9. */
+  backgroundDim?: number;
+  /** Image fit mode: cover, contain, stretch, or tile. */
+  backgroundFit?: string;
+  /** Raster background image as a data URL. */
+  backgroundImage?: string;
 }
 
 export interface SessionDescriptor {

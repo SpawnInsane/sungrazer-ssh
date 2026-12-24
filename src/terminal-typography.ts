@@ -6,8 +6,15 @@
  * in plain node.
  */
 
-/** The bundled font stack used when no custom family is chosen. */
+/** Name of the bundled monospace face declared in style.css. */
+export const BUNDLED_FONT_FAMILY = "Sungrazer Mono";
+
+/** The bundled face first, followed by the system stacks as fallbacks. */
 export const DEFAULT_FONT_FAMILY =
+  '"Sungrazer Mono", "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace';
+
+/** The fallback stack used when the bundled face is turned off. */
+export const SYSTEM_FONT_FAMILY =
   '"Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace';
 
 /** Curated families offered as suggestions in the font family field. */
@@ -95,9 +102,10 @@ export function parseCursorInactiveStyle(value: unknown): TerminalCursorInactive
  * with commas is treated as a stack and only gets `monospace` appended when
  * no generic family ends it.
  */
-export function terminalFontFamily(custom: string | undefined): string {
+export function terminalFontFamily(custom: string | undefined, bundled = true): string {
+  const defaultStack = bundled ? DEFAULT_FONT_FAMILY : SYSTEM_FONT_FAMILY;
   const trimmed = (custom ?? "").trim();
-  if (!trimmed) return DEFAULT_FONT_FAMILY;
+  if (!trimmed) return defaultStack;
   if (trimmed.includes(",")) {
     const last = trimmed.split(",").pop()?.trim().toLowerCase() ?? "";
     const generic = ["monospace", "serif", "sans-serif", "cursive", "fantasy", "system-ui", "ui-monospace"];

@@ -390,8 +390,22 @@ in the terminal.
   following the system), enforces a minimum text contrast ratio (off, WCAG AA,
   or WCAG AAA), picks the font family, weight, bold weight, line height and
   letter spacing, sets the cursor style, blink, width and inactive look, adjusts
-  the padding around the terminal, toggles bright bold text, and can stop the
+  the padding around the terminal, toggles bright bold text, chooses whether
+  the bundled JetBrains Mono face (SIL OFL) leads the font stack, enables
+  programming ligatures (off by default; needs a font with ligatures and can
+  affect column alignment), selects Unicode 11 character widths, turns on the
+  WebGL renderer (off by default; falls back to the DOM renderer if the
+  context is lost), and can stop the
   app from confirming a multiline paste. Device and Express connect terminal
+  the padding around the terminal, toggles bright bold text, and can stop the
+  app from confirming a multiline paste. Background opacity (20–100%), blur
+  radius, and an optional PNG, JPEG, WebP, or GIF image (up to 1.5 MB) with
+  cover, contain, stretch, or tile fit and a dim level soften the terminal;
+  while either is active the app automatically enforces at least WCAG AA text
+  contrast and keeps the text background from sitting at full brightness over
+  an image. On Windows the window is made transparent while a translucent
+  background is active; other platforms keep the opaque shell. Device and
+  Express connect terminal
   preferences can override the colour scheme, font family, weights, line
   height, letter spacing, padding, cursor style, blink, width and inactive
   look, contrast floor, scrollback, terminal size, and the SSH `TERM` value —
