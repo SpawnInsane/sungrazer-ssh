@@ -56,6 +56,7 @@ export const keys = {
   appearance: "sungrazer-ssh-appearance-v1",
   appTheme: "sungrazer-ssh-app-theme-v1",
   appAccent: "sungrazer-ssh-app-accent-v1",
+  ui: "sungrazer-ssh-ui-appearance-v1",
   keywords: "sungrazer-ssh-keywords-v1",
   updates: "sungrazer-ssh-updates-v1",
   shortcuts: "sungrazer-ssh-shortcuts-v1",

@@ -1,6 +1,10 @@
 :root {
   color-scheme: dark;
-  font: 14px/1.45 Inter, "Segoe UI", system-ui, sans-serif;
+  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+  --ui-font-size: 14px;
+  --ui-line-height: 1.45;
+  font-size: var(--ui-font-size);
+  line-height: var(--ui-line-height);
   --bg: #0b111a;
   --panel: #111a26;
   --chrome: #101925;
@@ -1253,3 +1257,49 @@ dialog::backdrop { background: var(--backdrop); }
 .sync-action-group .settings-check { font-weight: 500; }
 .sync-form .settings-field .inline-controls { margin-top: 0; }
 #sync-recovery-code-value { font-variant-numeric: tabular-nums; letter-spacing: 0.03em; }
+/* UI density: compact tightens list rows, dialog padding, and toolbar heights,
+   and generalises the sidebar's compact-device rules for the whole window. */
+:root[data-density="compact"] .workspace-header { height: 52px; }
+:root[data-density="compact"] .sidebar-expand { gap: 9px; padding: 9px 0; }
+:root[data-density="compact"] .library-toolbar { padding: 12px 14px 6px 16px; }
+:root[data-density="compact"] .icon-button { width: 28px; height: 28px; }
+:root[data-density="compact"] .quick-connect { min-height: 32px; padding: 4px 8px; }
+:root[data-density="compact"] .sidebar-footer { padding: 8px 12px 10px; }
+:root[data-density="compact"] .tab-bar { padding: 3px 10px 0; }
+:root[data-density="compact"] .tab-select { padding: 5px 6px 5px 8px; }
+:root[data-density="compact"] .status-bar { min-height: 28px; padding: 2px 10px; }
+:root[data-density="compact"] .button-bar { padding: 3px 10px; }
+:root[data-density="compact"] .command-panel { padding: 6px 10px 8px; }
+:root[data-density="compact"] .settings-window-header { padding: 8px 12px 8px 16px; }
+:root[data-density="compact"] .settings-search { height: 30px; margin: 8px 10px 4px; }
+:root[data-density="compact"] .settings-section { padding: 5px 8px; }
+:root[data-density="compact"] .settings-group { padding: 9px 8px 3px; }
+:root[data-density="compact"] .settings-pane-body { gap: 9px; margin-top: 10px; }
+:root[data-density="compact"] .dialog-fields :is(input:not([type="checkbox"]),select,textarea),
+:root[data-density="compact"] .settings-field :is(input:not([type="checkbox"]),select) { min-height: 32px; padding: 3px 8px; }
+:root[data-density="compact"] .dialog-header,
+:root[data-density="compact"] .dialog-footer { padding: 9px 14px; }
+:root[data-density="compact"] .dialog-fields { padding: 10px 14px 12px; gap: 8px; }
+:root[data-density="compact"] .button { min-height: 30px; padding: 4px 10px; }
+:root[data-density="compact"] .context-menu [role="menuitem"] { padding: 4px 7px; }
+:root[data-density="compact"] .tools-popover button { padding: 4px 7px; }
+:root[data-density="compact"] .managed-device { padding: 4px 4px; }
+:root[data-density="compact"] .saved-command,
+:root[data-density="compact"] .keyword-set,
+:root[data-density="compact"] .user-button-row,
+:root[data-density="compact"] .known-host { padding: 5px 4px; }
+:root[data-density="compact"] .shortcut-row { padding: 5px 2px; }
+
+/* The existing sidebar compact list rules apply to compact density too. */
+:root[data-density="compact"] .sidebar .devices { padding: 6px 8px; }
+:root[data-density="compact"] .sidebar .device { padding-right: 0; }
+:root[data-density="compact"] .sidebar .device-connect { padding: 2px 6px; gap: 0; }
+:root[data-density="compact"] .sidebar .device-icon,
+:root[data-density="compact"] .sidebar .device-address,
+:root[data-density="compact"] .sidebar .device-edit,
+:root[data-density="compact"] .sidebar .device-folder-header .icon-button { display: none; }
+:root[data-density="compact"] .sidebar .device-name { font-weight: 500; font-size: 12px; }
+:root[data-density="compact"] .sidebar .device-group { margin-bottom: 4px; }
+:root[data-density="compact"] .sidebar .device-folder-header { gap: 0; }
+:root[data-density="compact"] .sidebar .folder-toggle { padding: 3px 4px; font-size: 11px; }
+:root[data-density="compact"] .sidebar .folder-content > .device-group { margin-left: 6px; }
