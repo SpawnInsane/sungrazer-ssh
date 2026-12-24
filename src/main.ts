@@ -38,6 +38,11 @@ import { importLogins } from "./import-logins";
 import { actionsForChord, chordFromEvent, loadBindings, type ShortcutBindings } from "./shortcuts";
 import { bindShortcutSettings } from "./shortcut-settings";
 import { DEFAULT_APPEARANCE_MODE, parseAppearanceMode, resolveAppearance, themeColor, tokensFor, type AppearanceMode } from "./app-appearance";
+import {
+  clampCursorWidth, clampFontWeight, clampFontWeightBold, clampLetterSpacing, clampLineHeight,
+  clampTerminalPadding, DEFAULT_TERMINAL_APPEARANCE, FONT_FAMILY_SUGGESTIONS,
+  parseCursorInactiveStyle, parseCursorStyle, terminalFontFamily,
+} from "./terminal-typography";
 
 import { DEFAULT_BRIGHT_BOLD, DEFAULT_MINIMUM_CONTRAST_RATIO, isKnownSchemeId, resolveScheme, type SchemeId } from "./terminal-schemes";
 
@@ -579,7 +584,15 @@ function terminalOptions(endpoint: Endpoint | null) {
     theme: resolveScheme(scheme, systemTheme.matches).theme,
     fontSize: prefs?.fontSize ?? settings.fontSize,
     scrollback: prefs?.scrollback ?? settings.scrollback,
-    cursorStyle: prefs?.cursor ?? "bar",
+    cursorStyle: prefs?.cursor ?? parseCursorStyle(settings.cursorStyle),
+    cursorBlink: settings.cursorBlink ?? DEFAULT_TERMINAL_APPEARANCE.cursorBlink,
+    cursorWidth: clampCursorWidth(settings.cursorWidth),
+    cursorInactiveStyle: parseCursorInactiveStyle(settings.cursorInactiveStyle),
+    fontFamily: terminalFontFamily(settings.fontFamily),
+    fontWeight: clampFontWeight(settings.fontWeight),
+    fontWeightBold: clampFontWeightBold(settings.fontWeightBold),
+    lineHeight: clampLineHeight(settings.lineHeight),
+    letterSpacing: clampLetterSpacing(settings.letterSpacing),
     minimumContrastRatio: contrastFloor(settings.minimumContrastRatio),
     drawBoldTextInBrightColors: settings.brightBold ?? DEFAULT_BRIGHT_BOLD,
   } as const;
@@ -867,9 +880,6 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
     ...terminalOptions(endpoint),
     cols: columns ?? 80,
     rows: rows ?? 24,
-    fontFamily: '"Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace',
-    lineHeight: 1.24,
-    cursorBlink: true,
     allowProposedApi: true, // xterm's search addon uses terminal decorations.
   });
   const fit = new FitAddon();
@@ -2217,12 +2227,29 @@ if (desktop.isDesktop() && updatePreferences.auto) {
 const settingsWindow = element<HTMLDialogElement>("settings-window");
 const appearanceModeSelect = element<HTMLSelectElement>("appearance-mode");
 const selectedTheme = element<HTMLSelectElement>("terminal-theme");
+const fontFamilyInput = element<HTMLInputElement>("terminal-font-family");
+const lineHeightInput = element<HTMLInputElement>("terminal-line-height");
+const fontWeightInput = element<HTMLInputElement>("terminal-font-weight");
+const fontWeightBoldInput = element<HTMLInputElement>("terminal-font-weight-bold");
+const letterSpacingInput = element<HTMLInputElement>("terminal-letter-spacing");
 const fontSize = element<HTMLInputElement>("terminal-font-size");
 const scrollback = element<HTMLInputElement>("terminal-scrollback");
+const paddingInput = element<HTMLInputElement>("terminal-padding");
+const cursorStyleSelect = element<HTMLSelectElement>("terminal-cursor-style");
+const cursorInactiveSelect = element<HTMLSelectElement>("terminal-cursor-inactive");
+const cursorWidthInput = element<HTMLInputElement>("terminal-cursor-width");
+const cursorBlinkInput = element<HTMLInputElement>("terminal-cursor-blink");
 const contrastFloorSelect = element<HTMLSelectElement>("terminal-contrast-floor");
 const brightBoldToggle = element<HTMLInputElement>("terminal-bright-bold");
 const reopenDevices = element<HTMLInputElement>("reopen-devices");
 const confirmPaste = element<HTMLInputElement>("confirm-multiline-paste");
+
+const fontFamilies = element<HTMLDataListElement>("terminal-font-families");
+for (const family of FONT_FAMILY_SUGGESTIONS) {
+  const option = document.createElement("option");
+  option.value = family;
+  fontFamilies.append(option);
+}
 
 function clampSetting(value: number, fallback: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return fallback;
@@ -2239,10 +2266,25 @@ appearanceModeSelect.addEventListener("change", () => {
   applyAppearance();
 });
 
+function applyTerminalPadding(): void {
+  document.documentElement.style.setProperty("--terminal-padding", `${clampTerminalPadding(settings.padding)}px`);
+}
+applyTerminalPadding();
+
 function refreshTerminalSettings(): void {
   selectedTheme.value = storedScheme(settings.theme);
+  fontFamilyInput.value = settings.fontFamily ?? DEFAULT_TERMINAL_APPEARANCE.fontFamily;
+  lineHeightInput.value = String(clampLineHeight(settings.lineHeight));
+  fontWeightInput.value = String(clampFontWeight(settings.fontWeight));
+  fontWeightBoldInput.value = String(clampFontWeightBold(settings.fontWeightBold));
+  letterSpacingInput.value = String(clampLetterSpacing(settings.letterSpacing));
   fontSize.value = String(settings.fontSize);
   scrollback.value = String(settings.scrollback);
+  paddingInput.value = String(clampTerminalPadding(settings.padding));
+  cursorStyleSelect.value = parseCursorStyle(settings.cursorStyle);
+  cursorInactiveSelect.value = parseCursorInactiveStyle(settings.cursorInactiveStyle);
+  cursorWidthInput.value = String(clampCursorWidth(settings.cursorWidth));
+  cursorBlinkInput.checked = settings.cursorBlink ?? DEFAULT_TERMINAL_APPEARANCE.cursorBlink;
   reopenDevices.checked = Boolean(settings.reopenDevices);
   confirmPaste.checked = confirmMultilinePaste();
   contrastFloorSelect.value = String(contrastFloor(settings.minimumContrastRatio));
@@ -2252,8 +2294,18 @@ function refreshTerminalSettings(): void {
 function applyTerminalSettings(): void {
   settings = {
     theme: storedScheme(selectedTheme.value),
+    fontFamily: fontFamilyInput.value.trim(),
+    fontWeight: clampFontWeight(fontWeightInput.valueAsNumber, clampFontWeight(settings.fontWeight)),
+    fontWeightBold: clampFontWeightBold(fontWeightBoldInput.valueAsNumber, clampFontWeightBold(settings.fontWeightBold)),
+    lineHeight: clampLineHeight(lineHeightInput.valueAsNumber, clampLineHeight(settings.lineHeight)),
+    letterSpacing: clampLetterSpacing(letterSpacingInput.valueAsNumber, clampLetterSpacing(settings.letterSpacing)),
     fontSize: clampSetting(fontSize.valueAsNumber, settings.fontSize, 10, 32),
     scrollback: clampSetting(scrollback.valueAsNumber, settings.scrollback, 100, 128000),
+    padding: clampTerminalPadding(paddingInput.valueAsNumber, clampTerminalPadding(settings.padding)),
+    cursorStyle: parseCursorStyle(cursorStyleSelect.value),
+    cursorInactiveStyle: parseCursorInactiveStyle(cursorInactiveSelect.value),
+    cursorWidth: clampCursorWidth(cursorWidthInput.valueAsNumber, clampCursorWidth(settings.cursorWidth)),
+    cursorBlink: cursorBlinkInput.checked,
     confirmMultilinePaste: confirmPaste.checked,
     reopenDevices: reopenDevices.checked,
     minimumContrastRatio: contrastFloor(Number(contrastFloorSelect.value)),
@@ -2262,14 +2314,25 @@ function applyTerminalSettings(): void {
   contrastFloorSelect.value = String(settings.minimumContrastRatio);
   fontSize.value = String(settings.fontSize);
   scrollback.value = String(settings.scrollback);
+  lineHeightInput.value = String(settings.lineHeight);
+  fontWeightInput.value = String(settings.fontWeight);
+  fontWeightBoldInput.value = String(settings.fontWeightBold);
+  letterSpacingInput.value = String(settings.letterSpacing);
+  paddingInput.value = String(settings.padding);
+  cursorWidthInput.value = String(settings.cursorWidth);
   localStorage.setItem(keys.settings, JSON.stringify(settings));
   if (settings.reopenDevices) rememberOpenDevices();
   else localStorage.removeItem(keys.reopen);
+  applyTerminalPadding();
   updateTerminalSettings();
 }
 
 // Terminal settings apply as soon as each control changes; there is no Apply button.
-for (const input of [selectedTheme, fontSize, scrollback, contrastFloorSelect, brightBoldToggle, reopenDevices, confirmPaste]) {
+for (const input of [
+  selectedTheme, fontFamilyInput, lineHeightInput, fontWeightInput, fontWeightBoldInput, letterSpacingInput,
+  fontSize, scrollback, paddingInput, cursorStyleSelect, cursorInactiveSelect, cursorWidthInput, cursorBlinkInput,
+  contrastFloorSelect, brightBoldToggle, reopenDevices, confirmPaste,
+]) {
   input.addEventListener("change", applyTerminalSettings);
 }
 

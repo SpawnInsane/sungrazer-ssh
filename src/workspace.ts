@@ -16,6 +16,18 @@ export interface TerminalSettings {
   minimumContrastRatio?: number;
   /** Draw bold text in the bright ANSI colours. Absent means yes. */
   brightBold?: boolean;
+  /** Custom font family, or empty/absent for the bundled stack. */
+  fontFamily?: string;
+  fontWeight?: number;
+  fontWeightBold?: number;
+  lineHeight?: number;
+  letterSpacing?: number;
+  cursorStyle?: "bar" | "block" | "underline";
+  cursorBlink?: boolean;
+  cursorWidth?: number;
+  cursorInactiveStyle?: "outline" | "block" | "bar" | "underline" | "none";
+  /** Padding around the terminal surface, in pixels. */
+  padding?: number;
 }
 
 export interface SessionDescriptor {
