@@ -423,6 +423,35 @@
                 <p class="settings-note">Changes apply immediately.</p>
               </div>
             </section>
+            <section class="settings-pane" id="settings-pane-schemes" data-settings-pane="schemes" aria-labelledby="settings-pane-schemes-title">
+              <header class="settings-pane-header">
+                <h3 id="settings-pane-schemes-title">Colour schemes</h3>
+                <p class="settings-pane-hint">Import a scheme from iTerm2, Windows Terminal, or plain JSON, edit your own per colour, and copy it as JSON to share.</p>
+              </header>
+              <div class="settings-pane-body">
+                <label class="settings-field">Import from text or paste
+                  <textarea id="scheme-import-text" rows="4" placeholder="Paste .itermcolors XML, Windows Terminal scheme JSON, ANSI-slot JSON, or a copied scheme" spellcheck="false"></textarea>
+                </label>
+                <div class="inline-controls">
+                  <button type="button" class="button small secondary" id="scheme-import">Import scheme</button>
+                  <button type="button" class="button small secondary" id="scheme-import-file">Choose file…</button>
+                  <input type="file" id="scheme-file-input" accept=".itermcolors,.json,application/json,application/xml,text/xml" hidden>
+                </div>
+                <label class="settings-field">Scheme name<input id="scheme-import-name" maxlength="80" placeholder="From file or pasted JSON"></label>
+                <p class="settings-note" id="scheme-import-status" role="status"></p>
+                <label class="settings-field">Custom scheme<select id="custom-scheme-select"></select></label>
+                <div id="custom-scheme-editor" class="scheme-editor" aria-label="Custom scheme colours"></div>
+                <div class="inline-controls">
+                  <label class="settings-field">Duplicate a built-in<select id="scheme-duplicate-source"></select></label>
+                  <button type="button" class="button small secondary" id="scheme-duplicate">Duplicate built-in</button>
+                </div>
+                <div class="inline-controls">
+                  <button type="button" class="button small secondary" id="scheme-copy">Copy JSON</button>
+                  <button type="button" class="button small secondary" id="scheme-delete">Delete scheme</button>
+                </div>
+                <p class="settings-note">Custom schemes are saved locally, appear in the terminal colour scheme list, and travel in device backups.</p>
+              </div>
+            </section>
             <section class="settings-pane" id="settings-pane-terminal" data-settings-pane="terminal" aria-labelledby="settings-pane-terminal-title">
               <header class="settings-pane-header">
                 <h3 id="settings-pane-terminal-title">Terminal</h3>

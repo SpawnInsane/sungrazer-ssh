@@ -53,7 +53,11 @@ import {
 } from "./terminal-typography";
 
 import { appearanceForExport } from "./appearance-export";
-import { DEFAULT_BRIGHT_BOLD, DEFAULT_MINIMUM_CONTRAST_RATIO, isKnownSchemeId, resolveScheme, type SchemeId } from "./terminal-schemes";
+import { DEFAULT_BRIGHT_BOLD, DEFAULT_MINIMUM_CONTRAST_RATIO, colourSchemes } from "./terminal-schemes";
+import {
+  createCustomScheme, EDITABLE_SLOTS, importScheme, isKnownScheme, MAX_CUSTOM_SCHEMES, parseCustomSchemes,
+  resetSchemeSlot, resolveSchemeWithCustom, schemeShareJson, setSchemeSlot, type CustomScheme, type EditableSlot,
+} from "./custom-schemes";
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 for (const item of document.querySelectorAll<HTMLElement>("[data-icon]")) {
@@ -119,6 +123,13 @@ let appThemeId: ThemeSelection = storedAppTheme
   ? parseThemeSelection(storedAppTheme)
   : themeFromLegacyMode(readStored<unknown>(keys.appearance, null));
 let accentColor = parseAccent(readStored<unknown>(keys.appAccent, ""));
+let customSchemes: CustomScheme[] = (() => {
+  try {
+    return parseCustomSchemes(readStored<unknown>(keys.customSchemes, []));
+  } catch {
+    return [];
+  }
+})();
 let uiAppearance = readUiAppearance();
 let snapshots = readStored<Snapshot[]>(keys.snapshots, []);
 
@@ -575,7 +586,7 @@ const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 /** Tokens and base mode for the currently selected app theme. */
 function currentAppearanceTheme(): { tokens: AppearanceTokens; base: ResolvedAppearance } {
   if (appThemeId === "terminal") {
-    const scheme = resolveScheme(storedScheme(settings.theme), systemTheme.matches);
+    const scheme = resolveSchemeWithCustom(customSchemes, storedScheme(settings.theme), systemTheme.matches);
     return { tokens: chromeTokensForScheme(scheme), base: chromeBaseForScheme(scheme) };
   }
   const theme = resolveAppTheme(appThemeId, systemTheme.matches);
@@ -611,8 +622,8 @@ function applyUiAppearance(): void {
 applyUiAppearance();
 
 /** A stored scheme id, falling back to the default when the value is unknown. */
-function storedScheme(id: string | null | undefined): SchemeId {
-  return id && isKnownSchemeId(id) ? id as SchemeId : "dark";
+function storedScheme(id: string | null | undefined): string {
+  return id && isKnownScheme(id, customSchemes) ? id : "dark";
 }
 
 /** The legibility floor as an xterm contrast ratio; 0 disables enforcement. */
@@ -624,7 +635,7 @@ function terminalOptions(endpoint: Endpoint | null) {
   const prefs = endpoint?.terminal;
   const scheme = storedScheme(prefs?.theme ?? settings.theme);
   return {
-    theme: resolveScheme(scheme, systemTheme.matches).theme,
+    theme: resolveSchemeWithCustom(customSchemes, scheme, systemTheme.matches).theme,
     fontSize: prefs?.fontSize ?? settings.fontSize,
     scrollback: prefs?.scrollback ?? settings.scrollback,
     cursorStyle: prefs?.cursor ?? parseCursorStyle(settings.cursorStyle),
@@ -1794,6 +1805,7 @@ const deviceExport = bindDeviceExport({
     fontSize: uiAppearance.fontSize,
     lineHeight: uiAppearance.lineHeight,
     density: uiAppearance.density,
+    customSchemes,
   }),
 });
 element("export-devices").addEventListener("click", () => {
@@ -2088,6 +2100,12 @@ importFile.addEventListener("change", async () => {
       ? ` and ${importedLogins} ${importedLogins === 1 ? "login" : "logins"}${skippedLogins ? ` (${skippedLogins} password${skippedLogins === 1 ? "" : "s"} left out)` : ""}.`
       : ".";
     if (appearance) {
+      if (appearance.customSchemes) {
+        customSchemes = appearance.customSchemes;
+        localStorage.setItem(keys.customSchemes, JSON.stringify(customSchemes));
+        populateSchemeSelect();
+        refreshSchemeSettings();
+      }
       appThemeId = appearance.theme;
       accentColor = appearance.accent;
       uiAppearance = { fontSize: appearance.ui.fontSize, lineHeight: appearance.ui.lineHeight, density: appearance.ui.density };
@@ -2389,6 +2407,7 @@ function applyTerminalPadding(): void {
 applyTerminalPadding();
 
 function refreshTerminalSettings(): void {
+  populateSchemeSelect();
   selectedTheme.value = storedScheme(settings.theme);
   fontFamilyInput.value = settings.fontFamily ?? DEFAULT_TERMINAL_APPEARANCE.fontFamily;
   lineHeightInput.value = String(clampLineHeight(settings.lineHeight));
@@ -2453,6 +2472,173 @@ for (const input of [
 ]) {
   input.addEventListener("change", applyTerminalSettings);
 }
+
+// ---- Custom colour schemes ----------------------------------------------
+const schemeImportText = element<HTMLTextAreaElement>("scheme-import-text");
+const schemeImportButton = element<HTMLButtonElement>("scheme-import");
+const schemeImportFileButton = element<HTMLButtonElement>("scheme-import-file");
+const schemeFileInput = element<HTMLInputElement>("scheme-file-input");
+const schemeImportName = element<HTMLInputElement>("scheme-import-name");
+const schemeImportStatus = element("scheme-import-status");
+const customSchemeSelect = element<HTMLSelectElement>("custom-scheme-select");
+const customSchemeEditor = element("custom-scheme-editor");
+const schemeDuplicateSource = element<HTMLSelectElement>("scheme-duplicate-source");
+const schemeDuplicateButton = element<HTMLButtonElement>("scheme-duplicate");
+const schemeCopyButton = element<HTMLButtonElement>("scheme-copy");
+const schemeDeleteButton = element<HTMLButtonElement>("scheme-delete");
+
+function populateSchemeSelect(): void {
+  const entries: [string, string][] = [
+    ...Object.values(colourSchemes).map((scheme): [string, string] => [scheme.id, scheme.name]),
+    ...customSchemes.map((scheme): [string, string] => [scheme.id, scheme.name]),
+    ["system", "Follow system"],
+  ];
+  selectedTheme.replaceChildren(...entries.map(([value, label]) => {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    return option;
+  }));
+}
+
+function slotLabel(slot: EditableSlot): string {
+  const words = slot.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function schemeStatus(text: string): void {
+  schemeImportStatus.textContent = text;
+}
+
+function activeCustomScheme(): CustomScheme | undefined {
+  return customSchemes.find((scheme) => scheme.id === customSchemeSelect.value) ?? customSchemes[0];
+}
+
+function persistCustomSchemes(): void {
+  localStorage.setItem(keys.customSchemes, JSON.stringify(customSchemes));
+  populateSchemeSelect();
+  refreshSchemeSettings();
+  if (appThemeId === "terminal") applyAppearance();
+  updateTerminalSettings();
+}
+
+function refreshSchemeSettings(): void {
+  const selected = customSchemeSelect.value;
+  customSchemeSelect.replaceChildren(...customSchemes.map((scheme) => {
+    const option = document.createElement("option");
+    option.value = scheme.id;
+    option.textContent = scheme.name;
+    return option;
+  }));
+  if (customSchemes.some((scheme) => scheme.id === selected)) customSchemeSelect.value = selected;
+  const active = activeCustomScheme();
+  schemeCopyButton.disabled = !active;
+  schemeDeleteButton.disabled = !active;
+  if (!active) {
+    customSchemeEditor.replaceChildren();
+    return;
+  }
+  customSchemeSelect.value = active.id;
+  customSchemeEditor.replaceChildren(...EDITABLE_SLOTS.map((slot) => {
+    const row = make("div", "scheme-row");
+    const label = make("span", "", slotLabel(slot));
+    const input = document.createElement("input");
+    input.type = "color";
+    input.value = /^#[0-9a-f]{6}$/i.test(String(active.theme[slot])) ? String(active.theme[slot]) : "#000000";
+    input.setAttribute("aria-label", `${slotLabel(slot)} colour`);
+    input.addEventListener("change", () => {
+      try {
+        const theme = setSchemeSlot(active.theme, slot, input.value);
+        customSchemes = customSchemes.map((scheme) => scheme.id === active.id ? { ...scheme, theme } : scheme);
+        persistCustomSchemes();
+      } catch (error) {
+        schemeStatus(errorMessage(error));
+      }
+    });
+    const reset = make("button", "button small secondary", "Reset");
+    reset.type = "button";
+    reset.setAttribute("aria-label", `Reset ${slotLabel(slot)} colour`);
+    reset.addEventListener("click", () => {
+      const theme = resetSchemeSlot(active.theme, slot);
+      customSchemes = customSchemes.map((scheme) => scheme.id === active.id ? { ...scheme, theme } : scheme);
+      persistCustomSchemes();
+    });
+    row.append(label, input, reset);
+    return row;
+  }));
+}
+
+function importSchemeText(text: string, filename?: string): void {
+  try {
+    if (customSchemes.length >= MAX_CUSTOM_SCHEMES) throw new Error(`Store up to ${MAX_CUSTOM_SCHEMES} custom colour schemes.`);
+    const parsed = importScheme(text, { filename, name: schemeImportName.value.trim() || undefined });
+    const created = createCustomScheme(parsed, customSchemes.map((scheme) => scheme.id));
+    customSchemes = [...customSchemes, created];
+    persistCustomSchemes();
+    customSchemeSelect.value = created.id;
+    refreshSchemeSettings();
+    schemeImportText.value = "";
+    schemeImportName.value = "";
+    schemeStatus(`Imported "${created.name}".`);
+  } catch (error) {
+    schemeStatus(errorMessage(error));
+  }
+}
+
+schemeDuplicateSource.replaceChildren(...Object.values(colourSchemes).map((scheme) => {
+  const option = document.createElement("option");
+  option.value = scheme.id;
+  option.textContent = scheme.name;
+  return option;
+}));
+
+schemeImportButton.addEventListener("click", () => importSchemeText(schemeImportText.value));
+schemeImportFileButton.addEventListener("click", () => schemeFileInput.click());
+schemeFileInput.addEventListener("change", () => {
+  const file = schemeFileInput.files?.[0];
+  schemeFileInput.value = "";
+  if (!file) return;
+  void file.text().then((text) => importSchemeText(text, file.name)).catch((error) => schemeStatus(errorMessage(error)));
+});
+customSchemeSelect.addEventListener("change", refreshSchemeSettings);
+schemeDuplicateButton.addEventListener("click", () => {
+  try {
+    if (customSchemes.length >= MAX_CUSTOM_SCHEMES) throw new Error(`Store up to ${MAX_CUSTOM_SCHEMES} custom colour schemes.`);
+    const source = colourSchemes[schemeDuplicateSource.value as keyof typeof colourSchemes] ?? colourSchemes.dark;
+    const created = createCustomScheme({ name: `${source.name} copy`, theme: source.theme }, customSchemes.map((scheme) => scheme.id));
+    customSchemes = [...customSchemes, created];
+    persistCustomSchemes();
+    customSchemeSelect.value = created.id;
+    refreshSchemeSettings();
+    schemeStatus(`Duplicated "${source.name}".`);
+  } catch (error) {
+    schemeStatus(errorMessage(error));
+  }
+});
+schemeCopyButton.addEventListener("click", () => {
+  const active = activeCustomScheme();
+  if (!active) return;
+  if (!navigator.clipboard) {
+    schemeStatus("Copying is not available here.");
+    return;
+  }
+  const json = schemeShareJson(active.name, active.theme);
+  void navigator.clipboard.writeText(json)
+    .then(() => schemeStatus(`Copied "${active.name}" as JSON.`))
+    .catch((error) => schemeStatus(errorMessage(error)));
+});
+schemeDeleteButton.addEventListener("click", () => {
+  const active = activeCustomScheme();
+  if (!active) return;
+  customSchemes = customSchemes.filter((scheme) => scheme.id !== active.id);
+  if (settings.theme === active.id) {
+    settings = { ...settings, theme: "dark" };
+    localStorage.setItem(keys.settings, JSON.stringify(settings));
+  }
+  persistCustomSchemes();
+  refreshTerminalSettings();
+  schemeStatus(`Deleted "${active.name}".`);
+});
 
 function sessionPadding(endpoint: Endpoint | null): number {
   return clampTerminalPadding(endpoint?.terminal?.padding ?? settings.padding);
@@ -2556,6 +2742,7 @@ const settingsHandle = bindSettingsWindow({
     else if (sectionId === "sync") void syncSettings.refresh();
     else if (sectionId === "diagnostics") void refreshDiagnostics();
     else if (sectionId === "shortcuts") shortcutSettings.refresh();
+    else if (sectionId === "schemes") refreshSchemeSettings();
   },
 });
 
