@@ -127,7 +127,7 @@ Credential vault, Known hosts, Import and export, Diagnostics, and Updates. Open
 **Ctrl+,**; terminal settings apply immediately. **Tools** holds the actions that
 work on the current workspace: local shells, serial consoles, the command
 window, the byte inspector, the input composer, session logs, transcripts, and
-the scratchpad. **Find**, or **Ctrl+Shift+F**, opens the terminal search bar.
+the scratchpad. **Find**, or **Ctrl+F**, opens the terminal search bar.
 
 <p align="center"><img src="docs/media/settings-window.png" alt="The gear button opens the Settings window: a left rail lists settings sections, with a search field pinned at the top" width="820"></p>
 
@@ -171,7 +171,7 @@ accelerators a terminal operator expects.
 | Copy selection | Ctrl+Shift+C, Ctrl+Insert |
 | Paste | Ctrl+Shift+V, Shift+Insert |
 | Select all output | Ctrl+Shift+A |
-| Find in terminal | Ctrl+Shift+F |
+| Find in terminal | Ctrl+F |
 | Clear screen | Ctrl+Shift+K |
 | Reset terminal | Not assigned |
 

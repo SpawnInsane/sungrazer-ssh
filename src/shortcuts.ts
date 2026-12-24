@@ -149,7 +149,7 @@ export const shortcutDefinitions: ShortcutDefinition[] = [
     label: "Find in terminal",
     group: "Terminal",
     description: "Search the active terminal's output.",
-    defaults: ["Ctrl+Shift+F"],
+    defaults: ["Ctrl+F"],
   },
   {
     id: "terminal.clear",
