@@ -23,7 +23,7 @@ Sungrazer SSH is a Tauri 2 desktop client for SSH, SFTP, Telnet, raw TCP, and se
 | `docs-site/content/` | Published Markdown pages (ai-agents.md, architecture.md, contributing.md, cli.md, devices.md, getting-started.md, index.md, security.md, sessions.md, troubleshooting.md) |
 | `src/` | TypeScript frontend source + `*.test.ts` unit tests |
 | `src-tauri/` | Rust backend (Cargo.toml, cli.rs, vault.rs, ssh.rs, diagnostics.rs, etc.) |
-| `.github/workflows/` | CI: `ai-review.yml`, `branch-flow.yml`, `build-installers.yml`, `bumpversion.yml`, `codeql.yml`, `pre-release.yml`, `sync-release-version.yml`, `website.yml` |
+| `.github/workflows/` | CI: `ai-review.yml`, `branch-flow.yml`, `build-installers.yml`, `bumpversion.yml`, `codeql.yml`, `deploy-website.yml`, `pre-release.yml`, `sync-release-version.yml`, `website.yml` |
 | `.github/scripts/` | `detect-program-changes.cjs`, `check-branch-flow.sh`, release automation helpers |
 | `.github/actions/sign-commits` | GPG-signing action imported from `RELEASE_GPG_KEY` secret |
 | `renovate.json` / `.github/dependabot.yml` | Dependency update config (base branch: `develop`) |

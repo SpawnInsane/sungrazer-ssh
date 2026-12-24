@@ -101,6 +101,7 @@ Blocking findings arrive as **changes requested**, and every new commit triggers
 | **Build desktop installers** (`build-installers.yml`) | Reusable packaging job for Windows x64, macOS universal, and Linux x64 installers, signed with `TAURI_SIGNING_PRIVATE_KEY` for the updater. |
 | **CodeQL** (`codeql.yml`) | Code scanning of the promotion pull request into `main` and pushes to `main`, for actions, javascript-typescript, and rust. |
 | **Website** (`website.yml`) | Builds `docs-site/` and runs `.github/scripts/check-website.mjs` when `site/`, `docs-site/`, or the checker changes, so broken links or build failures surface on the pull request. |
+| **Deploy website** (`deploy-website.yml`) | On merge to `main` for `site/` or `docs-site/` changes, deploys both Cloudflare Pages projects with Wrangler using `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. |
 
 ## Reporting issues
 
