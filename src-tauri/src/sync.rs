@@ -735,6 +735,7 @@ fn create_sync(
     } = sync_model::reconcile(&local, &document, &mut state, &key, now)?;
     document.records = records;
     let bytes = sync_model::encode_document(&document)?;
+    store_secrets(&config, &key, &secret)?;
     match tauri::async_runtime::block_on(sync_transport::store(
         &config.provider,
         secret_str(&secret),
@@ -750,7 +751,6 @@ fn create_sync(
         }
         Err(error) => return Err(error.message()),
     }
-    store_secrets(&config, &key, &secret)?;
     let conflict_count = conflicts.len();
     apply_local_changes(profiles, vault, local_changes)?;
     archive_conflicts(manager, &key, &conflicts)?;
@@ -845,9 +845,9 @@ fn join_sync(
         state.clock = state.clock.max(record.updated_at);
     }
     state.records = state_records;
+    store_secrets(&config, &key, &secret)?;
     backup_local_library(manager)?;
     apply_local_changes(profiles, vault, changes)?;
-    store_secrets(&config, &key, &secret)?;
     save_state(manager, &state)?;
     save_config(manager, &config)?;
     let run = run_sync_loop(manager, profiles, vault, config, state, &key)?;
