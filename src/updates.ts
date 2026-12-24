@@ -52,13 +52,29 @@ export function stripHtmlComments(input: string): string {
   return text;
 }
 
+const GENERATED_NOTE_HEADINGS = ["## What's Changed", "## New Contributors"];
+
+/**
+ * Keep only the notes written for the release. GitHub appends a commit list and
+ * a full-changelog link when the release is created; the release page button
+ * already opens that page, so drop those generated sections.
+ */
+function authoredReleaseNotes(text: string): string {
+  const lines = text.split("\n");
+  const generated = lines.findIndex((line) => {
+    const heading = line.trim();
+    return GENERATED_NOTE_HEADINGS.includes(heading) || heading.startsWith("**Full Changelog**:");
+  });
+  return (generated < 0 ? lines : lines.slice(0, generated)).join("\n").trimEnd();
+}
+
 /** Release notes arrive as Markdown; show the complete note as plain text. */
 export function formatReleaseNotes(notes: string): string {
-  return stripHtmlComments(notes)
+  return authoredReleaseNotes(stripHtmlComments(notes)
     .replace(/\r\n?/g, "\n")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
-    .trim();
+    .trim());
 }
 
 /** Turn downloaded byte counts into a progress percentage and status line. */

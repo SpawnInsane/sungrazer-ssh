@@ -36,6 +36,25 @@ describe("update presentation", () => {
     expect(formatReleaseNotes(long)).toBe(long);
   });
 
+  it("drops the generated commit list and full changelog link", () => {
+    const notes = [
+      "# Release notes",
+      "- A real change",
+      "",
+      "## What's Changed",
+      "* docs: add badges by @someone in https://example.test/pull/1",
+      "",
+      "## New Contributors",
+      "* @someone made their first contribution in https://example.test/pull/2",
+      "",
+      "**Full Changelog**: https://example.test/compare/v1...v2",
+    ].join("\n");
+    expect(formatReleaseNotes(notes)).toBe("# Release notes\n- A real change");
+    expect(formatReleaseNotes("- A change\r\n\r\n**Full Changelog**: https://example.test/compare/v1...v2"))
+      .toBe("- A change");
+    expect(formatReleaseNotes("- A change\n\n## What's Changed\n* one commit")).toBe("- A change");
+  });
+
   it("removes comments that only become matchable after an earlier removal", () => {
     // One pass leaves a complete `<!-- -->` behind: deleting the inner comment
     // joins the surrounding text into a new one. CodeQL
