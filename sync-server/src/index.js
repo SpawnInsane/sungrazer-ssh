@@ -9,11 +9,61 @@ const DEFAULT_RECOVERY_TTL_MINUTES = 30;
 const DEFAULT_RECOVERY_COOLDOWN_SECONDS = 60;
 const BILLING_LOGIN_URL = 'https://billing.stripe.com/p/login/eVqdR9gGU7g1gVn0sH1Jm00';
 
+const PAGE_STYLE = `
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; padding: 48px 20px;
+    display: flex; flex-direction: column; align-items: center;
+    background: radial-gradient(70% 50% at 50% 0%, rgba(107, 230, 183, 0.08), transparent 60%), #070c14;
+    color: #dce6f2; font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-size: 15.5px; line-height: 1.65; -webkit-font-smoothing: antialiased;
+  }
+  body > * { width: 100%; max-width: 640px; }
+  h1 {
+    margin: 0 0 18px; color: #f2f8ff; font-size: clamp(1.7rem, 4vw, 2.3rem);
+    line-height: 1.15; letter-spacing: -0.03em; font-weight: 760;
+  }
+  p { margin: 0 0 14px; color: #93a8c0; }
+  a { color: #6be6b7; text-underline-offset: 2px; }
+  a:hover { color: #9df3d4; }
+  code, pre { font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; }
+  code {
+    padding: 2px 6px; border-radius: 6px; border: 1px solid rgba(107, 230, 183, 0.22);
+    background: rgba(107, 230, 183, 0.08); color: #dce6f2; font-size: 0.88em; word-break: break-all;
+  }
+  form {
+    display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end;
+    margin: 22px 0 14px; padding: 20px; border: 1px solid #223044; border-radius: 16px;
+    background: linear-gradient(180deg, rgba(17, 26, 38, 0.86), rgba(10, 16, 25, 0.92));
+  }
+  label { display: grid; gap: 8px; flex: 1 1 260px; font-size: 13px; color: #93a8c0; }
+  input {
+    width: 100%; padding: 11px 13px; border-radius: 10px; border: 1px solid #2d3f57;
+    background: #0b111a; color: #f2f8ff; font: inherit;
+  }
+  input:focus { outline: 2px solid rgba(107, 230, 183, 0.5); outline-offset: 1px; border-color: #6be6b7; }
+  button {
+    min-height: 44px; padding: 0 20px; border: 0; border-radius: 10px;
+    background: linear-gradient(135deg, #8ff0cc, #6be6b7 55%, #4fd3a1); color: #06251a;
+    font: inherit; font-weight: 650; cursor: pointer;
+  }
+  button:hover:not(:disabled) { filter: brightness(1.05); }
+  button:disabled { opacity: 0.6; cursor: progress; }
+  pre {
+    margin: 0 0 16px; padding: 14px 16px; border-radius: 12px; border: 1px solid #223044;
+    background: #0b111a; color: #f2f8ff; white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  #status { min-height: 1.4em; color: #6be6b7; }
+`;
+
 const CLAIM_HTML = `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Claim your sync account key</title>
+  <style>${PAGE_STYLE}</style>
 </head>
 <body>
   <h1>Claim your sync account key</h1>
@@ -55,6 +105,7 @@ const RECOVER_HTML = `<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Recover your Sungrazer Sync account key</title>
+  <style>${PAGE_STYLE}</style>
 </head>
 <body>
   <h1>Recover your Sungrazer Sync account key</h1>
@@ -95,6 +146,7 @@ const RESET_HTML = `<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Reset your Sungrazer Sync account key</title>
+  <style>${PAGE_STYLE}</style>
 </head>
 <body>
   <h1>Reset your Sungrazer Sync account key</h1>
@@ -148,6 +200,7 @@ const BILLING_HTML = `<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Billing — Sungrazer Sync</title>
+  <style>${PAGE_STYLE}</style>
 </head>
 <body>
   <h1>Billing for Sungrazer Sync</h1>
