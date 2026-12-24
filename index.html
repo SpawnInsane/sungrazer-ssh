@@ -567,6 +567,24 @@
                         <label>Scrollback lines<input name="terminalScrollback" type="number" min="100" max="128000" placeholder="App default"></label>
                       </div>
                       <div class="field-row">
+                        <label>Font family<input name="terminalFontFamily" maxlength="120" placeholder="App default" spellcheck="false"></label>
+                        <label>Line height<input name="terminalLineHeight" type="number" min="0.8" max="2" step="0.05" placeholder="App default"></label>
+                      </div>
+                      <div class="field-row">
+                        <label>Font weight<input name="terminalFontWeight" type="number" min="100" max="900" step="100" placeholder="App default"></label>
+                        <label>Bold weight<input name="terminalFontWeightBold" type="number" min="100" max="900" step="100" placeholder="App default"></label>
+                        <label>Letter spacing<input name="terminalLetterSpacing" type="number" min="-1" max="5" step="0.1" placeholder="App default"></label>
+                      </div>
+                      <div class="field-row">
+                        <label>Padding (px)<input name="terminalPadding" type="number" min="0" max="24" step="1" placeholder="App default"></label>
+                        <label>Cursor width<input name="terminalCursorWidth" type="number" min="1" max="10" step="1" placeholder="App default"></label>
+                        <label>Inactive cursor<select name="terminalCursorInactive"><option value="">App default</option><option value="outline">Outline</option><option value="block">Block</option><option value="bar">Bar</option><option value="underline">Underline</option><option value="none">Hidden</option></select></label>
+                      </div>
+                      <div class="field-row">
+                        <label>Cursor blink<select name="terminalCursorBlink"><option value="">App default</option><option value="true">Blink</option><option value="false">Steady</option></select></label>
+                        <label>Minimum contrast floor<select name="terminalContrastFloor"><option value="">App default</option><option value="0">Off</option><option value="4.5">AA (4.5:1)</option><option value="7">AAA (7:1)</option></select></label>
+                      </div>
+                      <div class="field-row">
                         <label>Columns<input name="terminalColumns" type="number" min="2" max="1000" placeholder="Fit window"></label>
                         <label>Rows<input name="terminalRows" type="number" min="1" max="500" placeholder="Fit window"></label>
                       </div>

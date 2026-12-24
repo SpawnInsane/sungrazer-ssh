@@ -386,8 +386,10 @@ in the terminal.
   letter spacing, sets the cursor style, blink, width and inactive look, adjusts
   the padding around the terminal, toggles bright bold text, and can stop the
   app from confirming a multiline paste. Device and Express connect terminal
-  preferences can override appearance, scrollback, terminal size, and the SSH
-  `TERM` value.
+  preferences can override the colour scheme, font family, weights, line
+  height, letter spacing, padding, cursor style, blink, width and inactive
+  look, contrast floor, scrollback, terminal size, and the SSH `TERM` value —
+  leaving any field blank inherits the app default.
 - Pasting text with line breaks opens **Confirm multi-line paste**, which shows
   the destination and the clipboard contents, how many lines the paste would
   run, and a **Do not show this dialog again** choice. Tick **Override line

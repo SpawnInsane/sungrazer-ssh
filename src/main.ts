@@ -92,6 +92,10 @@ const forwardDirection = element<HTMLSelectElement>("forward-direction");
 const terminalFields = {
   theme: "terminalTheme", cursor: "terminalCursor", fontSize: "terminalFontSize", scrollback: "terminalScrollback",
   columns: "terminalColumns", rows: "terminalRows", term: "terminalTerm",
+  fontFamily: "terminalFontFamily", fontWeight: "terminalFontWeight", fontWeightBold: "terminalFontWeightBold",
+  lineHeight: "terminalLineHeight", letterSpacing: "terminalLetterSpacing", padding: "terminalPadding",
+  cursorBlink: "terminalCursorBlink", cursorWidth: "terminalCursorWidth", cursorInactive: "terminalCursorInactive",
+  minimumContrastRatio: "terminalContrastFloor",
 } as const;
 
 let profiles: Profile[] = [];
@@ -622,15 +626,15 @@ function terminalOptions(endpoint: Endpoint | null) {
     fontSize: prefs?.fontSize ?? settings.fontSize,
     scrollback: prefs?.scrollback ?? settings.scrollback,
     cursorStyle: prefs?.cursor ?? parseCursorStyle(settings.cursorStyle),
-    cursorBlink: settings.cursorBlink ?? DEFAULT_TERMINAL_APPEARANCE.cursorBlink,
-    cursorWidth: clampCursorWidth(settings.cursorWidth),
-    cursorInactiveStyle: parseCursorInactiveStyle(settings.cursorInactiveStyle),
-    fontFamily: terminalFontFamily(settings.fontFamily),
-    fontWeight: clampFontWeight(settings.fontWeight),
-    fontWeightBold: clampFontWeightBold(settings.fontWeightBold),
-    lineHeight: clampLineHeight(settings.lineHeight),
-    letterSpacing: clampLetterSpacing(settings.letterSpacing),
-    minimumContrastRatio: contrastFloor(settings.minimumContrastRatio),
+    cursorBlink: prefs?.cursorBlink ?? settings.cursorBlink ?? DEFAULT_TERMINAL_APPEARANCE.cursorBlink,
+    cursorWidth: clampCursorWidth(prefs?.cursorWidth ?? settings.cursorWidth),
+    cursorInactiveStyle: parseCursorInactiveStyle(prefs?.cursorInactive ?? settings.cursorInactiveStyle),
+    fontFamily: terminalFontFamily(prefs?.fontFamily ?? settings.fontFamily),
+    fontWeight: clampFontWeight(prefs?.fontWeight ?? settings.fontWeight),
+    fontWeightBold: clampFontWeightBold(prefs?.fontWeightBold ?? settings.fontWeightBold),
+    lineHeight: clampLineHeight(prefs?.lineHeight ?? settings.lineHeight),
+    letterSpacing: clampLetterSpacing(prefs?.letterSpacing ?? settings.letterSpacing),
+    minimumContrastRatio: contrastFloor(prefs?.minimumContrastRatio ?? settings.minimumContrastRatio),
     drawBoldTextInBrightColors: settings.brightBold ?? DEFAULT_BRIGHT_BOLD,
   } as const;
 }
@@ -931,6 +935,7 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
   const surface = make("div", "terminal-content");
   surface.classList.toggle("fixed-terminal-grid", columns != null || rows != null);
   surface.classList.toggle("fixed-terminal-width", columns != null);
+  surface.style.setProperty("--terminal-padding", `${sessionPadding(endpoint)}px`);
   pane.append(paneLabel, surface);
   panes.append(pane);
   const session: Session = {
@@ -2447,9 +2452,14 @@ for (const input of [
   input.addEventListener("change", applyTerminalSettings);
 }
 
+function sessionPadding(endpoint: Endpoint | null): number {
+  return clampTerminalPadding(endpoint?.terminal?.padding ?? settings.padding);
+}
+
 function updateTerminalSettings(): void {
-  for (const { terminal, endpoint } of sessions) {
+  for (const { terminal, endpoint, pane } of sessions) {
     terminal.options = terminalOptions(endpoint);
+    pane.querySelector<HTMLElement>(".terminal-content")?.style.setProperty("--terminal-padding", `${sessionPadding(endpoint)}px`);
   }
   fitTerminals();
 }

@@ -110,4 +110,48 @@ describe("terminal preferences", () => {
   it("still rejects emulations the terminal cannot render", () => {
     expect(() => readTerminalPreferences({ term: "tn3270" })).toThrow(/terminal type/i);
   });
+
+  it("reads the full per-device appearance profile", () => {
+    const prefs = readTerminalPreferences({
+      fontFamily: "JetBrains Mono",
+      fontWeight: 500,
+      fontWeightBold: 800,
+      lineHeight: 1.4,
+      letterSpacing: 0.5,
+      padding: 8,
+      cursorBlink: false,
+      cursorWidth: 3,
+      cursorInactive: "outline",
+      minimumContrastRatio: 4.5,
+    });
+    expect(prefs).toMatchObject({
+      fontFamily: "JetBrains Mono",
+      fontWeight: 500,
+      fontWeightBold: 800,
+      lineHeight: 1.4,
+      letterSpacing: 0.5,
+      padding: 8,
+      cursorBlink: false,
+      cursorWidth: 3,
+      cursorInactive: "outline",
+      minimumContrastRatio: 4.5,
+    });
+    expect(readTerminalPreferences({ fontFamily: "", padding: "", cursorBlink: "", cursorInactive: "" }))
+      .toMatchObject({ fontFamily: null, padding: null, cursorBlink: null, cursorInactive: null });
+    expect(readTerminalPreferences({ cursorBlink: "true" }).cursorBlink).toBe(true);
+    expect(readTerminalPreferences({ cursorBlink: "false" }).cursorBlink).toBe(false);
+  });
+
+  it("rejects out-of-range or malformed per-device appearance values", () => {
+    expect(() => readTerminalPreferences({ fontWeight: 50 })).toThrow(/font weight/);
+    expect(() => readTerminalPreferences({ fontWeightBold: 1000 })).toThrow(/bold weight/);
+    expect(() => readTerminalPreferences({ lineHeight: 2.5 })).toThrow(/line height/);
+    expect(() => readTerminalPreferences({ letterSpacing: 9 })).toThrow(/letter spacing/);
+    expect(() => readTerminalPreferences({ padding: 40 })).toThrow(/padding/);
+    expect(() => readTerminalPreferences({ cursorWidth: 0 })).toThrow(/cursor width/);
+    expect(() => readTerminalPreferences({ cursorInactive: "blink" })).toThrow(/inactive cursor/);
+    expect(() => readTerminalPreferences({ minimumContrastRatio: 9 })).toThrow(/contrast ratio/);
+    expect(() => readTerminalPreferences({ cursorBlink: "sometimes" })).toThrow(/cursor blink/);
+    expect(() => readTerminalPreferences({ fontFamily: "bad\nfamily" })).toThrow(/font family/);
+  });
 });
