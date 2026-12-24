@@ -27,6 +27,10 @@ Download the signed installer for your platform from the [releases page](https:/
 
 After installation, open the app and pick **Express connect**, or save the device first with **Add device** so it appears in the library next time. Saving a password needs an unlocked credential store; see [Credentials](devices.md#credentials-vault-basics).
 
+### Build and run from source
+
+After `npm ci` and `npm run tauri build`, the build finishes without launching the app. Start the release binary with `./src-tauri/target/release/sungrazer-ssh`, or run the AppImage under `src-tauri/target/release/bundle/appimage/` (make it executable first; on Linux it needs FUSE 2 or `--appimage-extract-and-run`). For a development build that opens the window automatically, use `npm run tauri dev`. If a Linux build exits or opens a blank window under Wayland/NVIDIA, try `WEBKIT_DISABLE_DMABUF_RENDERER=1` or `GDK_BACKEND=x11`.
+
 ## First connection
 
 1. Put `ssh` and `sftp` on your `PATH`.

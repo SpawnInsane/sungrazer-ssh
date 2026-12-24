@@ -83,7 +83,22 @@ npm ci
 npm run tauri build
 ```
 
-That packages the app for the current platform. See the
+That packages the app for the current platform; it does **not** open it. Launch
+the built binary or bundle yourself:
+
+```sh
+./src-tauri/target/release/sungrazer-ssh
+# or the AppImage that `tauri build` wrote:
+chmod +x src-tauri/target/release/bundle/appimage/*.AppImage
+./src-tauri/target/release/bundle/appimage/*.AppImage
+```
+
+For a development build that starts the app automatically, run
+`npm run tauri dev` (it serves the frontend on port 1420 and launches the
+window). On Linux, if the binary exits or shows a blank window under Wayland or
+NVIDIA, try `WEBKIT_DISABLE_DMABUF_RENDERER=1 ./src-tauri/target/release/sungrazer-ssh`
+or `GDK_BACKEND=x11 ./src-tauri/target/release/sungrazer-ssh`; an AppImage needs
+FUSE 2 or can be run with `--appimage-extract-and-run`. See the
 [Tauri packaging and signing guide](https://v2.tauri.app/distribute/) for
 platform requirements.
 
@@ -561,7 +576,10 @@ passwords**. The one-time recovery code is shown once; store it safely, because
 it is the only way to join another computer if you forget the passphrase. On
 the next computer, choose **Join an existing sync** at the same location and
 enter the passphrase, or the recovery code. Select **Sync now** to exchange
-changes; the pane shows the last result and how many records moved. While
+changes; a ring-style progress window shows the current stage (checking the
+location, syncing records, uploading, finishing) and the pane shows the last
+result and how many records moved. Setting up a sync shows the same progress
+window while keys are prepared or unlocked and records are exchanged. While
 Sungrazer SSH is open it also checks the sync location about every two
 minutes and refreshes the device list when another computer's changes arrive.
 

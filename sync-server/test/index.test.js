@@ -496,6 +496,10 @@ test('POST /v1/checkout starts a monthly subscription session with an unclaimed 
   assert.equal(data.url, 'https://checkout.stripe.com/c/pay/cs_test_1');
   assert.equal(seenParams.mode, 'subscription');
   assert.equal(seenParams.line_items[0].price, 'price_5_month');
+  assert.equal(seenParams.branding_settings.display_name, 'Sungrazer Sync');
+  assert.equal(seenParams.branding_settings.background_color, '#070c14');
+  assert.equal(seenParams.branding_settings.button_color, '#6be6b7');
+  assert.equal(seenParams.branding_settings.font_family, 'inter');
   assert.equal(seenParams.success_url, 'https://example.com/claim.html?session_id={CHECKOUT_SESSION_ID}');
   assert.equal(seenParams.cancel_url, 'https://example.com');
   assert.ok(seenParams.metadata.accountId);
@@ -556,6 +560,14 @@ test('POST /v1/checkout supports the marketing site origin and rejects other ori
     })
   );
   assert.equal(disallowed.headers.get('Access-Control-Allow-Origin'), null);
+
+  const preview = await worker(
+    new Request('https://sync.sungrazer.dev/v1/checkout', {
+      method: 'POST',
+      headers: { Origin: 'https://feat-sync-transports.sungrazer-site.pages.dev' }
+    })
+  );
+  assert.equal(preview.headers.get('Access-Control-Allow-Origin'), 'https://feat-sync-transports.sungrazer-site.pages.dev');
 });
 
 test('POST /v1/checkout rejects a Stripe session without a Checkout URL', async () => {
@@ -680,6 +692,10 @@ test('recover emails a one-time link and reset replaces the account key', async 
   assert.equal(sent.length, 1);
   assert.equal(sent[0].to, 'buyer@example.com');
   assert.ok(sent[0].subject.includes('Reset your Sungrazer Sync account key'));
+  assert.ok(sent[0].html.includes('Sungrazer Sync'), 'brand appears in the HTML email');
+  assert.ok(sent[0].html.includes('#6be6b7'), 'brand accent colour is used');
+  assert.ok(sent[0].html.includes('Generate a new account key'), 'HTML email has the branded button');
+  assert.ok(sent[0].html.includes('https://sungrazer.dev/#sync'), 'HTML email links the pricing disclosure');
   const linkLine = sent[0].text
     .split('\n')
     .find((line) => line.startsWith('https://example.com/reset.html?token='));

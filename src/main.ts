@@ -36,6 +36,7 @@ import { defaultLogSettings } from "./desktop";
 import type { LogSettings } from "./desktop";
 import { protocolInfo } from "./protocols";
 import { importLabel, importPercent, ringOffset, type ImportStage } from "./import-progress";
+import { syncProgressLabel, syncProgressPercent, type SyncProgressStage } from "./sync-progress";
 import { describeCipher, describeKeyExchange } from "./session-cipher";
 import { importLogins } from "./import-logins";
 import { actionsForChord, chordFromEvent, loadBindings, type ShortcutBindings } from "./shortcuts";
@@ -2877,10 +2878,87 @@ const shortcutSettings = bindShortcutSettings({
 });
 shortcutBindings = shortcutSettings.bindings;
 
+// ---- Sync progress -------------------------------------------------------
+const syncProgressDialog = element<HTMLDialogElement>("sync-progress-dialog");
+const syncProgressTitle = element("sync-progress-title");
+const syncProgressRing = document.getElementById("sync-progress-ring-value") as unknown as SVGCircleElement;
+const syncProgressRingBox = element("sync-progress-ring");
+const syncProgressPercentText = element("sync-progress-percent");
+const syncProgressStageText = element("sync-progress-stage");
+const syncProgressCircumference = 2 * Math.PI * Number(syncProgressRing.getAttribute("r") ?? 40);
+
+syncProgressRing.setAttribute("stroke-dasharray", `${syncProgressCircumference}`);
+syncProgressRing.setAttribute("stroke-dashoffset", `${syncProgressCircumference}`);
+syncProgressDialog.addEventListener("cancel", (event) => event.preventDefault());
+
+let syncProgressOpen = false;
+let syncProgressActive = false;
+let syncProgressValue = 0;
+
+function paintSyncProgress(stage: SyncProgressStage, done = 1, total = 1) {
+  const computed = syncProgressPercent(stage, done, total);
+  // Nested stages (join runs a final sync loop) can report an earlier band;
+  // keep the ring monotonic.
+  syncProgressValue = Math.max(syncProgressValue, computed);
+  syncProgressPercentText.textContent = `${syncProgressValue}%`;
+  syncProgressRing.setAttribute(
+    "stroke-dashoffset",
+    `${ringOffset(syncProgressValue, syncProgressCircumference)}`,
+  );
+  syncProgressRingBox.setAttribute("aria-valuenow", `${syncProgressValue}`);
+  syncProgressStageText.textContent = syncProgressLabel(stage, done, total);
+}
+
+function openSyncProgress() {
+  if (syncProgressOpen || syncProgressDialog.open) return;
+  if (document.querySelector("dialog[open]:not(#settings-window)")) return;
+  syncProgressDialog.showModal();
+  syncProgressOpen = true;
+}
+
+function reportSyncProgress(stage: SyncProgressStage, done = 1, total = 1) {
+  paintSyncProgress(stage, done, total);
+  openSyncProgress();
+}
+
+function closeSyncProgress() {
+  syncProgressOpen = false;
+  if (syncProgressDialog.open) syncProgressDialog.close();
+}
+
+async function finishSyncProgress(completed: boolean) {
+  syncProgressActive = false;
+  if (completed) {
+    paintSyncProgress("done", 1, 1);
+    if (syncProgressOpen) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 250));
+    }
+  }
+  closeSyncProgress();
+}
+
+async function runSyncWithProgress<T>(title: string, work: () => Promise<T>): Promise<T> {
+  syncProgressActive = true;
+  syncProgressValue = 0;
+  syncProgressTitle.textContent = title;
+  paintSyncProgress("connecting", 0, 1);
+  // Show immediately: a cloud-folder sync with no local changes can finish in
+  // a few milliseconds, and waiting for a delay would hide the feedback.
+  openSyncProgress();
+  try {
+    const result = await work();
+    await finishSyncProgress(true);
+    return result;
+  } catch (reason) {
+    await finishSyncProgress(false);
+    throw reason;
+  }
+}
+
 const syncSettings = bindSyncSettings({
   syncStatus: () => desktop.syncStatus(),
-  syncSetup: (request) => desktop.syncSetup(request),
-  syncNow: () => desktop.syncNow(),
+  syncSetup: (request) => runSyncWithProgress("Setting up sync", () => desktop.syncSetup(request)),
+  syncNow: () => runSyncWithProgress("Syncing", () => desktop.syncNow()),
   syncDisconnect: () => desktop.syncDisconnect(),
   pickSyncFolder: () => desktop.pickSyncFolder(),
   onSyncApplied: () => {
@@ -2891,6 +2969,10 @@ const syncSettings = bindSyncSettings({
 // Background sync (or a sync triggered elsewhere) can change the library while
 // the window is open, so refresh the device list, vault and Sync pane.
 if (desktop.isDesktop()) {
+  void listen<{ stage: SyncProgressStage; done?: number; total?: number }>("sync-progress", (event) => {
+    if (!syncProgressActive) return;
+    reportSyncProgress(event.payload.stage, event.payload.done ?? 0, event.payload.total ?? 0);
+  }).catch((error) => console.error("sync-progress listener failed", error));
   void listen("sync-finished", () => {
     void refreshDevices().then(() => credentialVault.refresh());
     void syncSettings.refresh();

@@ -384,6 +384,19 @@ pub fn reconcile(
     crypto_key: &SyncKey,
     now: u64,
 ) -> Result<MergeOutcome, String> {
+    reconcile_with_progress(local, document, state, crypto_key, now, |_, _| {})
+}
+
+/// Same as [`reconcile`], reporting `(done, total)` record keys as it goes so
+/// long syncs can paint progress.
+pub fn reconcile_with_progress<F: FnMut(usize, usize)>(
+    local: &BTreeMap<String, LocalRecord>,
+    document: &SyncDocument,
+    state: &mut SyncState,
+    crypto_key: &SyncKey,
+    now: u64,
+    mut on_progress: F,
+) -> Result<MergeOutcome, String> {
     let device_id = state.device_id.clone();
     if Uuid::parse_str(&device_id).is_err() {
         return Err("The sync device identity is invalid.".into());
@@ -392,6 +405,9 @@ pub fn reconcile(
     keys.extend(local.keys().cloned());
     keys.extend(document.records.keys().cloned());
     keys.extend(state.records.keys().cloned());
+    let total = keys.len();
+    let mut done = 0usize;
+    on_progress(done, total);
 
     let mut outcome = MergeOutcome {
         records: BTreeMap::new(),
@@ -405,6 +421,7 @@ pub fn reconcile(
     let mut highest_remote: Option<Revision> = None;
 
     for map_key in keys {
+        done += 1;
         let Some((kind, id)) = split_record_key(&map_key) else {
             return Err("The sync state contains an invalid record key.".into());
         };
@@ -511,6 +528,7 @@ pub fn reconcile(
                         &mut outcome,
                         &mut state_records,
                     )?;
+                    on_progress(done, total);
                     continue;
                 };
                 let local_revision = next_revision(&mut state.clock, now);
@@ -562,6 +580,7 @@ pub fn reconcile(
                 }
             }
         }
+        on_progress(done, total);
     }
 
     if let Some(highest) = highest_remote {

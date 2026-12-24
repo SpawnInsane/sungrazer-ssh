@@ -1,12 +1,45 @@
 import { computeEtag } from './util.js';
 
+function mapAccount(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    keyHash: row.key_hash,
+    status: row.status,
+    email: row.email || null
+  };
+}
+
+function mapCheckoutSession(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    accountId: row.account_id,
+    accountKey: row.account_key,
+    status: row.status,
+    claimed: row.claimed
+  };
+}
+
+function mapStripeSubscription(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    accountId: row.account_id,
+    customerId: row.customer_id,
+    status: row.status
+  };
+}
+
 export function createD1Storage(db) {
   return {
     async findAccountByKeyHash(keyHash) {
-      return db.prepare('SELECT * FROM accounts WHERE key_hash = ?1').bind(keyHash).first() || null;
+      const row = await db.prepare('SELECT * FROM accounts WHERE key_hash = ?1').bind(keyHash).first();
+      return mapAccount(row);
     },
     async findAccountById(id) {
-      return db.prepare('SELECT * FROM accounts WHERE id = ?1').bind(id).first() || null;
+      const row = await db.prepare('SELECT * FROM accounts WHERE id = ?1').bind(id).first();
+      return mapAccount(row);
     },
     async createAccount(account) {
       await db
@@ -44,10 +77,11 @@ export function createD1Storage(db) {
       return { body, etag };
     },
     async findCheckoutSession(id) {
-      return db
+      const row = await db
         .prepare('SELECT * FROM checkout_sessions WHERE id = ?1')
         .bind(id)
-        .first() || null;
+        .first();
+      return mapCheckoutSession(row);
     },
     async createCheckoutSession(session) {
       await db
@@ -71,10 +105,11 @@ export function createD1Storage(db) {
       return next;
     },
     async findStripeSubscription(id) {
-      return db
+      const row = await db
         .prepare('SELECT * FROM stripe_subscriptions WHERE id = ?1')
         .bind(id)
-        .first() || null;
+        .first();
+      return mapStripeSubscription(row);
     },
     async createStripeSubscription(sub) {
       await db
@@ -109,15 +144,14 @@ export function createD1Storage(db) {
     async findAccountByEmail(email) {
       const wanted = String(email).trim();
       if (!wanted) return null;
-      return (
-        await db
-          .prepare(
-            "SELECT * FROM accounts WHERE email IS NOT NULL AND lower(email) = lower(?1) " +
-              "ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, created_at DESC LIMIT 1"
-          )
-          .bind(wanted)
-          .first()
-      ) || null;
+      const row = await db
+        .prepare(
+          "SELECT * FROM accounts WHERE email IS NOT NULL AND lower(email) = lower(?1) " +
+            "ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, created_at DESC LIMIT 1"
+        )
+        .bind(wanted)
+        .first();
+      return mapAccount(row);
     },
     async createRecoveryToken(token) {
       await db

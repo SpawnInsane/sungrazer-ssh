@@ -57,6 +57,68 @@ const PAGE_STYLE = `
   #status { min-height: 1.4em; color: #6be6b7; }
 `;
 
+function recoveryEmailText(link, ttlMinutes) {
+  return (
+    'Sungrazer Sync — Reset your account key\n\n' +
+    'Someone asked to recover the Sungrazer Sync account key for this address.\n\n' +
+    'Open this link within ' + ttlMinutes + ' minutes to generate a new key. The link works once, and the old key stops working after the reset:\n' +
+    link + '\n\n' +
+    'If you did not ask for this, ignore this email and your current key stays the same.\n\n' +
+    'Sungrazer Sync is $5/month and only covers the relay\'s operating costs; cloud-folder and WebDAV sync in Sungrazer SSH are free.\n' +
+    '— Sungrazer · https://sungrazer.dev\n'
+  );
+}
+
+function recoveryEmailHtml(link, ttlMinutes) {
+  const font = "Inter,'Segoe UI',Arial,sans-serif";
+  const mono = "'JetBrains Mono',Consolas,monospace";
+  return `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reset your Sungrazer Sync account key</title>
+</head>
+<body style="margin:0;padding:0;background-color:#070c14;">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;">Reset your Sungrazer Sync account key — the link expires in ${ttlMinutes} minutes.</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#070c14;padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;background-color:#0e1723;border:1px solid #223044;border-radius:16px;overflow:hidden;">
+          <tr>
+            <td style="padding:28px 30px 6px 30px;font-family:${font};">
+              <span style="font-family:${mono};font-size:11px;letter-spacing:0.18em;text-transform:uppercase;color:#6be6b7;">Sungrazer Sync</span>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:0 30px 6px 30px;font-family:${font};">
+              <h1 style="margin:0 0 14px 0;font-size:26px;line-height:1.2;letter-spacing:-0.02em;color:#f2f8ff;font-weight:700;">Reset your account key</h1>
+              <p style="margin:0 0 16px 0;font-size:15px;line-height:1.65;color:#93a8c0;">Someone asked to recover the Sungrazer Sync account key for this email address. If that was you, use the button below to generate a new key. The old key stops working immediately after the reset.</p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:4px 30px 22px 30px;">
+              <a href="${link}" style="display:inline-block;padding:13px 22px;border-radius:10px;background-color:#6be6b7;color:#06251a;font-family:${font};font-size:15px;font-weight:700;text-decoration:none;">Generate a new account key</a>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:0 30px 24px 30px;font-family:${font};">
+              <p style="margin:0 0 8px 0;font-size:13px;line-height:1.6;color:#6f839b;">This link works once and expires in ${ttlMinutes} minutes. If the button doesn't work, paste this address into your browser:</p>
+              <p style="margin:0 0 16px 0;font-size:12px;line-height:1.5;word-break:break-all;"><a href="${link}" style="color:#6be6b7;text-decoration:underline;">${link}</a></p>
+              <p style="margin:0 0 18px 0;font-size:13px;line-height:1.6;color:#93a8c0;">If you didn't request this, ignore this email — your current account key stays the same.</p>
+              <hr style="border:0;border-top:1px solid #223044;margin:20px 0;">
+              <p style="margin:0;font-size:12px;line-height:1.6;color:#6f839b;">Sungrazer Sync is $5/month and only covers the relay's operating costs; cloud-folder and WebDAV sync in Sungrazer SSH are <a href="https://sungrazer.dev/#sync" style="color:#6be6b7;">free</a>.</p>
+            </td>
+          </tr>
+        </table>
+        <p style="margin:16px 0 0 0;font-family:${font};font-size:11px;line-height:1.5;color:#6f839b;">Sungrazer · <a href="https://sungrazer.dev/" style="color:#6f839b;">sungrazer.dev</a><br>You received this because someone requested an account-key reset at sync.sungrazer.dev.</p>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}
+
 const CLAIM_HTML = `<!doctype html>
 <html>
 <head>
@@ -437,10 +499,25 @@ export function createWorker(config = {}) {
       .filter(Boolean);
   }
 
+  function isAllowedSiteOrigin(origin) {
+    if (!origin) return false;
+    if (allowedSiteOrigins().includes(origin)) return true;
+    try {
+      const parsed = new URL(origin);
+      // Cloudflare Pages preview deployments of the marketing site.
+      return (
+        parsed.protocol === 'https:' &&
+        (parsed.hostname === 'sungrazer-site.pages.dev' || parsed.hostname.endsWith('.sungrazer-site.pages.dev'))
+      );
+    } catch {
+      return false;
+    }
+  }
+
   function checkoutCorsHeaders(request) {
     const headers = { Vary: 'Origin' };
     const origin = request.headers.get('Origin');
-    if (origin && allowedSiteOrigins().includes(origin)) {
+    if (origin && isAllowedSiteOrigin(origin)) {
       headers['Access-Control-Allow-Origin'] = origin;
     }
     return headers;
@@ -474,7 +551,14 @@ export function createWorker(config = {}) {
       line_items: [{ price: env.STRIPE_PRICE_ID, quantity: 1 }],
       success_url: `${env.PUBLIC_URL}/claim.html?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: env.PUBLIC_URL,
-      metadata: { accountId }
+      metadata: { accountId },
+      branding_settings: {
+        display_name: 'Sungrazer Sync',
+        font_family: 'inter',
+        border_style: 'rounded',
+        background_color: '#070c14',
+        button_color: '#6be6b7'
+      }
     };
 
     let session;
@@ -722,16 +806,8 @@ export function createWorker(config = {}) {
       await email.send({
         to: account.email,
         subject: 'Reset your Sungrazer Sync account key',
-        text:
-          'Someone asked to recover the Sungrazer Sync account key for this address.\n\n' +
-          'Open this link within ' + ttlMinutes + ' minutes to generate a new key. The link works once, and the old key stops working after the reset:\n' +
-          link + '\n\n' +
-          'If you did not ask for this, ignore this email and your key stays the same.\n',
-        html:
-          '<p>Someone asked to recover the Sungrazer Sync account key for this address.</p>' +
-          '<p><a href="' + link + '">Generate a new account key</a> — the link works once and expires in ' +
-          ttlMinutes + ' minutes. The old key stops working after the reset.</p>' +
-          '<p>If you did not ask for this, ignore this email and your key stays the same.</p>'
+        text: recoveryEmailText(link, ttlMinutes),
+        html: recoveryEmailHtml(link, ttlMinutes)
       });
     } catch (error) {
       console.error('recovery email could not be sent');

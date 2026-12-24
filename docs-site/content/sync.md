@@ -44,7 +44,7 @@ Not synced: the folder order and collapsed state of the device rail, the command
 
 ## Running a sync
 
-Select **Sync now** in **Settings → Sync** to exchange changes at once; the status line shows when the last sync ran and how many records were pulled and pushed. While Sungrazer SSH is open it also syncs in the background shortly after start and about every two minutes after that, refreshing the device list when another computer's changes arrive. Sync sends the difference only: records unchanged since the last sync are not rewritten.
+Select **Sync now** in **Settings → Sync** to exchange changes at once; a ring-style progress window shows the current stage (checking the location, syncing records, uploading, finishing), and the status line shows when the last sync ran and how many records were pulled and pushed. Setting up a sync shows the same progress window while keys are prepared or unlocked and records are exchanged. While Sungrazer SSH is open it also syncs in the background shortly after start and about every two minutes after that, refreshing the device list when another computer's changes arrive. Sync sends the difference only: records unchanged since the last sync are not rewritten.
 
 Each record (one device or one login) is compared against the last synced copy on this computer and against the remote file:
 
