@@ -365,10 +365,11 @@ in the terminal.
   snapshot name. **Open on startup** makes that snapshot take precedence over
   reopening the last saved device tabs.
 - **Settings → Appearance** picks a named window theme (Midnight, Graphite,
-  Paper, or High contrast) or follows the system, and sets an accent colour from
-  presets or a custom colour. Button and focus colours are derived to stay
-  readable, and a warning appears when a custom accent has too little contrast
-  against the background; changes apply immediately.
+  Paper, or High contrast), follows the system, or matches the terminal colour
+  scheme, and sets an accent colour from presets or a custom colour. Button and
+  focus colours are derived to stay readable, and a warning appears when a
+  custom accent has too little contrast against the background; changes apply
+  immediately.
 - **Settings → Terminal** reopens saved SSH and SFTP device tabs at startup;
   this is off by default. It also chooses a terminal colour scheme (including
   following the system), enforces a minimum text contrast ratio (off, WCAG AA,

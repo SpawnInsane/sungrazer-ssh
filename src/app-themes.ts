@@ -14,6 +14,17 @@ export type AppThemeId = "midnight" | "graphite" | "paper" | "high-contrast" | "
 export const appThemeIds: readonly AppThemeId[] = ["midnight", "graphite", "paper", "high-contrast", "system"];
 export const appThemeChoices: readonly Exclude<AppThemeId, "system">[] = ["midnight", "graphite", "paper", "high-contrast"];
 
+/** A stored theme choice: a named theme/mode, or `terminal` to follow the terminal scheme. */
+export type ThemeSelection = AppThemeId | "terminal";
+
+export function isThemeSelection(value: unknown): value is ThemeSelection {
+  return value === "terminal" || isAppThemeId(value);
+}
+
+export function parseThemeSelection(value: unknown): ThemeSelection {
+  return isThemeSelection(value) ? value : DEFAULT_APP_THEME_ID;
+}
+
 export interface AppTheme {
   id: Exclude<AppThemeId, "system">;
   name: string;
