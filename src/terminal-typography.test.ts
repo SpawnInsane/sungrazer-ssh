@@ -8,7 +8,9 @@ import {
   clampTerminalPadding,
   cursorInactiveStyles,
   cursorStyles,
+  BUNDLED_FONT_FAMILY,
   DEFAULT_FONT_FAMILY,
+  SYSTEM_FONT_FAMILY,
   DEFAULT_TERMINAL_APPEARANCE,
   FONT_FAMILY_SUGGESTIONS,
   parseCursorInactiveStyle,
@@ -20,6 +22,9 @@ describe("terminal typography", () => {
   it("keeps the bundled stack as the default font family", () => {
     expect(terminalFontFamily(undefined)).toBe(DEFAULT_FONT_FAMILY);
     expect(terminalFontFamily("")).toBe(DEFAULT_FONT_FAMILY);
+    expect(DEFAULT_FONT_FAMILY).toContain(BUNDLED_FONT_FAMILY);
+    expect(terminalFontFamily(undefined, false)).toBe(SYSTEM_FONT_FAMILY);
+    expect(terminalFontFamily(undefined, false)).not.toContain(BUNDLED_FONT_FAMILY);
     expect(terminalFontFamily("   ")).toBe(DEFAULT_FONT_FAMILY);
     expect(DEFAULT_FONT_FAMILY.endsWith("monospace")).toBe(true);
   });

@@ -84,7 +84,7 @@ describe("Settings registry integrity", () => {
     const settingsIds = [
       "appearance-theme","appearance-accent-preset","appearance-accent-custom","ui-font-size","ui-line-height","ui-density",
       "scheme-import-text","scheme-import","scheme-import-file","scheme-import-name","custom-scheme-select","scheme-duplicate","scheme-copy","scheme-delete",
-      "terminal-theme","terminal-font-family","terminal-line-height","terminal-font-weight","terminal-font-weight-bold","terminal-letter-spacing","terminal-font-size","terminal-scrollback","terminal-padding","terminal-cursor-style","terminal-cursor-inactive","terminal-cursor-width","terminal-cursor-blink","terminal-contrast-floor","terminal-bright-bold","reopen-devices",
+      "terminal-theme","terminal-font-family","terminal-line-height","terminal-font-weight","terminal-font-weight-bold","terminal-letter-spacing","terminal-font-size","terminal-scrollback","terminal-padding","terminal-cursor-style","terminal-cursor-inactive","terminal-cursor-width","terminal-cursor-blink","terminal-contrast-floor","terminal-bright-bold","terminal-bundled-font","terminal-ligatures","terminal-unicode11","terminal-webgl","reopen-devices",
       "connection-options","device-terminal-options","dialog-submit","reset-connection-defaults",
       "saved-commands","command-filter","new-command","keyword-sets","vault-entries","known-hosts-list",
       "import-devices","export-devices","update-check","update-auto","update-prereleases",

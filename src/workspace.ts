@@ -31,6 +31,14 @@ export interface TerminalSettings {
   cursorInactiveStyle?: "outline" | "block" | "bar" | "underline" | "none";
   /** Padding around the terminal surface, in pixels. */
   padding?: number;
+  /** Use the bundled monospace face first. Absent means yes. */
+  bundledFont?: boolean;
+  /** Enable programming ligatures in terminals. Absent means no. */
+  ligatures?: boolean;
+  /** Use Unicode 11 character widths. Absent means yes. */
+  unicode11?: boolean;
+  /** Use the WebGL renderer with automatic DOM fallback. Absent means no. */
+  webgl?: boolean;
 }
 
 export interface SessionDescriptor {

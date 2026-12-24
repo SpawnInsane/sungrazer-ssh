@@ -486,6 +486,10 @@
                   <select id="terminal-contrast-floor"><option value="0">Off</option><option value="4.5">AA (4.5:1)</option><option value="7">AAA (7:1)</option></select>
                 </label>
                 <label class="settings-check"><input type="checkbox" id="terminal-bright-bold" checked> Draw bold text in the bright ANSI colours</label>
+                <label class="settings-check"><input type="checkbox" id="terminal-bundled-font" checked> Use the bundled monospace font (JetBrains Mono, OFL)</label>
+                <label class="settings-check"><input type="checkbox" id="terminal-ligatures"> Programming ligatures — requires a font with ligatures and can affect column alignment</label>
+                <label class="settings-check"><input type="checkbox" id="terminal-unicode11" checked> Unicode 11 character widths</label>
+                <label class="settings-check"><input type="checkbox" id="terminal-webgl"> WebGL renderer — falls back to the DOM renderer automatically</label>
                 <label class="settings-check"><input type="checkbox" id="reopen-devices"> Reconnect to open saved device tabs on startup</label>
                 <label class="settings-check"><input type="checkbox" id="confirm-multiline-paste" checked> Confirm before a paste runs more than one line</label>
                 <p class="settings-note">Changes apply immediately. A saved device can override these values with its own terminal preferences.</p>

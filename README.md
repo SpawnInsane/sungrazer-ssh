@@ -385,7 +385,12 @@ in the terminal.
   following the system), enforces a minimum text contrast ratio (off, WCAG AA,
   or WCAG AAA), picks the font family, weight, bold weight, line height and
   letter spacing, sets the cursor style, blink, width and inactive look, adjusts
-  the padding around the terminal, toggles bright bold text, and can stop the
+  the padding around the terminal, toggles bright bold text, chooses whether
+  the bundled JetBrains Mono face (SIL OFL) leads the font stack, enables
+  programming ligatures (off by default; needs a font with ligatures and can
+  affect column alignment), selects Unicode 11 character widths, turns on the
+  WebGL renderer (off by default; falls back to the DOM renderer if the
+  context is lost), and can stop the
   app from confirming a multiline paste. Device and Express connect terminal
   preferences can override the colour scheme, font family, weights, line
   height, letter spacing, padding, cursor style, blink, width and inactive

@@ -1,3 +1,20 @@
+/* Bundled monospace face (JetBrains Mono, SIL OFL 1.1 — see assets/fonts/OFL-JetBrainsMono.txt)
+   so a machine without a system monospace font still renders terminals identically. */
+@font-face {
+  font-family: "Sungrazer Mono";
+  src: url("./assets/fonts/jetbrains-mono-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Sungrazer Mono";
+  src: url("./assets/fonts/jetbrains-mono-latin-700-normal.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
   font-family: Inter, "Segoe UI", system-ui, sans-serif;

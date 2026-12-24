@@ -1,6 +1,9 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
+import { WebglAddon } from "@xterm/addon-webgl";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
+import { LigaturesAddon } from "@xterm/addon-ligatures";
 import "@xterm/xterm/css/xterm.css";
 import "./style.css";
 import * as desktop from "./desktop";
@@ -145,6 +148,8 @@ interface Session extends SessionDescriptor {
   terminal: Terminal;
   fit: FitAddon;
   find: SearchAddon;
+  webgl: WebglAddon | null;
+  ligatures: LigaturesAddon | null;
   state: SessionState;
   detail: string;
   id: string | null;
@@ -641,7 +646,7 @@ function terminalOptions(endpoint: Endpoint | null) {
     cursorBlink: prefs?.cursorBlink ?? settings.cursorBlink ?? DEFAULT_TERMINAL_APPEARANCE.cursorBlink,
     cursorWidth: clampCursorWidth(prefs?.cursorWidth ?? settings.cursorWidth),
     cursorInactiveStyle: parseCursorInactiveStyle(prefs?.cursorInactive ?? settings.cursorInactiveStyle),
-    fontFamily: terminalFontFamily(prefs?.fontFamily ?? settings.fontFamily),
+    fontFamily: terminalFontFamily(prefs?.fontFamily ?? settings.fontFamily, settings.bundledFont !== false),
     fontWeight: clampFontWeight(prefs?.fontWeight ?? settings.fontWeight),
     fontWeightBold: clampFontWeightBold(prefs?.fontWeightBold ?? settings.fontWeightBold),
     lineHeight: clampLineHeight(prefs?.lineHeight ?? settings.lineHeight),
@@ -939,6 +944,8 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
   const find = new SearchAddon();
   terminal.loadAddon(fit);
   terminal.loadAddon(find);
+  terminal.loadAddon(new Unicode11Addon());
+  terminal.unicode.activeVersion = settings.unicode11 === false ? "6" : "11";
   // Keep URLs received from SSH hosts as terminal text.
   terminal.parser.registerOscHandler(8, () => true);
   const pane = make("div", "terminal-pane");
@@ -951,7 +958,7 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
   pane.append(paneLabel, surface);
   panes.append(pane);
   const session: Session = {
-    endpoint, name, originalName: name, kind, serial, pane, terminal, fit, find, state: "starting", detail: `Starting ${sessionKinds[kind]}`,
+    endpoint, name, originalName: name, kind, serial, pane, terminal, fit, find, webgl: null, ligatures: null, state: "starting", detail: `Starting ${sessionKinds[kind]}`,
     id: null, removed: false, inputQueue: Promise.resolve(), pendingInput: [], logging: false, logPath: null, logPending: false,
     cipher: null,
     logSettings: endpoint?.logging ?? defaultLogSettings(),
@@ -977,6 +984,7 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
   active = session;
   renderSessions();
   terminal.open(surface);
+  applyRendererAddons(session);
   fitTerminals(true);
   if (!findBar.hidden) findInTerminal();
   terminal.onData((text) => {
@@ -2327,6 +2335,10 @@ const cursorWidthInput = element<HTMLInputElement>("terminal-cursor-width");
 const cursorBlinkInput = element<HTMLInputElement>("terminal-cursor-blink");
 const contrastFloorSelect = element<HTMLSelectElement>("terminal-contrast-floor");
 const brightBoldToggle = element<HTMLInputElement>("terminal-bright-bold");
+const bundledFontToggle = element<HTMLInputElement>("terminal-bundled-font");
+const ligaturesToggle = element<HTMLInputElement>("terminal-ligatures");
+const unicode11Toggle = element<HTMLInputElement>("terminal-unicode11");
+const webglToggle = element<HTMLInputElement>("terminal-webgl");
 const reopenDevices = element<HTMLInputElement>("reopen-devices");
 const confirmPaste = element<HTMLInputElement>("confirm-multiline-paste");
 
@@ -2424,6 +2436,10 @@ function refreshTerminalSettings(): void {
   confirmPaste.checked = confirmMultilinePaste();
   contrastFloorSelect.value = String(contrastFloor(settings.minimumContrastRatio));
   brightBoldToggle.checked = settings.brightBold ?? DEFAULT_BRIGHT_BOLD;
+  bundledFontToggle.checked = settings.bundledFont !== false;
+  ligaturesToggle.checked = settings.ligatures === true;
+  unicode11Toggle.checked = settings.unicode11 !== false;
+  webglToggle.checked = settings.webgl === true;
 }
 
 function applyTerminalSettings(): void {
@@ -2445,6 +2461,10 @@ function applyTerminalSettings(): void {
     reopenDevices: reopenDevices.checked,
     minimumContrastRatio: contrastFloor(Number(contrastFloorSelect.value)),
     brightBold: brightBoldToggle.checked,
+    bundledFont: bundledFontToggle.checked,
+    ligatures: ligaturesToggle.checked,
+    unicode11: unicode11Toggle.checked,
+    webgl: webglToggle.checked,
   };
   contrastFloorSelect.value = String(settings.minimumContrastRatio);
   fontSize.value = String(settings.fontSize);
@@ -2467,7 +2487,8 @@ function applyTerminalSettings(): void {
 for (const input of [
   selectedTheme, fontFamilyInput, lineHeightInput, fontWeightInput, fontWeightBoldInput, letterSpacingInput,
   fontSize, scrollback, paddingInput, cursorStyleSelect, cursorInactiveSelect, cursorWidthInput, cursorBlinkInput,
-  contrastFloorSelect, brightBoldToggle, reopenDevices, confirmPaste,
+  contrastFloorSelect, brightBoldToggle, bundledFontToggle, ligaturesToggle, unicode11Toggle, webglToggle,
+  reopenDevices, confirmPaste,
 ]) {
   input.addEventListener("change", applyTerminalSettings);
 }
@@ -2643,9 +2664,46 @@ function sessionPadding(endpoint: Endpoint | null): number {
   return clampTerminalPadding(endpoint?.terminal?.padding ?? settings.padding);
 }
 
+/** Enable or dispose the optional ligatures and WebGL renderer addons. */
+function applyRendererAddons(session: Session): void {
+  const { terminal } = session;
+  if (!terminal.element) return;
+  if (settings.ligatures === true && !session.ligatures) {
+    try {
+      const addon = new LigaturesAddon();
+      terminal.loadAddon(addon);
+      session.ligatures = addon;
+    } catch {
+      session.ligatures = null;
+    }
+  } else if (settings.ligatures !== true && session.ligatures) {
+    session.ligatures.dispose();
+    session.ligatures = null;
+  }
+  if (settings.webgl === true && !session.webgl) {
+    try {
+      const addon = new WebglAddon();
+      addon.onContextLoss(() => {
+        addon.dispose();
+        session.webgl = null;
+      });
+      terminal.loadAddon(addon);
+      session.webgl = addon;
+    } catch {
+      session.webgl = null;
+    }
+  } else if (settings.webgl !== true && session.webgl) {
+    session.webgl.dispose();
+    session.webgl = null;
+  }
+}
+
 function updateTerminalSettings(): void {
-  for (const { terminal, endpoint, pane } of sessions) {
+  for (const session of sessions) {
+    const { terminal, endpoint, pane } = session;
     terminal.options = terminalOptions(endpoint);
+    terminal.unicode.activeVersion = settings.unicode11 === false ? "6" : "11";
+    applyRendererAddons(session);
     pane.querySelector<HTMLElement>(".terminal-content")?.style.setProperty("--terminal-padding", `${sessionPadding(endpoint)}px`);
   }
   fitTerminals();
