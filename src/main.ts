@@ -601,6 +601,7 @@ function applyAppearance(): void {
   for (const [name, value] of Object.entries(tokens)) root.style.setProperty(name, value);
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   if (meta) meta.content = tokens["--bg"];
+  void desktop.setWindowAppearance(base, tokens["--bg"]).catch(() => {});
   const warning = accentContrastWarning(accentColor, tokens);
   const warningEl = document.getElementById("appearance-accent-warning");
   if (warningEl) {
