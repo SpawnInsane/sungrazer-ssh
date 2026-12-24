@@ -116,7 +116,10 @@ function rewriteHref(href) {
     return `${REPO}/blob/${BRANCH}/${file}${hash ? `#${hash}` : ""}`;
   }
   if (pathPart.endsWith(".md")) {
-    const page = file === "index.md" ? "index.html" : file.replace(/\.md$/, ".html");
+    const name = file.replace(/\.md$/, "");
+    // Cloudflare Pages serves extensionless URLs and 308-redirects *.html, so
+    // link straight to the clean path.
+    const page = name === "index" ? "/" : `/${name}`;
     return hash ? `${page}#${hash}` : page;
   }
   return href;
@@ -210,7 +213,8 @@ function loadPages() {
     return {
       filename,
       slug,
-      url: slug === "index" ? "index.html" : `${slug}.html`,
+      file: `${slug}.html`,
+      url: slug === "index" ? "/" : `/${slug}`,
       title: data.title || slug,
       description: data.description || "",
       section: data.section || "Reference",
@@ -280,7 +284,7 @@ const ICONS = {
 
 function pageTemplate({ page, pages, html, toc }) {
   const pageTitle = page.slug === "index" ? "Sungrazer SSH Documentation" : `${page.title} · Sungrazer SSH Docs`;
-  const canonical = `${SITE}/${page.url}`;
+  const canonical = `${SITE}${page.url}`;
   const editUrl = `${REPO}/blob/${BRANCH}/docs-site/content/${page.filename}`;
   const rawUrl = `/content/${page.filename}`;
   const sidebar = buildNav(pages, page.slug);
@@ -376,7 +380,7 @@ function pageTemplate({ page, pages, html, toc }) {
           <a href="${REPO}" rel="noopener">Source repository <span aria-hidden="true">↗</span></a>
         </div>
         <div class="article-foot-meta">
-          <span>Found a problem? Open an <a href="${REPO}/issues" rel="noopener">issue</a> or read <a href="/contributing.html">Contributing</a>.</span>
+          <span>Found a problem? Open an <a href="${REPO}/issues" rel="noopener">issue</a> or read <a href="/contributing">Contributing</a>.</span>
           <span>AI agents: this page is at <code>${SITE}${rawUrl}</code></span>
         </div>
       </footer>
@@ -423,9 +427,9 @@ function notFoundTemplate(pages) {
     <p>The documentation page you asked for does not exist. Start from the overview or try one of these:</p>
     <ul class="notfound-links">
       <li><a href="/">Overview</a></li>
-      <li><a href="/getting-started.html">Getting started</a></li>
-      <li><a href="/security.html">Security model</a></li>
-      <li><a href="/ai-agents.html">Guide for AI agents</a></li>
+      <li><a href="/getting-started">Getting started</a></li>
+      <li><a href="/security">Security model</a></li>
+      <li><a href="/ai-agents">Guide for AI agents</a></li>
       <li><a href="${MAIN_SITE}/">sungrazer.dev</a></li>
     </ul>
   </main>
@@ -456,18 +460,18 @@ function build() {
 
     // index.md already opens with generated cards; it has no H1 in the body.
     const doc = pageTemplate({ page, pages, html: rendered, toc });
-    writeFileSync(join(OUT_DIR, page.url), doc);
+    writeFileSync(join(OUT_DIR, page.file), doc);
 
     // Raw markdown stays available for agents and offline reading.
     writeFileSync(
       join(OUT_DIR, "content", page.filename),
-      `<!-- Source: ${SITE}/${page.url} -->\n\n${page.body.trim()}\n`
+      `<!-- Source: ${SITE}${page.url} -->\n\n${page.body.trim()}\n`
     );
 
     searchIndex.push({
       title: page.title,
       section: page.section,
-      url: `/${page.url}`,
+      url: page.url,
       description: page.description,
       headings: toc.map((entry) => entry.text),
       text: htmlToText(rendered).slice(0, 3500),
@@ -482,7 +486,7 @@ function build() {
   writeFileSync(
     join(OUT_DIR, "sitemap.xml"),
     `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${pages
-      .map((page) => `  <url><loc>${SITE}/${page.url}</loc><lastmod>${today}</lastmod></url>`)
+      .map((page) => `  <url><loc>${SITE}${page.url}</loc><lastmod>${today}</lastmod></url>`)
       .join("\n")}\n</urlset>\n`
   );
 
@@ -507,7 +511,7 @@ function build() {
     "## Documentation pages",
   ];
   for (const page of pages) {
-    llmsLines.push(`- [${page.title}](${SITE}/${page.url}): ${page.description}`);
+    llmsLines.push(`- [${page.title}](${SITE}${page.url}): ${page.description}`);
   }
   llmsLines.push(
     "",
@@ -525,7 +529,7 @@ function build() {
   const full = pages
     .map(
       (page) =>
-        `# ${page.title}\n\nURL: ${SITE}/${page.url}\nSection: ${page.section}\n\n${page.body.trim()}\n`
+        `# ${page.title}\n\nURL: ${SITE}${page.url}\nSection: ${page.section}\n\n${page.body.trim()}\n`
     )
     .join("\n\n---\n\n");
   writeFileSync(

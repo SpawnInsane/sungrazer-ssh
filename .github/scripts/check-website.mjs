@@ -28,19 +28,30 @@ function collectLocalRefs(html) {
   return refs;
 }
 
+// Cloudflare Pages serves extensionless URLs ("/architecture") from the
+// matching ".html" file and redirects "*.html" to the clean path. Resolve a
+// link target to the file Pages would serve.
+function resolveTarget(candidate) {
+  if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+  if (existsSync(`${candidate}.html`)) return `${candidate}.html`;
+  if (existsSync(join(candidate, "index.html"))) return join(candidate, "index.html");
+  if (existsSync(candidate) && statSync(candidate).isDirectory() && existsSync(join(candidate, "index.html"))) {
+    return join(candidate, "index.html");
+  }
+  return null;
+}
+
 function checkHtmlFile(file, baseDir, { allowAssetsAtRoot = false } = {}) {
   const html = readFileSync(file, "utf8");
   for (const ref of collectLocalRefs(html)) {
     const [pathPart, hash] = ref.split("#");
     let target;
     if (pathPart) {
-      if (/\.(?:ts|tsx|js)$/i.test(pathPart)) {
-        // Ignore script URLs inside inline examples; only real files are checked below.
-      }
-      target = pathPart.startsWith("/")
+      const candidate = pathPart.startsWith("/")
         ? join(baseDir, pathPart.slice(1))
         : resolve(dirname(file), pathPart);
-      if (!existsSync(target)) {
+      target = resolveTarget(candidate);
+      if (!target) {
         fail(`${file.replace(ROOT + "/", "")}: missing ${ref}`);
         continue;
       }
@@ -84,9 +95,11 @@ if (!existsSync(DOCS)) {
   if (!Array.isArray(index) || index.length < 2) fail("search-index.json is missing entries");
   const llms = readFileSync(join(DOCS, "llms.txt"), "utf8");
   for (const entry of index) {
-    const raw = entry.url.replace(/^\//, "").replace(/\.html$/, ".md");
+    const slug = entry.url === "/" ? "index" : entry.url.replace(/^\//, "").replace(/\.html$/, "");
+    const raw = `${slug}.md`;
     if (!existsSync(join(DOCS, "content", raw))) fail(`docs-site/dist/content/${raw} is missing`);
     if (!llms.includes("docs.sungrazer.dev" + entry.url)) fail(`llms.txt does not link ${entry.url}`);
+    if (!existsSync(join(DOCS, `${slug}.html`))) fail(`docs-site/dist/${slug}.html is missing for ${entry.url}`);
   }
 }
 

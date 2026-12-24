@@ -12,27 +12,27 @@ It is built with [Tauri 2](https://v2.tauri.app/), a Rust backend, and an [xterm
 ## Start here
 
 <div class="doc-cards">
-  <a class="doc-card" href="getting-started.html">
+  <a class="doc-card" href="getting-started">
     <strong>Getting started</strong>
     <span>Install the signed installer, meet the requirements, make your first connection.</span>
   </a>
-  <a class="doc-card" href="devices.html">
+  <a class="doc-card" href="devices">
     <strong>Device library</strong>
     <span>Folders, imports, exports, connection defaults, credentials and SSH options.</span>
   </a>
-  <a class="doc-card" href="sessions.html">
+  <a class="doc-card" href="sessions">
     <strong>Sessions &amp; tabs</strong>
     <span>Layouts, snapshots, command broadcast, logging, highlighting, shortcuts and emulations.</span>
   </a>
-  <a class="doc-card" href="security.html">
+  <a class="doc-card" href="security">
     <strong>Security model</strong>
     <span>Credential vault, export encryption, host keys, post-quantum key exchange, signed updates.</span>
   </a>
-  <a class="doc-card" href="architecture.html">
+  <a class="doc-card" href="architecture">
     <strong>Architecture</strong>
     <span>How the frontend, Rust backend, IPC surface, and on-disk data fit together.</span>
   </a>
-  <a class="doc-card" href="ai-agents.html">
+  <a class="doc-card" href="ai-agents">
     <strong>Guide for AI agents</strong>
     <span>Invariants, repository map, safe commands, and machine-readable entry points.</span>
   </a>
@@ -61,6 +61,6 @@ It is built with [Tauri 2](https://v2.tauri.app/), a Rust backend, and an [xterm
 
 The documentation lives in the repository next to the code, under [`docs-site/content/`](https://github.com/SpawnInsane/sungrazer-ssh/tree/develop/docs-site/content), and is published to `docs.sungrazer.dev`. When the app's behaviour changes, the page describing it changes in the same pull request.
 
-- [Contributing](contributing.html) explains the branch flow, commit signing, release-note rules, and screenshot requirements.
-- [Troubleshooting](troubleshooting.html) collects the failures people actually hit and what to do about them.
+- [Contributing](contributing) explains the branch flow, commit signing, release-note rules, and screenshot requirements.
+- [Troubleshooting](troubleshooting) collects the failures people actually hit and what to do about them.
 - The source of truth for the app's own user manual remains the project [README](https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/README.md) and [SECURITY.md](https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/SECURITY.md).
