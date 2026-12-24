@@ -385,12 +385,35 @@
             <section class="settings-pane" id="settings-pane-appearance" data-settings-pane="appearance" aria-labelledby="settings-pane-appearance-title">
               <header class="settings-pane-header">
                 <h3 id="settings-pane-appearance-title">Appearance</h3>
-                <p class="settings-pane-hint">Choose a dark or light window, or follow the system. The terminal colour scheme is separate, under Terminal.</p>
+                <p class="settings-pane-hint">Pick a named window theme, an accent colour, or follow the system. The terminal colour scheme is separate, under Terminal.</p>
               </header>
               <div class="settings-pane-body">
-                <label class="settings-field">Appearance
-                  <select id="appearance-mode"><option value="dark">Dark</option><option value="light">Light</option><option value="system">Follow system</option></select>
+                <label class="settings-field">App theme
+                  <select id="appearance-theme">
+                    <option value="midnight">Midnight</option>
+                    <option value="graphite">Graphite</option>
+                    <option value="paper">Paper</option>
+                    <option value="high-contrast">High contrast</option>
+                    <option value="system">Follow system</option>
+                  </select>
                 </label>
+                <div class="settings-field-row">
+                  <label class="settings-field">Accent colour
+                    <select id="appearance-accent-preset">
+                      <option value="">Theme default</option>
+                      <option value="#6be6b7">Mint</option>
+                      <option value="#7aa2f7">Blue</option>
+                      <option value="#c8a2ff">Violet</option>
+                      <option value="#f7a072">Amber</option>
+                      <option value="#f471b5">Pink</option>
+                      <option value="custom">Custom…</option>
+                    </select>
+                  </label>
+                  <label class="settings-field">Custom accent
+                    <input id="appearance-accent-custom" type="color" value="#6be6b7" disabled>
+                  </label>
+                </div>
+                <p class="settings-note" id="appearance-accent-warning" role="status" hidden></p>
                 <p class="settings-note">Changes apply immediately.</p>
               </div>
             </section>
