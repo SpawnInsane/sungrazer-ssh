@@ -43,6 +43,7 @@ import {
 } from "./app-themes";
 import type { AppearanceTokens, ResolvedAppearance } from "./app-appearance";
 import { chromeBaseForScheme, chromeTokensForScheme } from "./scheme-chrome";
+import { clampUiFontSize, clampUiLineHeight, parseUiDensity, readUiAppearance } from "./ui-appearance";
 import {
   clampCursorWidth, clampFontWeight, clampFontWeightBold, clampLetterSpacing, clampLineHeight,
   clampTerminalPadding, DEFAULT_TERMINAL_APPEARANCE, FONT_FAMILY_SUGGESTIONS,
@@ -111,6 +112,7 @@ let appThemeId: ThemeSelection = storedAppTheme
   ? parseThemeSelection(storedAppTheme)
   : themeFromLegacyMode(readStored<unknown>(keys.appearance, null));
 let accentColor = parseAccent(readStored<unknown>(keys.appAccent, ""));
+let uiAppearance = readUiAppearance();
 let snapshots = readStored<Snapshot[]>(keys.snapshots, []);
 
 type SessionState = "starting" | "open" | "stopping" | "ended";
@@ -591,6 +593,15 @@ function applyAppearance(): void {
   }
 }
 applyAppearance();
+
+/** Apply UI font size, line height, and density to the root element. */
+function applyUiAppearance(): void {
+  const root = document.documentElement;
+  root.style.setProperty("--ui-font-size", `${uiAppearance.fontSize}px`);
+  root.style.setProperty("--ui-line-height", String(uiAppearance.lineHeight));
+  root.dataset.density = uiAppearance.density;
+}
+applyUiAppearance();
 
 /** A stored scheme id, falling back to the default when the value is unknown. */
 function storedScheme(id: string | null | undefined): SchemeId {
@@ -2253,6 +2264,9 @@ const settingsWindow = element<HTMLDialogElement>("settings-window");
 const appearanceThemeSelect = element<HTMLSelectElement>("appearance-theme");
 const appearanceAccentPreset = element<HTMLSelectElement>("appearance-accent-preset");
 const appearanceAccentCustom = element<HTMLInputElement>("appearance-accent-custom");
+const uiFontSizeInput = element<HTMLInputElement>("ui-font-size");
+const uiLineHeightInput = element<HTMLInputElement>("ui-line-height");
+const uiDensitySelect = element<HTMLSelectElement>("ui-density");
 const selectedTheme = element<HTMLSelectElement>("terminal-theme");
 const fontFamilyInput = element<HTMLInputElement>("terminal-font-family");
 const lineHeightInput = element<HTMLInputElement>("terminal-line-height");
@@ -2296,6 +2310,25 @@ function refreshAppearanceSettings(): void {
   appearanceAccentPreset.value = accentColor === "" ? "" : isPreset ? accentColor : "custom";
   appearanceAccentCustom.disabled = !isCustom;
   appearanceAccentCustom.value = accentColor || currentAppearanceTheme().tokens["--accent"];
+  uiFontSizeInput.value = String(uiAppearance.fontSize);
+  uiLineHeightInput.value = String(uiAppearance.lineHeight);
+  uiDensitySelect.value = uiAppearance.density;
+}
+
+function applyUiSettings(): void {
+  uiAppearance = {
+    fontSize: clampUiFontSize(uiFontSizeInput.valueAsNumber, uiAppearance.fontSize),
+    lineHeight: clampUiLineHeight(uiLineHeightInput.valueAsNumber, uiAppearance.lineHeight),
+    density: parseUiDensity(uiDensitySelect.value),
+  };
+  uiFontSizeInput.value = String(uiAppearance.fontSize);
+  uiLineHeightInput.value = String(uiAppearance.lineHeight);
+  localStorage.setItem(keys.ui, JSON.stringify(uiAppearance));
+  applyUiAppearance();
+}
+
+for (const input of [uiFontSizeInput, uiLineHeightInput, uiDensitySelect]) {
+  input.addEventListener("change", applyUiSettings);
 }
 
 appearanceThemeSelect.addEventListener("change", () => {

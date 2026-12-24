@@ -36,12 +36,15 @@ export const settingsSections: SettingsSection[] = [
     label: "Appearance",
     group: "App preferences",
     icon: "gear",
-    hint: "Named window themes, accent colour, or follow the system.",
-    terms: ["theme", "dark", "light", "colours", "colors", "mode", "system", "appearance", "accent"],
+    hint: "Named window themes, accent colour, UI size and density, or follow the system.",
+    terms: ["theme", "dark", "light", "colours", "colors", "mode", "system", "appearance", "accent", "font size", "line height", "density", "compact"],
     items: [
       { anchor: "appearance-theme", label: "App theme", terms: ["theme", "midnight", "graphite", "paper", "high contrast", "dark", "light", "system", "terminal", "match", "colour scheme"] },
       { anchor: "appearance-accent-preset", label: "Accent colour", terms: ["accent", "colour", "color", "highlight", "preset"] },
       { anchor: "appearance-accent-custom", label: "Custom accent", terms: ["accent", "colour", "color", "hex"] },
+      { anchor: "ui-font-size", label: "UI font size", terms: ["text", "type", "size", "interface", "zoom"] },
+      { anchor: "ui-line-height", label: "UI line height", terms: ["spacing", "leading", "typography", "interface"] },
+      { anchor: "ui-density", label: "Density", terms: ["compact", "comfortable", "spacing", "rows", "layout"] },
     ],
   },
   {

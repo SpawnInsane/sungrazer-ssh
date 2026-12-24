@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import styleCss from "./style.css?raw";
+// @ts-ignore node:fs is available at test time; @types/node is not installed.
+import { readFileSync } from "node:fs";
 import { contrastRatio } from "./contrast";
 import {
   appearanceModes,
@@ -12,6 +13,8 @@ import {
   themeColor,
   tokensFor,
 } from "./app-appearance";
+
+const styleCss: string = readFileSync(new URL("./style.css", import.meta.url), "utf8");
 
 const hex = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 
@@ -50,7 +53,7 @@ describe("app appearance", () => {
 
   it("keeps the stylesheet in step with the token maps", () => {
     // Layout variables are runtime-measured (e.g. --sidebar-width) and not colour tokens.
-    const layoutVars = new Set(["--sidebar-width", "--terminal-padding"]);
+    const layoutVars = new Set(["--sidebar-width", "--terminal-padding", "--ui-font-size", "--ui-line-height"]);
     const used = new Set([...styleCss.matchAll(/var\((--[a-z0-9-]+)/g)].map((match) => match[1]));
     for (const name of used) {
       if (layoutVars.has(name)) continue;
