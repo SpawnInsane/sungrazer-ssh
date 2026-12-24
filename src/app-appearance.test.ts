@@ -50,7 +50,7 @@ describe("app appearance", () => {
 
   it("keeps the stylesheet in step with the token maps", () => {
     // Layout variables are runtime-measured (e.g. --sidebar-width) and not colour tokens.
-    const layoutVars = new Set(["--sidebar-width"]);
+    const layoutVars = new Set(["--sidebar-width", "--terminal-padding"]);
     const used = new Set([...styleCss.matchAll(/var\((--[a-z0-9-]+)/g)].map((match) => match[1]));
     for (const name of used) {
       if (layoutVars.has(name)) continue;

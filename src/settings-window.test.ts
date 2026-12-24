@@ -83,7 +83,7 @@ describe("Settings registry integrity", () => {
   it("registry anchors the controls the settings panes own", () => {
     const settingsIds = [
       "appearance-theme","appearance-accent-preset","appearance-accent-custom",
-      "terminal-theme","terminal-font-size","terminal-scrollback","terminal-contrast-floor","terminal-bright-bold","reopen-devices",
+      "terminal-theme","terminal-font-family","terminal-line-height","terminal-font-weight","terminal-font-weight-bold","terminal-letter-spacing","terminal-font-size","terminal-scrollback","terminal-padding","terminal-cursor-style","terminal-cursor-inactive","terminal-cursor-width","terminal-cursor-blink","terminal-contrast-floor","terminal-bright-bold","reopen-devices",
       "connection-options","device-terminal-options","dialog-submit","reset-connection-defaults",
       "saved-commands","command-filter","new-command","keyword-sets","vault-entries","known-hosts-list",
       "import-devices","export-devices","update-check","update-auto","update-prereleases",
