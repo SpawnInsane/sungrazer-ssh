@@ -6,7 +6,7 @@ Report suspected vulnerabilities privately to the repository owner, SpawnInsane.
 
 ## Scope and trust boundaries
 
-Sungrazer SSH is a local Tauri desktop app. Its frontend invokes a Rust backend that opens SSH, SFTP, local shell, serial, Telnet, and raw TCP sessions. The app uses the system OpenSSH tools and credential store. Remote terminal output, imported device profiles and command libraries, logon automation text, keyword sets, button definitions, and inputs to desktop IPC cross trust boundaries.
+Sungrazer SSH is a local Tauri desktop app. Its frontend invokes a Rust backend that opens SSH, SFTP, local shell, serial, Telnet, and raw TCP sessions. The app uses the system OpenSSH tools and credential store. Remote terminal output, imported device profiles and command libraries, logon automation text, keyword sets, button definitions, and inputs to desktop IPC cross trust boundaries. Terminal background images are also treated as untrusted local input: only raster PNG, JPEG, WebP, or GIF data URLs up to 1.5 MB are accepted; SVG and remote URLs are rejected and no CSP exception is added (`img-src 'self' data:` already covers raster data URLs).
 
 ## Security expectations
 
