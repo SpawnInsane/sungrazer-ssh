@@ -688,6 +688,10 @@ test('recover emails a one-time link and reset replaces the account key', async 
   assert.equal(sent.length, 1);
   assert.equal(sent[0].to, 'buyer@example.com');
   assert.ok(sent[0].subject.includes('Reset your Sungrazer Sync account key'));
+  assert.ok(sent[0].html.includes('Sungrazer Sync'), 'brand appears in the HTML email');
+  assert.ok(sent[0].html.includes('#6be6b7'), 'brand accent colour is used');
+  assert.ok(sent[0].html.includes('Generate a new account key'), 'HTML email has the branded button');
+  assert.ok(sent[0].html.includes('https://sungrazer.dev/#sync'), 'HTML email links the pricing disclosure');
   const linkLine = sent[0].text
     .split('\n')
     .find((line) => line.startsWith('https://example.com/reset.html?token='));
