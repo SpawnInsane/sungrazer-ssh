@@ -11,6 +11,7 @@ import { bindSavedSessions } from "./saved-sessions";
 import { bindSidebarLayout } from "./sidebar-layout";
 import { bindCommandLibrary, type CommandTarget } from "./command-library";
 import { bindContextMenu, bindContextMenuControls, openContextMenu, type ContextAction } from "./context-menu";
+import { selectTabsToClose, type TabCloseScope } from "./tab-close";
 import { bindCredentialVault } from "./credential-vault";
 import { buildDeviceBackup, keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
 import type { SettingsLogin } from "./settings-export";
@@ -1412,9 +1413,19 @@ function showSessionMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement,
         openCommandLibrary(commandTarget(session));
       } },
       { label: "Save transcript…", run: () => session.removed ? undefined : saveText("transcript", getTranscript(session.terminal)) },
+    ],
+    [
       { label: "Close tab", run: () => removeSession(session) },
+      { label: "Close other tabs", disabled: selectTabsToClose(sessions, session, "others").length === 0, run: () => closeTabs("others", session) },
+      { label: "Close tabs to the right", disabled: selectTabsToClose(sessions, session, "right").length === 0, run: () => closeTabs("right", session) },
+      { label: "Close disconnected tabs", disabled: selectTabsToClose(sessions, session, "disconnected").length === 0, run: () => closeTabs("disconnected", session) },
+      { label: "Close all tabs", run: () => closeTabs("all", session) },
     ],
   ], (error) => message(errorMessage(error)));
+}
+
+function closeTabs(scope: TabCloseScope, session: Session) {
+  for (const target of selectTabsToClose(sessions, session, scope)) void removeSession(target);
 }
 
 function showTerminalMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement, session: Session) {
