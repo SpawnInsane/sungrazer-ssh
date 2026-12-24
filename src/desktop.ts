@@ -144,6 +144,75 @@ export function importSettingsLogins(passphrase: string, logins: ExportedLogin[]
   return Promise.resolve({ ids: logins.map(() => null), imported: 0, locked: 0, skipped: 0 });
 }
 
+/** The encrypted saved-login block a version-2 device backup carries. */
+export interface EncryptedBackupCredentials {
+  format: string;
+  version: number;
+  kdf: string;
+  rounds: number;
+  salt: string;
+  iv: string;
+  cipher: string;
+  mac: string;
+  data: string;
+  tag: string;
+  exportId: string;
+  /** Number of saved logins in the encrypted payload. */
+  count: number;
+}
+
+export interface DeviceExportRequest {
+  /** Device ids to export, or null for the whole library. */
+  ids: string[] | null;
+  redact: boolean;
+  includeCredentials: boolean;
+  passphrase: string;
+}
+
+export interface DeviceBackupExport {
+  saved: boolean;
+  devices: number;
+  credentials: number;
+}
+
+export function exportDeviceBackup(request: DeviceExportRequest): Promise<DeviceBackupExport> {
+  if (!isTauri()) throw new Error("Open the desktop app to export devices.");
+  return invoke("export_device_backup", {
+    ids: request.ids,
+    redact: request.redact,
+    includeCredentials: request.includeCredentials,
+    passphrase: request.passphrase,
+  });
+}
+
+export interface BackupCredentialImport {
+  /** Export-local credential key to the vault id it was stored as. */
+  ids: Record<string, string>;
+  imported: number;
+  skipped: number;
+}
+
+/** The passphrase did not open a backup's encrypted saved logins. */
+export class BackupPassphraseError extends Error {
+  constructor() {
+    super("That passphrase did not unlock the saved logins.");
+    this.name = "BackupPassphraseError";
+  }
+}
+
+export async function importBackupCredentials(
+  passphrase: string,
+  credentials: EncryptedBackupCredentials,
+): Promise<BackupCredentialImport> {
+  if (!isTauri()) throw new Error("Open the desktop app to import saved logins.");
+  try {
+    return await invoke("import_backup_credentials", { passphrase, credentials });
+  } catch (error) {
+    if (error === "wrong-passphrase") throw new BackupPassphraseError();
+    throw error;
+  }
+}
+
 export type TerminalTheme = "dark" | "light" | "solarized" | "system";
 export type TerminalCursor = "bar" | "block" | "underline";
 export type TerminalType = "xterm-256color" | "xterm" | "vt100" | "vt102" | "vt220" | "vt320" | "ansi" | "scoansi" | "linux" | "dumb";

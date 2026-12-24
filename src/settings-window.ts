@@ -132,10 +132,10 @@ export const settingsSections: SettingsSection[] = [
     group: "Data",
     icon: "transfer",
     hint: "Move saved devices between Sungrazer SSH and other tools.",
-    terms: ["import", "export", "backup", "csv", "json", "mobaxterm", "putty", "securecrt"],
+    terms: ["import", "export", "backup", "csv", "json", "mobaxterm", "putty", "securecrt", "password", "credentials", "logins"],
     items: [
-      { anchor: "import-devices", label: "Import devices", terms: ["csv", "json", "securecrt", "mobaxterm", "putty"] },
-      { anchor: "export-devices", label: "Export devices", terms: ["backup", "json", "passphrase"] },
+      { anchor: "import-devices", label: "Import devices", terms: ["csv", "json", "securecrt", "mobaxterm", "putty", "password", "logins"] },
+      { anchor: "export-devices", label: "Export devices", terms: ["backup", "json", "passphrase", "password", "credentials", "logins"] },
     ],
   },
   {

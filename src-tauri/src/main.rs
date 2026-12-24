@@ -4,6 +4,7 @@ mod askpass;
 mod cipher;
 mod cli;
 mod clipboard;
+mod device_backup;
 mod diagnostics;
 mod exports;
 mod known_hosts;
@@ -71,6 +72,8 @@ fn main() {
             vault::save_credential,
             vault::delete_credential,
             settings_export::import_settings_logins,
+            device_backup::export_device_backup,
+            device_backup::import_backup_credentials,
             exports::save_text,
             exports::open_printable,
             clipboard::read_clipboard_text,

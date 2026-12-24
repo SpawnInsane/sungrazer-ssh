@@ -65,6 +65,13 @@ impl ProfileFields {
     }
 }
 
+/// One saved device prepared for a GUI backup, with its vault reference kept
+/// apart so the caller can replace it with an export-local credential key.
+pub(crate) struct BackupDevice {
+    pub credential_id: Option<Uuid>,
+    pub fields: serde_json::Value,
+}
+
 /// Name/folder filters for batch export, mirroring the include/exclude filters of a terminal client.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionFilter {
@@ -307,6 +314,60 @@ impl Profiles {
         Ok((profiles, added))
     }
 
+    /// Devices the GUI export includes, without ids or local vault references.
+    /// Selected ids must all still exist; a redacted export drops usernames
+    /// and host-specific login paths just like the device manager's copy.
+    pub(crate) fn export_devices(
+        &self,
+        ids: Option<&HashSet<Uuid>>,
+        redact: bool,
+    ) -> Result<Vec<BackupDevice>, String> {
+        let _lock = self.lock.lock().map_err(|err| err.to_string())?;
+        let all = self.read()?;
+        let profiles = match ids {
+            Some(ids) => {
+                if ids.is_empty() {
+                    return Err("Select at least one device to export.".into());
+                }
+                if all.iter().filter(|profile| ids.contains(&profile.id)).count() != ids.len() {
+                    return Err(
+                        "One or more selected devices no longer exist. Refresh the device list and try again."
+                            .into(),
+                    );
+                }
+                all.into_iter()
+                    .filter(|profile| ids.contains(&profile.id))
+                    .collect()
+            }
+            None => all,
+        };
+        profiles
+            .into_iter()
+            .map(|profile| {
+                let credential_id = profile.fields.endpoint.credential_id;
+                let mut fields = serde_json::to_value(profile.fields.secret_free())
+                    .map_err(|err| format!("Could not prepare the export: {err}"))?;
+                if redact {
+                    if let Some(object) = fields.as_object_mut() {
+                        object.remove("username");
+                        if let Some(options) = object
+                            .get_mut("options")
+                            .and_then(serde_json::Value::as_object_mut)
+                        {
+                            options.remove("identityFile");
+                            options.remove("certificateFile");
+                            options.remove("jumpHost");
+                        }
+                    }
+                }
+                Ok(BackupDevice {
+                    credential_id,
+                    fields,
+                })
+            })
+            .collect()
+    }
+
     /// Write selected devices to a version-1 backup without any local secrets.
     pub fn export_backup(&self, path: &Path, filter: &SessionFilter) -> Result<usize, String> {
         let _lock = self.lock.lock().map_err(|err| err.to_string())?;
@@ -335,13 +396,15 @@ impl Profiles {
         Ok(count)
     }
 
-    /// Import a version-1 backup. Returns `(added, skipped)`.
+    /// Import the devices of a version-1 or version-2 backup. Saved logins in a
+    /// version-2 backup stay with the desktop app, which can decrypt them.
+    /// Returns `(added, skipped)`.
     pub fn import_backup(&self, path: &Path) -> Result<(usize, usize), String> {
         let bytes = fs::read(path).map_err(|err| format!("Could not read the backup: {err}"))?;
         let backup: Backup = serde_json::from_slice(&bytes)
-            .map_err(|_| "Choose a Sungrazer SSH device backup with version 1.".to_string())?;
-        if backup.version != 1 {
-            return Err("Choose a Sungrazer SSH device backup with version 1.".into());
+            .map_err(|_| "Choose a Sungrazer SSH device backup.".to_string())?;
+        if backup.version != 1 && backup.version != 2 {
+            return Err("Choose a Sungrazer SSH device backup with version 1 or 2.".into());
         }
         let total = backup.devices.len();
         let (_, added) = self.import_entries(backup.devices, &HashSet::new())?;
@@ -888,5 +951,51 @@ mod tests {
         assert_eq!(devices[0].fields.name, "Core switch");
         reopened.write(&[]).unwrap();
         assert!(store.read().unwrap().is_empty());
+    }
+
+    #[test]
+    fn backup_export_separates_vault_references_and_honours_redaction() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let id = Uuid::new_v4();
+        let login = Uuid::new_v4();
+        let profile: Profile = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "name": "Core switch",
+            "group": "Lab",
+            "host": "core.example",
+            "username": "admin",
+            "port": 2222,
+            "credentialId": login,
+            "options": {
+                "identityFile": "/keys/id_ed25519",
+                "certificateFile": "/keys/id_ed25519.pub",
+                "jumpHost": "bastion.example",
+                "compression": true
+            }
+        }))
+        .unwrap();
+        store.write(&[profile]).unwrap();
+
+        let full = store.export_devices(None, false).unwrap();
+        assert_eq!(full.len(), 1);
+        assert_eq!(full[0].credential_id, Some(login));
+        assert_eq!(full[0].fields["username"], "admin");
+        assert!(full[0].fields.get("credentialId").is_none());
+
+        let redacted = store.export_devices(None, true).unwrap();
+        assert!(redacted[0].fields.get("username").is_none());
+        assert!(redacted[0].fields["options"].get("identityFile").is_none());
+        assert!(redacted[0].fields["options"].get("certificateFile").is_none());
+        assert!(redacted[0].fields["options"].get("jumpHost").is_none());
+        assert_eq!(redacted[0].fields["options"]["compression"], true);
+
+        assert!(store.export_devices(Some(&HashSet::from([id])), false).is_ok());
+        assert!(store.export_devices(Some(&HashSet::new()), false).is_err());
+        assert!(
+            store
+                .export_devices(Some(&HashSet::from([Uuid::new_v4()])), false)
+                .is_err()
+        );
     }
 }

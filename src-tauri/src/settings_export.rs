@@ -53,7 +53,7 @@ fn hex_decode(text: &str) -> Result<Vec<u8>, String> {
 }
 
 /// OpenSSH's `bcrypt_pbkdf`, including its non-linear output interleave.
-fn bcrypt_pbkdf(passphrase: &[u8], salt: &[u8], rounds: u32, output: &mut [u8]) {
+pub(crate) fn bcrypt_pbkdf(passphrase: &[u8], salt: &[u8], rounds: u32, output: &mut [u8]) {
     let passphrase = Sha512::digest(passphrase);
     let stride = output.len().div_ceil(BCRYPT_OUTPUT);
     let mut memory = vec![[0u8; BCRYPT_OUTPUT]; stride];
