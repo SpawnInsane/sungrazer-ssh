@@ -13,12 +13,15 @@
   const CACHE_KEY = "sungrazer:latest-release:v2";
   const FALLBACK = "v0.8.0";
 
-  // Matches assets by suffix so an installer keeps resolving if the file name
-  // gains a prefix; the ".sig" signatures never match these endings.
+  // The release workflows stage version-less copies of each installer beside
+  // the versioned files; the HTML fallback links use
+  // releases/latest/download/<alias> so they keep working across releases even
+  // without JavaScript. The suffix patterns stay as a fallback for releases
+  // published before the aliases existed.
   const DOWNLOAD_PATTERNS = {
-    windows: /x64-setup\.exe$/i,
-    macos: /universal\.dmg$/i,
-    linux: /amd64\.AppImage$/i,
+    windows: { alias: "Sungrazer.SSH_x64-setup.exe", pattern: /x64-setup\.exe$/i },
+    macos: { alias: "Sungrazer.SSH_universal.dmg", pattern: /universal\.dmg$/i },
+    linux: { alias: "Sungrazer.SSH_amd64.AppImage", pattern: /amd64\.AppImage$/i },
   };
 
   function paintVersion(version) {
@@ -41,15 +44,15 @@
   function pickPlatformAssets(assets) {
     const downloads = {};
     if (!Array.isArray(assets)) return downloads;
-    for (const [platform, pattern] of Object.entries(DOWNLOAD_PATTERNS)) {
-      const asset = assets.find(
-        (item) =>
-          item &&
-          typeof item.name === "string" &&
-          typeof item.browser_download_url === "string" &&
-          pattern.test(item.name) &&
-          !item.name.endsWith(".sig")
-      );
+    const usable = assets.filter(
+      (item) =>
+        item &&
+        typeof item.name === "string" &&
+        typeof item.browser_download_url === "string" &&
+        !item.name.endsWith(".sig")
+    );
+    for (const [platform, { alias, pattern }] of Object.entries(DOWNLOAD_PATTERNS)) {
+      const asset = usable.find((item) => item.name === alias) || usable.find((item) => pattern.test(item.name));
       if (asset) downloads[platform] = asset.browser_download_url;
     }
     return downloads;

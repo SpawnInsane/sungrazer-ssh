@@ -1,5 +1,6 @@
 # Release notes
 
+- Releases now also publish version-less installer names (Sungrazer.SSH_x64-setup.exe, Sungrazer.SSH_universal.dmg, Sungrazer.SSH_amd64.AppImage) so the website's platform buttons always download the newest stable installer directly, with or without JavaScript.
 - The project now has a website at sungrazer.dev — a feature tour with screenshots, download links per platform, and a live badge showing the latest release version — and a documentation site at docs.sungrazer.dev covering the user guide, security model, architecture, command line, troubleshooting, contributing, and a guide for AI agents, with the full text also published as Markdown and `llms.txt` for machine readers.
 - Right-click any tab to close it, close other tabs, close the tabs to its right, close disconnected tabs, or close all tabs. Actions with nothing to close stay disabled.
 - The Updates settings now show the complete release notes for an available update instead of cutting them off after a fixed length, render their Markdown headings, lists, bold text, inline code, and links, and omit the generated commit list and full-changelog link from the bottom since the Release page button already opens that page.
