@@ -52,15 +52,13 @@ export function stripHtmlComments(input: string): string {
   return text;
 }
 
-/** Release notes arrive as Markdown; show a plain-text preview and cap the length. */
-export function notesPreview(notes: string, limit = 1200): string {
-  const text = stripHtmlComments(notes)
+/** Release notes arrive as Markdown; show the complete note as plain text. */
+export function formatReleaseNotes(notes: string): string {
+  return stripHtmlComments(notes)
     .replace(/\r\n?/g, "\n")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-  const characters = [...text];
-  return characters.length > limit ? `${characters.slice(0, limit).join("").trimEnd()}…` : text;
 }
 
 /** Turn downloaded byte counts into a progress percentage and status line. */

@@ -21,7 +21,7 @@ import { bindKeywordEditor, keywords } from "./keyword-highlighting";
 import { LogonRunner, emptyLogonActions, formatExpectSend, parseExpectSend, type LogonActions } from "./logon";
 import { bindCommandWindow, type SendScope } from "./command-window";
 import { bindButtonBar } from "./button-bar";
-import { describeUpdate, downloadProgress, notesPreview, parseUpdatePreferences, publishedLabel, releasePageUrl, type UpdateInfo } from "./updates";
+import { describeUpdate, downloadProgress, formatReleaseNotes, parseUpdatePreferences, publishedLabel, releasePageUrl, type UpdateInfo } from "./updates";
 import versionInfo from "./version.json";
 import { buildIssueUrl, detectPlatform, type FeedbackKind } from "./feedback";
 import { bindKnownHosts } from "./known-hosts";
@@ -2001,7 +2001,7 @@ function showUpdate(info: UpdateInfo | null) {
   if (!info) return;
   updateVersion.textContent = `${info.tag}${info.prerelease ? " · pre-release" : ""}`;
   updatePublished.textContent = publishedLabel(info.publishedAt);
-  updateNotes.textContent = notesPreview(info.notes) || "No release notes were published for this release.";
+  updateNotes.textContent = formatReleaseNotes(info.notes) || "No release notes were published for this release.";
 }
 
 async function checkForUpdates(manual: boolean) {
