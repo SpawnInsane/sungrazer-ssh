@@ -901,8 +901,11 @@ test('GET /billing.html returns the billing portal page and the claim page links
   assert.ok(html.includes('Account key'));
   assert.ok(html.includes('/recover.html'));
   assert.ok(html.includes('https://sungrazer.dev/#sync'));
+  assert.ok(html.includes('https://billing.stripe.com/p/login/eVqdR9gGU7g1gVn0sH1Jm00'));
   const claim = await worker(new Request('https://example.com/claim.html'));
-  assert.ok((await claim.text()).includes('/billing.html'));
+  const claimHtml = await claim.text();
+  assert.ok(claimHtml.includes('/billing.html'));
+  assert.ok(claimHtml.includes('https://billing.stripe.com/p/login/eVqdR9gGU7g1gVn0sH1Jm00'));
 });
 
 test('POST /v1/billing/portal opens a Stripe portal session for the account key', async () => {

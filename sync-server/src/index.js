@@ -7,6 +7,7 @@ import { createEmailClient } from './email.js';
 const MAX_BODY_SIZE = 1024 * 1024; // 1 MiB
 const DEFAULT_RECOVERY_TTL_MINUTES = 30;
 const DEFAULT_RECOVERY_COOLDOWN_SECONDS = 60;
+const BILLING_LOGIN_URL = 'https://billing.stripe.com/p/login/eVqdR9gGU7g1gVn0sH1Jm00';
 
 const CLAIM_HTML = `<!doctype html>
 <html>
@@ -20,7 +21,7 @@ const CLAIM_HTML = `<!doctype html>
   <p id="status">Loading...</p>
   <pre id="key"></pre>
   <p><a href="/recover.html">Lost your account key? Recover it by email</a></p>
-  <p><a href="/billing.html">Manage or cancel your subscription</a></p>
+  <p><a href="/billing.html">Manage or cancel your subscription</a> &middot; <a href="${BILLING_LOGIN_URL}">Manage billing with your checkout email</a></p>
   <script>
     (async () => {
       const params = new URLSearchParams(location.search);
@@ -157,6 +158,7 @@ const BILLING_HTML = `<!doctype html>
     <button type="submit" id="open-portal">Open billing portal</button>
   </form>
   <p id="status" role="status"></p>
+  <p>Prefer to sign in with your checkout email instead? <a href="${BILLING_LOGIN_URL}">Use Stripe's billing login link</a> and Stripe will email you a one-time sign-in link.</p>
   <p>Sungrazer Sync is $5/month and only covers the relay's operating costs; cloud-folder and WebDAV sync in the app are <a href="https://sungrazer.dev/#sync">free</a>.</p>
   <script>
     (async () => {
@@ -243,7 +245,7 @@ export function createWorker(config = {}) {
   const htmlResponse = (status, html, headers = {}) =>
     new Response(html, {
       status,
-      headers: { 'Content-Type': 'text/html; charset=utf-8', ...headers }
+      headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...headers }
     });
 
   async function authenticateAccount(request) {
