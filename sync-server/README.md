@@ -117,7 +117,7 @@ All URLs are relative to `https://<worker>/`.
 - Recovery email addresses come from Stripe Checkout; Stripe and Resend both process the address. The Worker never emails the account key itself, only a one-time reset link, and returns the same response whether or not an account matches.
 - Admin and signature comparisons are constant-time (`crypto.timingSafeEqual`); signature timestamps older than five minutes are rejected.
 - Request bodies are limited to 1 MiB before JSON parsing (`413`).
-- The Worker is stateless beyond D1. CORS is granted only on `POST /v1/checkout` (and its `OPTIONS` preflight) and only to origins listed in `SITE_ORIGINS` (default `https://sungrazer.dev,https://www.sungrazer.dev`), so the static marketing site can start Stripe Checkout without opening any other endpoint to browsers; `claim.html` and `reset.html`/`recover.html` call the Worker on the same origin. Set `SITE_ORIGINS` if the site moves to a preview domain or a `www` redirect you want to allow.
+- The Worker is stateless beyond D1. CORS is granted only on `POST /v1/checkout` (and its `OPTIONS` preflight) and only to origins listed in `SITE_ORIGINS` (default `https://sungrazer.dev,https://www.sungrazer.dev`) plus Cloudflare Pages preview origins under `*.sungrazer-site.pages.dev`, so the static marketing site can start Stripe Checkout without opening any other endpoint to browsers; `claim.html` and `reset.html`/`recover.html` call the Worker on the same origin. Set `SITE_ORIGINS` if the site moves to a preview domain or a `www` redirect you want to allow.
 - ETags are the quoted SHA-256 hex of the stored body.
 - There is no rate limiting in the Worker; put Cloudflare rate limiting or WAF rules in front of `/v1/checkout` and `/v1/claim` if abuse becomes a problem.
 

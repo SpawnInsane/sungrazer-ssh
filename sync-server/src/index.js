@@ -437,10 +437,25 @@ export function createWorker(config = {}) {
       .filter(Boolean);
   }
 
+  function isAllowedSiteOrigin(origin) {
+    if (!origin) return false;
+    if (allowedSiteOrigins().includes(origin)) return true;
+    try {
+      const parsed = new URL(origin);
+      // Cloudflare Pages preview deployments of the marketing site.
+      return (
+        parsed.protocol === 'https:' &&
+        (parsed.hostname === 'sungrazer-site.pages.dev' || parsed.hostname.endsWith('.sungrazer-site.pages.dev'))
+      );
+    } catch {
+      return false;
+    }
+  }
+
   function checkoutCorsHeaders(request) {
     const headers = { Vary: 'Origin' };
     const origin = request.headers.get('Origin');
-    if (origin && allowedSiteOrigins().includes(origin)) {
+    if (origin && isAllowedSiteOrigin(origin)) {
       headers['Access-Control-Allow-Origin'] = origin;
     }
     return headers;

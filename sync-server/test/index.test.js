@@ -556,6 +556,14 @@ test('POST /v1/checkout supports the marketing site origin and rejects other ori
     })
   );
   assert.equal(disallowed.headers.get('Access-Control-Allow-Origin'), null);
+
+  const preview = await worker(
+    new Request('https://sync.sungrazer.dev/v1/checkout', {
+      method: 'POST',
+      headers: { Origin: 'https://feat-sync-transports.sungrazer-site.pages.dev' }
+    })
+  );
+  assert.equal(preview.headers.get('Access-Control-Allow-Origin'), 'https://feat-sync-transports.sungrazer-site.pages.dev');
 });
 
 test('POST /v1/checkout rejects a Stripe session without a Checkout URL', async () => {
