@@ -260,10 +260,29 @@ input::placeholder { color: #849ab2; opacity: 1; }
   border-radius: 8px;
   background: #0d1520;
   color: #c6d7e9;
-  font: 12px/1.5 ui-monospace, monospace;
-  white-space: pre-wrap;
+  font-size: 12px;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
+.update-notes p { margin: 0 0 8px; }
+.update-notes h4,
+.update-notes h5,
+.update-notes h6 { margin: 10px 0 5px; font-size: 12px; font-weight: 600; color: #e4edf7; }
+.update-notes ul,
+.update-notes ol { margin: 0 0 8px; padding-left: 18px; }
+.update-notes li { margin: 0 0 5px; }
+.update-notes li:last-child { margin-bottom: 0; }
+.update-notes strong { color: #e4edf7; font-weight: 600; }
+.update-notes code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #162233;
+  color: #d7e6f7;
+  font: 11px ui-monospace, monospace;
+}
+.update-notes a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.update-notes > :first-child { margin-top: 0; }
+.update-notes > :last-child { margin-bottom: 0; }
 .sidebar.compact-devices .devices { padding: 6px 8px; }
 .sidebar.compact-devices .device { padding-right: 0; }
 .sidebar.compact-devices .device-connect { padding: 2px 6px; gap: 0; }

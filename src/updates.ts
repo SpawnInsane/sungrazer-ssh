@@ -52,15 +52,114 @@ export function stripHtmlComments(input: string): string {
   return text;
 }
 
-/** Release notes arrive as Markdown; show a plain-text preview and cap the length. */
-export function notesPreview(notes: string, limit = 1200): string {
-  const text = stripHtmlComments(notes)
+const GENERATED_NOTE_HEADINGS = ["## What's Changed", "## New Contributors"];
+
+/**
+ * Keep only the notes written for the release. GitHub appends a commit list and
+ * a full-changelog link when the release is created; the release page button
+ * already opens that page, so drop those generated sections.
+ */
+function authoredReleaseNotes(text: string): string {
+  const lines = text.split("\n");
+  const generated = lines.findIndex((line) => {
+    const heading = line.trim();
+    return GENERATED_NOTE_HEADINGS.includes(heading) || heading.startsWith("**Full Changelog**:");
+  });
+  return (generated < 0 ? lines : lines.slice(0, generated)).join("\n").trimEnd();
+}
+
+/** Release notes arrive as Markdown; normalize them to clean Markdown lines. */
+export function formatReleaseNotes(notes: string): string {
+  return authoredReleaseNotes(stripHtmlComments(notes)
     .replace(/\r\n?/g, "\n")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  const characters = [...text];
-  return characters.length > limit ? `${characters.slice(0, limit).join("").trimEnd()}…` : text;
+    .trim());
+}
+
+export type ReleaseNoteInline =
+  | { kind: "text"; value: string }
+  | { kind: "bold"; value: string }
+  | { kind: "code"; value: string }
+  | { kind: "link"; text: string; href: string };
+
+export type ReleaseNoteBlock =
+  | { kind: "heading"; level: number; content: ReleaseNoteInline[] }
+  | { kind: "paragraph"; content: ReleaseNoteInline[] }
+  | { kind: "list"; ordered: boolean; items: ReleaseNoteInline[][] };
+
+const RELEASE_INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
+
+function parseInline(text: string): ReleaseNoteInline[] {
+  const parts: ReleaseNoteInline[] = [];
+  let last = 0;
+  for (const match of text.matchAll(RELEASE_INLINE)) {
+    const index = match.index ?? 0;
+    if (index > last) parts.push({ kind: "text", value: text.slice(last, index) });
+    if (match[1] !== undefined) parts.push({ kind: "code", value: match[1] });
+    else if (match[2] !== undefined) parts.push({ kind: "bold", value: match[2] });
+    else if (match[3] !== undefined && match[4] !== undefined) {
+      parts.push({ kind: "link", text: match[3], href: match[4] });
+    }
+    last = index + match[0].length;
+  }
+  if (last < text.length) parts.push({ kind: "text", value: text.slice(last) });
+  return parts;
+}
+
+/** Parse the authored release notes into blocks for safe rendering. */
+export function parseReleaseNotes(notes: string): ReleaseNoteBlock[] {
+  const text = formatReleaseNotes(notes);
+  if (!text) return [];
+  const blocks: ReleaseNoteBlock[] = [];
+  let paragraph: string[] = [];
+  let list: { ordered: boolean; items: string[] } | null = null;
+
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    blocks.push({ kind: "paragraph", content: parseInline(paragraph.join(" ")) });
+    paragraph = [];
+  };
+  const flushList = () => {
+    if (!list) return;
+    blocks.push({
+      kind: "list",
+      ordered: list.ordered,
+      items: list.items.map(parseInline),
+    });
+    list = null;
+  };
+
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+    const heading = /^(#{1,6})\s+(.*)$/.exec(trimmed);
+    if (heading) {
+      flushParagraph();
+      flushList();
+      blocks.push({ kind: "heading", level: heading[1].length, content: parseInline(heading[2]) });
+      continue;
+    }
+    const bullet = /^[-*+]\s+(.*)$/.exec(trimmed);
+    const numbered = /^\d+[.)]\s+(.*)$/.exec(trimmed);
+    if (bullet || numbered) {
+      flushParagraph();
+      const ordered = !bullet;
+      if (list && list.ordered !== ordered) flushList();
+      if (!list) list = { ordered, items: [] };
+      list.items.push((bullet ?? numbered)![1]);
+      continue;
+    }
+    if (list) flushList();
+    paragraph.push(trimmed);
+  }
+  flushParagraph();
+  flushList();
+  return blocks;
 }
 
 /** Turn downloaded byte counts into a progress percentage and status line. */
