@@ -1273,6 +1273,23 @@ dialog::backdrop { background: var(--backdrop); }
   .keycap.capturing { animation: none; }
 }
 
+/* Sync settings pane */
+#sync-setup-form.sync-form { padding: 0; }
+#sync-status-area { display: grid; gap: 12px; }
+.sync-status-summary { margin: 0; font-size: 13px; line-height: 1.5; white-space: pre-line; }
+.sync-field-group { display: grid; gap: 10px; }
+.sync-action-group {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.sync-action-group legend { padding: 0 5px; color: var(--muted); font-size: 12px; font-weight: 650; }
+.sync-action-group .settings-check { font-weight: 500; }
+.sync-form .settings-field .inline-controls { margin-top: 0; }
+#sync-recovery-code-value { font-variant-numeric: tabular-nums; letter-spacing: 0.03em; }
 /* UI density: compact tightens list rows, dialog padding, and toolbar heights,
    and generalises the sidebar's compact-device rules for the whole window. */
 :root[data-density="compact"] .workspace-header { height: 52px; }

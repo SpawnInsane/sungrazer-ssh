@@ -1,0 +1,170 @@
+import { computeEtag } from './util.js';
+
+export function createD1Storage(db) {
+  return {
+    async findAccountByKeyHash(keyHash) {
+      return db.prepare('SELECT * FROM accounts WHERE key_hash = ?1').bind(keyHash).first() || null;
+    },
+    async findAccountById(id) {
+      return db.prepare('SELECT * FROM accounts WHERE id = ?1').bind(id).first() || null;
+    },
+    async createAccount(account) {
+      await db
+        .prepare('INSERT INTO accounts (id, key_hash, status, email) VALUES (?1, ?2, ?3, ?4)')
+        .bind(account.id, account.keyHash, account.status, account.email || null)
+        .run();
+      return account;
+    },
+    async updateAccount(id, patch) {
+      const account = await this.findAccountById(id);
+      if (!account) return null;
+      const next = Object.assign({}, account, patch);
+      await db
+        .prepare('UPDATE accounts SET key_hash = ?1, status = ?2, email = ?3 WHERE id = ?4')
+        .bind(next.keyHash, next.status, next.email || null, id)
+        .run();
+      return next;
+    },
+    async getDocument(accountId) {
+      const row = await db
+        .prepare('SELECT body, etag FROM documents WHERE account_id = ?1')
+        .bind(accountId)
+        .first();
+      return row ? { body: row.body, etag: row.etag } : null;
+    },
+    async putDocument(accountId, body) {
+      const etag = computeEtag(body);
+      await db
+        .prepare(
+          'INSERT INTO documents (account_id, body, etag) VALUES (?1, ?2, ?3) ' +
+            'ON CONFLICT(account_id) DO UPDATE SET body = ?2, etag = ?3'
+        )
+        .bind(accountId, body, etag)
+        .run();
+      return { body, etag };
+    },
+    async findCheckoutSession(id) {
+      return db
+        .prepare('SELECT * FROM checkout_sessions WHERE id = ?1')
+        .bind(id)
+        .first() || null;
+    },
+    async createCheckoutSession(session) {
+      await db
+        .prepare(
+          'INSERT INTO checkout_sessions (id, account_id, account_key, status, claimed) VALUES (?1, ?2, ?3, ?4, ?5)'
+        )
+        .bind(session.id, session.accountId, session.accountKey, session.status || 'pending', session.claimed || 0)
+        .run();
+      return session;
+    },
+    async updateCheckoutSession(id, patch) {
+      const session = await this.findCheckoutSession(id);
+      if (!session) return null;
+      const next = Object.assign({}, session, patch);
+      await db
+        .prepare(
+          'UPDATE checkout_sessions SET status = ?1, claimed = ?2, account_key = ?3 WHERE id = ?4'
+        )
+        .bind(next.status, next.claimed || 0, next.accountKey || '', id)
+        .run();
+      return next;
+    },
+    async findStripeSubscription(id) {
+      return db
+        .prepare('SELECT * FROM stripe_subscriptions WHERE id = ?1')
+        .bind(id)
+        .first() || null;
+    },
+    async createStripeSubscription(sub) {
+      await db
+        .prepare(
+          'INSERT INTO stripe_subscriptions (id, account_id, customer_id, status) VALUES (?1, ?2, ?3, ?4)'
+        )
+        .bind(sub.id, sub.accountId, sub.customerId || null, sub.status || 'active')
+        .run();
+      return sub;
+    },
+    async updateStripeSubscription(id, patch) {
+      const sub = await this.findStripeSubscription(id);
+      if (!sub) return null;
+      const next = Object.assign({}, sub, patch);
+      await db
+        .prepare(
+          'UPDATE stripe_subscriptions SET account_id = ?1, customer_id = ?2, status = ?3 WHERE id = ?4'
+        )
+        .bind(next.accountId, next.customerId || null, next.status || 'active', id)
+        .run();
+      return next;
+    },
+    async findStripeCustomerId(accountId) {
+      const row = await db
+        .prepare(
+          'SELECT customer_id AS customerId FROM stripe_subscriptions WHERE account_id = ?1 AND customer_id IS NOT NULL ORDER BY created_at DESC LIMIT 1'
+        )
+        .bind(accountId)
+        .first();
+      return row ? row.customerId : null;
+    },
+    async findAccountByEmail(email) {
+      const wanted = String(email).trim();
+      if (!wanted) return null;
+      return (
+        await db
+          .prepare(
+            "SELECT * FROM accounts WHERE email IS NOT NULL AND lower(email) = lower(?1) " +
+              "ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, created_at DESC LIMIT 1"
+          )
+          .bind(wanted)
+          .first()
+      ) || null;
+    },
+    async createRecoveryToken(token) {
+      await db
+        .prepare(
+          'INSERT INTO recovery_tokens (token_hash, account_id, expires_at, created_at, used) VALUES (?1, ?2, ?3, ?4, 0)'
+        )
+        .bind(token.tokenHash, token.accountId, token.expiresAt, token.createdAt)
+        .run();
+      return token;
+    },
+    async findLatestRecoveryToken(accountId) {
+      const row = await db
+        .prepare(
+          'SELECT token_hash, account_id, expires_at, created_at, used FROM recovery_tokens WHERE account_id = ?1 ORDER BY created_at DESC LIMIT 1'
+        )
+        .bind(accountId)
+        .first();
+      return row
+        ? {
+            tokenHash: row.token_hash,
+            accountId: row.account_id,
+            expiresAt: row.expires_at,
+            createdAt: row.created_at,
+            used: row.used,
+          }
+        : null;
+    },
+    async consumeRecoveryToken(tokenHash, now) {
+      const row = await db
+        .prepare('SELECT account_id FROM recovery_tokens WHERE token_hash = ?1')
+        .bind(tokenHash)
+        .first();
+      if (!row) return null;
+      const result = await db
+        .prepare(
+          'UPDATE recovery_tokens SET used = 1 WHERE token_hash = ?1 AND used = 0 AND expires_at > ?2'
+        )
+        .bind(tokenHash, now)
+        .run();
+      const changes = result && result.meta ? result.meta.changes : 0;
+      return changes === 1 ? row.account_id : null;
+    },
+    async invalidateRecoveryTokens(accountId) {
+      await db
+        .prepare('UPDATE recovery_tokens SET used = 1 WHERE account_id = ?1 AND used = 0')
+        .bind(accountId)
+        .run();
+    }
+  };
+}

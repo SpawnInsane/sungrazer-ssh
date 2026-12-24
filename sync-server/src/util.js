@@ -1,0 +1,40 @@
+import { createHash, createHmac } from 'node:crypto';
+
+const encoder = new TextEncoder();
+
+function toBytes(input) {
+  if (typeof input === 'string') return encoder.encode(input);
+  if (input instanceof ArrayBuffer) return new Uint8Array(input);
+  if (ArrayBuffer.isView(input)) {
+    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  }
+  throw new TypeError('unsupported input type');
+}
+
+export function sha256hex(input) {
+  return createHash('sha256').update(toBytes(input)).digest('hex');
+}
+
+export function secureEqual(a, b) {
+  const bytesA = encoder.encode(String(a));
+  const bytesB = encoder.encode(String(b));
+  if (bytesA.length !== bytesB.length) return false;
+  let diff = 0;
+  for (let i = 0; i < bytesA.length; i += 1) {
+    diff |= bytesA[i] ^ bytesB[i];
+  }
+  return diff === 0;
+}
+
+export function computeEtag(body) {
+  // body is a string (the JSON document text)
+  if (typeof body !== 'string') {
+    throw new TypeError('body must be a string');
+  }
+  const hex = sha256hex(body);
+  return `"${hex}"`;
+}
+
+export function hmacHex(secret, data) {
+  return createHmac('sha256', secret).update(data).digest('hex');
+}
