@@ -357,7 +357,7 @@ function reviewRequestBody(messages, { disableReasoning = false } = {}) {
   const body = {
     model,
     messages,
-    max_tokens: disableReasoning ? 16000 : Number(process.env.OPENROUTER_MAX_TOKENS || 48000),
+    max_tokens: disableReasoning ? 16000 : Number(process.env.OPENROUTER_MAX_TOKENS || 64000),
     temperature: 0.2,
   };
   if (disableReasoning) {
