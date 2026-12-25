@@ -16,6 +16,7 @@ function mapCheckoutSession(row) {
     id: row.id,
     accountId: row.account_id,
     accountKey: row.account_key,
+    claimTokenHash: row.claim_token_hash || null,
     status: row.status,
     claimed: row.claimed
   };
@@ -120,9 +121,16 @@ export function createD1Storage(db) {
     async createCheckoutSession(session) {
       await db
         .prepare(
-          'INSERT INTO checkout_sessions (id, account_id, account_key, status, claimed) VALUES (?1, ?2, ?3, ?4, ?5)'
+          'INSERT INTO checkout_sessions (id, account_id, account_key, claim_token_hash, status, claimed) VALUES (?1, ?2, ?3, ?4, ?5, ?6)'
         )
-        .bind(session.id, session.accountId, session.accountKey, session.status || 'pending', session.claimed || 0)
+        .bind(
+          session.id,
+          session.accountId,
+          session.accountKey,
+          session.claimTokenHash || null,
+          session.status || 'pending',
+          session.claimed || 0
+        )
         .run();
       return session;
     },

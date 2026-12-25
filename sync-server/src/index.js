@@ -147,6 +147,7 @@ const CLAIM_HTML = `<!doctype html>
     (async () => {
       const params = new URLSearchParams(location.search);
       const sessionId = params.get('session_id');
+      const claimToken = params.get('token') || '';
       const status = document.getElementById('status');
       const key = document.getElementById('key');
       if (!sessionId) {
@@ -154,13 +155,15 @@ const CLAIM_HTML = `<!doctype html>
         return;
       }
       try {
-        const res = await fetch('/v1/claim?session_id=' + encodeURIComponent(sessionId));
+        const res = await fetch('/v1/claim?session_id=' + encodeURIComponent(sessionId) + '&token=' + encodeURIComponent(claimToken));
         if (res.ok) {
           const data = await res.json();
           key.textContent = data.accountKey || '';
           status.textContent = 'Your account key (save it now, it is shown only once):';
+        } else if (res.status === 409) {
+          status.textContent = 'Your payment is still being processed. Refresh this page in a moment.';
         } else {
-          status.textContent = 'Claim failed: ' + res.status;
+          status.textContent = 'This claim link is invalid or was already used.';
         }
       } catch (err) {
         status.textContent = 'Claim failed: ' + err.message;
@@ -562,10 +565,11 @@ export function createWorker(config = {}) {
 
     const accountId = crypto.randomUUID();
     const accountKey = generateAccountKey();
+    const claimToken = generateAccountKey();
     const params = {
       mode: 'subscription',
       line_items: [{ price: env.STRIPE_PRICE_ID, quantity: 1 }],
-      success_url: `${env.PUBLIC_URL}/claim.html?session_id={CHECKOUT_SESSION_ID}`,
+      success_url: `${env.PUBLIC_URL}/claim.html?session_id={CHECKOUT_SESSION_ID}&token=${claimToken}`,
       cancel_url: env.PUBLIC_URL,
       metadata: { accountId },
       branding_settings: {
@@ -591,6 +595,7 @@ export function createWorker(config = {}) {
       id: session.id,
       accountId,
       accountKey,
+      claimTokenHash: sha256hex(claimToken),
       status: 'pending',
       claimed: 0
     });
@@ -761,9 +766,13 @@ export function createWorker(config = {}) {
     if (request.method !== 'GET') return jsonResponse(405, { error: 'method not allowed' });
     const sessionId = url.searchParams.get('session_id');
     if (!sessionId) return jsonResponse(400, { error: 'missing session_id' });
+    const claimToken = url.searchParams.get('token') || '';
 
     const session = await storage.findCheckoutSession(sessionId);
     if (!session) return jsonResponse(404, { error: 'session not found' });
+    if (!session.claimTokenHash || !claimToken || sha256hex(claimToken) !== session.claimTokenHash) {
+      return jsonResponse(404, { error: 'claim link is invalid' });
+    }
     if (session.status !== 'completed') {
       return jsonResponse(404, { error: 'session not completed' });
     }
@@ -816,11 +825,6 @@ export function createWorker(config = {}) {
       ? configuredCooldown
       : DEFAULT_RECOVERY_COOLDOWN_SECONDS;
     const latest = await storage.findLatestRecoveryToken(account.id);
-    if (latest && !latest.used && latest.expiresAt > now) {
-      // One live link at a time: requesting again only resends the same email
-      // once it is valid again, rather than minting tokens on every request.
-      return jsonResponse(200, generic);
-    }
     if (latest && now - latest.createdAt < cooldownSeconds * 1000) {
       return jsonResponse(200, generic);
     }
@@ -834,6 +838,9 @@ export function createWorker(config = {}) {
     const ttlMinutes = Number.isFinite(configuredTtl) && configuredTtl > 0
       ? Math.min(configuredTtl, 240)
       : DEFAULT_RECOVERY_TTL_MINUTES;
+    // Requesting a new link after the cooldown supersedes any earlier link so
+    // only the newest email works.
+    await storage.invalidateRecoveryTokens(account.id);
     const token = generateAccountKey();
     await storage.createRecoveryToken({
       tokenHash: sha256hex(token),

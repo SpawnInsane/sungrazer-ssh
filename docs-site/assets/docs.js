@@ -156,15 +156,37 @@
     return `${start > 0 ? "…" : ""}${raw}${raw.length === 150 ? "…" : ""}`;
   };
 
+  const safeResultUrl = (value) => {
+    if (typeof value !== "string") return null;
+    if (value.startsWith("/") && !value.startsWith("//")) return value;
+    if (value.startsWith("https://")) {
+      try {
+        const parsed = new URL(value);
+        if (parsed.protocol === "https:" && parsed.origin !== "null") return value;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  };
+
+  const stripText = (value) => String(value ?? "").replace(/[<>&"']/g, "");
+
   const renderEmpty = (message) => {
-    results.innerHTML = `<li class="search-empty">${message}</li>`;
+    const item = document.createElement("li");
+    item.className = "search-empty";
+    item.textContent = message;
+    results.replaceChildren(item);
   };
 
   const setSelected = (next) => {
     const items = $$(".search-result", results);
     if (!items.length) return;
     selected = (next + items.length) % items.length;
-    items.forEach((item, i) => item.classList.toggle("is-selected", i === selected));
+    items.forEach((item, i) => {
+      item.classList.toggle("is-selected", i === selected);
+      item.setAttribute("aria-selected", i === selected ? "true" : "false");
+    });
     items[selected].scrollIntoView({ block: "nearest" });
   };
 
@@ -172,7 +194,7 @@
     if (!index) return;
     const query = input.value.trim();
     if (!query) {
-      results.innerHTML = "";
+      results.replaceChildren();
       selected = -1;
       return;
     }
@@ -184,23 +206,32 @@
       .slice(0, 8);
 
     if (!scored.length) {
-      renderEmpty(`No pages match “${query.replace(/[<>&]/g, "")}”. Try a shorter term.`);
+      renderEmpty(`No pages match “${stripText(query)}”. Try a shorter term.`);
       selected = -1;
       return;
     }
 
     selected = 0;
-    results.innerHTML = scored
-      .map(({ entry }, i) => {
-        const snippet = snippetFor(entry, terms[0]);
-        return `<li class="search-result${i === 0 ? " is-selected" : ""}" role="option" aria-selected="${i === 0}">
-          <a href="${entry.url}">
-            <strong>${entry.title.replace(/[<>&]/g, "")} <em>${(entry.section || "").replace(/[<>&]/g, "")}</em></strong>
-            <span>${snippet.replace(/[<>&]/g, "")}</span>
-          </a>
-        </li>`;
-      })
-      .join("");
+    results.replaceChildren(...scored.map(({ entry }, i) => {
+      const item = document.createElement("li");
+      item.className = `search-result${i === 0 ? " is-selected" : ""}`;
+      item.setAttribute("role", "option");
+      item.setAttribute("aria-selected", i === 0 ? "true" : "false");
+      const link = document.createElement("a");
+      const url = safeResultUrl(entry.url);
+      if (url) link.href = url;
+      else link.setAttribute("aria-disabled", "true");
+      const title = document.createElement("strong");
+      title.textContent = stripText(entry.title);
+      const section = document.createElement("em");
+      section.textContent = stripText(entry.section || "");
+      title.append(" ", section);
+      const snippet = document.createElement("span");
+      snippet.textContent = stripText(snippetFor(entry, terms[0]));
+      link.append(title, snippet);
+      item.append(link);
+      return item;
+    }));
   };
 
   const openSearch = async () => {

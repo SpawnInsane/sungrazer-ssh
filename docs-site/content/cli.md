@@ -16,7 +16,7 @@ The `sungrazer-ssh` binary operates headlessly on the same device library the de
 | `sungrazer-ssh` | Open the desktop app. |
 | `sungrazer-ssh --list-sessions` | Print saved devices. Exits after listing. |
 | `sungrazer-ssh --export FILE [--include PATTERN] [--exclude PATTERN]` | Write JSON backup of saved devices to `FILE`. Never includes saved logins or vault references. |
-| `sungrazer-ssh --import FILE` | Read devices from a JSON backup into the library. Does **not** import saved logins. |
+| `sungrazer-ssh --import FILE` | Read devices from a version-1 JSON backup into the library. Does **not** import saved logins; version-2 backups that contain a credentials block are rejected with a message to use the desktop app. |
 | `sungrazer-ssh --help` | Show usage text. |
 | `sungrazer-ssh --version` | Show the app version. |
 
@@ -28,7 +28,7 @@ The `sungrazer-ssh` binary operates headlessly on the same device library the de
 | `--export FILE` | Export devices to `FILE` as JSON. Never includes saved logins or vault refs. |
 | `--include PATTERN` | Export only matching devices (repeatable). Effective only with `--export`. Pattern matches device name, folder, or `folder/name`; supports `*` and `?`. |
 | `--exclude PATTERN` | Leave out matching devices (repeatable). Effective only with `--export`. |
-| `--import FILE` | Import devices from `FILE`. Does not restore saved logins. |
+| `--import FILE` | Import devices from a version-1 backup. Does not restore saved logins; version-2 backups must be imported in the desktop app. |
 | `--help` / `--version` | Display help or version. |
 
 Filter patterns match a device name, folder path, or `folder/name` and support `*` (any sequence) and `?` (single character). Patterns must be 1–120 characters long. Empty patterns or patterns exceeding 120 characters are rejected.
@@ -78,7 +78,7 @@ The format version is auto-determined: a backup without a `credentials` block is
 
 ## Limitations
 
-- **No saved logins in CLI export/import**: `--export` never includes passwords or vault references. `--import` reads devices from a backup but does not restore saved logins into the credential store. To include logins, use the desktop export dialog with a passphrase.
+- **No saved logins in CLI export/import**: `--export` never includes passwords or vault references. `--import` reads devices from a version-1 backup and rejects a version-2 backup (one with a `credentials` block) with a message to import it in the desktop app, so saved logins are never silently discarded. To include logins, use the desktop export dialog with a passphrase.
 - **Filter patterns**: `*` matches any sequence, `?` matches a single character. Patterns that are empty or exceed 120 characters are rejected.
 - **Version-3+**: Only formats 1 and 2 are supported.
 

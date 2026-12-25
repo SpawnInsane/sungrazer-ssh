@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS checkout_sessions (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL,
   account_key TEXT NOT NULL,
+  claim_token_hash TEXT,
   status TEXT NOT NULL DEFAULT 'pending',
   claimed INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))

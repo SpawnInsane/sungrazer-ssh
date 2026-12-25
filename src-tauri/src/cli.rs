@@ -401,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn imports_devices_from_a_version_two_backup_and_skips_the_logins() {
+    fn rejects_version_two_backups_in_the_cli_with_a_desktop_app_hint() {
         let directory = tempfile::tempdir().unwrap();
         let store = Profiles::new(directory.path().to_owned());
         let path = directory.path().join("backup.json");
@@ -416,8 +416,10 @@ mod tests {
             }"#,
         )
         .unwrap();
-        assert_eq!(store.import_backup(&path).unwrap(), (1, 0));
-        assert_eq!(store.summarize().unwrap(), vec!["Lab/Core\tSSH\tcore.example"]);
+        let error = store.import_backup(&path).unwrap_err();
+        assert!(error.contains("saved logins"), "error explains why: {error}");
+        assert!(error.contains("desktop app"), "error points to the desktop app: {error}");
+        assert!(store.summarize().unwrap().is_empty());
     }
 
     #[test]

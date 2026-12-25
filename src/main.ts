@@ -2548,6 +2548,7 @@ function applyTerminalSettings(): void {
   if (settings.reopenDevices) rememberOpenDevices();
   else localStorage.removeItem(keys.reopen);
   applyTerminalPadding();
+  refreshTerminalSettings();
   updateTerminalSettings();
   if (appThemeId === "terminal") applyAppearance();
 }
@@ -2557,7 +2558,7 @@ for (const input of [
   selectedTheme, fontFamilyInput, lineHeightInput, fontWeightInput, fontWeightBoldInput, letterSpacingInput,
   fontSize, scrollback, paddingInput, cursorStyleSelect, cursorInactiveSelect, cursorWidthInput, cursorBlinkInput,
   contrastFloorSelect, brightBoldToggle, bundledFontToggle, ligaturesToggle, unicode11Toggle, webglToggle,
-  contrastFloorSelect, brightBoldToggle, bgOpacityInput, bgBlurInput, bgDimInput, bgFitSelect,
+  bgOpacityInput, bgBlurInput, bgDimInput, bgFitSelect,
   reopenDevices, confirmPaste,
 ]) {
   input.addEventListener("change", applyTerminalSettings);
@@ -2783,13 +2784,14 @@ function sessionPadding(endpoint: Endpoint | null): number {
 /** Enable or dispose the optional ligatures and WebGL renderer addons. */
 function applyRendererAddons(session: Session): void {
   const { terminal } = session;
-  if (!terminal.element) return;
+  if (session.removed || session.state === "stopping" || session.state === "ended" || !terminal.element) return;
   if (settings.ligatures === true && !session.ligatures) {
+    const addon = new LigaturesAddon();
     try {
-      const addon = new LigaturesAddon();
       terminal.loadAddon(addon);
       session.ligatures = addon;
     } catch {
+      try { addon.dispose(); } catch { /* already disposed */ }
       session.ligatures = null;
     }
   } else if (settings.ligatures !== true && session.ligatures) {
@@ -2797,8 +2799,8 @@ function applyRendererAddons(session: Session): void {
     session.ligatures = null;
   }
   if (settings.webgl === true && !session.webgl) {
+    const addon = new WebglAddon();
     try {
-      const addon = new WebglAddon();
       addon.onContextLoss(() => {
         addon.dispose();
         session.webgl = null;
@@ -2806,6 +2808,7 @@ function applyRendererAddons(session: Session): void {
       terminal.loadAddon(addon);
       session.webgl = addon;
     } catch {
+      try { addon.dispose(); } catch { /* already disposed */ }
       session.webgl = null;
     }
   } else if (settings.webgl !== true && session.webgl) {

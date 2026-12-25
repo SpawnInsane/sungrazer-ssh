@@ -552,10 +552,15 @@ test('GET /v1/claim returns accountKey for unclaimed completed session, then 404
     id: 'cs_claim_1',
     accountId: 'acct_claim',
     accountKey: 'my_super_secret_key',
+    claimTokenHash: sha256hex('claim-token-1'),
     status: 'completed',
     claimed: 0
   });
-  const res = await worker(new Request('https://example.com/v1/claim?session_id=cs_claim_1'));
+  const unauthorized = await worker(new Request('https://example.com/v1/claim?session_id=cs_claim_1'));
+  assert.equal(unauthorized.status, 404, 'a session id alone cannot claim the key');
+  const wrong = await worker(new Request('https://example.com/v1/claim?session_id=cs_claim_1&token=wrong'));
+  assert.equal(wrong.status, 404);
+  const res = await worker(new Request('https://example.com/v1/claim?session_id=cs_claim_1&token=claim-token-1'));
   assert.equal(res.status, 200);
   const data = await res.json();
   assert.equal(data.accountKey, 'my_super_secret_key');
@@ -567,7 +572,7 @@ test('GET /v1/claim returns accountKey for unclaimed completed session, then 404
   const session = await storage.findCheckoutSession('cs_claim_1');
   assert.equal(session.claimed, 1);
   assert.equal(session.accountKey, '', 'the plaintext key is cleared after the first claim');
-  const res2 = await worker(new Request('https://example.com/v1/claim?session_id=cs_claim_1'));
+  const res2 = await worker(new Request('https://example.com/v1/claim?session_id=cs_claim_1&token=claim-token-1'));
   assert.equal(res2.status, 404, `expected 404 but got ${res2.status}`);
 });
 
@@ -585,10 +590,11 @@ test('GET /v1/claim does not reactivate an inactive account or invent missing on
     id: 'cs_claim_inactive',
     accountId: 'acct_inactive',
     accountKey: 'inactive-key',
+    claimTokenHash: sha256hex('inactive-token'),
     status: 'completed',
     claimed: 0
   });
-  const res = await worker(new Request('https://example.com/v1/claim?session_id=cs_claim_inactive'));
+  const res = await worker(new Request('https://example.com/v1/claim?session_id=cs_claim_inactive&token=inactive-token'));
   assert.equal(res.status, 404);
   const account = await storage.findAccountById('acct_inactive');
   assert.equal(account.status, 'inactive', 'claiming leaves the account inactive');
@@ -598,10 +604,11 @@ test('GET /v1/claim does not reactivate an inactive account or invent missing on
     id: 'cs_claim_missing',
     accountId: 'acct_missing',
     accountKey: 'missing-key',
+    claimTokenHash: sha256hex('missing-token'),
     status: 'completed',
     claimed: 0
   });
-  const missing = await worker(new Request('https://example.com/v1/claim?session_id=cs_claim_missing'));
+  const missing = await worker(new Request('https://example.com/v1/claim?session_id=cs_claim_missing&token=missing-token'));
   assert.equal(missing.status, 409);
   assert.equal(await storage.findAccountById('acct_missing'), null, 'claiming does not create an account');
 });
@@ -620,12 +627,13 @@ test('GET /v1/claim is a single atomic consume under concurrent requests', async
     id: 'cs_claim_race',
     accountId: 'acct_race',
     accountKey: 'race-key',
+    claimTokenHash: sha256hex('race-token'),
     status: 'completed',
     claimed: 0
   });
   const responses = await Promise.all([
-    worker(new Request('https://example.com/v1/claim?session_id=cs_claim_race')),
-    worker(new Request('https://example.com/v1/claim?session_id=cs_claim_race'))
+    worker(new Request('https://example.com/v1/claim?session_id=cs_claim_race&token=race-token')),
+    worker(new Request('https://example.com/v1/claim?session_id=cs_claim_race&token=race-token'))
   ]);
   const statuses = responses.map((response) => response.status).sort();
   assert.deepEqual(statuses, [200, 404]);
@@ -662,13 +670,19 @@ test('POST /v1/checkout starts a monthly subscription session with an unclaimed 
   assert.equal(seenParams.branding_settings.background_color, '#070c14');
   assert.equal(seenParams.branding_settings.button_color, '#6be6b7');
   assert.equal(seenParams.branding_settings.font_family, 'inter');
-  assert.equal(seenParams.success_url, 'https://example.com/claim.html?session_id={CHECKOUT_SESSION_ID}');
+  const claimUrl = new URL(seenParams.success_url.replace('{CHECKOUT_SESSION_ID}', 'cs_test_1'));
+  assert.equal(claimUrl.origin + claimUrl.pathname, 'https://example.com/claim.html');
+  assert.equal(claimUrl.searchParams.get('session_id'), 'cs_test_1');
+  const claimToken = claimUrl.searchParams.get('token');
+  assert.ok(claimToken, 'success_url carries a per-session claim token');
   assert.equal(seenParams.cancel_url, 'https://example.com');
   assert.ok(seenParams.metadata.accountId);
   const session = await storage.findCheckoutSession('cs_test_1');
   assert.equal(session.status, 'pending');
   assert.equal(session.accountId, seenParams.metadata.accountId);
   assert.ok(session.accountKey);
+  assert.equal(session.claimTokenHash, sha256hex(claimToken));
+  assert.notEqual(session.claimTokenHash, claimToken, 'only the claim token hash is stored');
 });
 
 test('POST /v1/checkout supports the marketing site origin and rejects other origins', async () => {
