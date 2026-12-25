@@ -417,6 +417,7 @@ impl Vault {
         let _lock = self.transaction()?;
         let mut entries = self.read()?;
         let mut changed_index = false;
+        let existing_ids: HashSet<Uuid> = entries.iter().map(|entry| entry.id).collect();
         let delete_set: HashSet<Uuid> = deletes.into_iter().collect();
         let upsert_ids: HashSet<Uuid> = upserts.iter().map(|entry| entry.id).collect();
 
@@ -497,7 +498,7 @@ impl Vault {
         // The index no longer references these logins, so removing their OS
         // secrets is now safe.
         for id in delete_set {
-            if upsert_ids.contains(&id) {
+            if upsert_ids.contains(&id) || !existing_ids.contains(&id) {
                 continue;
             }
             let secret = key(id)?;

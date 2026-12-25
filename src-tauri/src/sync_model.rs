@@ -382,8 +382,8 @@ fn apply_remote(
 /// Per record:
 /// - changed only locally -> push a new revision
 /// - changed only remotely -> apply it locally and record it
-/// - changed on both sides -> last-write-wins on the hybrid logical clock;
-///   the losing plaintext is returned in `conflicts`
+/// - changed on both sides -> prefer the remote record (per-record local edit
+///   times are not available) and return the local losing plaintext in `conflicts`
 /// - unchanged -> keep the remote record as-is
 pub fn reconcile(
     local: &BTreeMap<String, LocalRecord>,
@@ -426,6 +426,7 @@ pub fn reconcile_with_progress<F: FnMut(usize, usize)>(
         pushed: 0,
     };
     let mut state_records = state.records.clone();
+    let mut clock = state.clock;
     let mut highest_remote: Option<Revision> = None;
 
     for map_key in keys {
@@ -480,7 +481,7 @@ pub fn reconcile_with_progress<F: FnMut(usize, usize)>(
                 }
             }
             (true, false) => {
-                let revision = next_revision(&mut state.clock, now);
+                let revision = next_revision(&mut clock, now);
                 push_local(
                     &map_key,
                     kind,
@@ -508,7 +509,7 @@ pub fn reconcile_with_progress<F: FnMut(usize, usize)>(
                 } else {
                     // The remote lost this record while the local copy is
                     // unchanged: upload it again so the document converges.
-                    let revision = next_revision(&mut state.clock, now);
+                    let revision = next_revision(&mut clock, now);
                     push_local(
                         &map_key,
                         kind,
@@ -531,7 +532,7 @@ pub fn reconcile_with_progress<F: FnMut(usize, usize)>(
                         on_progress(done, total);
                         continue;
                     }
-                    let revision = next_revision(&mut state.clock, now);
+                    let revision = next_revision(&mut clock, now);
                     push_local(
                         &map_key,
                         kind,
@@ -591,8 +592,11 @@ pub fn reconcile_with_progress<F: FnMut(usize, usize)>(
     }
 
     if let Some(highest) = highest_remote {
-        observe_revision(&mut state.clock, highest);
+        observe_revision(&mut clock, highest);
     }
+    // The caller persists the state only after the upload succeeds, so only
+    // advance the clock once the whole merge has completed successfully.
+    state.clock = clock;
     outcome.state_records = state_records;
     Ok(outcome)
 }

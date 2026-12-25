@@ -139,11 +139,19 @@ export function createD1Storage(db) {
       if (!session) return null;
       const columns = [];
       const values = [];
-      const fieldMap = { status: 'status', claimed: 'claimed', accountKey: 'account_key' };
+      const fieldMap = { status: 'status', claimed: 'claimed', accountKey: 'account_key', claimTokenHash: 'claim_token_hash' };
       for (const [field, column] of Object.entries(fieldMap)) {
         if (patch && Object.prototype.hasOwnProperty.call(patch, field)) {
           columns.push(`${column} = ?${values.length + 1}`);
-          values.push(field === 'accountKey' ? patch.accountKey || '' : field === 'claimed' ? patch.claimed ? 1 : 0 : patch[field]);
+          values.push(
+            field === 'accountKey'
+              ? patch.accountKey || ''
+              : field === 'claimed'
+                ? patch.claimed ? 1 : 0
+                : field === 'claimTokenHash'
+                  ? patch.claimTokenHash || null
+                  : patch[field]
+          );
         }
       }
       if (columns.length) {

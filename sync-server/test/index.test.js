@@ -670,19 +670,14 @@ test('POST /v1/checkout starts a monthly subscription session with an unclaimed 
   assert.equal(seenParams.branding_settings.background_color, '#070c14');
   assert.equal(seenParams.branding_settings.button_color, '#6be6b7');
   assert.equal(seenParams.branding_settings.font_family, 'inter');
-  const claimUrl = new URL(seenParams.success_url.replace('{CHECKOUT_SESSION_ID}', 'cs_test_1'));
-  assert.equal(claimUrl.origin + claimUrl.pathname, 'https://example.com/claim.html');
-  assert.equal(claimUrl.searchParams.get('session_id'), 'cs_test_1');
-  const claimToken = claimUrl.searchParams.get('token');
-  assert.ok(claimToken, 'success_url carries a per-session claim token');
+  assert.equal(seenParams.success_url, 'https://example.com/claim.html?session_id={CHECKOUT_SESSION_ID}');
   assert.equal(seenParams.cancel_url, 'https://example.com');
   assert.ok(seenParams.metadata.accountId);
   const session = await storage.findCheckoutSession('cs_test_1');
   assert.equal(session.status, 'pending');
   assert.equal(session.accountId, seenParams.metadata.accountId);
   assert.ok(session.accountKey);
-  assert.equal(session.claimTokenHash, sha256hex(claimToken));
-  assert.notEqual(session.claimTokenHash, claimToken, 'only the claim token hash is stored');
+  assert.equal(session.claimTokenHash, undefined, 'the claim token is issued when the webhook completes');
 });
 
 test('POST /v1/checkout supports the marketing site origin and rejects other origins', async () => {
@@ -1246,6 +1241,18 @@ test('a completed checkout stores the buyer email for recovery', async () => {
   const account = await storage.findAccountById('acct_email');
   assert.equal(account.status, 'active');
   assert.equal(account.email, 'stripe-buyer@example.com');
+  assert.equal(sent.length, 1, 'the completed checkout emails the claim link');
+  assert.equal(sent[0].to, 'stripe-buyer@example.com');
+  assert.ok(sent[0].subject.includes('account key is ready'));
+  const claimLine = sent[0].text
+    .split('\n')
+    .find((line) => line.startsWith('https://example.com/claim.html?session_id=cs_email_1'));
+  assert.ok(claimLine, 'claim email carries the one-time link');
+  const claimToken = new URL(claimLine).searchParams.get('token');
+  assert.ok(claimToken);
+  const session = await storage.findCheckoutSession('cs_email_1');
+  assert.equal(session.claimTokenHash, sha256hex(claimToken), 'only the claim token hash is stored');
+  assert.equal(session.claimTokenHash === claimToken, false);
 
   const recover = await worker(new Request('https://example.com/v1/account/recover', {
     method: 'POST',
@@ -1253,8 +1260,15 @@ test('a completed checkout stores the buyer email for recovery', async () => {
     body: JSON.stringify({ email: 'stripe-buyer@example.com' })
   }));
   assert.equal(recover.status, 200);
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0].to, 'stripe-buyer@example.com');
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].to, 'stripe-buyer@example.com');
+  assert.ok(sent[1].subject.includes('Reset your Sungrazer Sync account key'));
+
+  const claim = await worker(new Request(
+    `https://example.com/v1/claim?session_id=cs_email_1&token=${encodeURIComponent(claimToken)}`
+  ));
+  assert.equal(claim.status, 200);
+  assert.equal((await claim.json()).accountKey, 'purchased-account-key');
 });
 
 test('GET /billing.html returns the billing portal page and the claim page links to it', async () => {

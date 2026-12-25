@@ -52,7 +52,7 @@ impl ProviderConfig {
 #[derive(Debug)]
 pub enum Fetched {
     Missing,
-    Present { bytes: Vec<u8>, etag: String },
+    Present { bytes: Vec<u8>, etag: Option<String> },
 }
 
 #[derive(Debug)]
@@ -167,7 +167,7 @@ fn fetch_folder(config: &ProviderConfig) -> Result<Fetched, String> {
                 return Err("The sync file is larger than the 1 MiB limit.".into());
             }
             let etag = hash_hex(&bytes);
-            Ok(Fetched::Present { bytes, etag })
+            Ok(Fetched::Present { bytes, etag: Some(etag) })
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Fetched::Missing),
         Err(_) => Err("The sync file could not be read.".into()),
@@ -265,9 +265,8 @@ async fn fetch_http(
             Err(_) => return Err("The sync server response could not be read.".into()),
         }
     }
-    // A missing ETag would make conditional saving impossible; use the content
-    // hash instead so the next store still detects a concurrent change.
-    let etag = etag.unwrap_or_else(|| format!("\"{}\"", hash_hex(&bytes)));
+    // Keep a missing ETag as None rather than inventing a value the server
+    // never issued; callers use an existence-only precondition for updates.
     Ok(Fetched::Present { bytes, etag })
 }
 
@@ -561,7 +560,7 @@ mod tests {
         // Wrong etag conflicts; matching etag updates.
         let stale = tauri::async_runtime::block_on(store(&config, None, b"second", Some("stale")));
         assert!(matches!(stale, Err(TransportError::Conflict)));
-        tauri::async_runtime::block_on(store(&config, None, b"second", Some(&etag))).unwrap();
+        tauri::async_runtime::block_on(store(&config, None, b"second", etag.as_deref())).unwrap();
         let Fetched::Present { bytes, .. } = tauri::async_runtime::block_on(fetch(&config, None)).unwrap() else {
             panic!("expected the updated document");
         };
@@ -616,14 +615,14 @@ mod tests {
             panic!("expected document");
         };
         assert_eq!(bytes, b"doc-one");
-        assert_eq!(etag, "\"v1\"", "weak prefix is stripped for If-Match");
-        let conflict = tauri::async_runtime::block_on(store(&config, Some("secret"), b"doc-two", Some(&etag)));
+        assert_eq!(etag.as_deref(), Some("\"v1\""), "weak prefix is stripped for If-Match");
+        let conflict = tauri::async_runtime::block_on(store(&config, Some("secret"), b"doc-two", etag.as_deref()));
         assert!(matches!(conflict, Err(TransportError::Conflict)));
         let Fetched::Present { bytes, etag } = tauri::async_runtime::block_on(fetch(&config, Some("secret"))).unwrap() else {
             panic!("expected document");
         };
         assert_eq!(bytes, b"doc-two");
-        tauri::async_runtime::block_on(store(&config, Some("secret"), b"doc-three", Some(&etag))).unwrap();
+        tauri::async_runtime::block_on(store(&config, Some("secret"), b"doc-three", etag.as_deref())).unwrap();
 
         let requests = server.requests.lock().unwrap().clone();
         assert_eq!(requests.len(), 6);
@@ -674,7 +673,7 @@ mod tests {
             panic!("expected document");
         };
         assert_eq!(bytes, b"relay-doc");
-        tauri::async_runtime::block_on(store(&config, Some("account-key"), b"next", Some(&etag))).unwrap();
+        tauri::async_runtime::block_on(store(&config, Some("account-key"), b"next", etag.as_deref())).unwrap();
         let requests = server.requests.lock().unwrap().clone();
         assert_eq!(requests[0].path, "/v1/doc");
         assert_eq!(requests[0].headers.get("authorization").map(String::as_str), Some("Bearer account-key"));
