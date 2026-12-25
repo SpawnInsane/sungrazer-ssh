@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { createWorker } from '../src/index.js';
 import { InMemoryStorage } from '../src/storage.js';
 import { createD1Storage } from '../src/d1storage.js';
@@ -10,6 +12,31 @@ function createEnv(overrides = {}) {
   return {
     PUBLIC_URL: 'https://example.com',
     ...overrides
+  };
+}
+
+// Minimal D1-shaped adapter over Node's built-in SQLite so storage tests can
+// exercise the real SQL in d1storage.js against the production schema.
+function createSqliteD1() {
+  const db = new DatabaseSync(':memory:');
+  db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
+  return {
+    prepare(sql) {
+      const statement = db.prepare(sql);
+      return {
+        bind(...params) {
+          return {
+            async first() {
+              return statement.get(...params) ?? null;
+            },
+            async run() {
+              const result = statement.run(...params);
+              return { meta: { changes: Number(result.changes) } };
+            }
+          };
+        }
+      };
+    }
   };
 }
 
@@ -613,6 +640,31 @@ test('GET /v1/claim does not reactivate an inactive account or invent missing on
   assert.equal(await storage.findAccountById('acct_missing'), null, 'claiming does not create an account');
 });
 
+test('GET /v1/claim rejects a stale session key after a reset without consuming the session', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://example.com' });
+  const storage = new InMemoryStorage();
+  const worker = createWorker({ env, storage });
+  await storage.createAccount({
+    id: 'acct_stale_claim',
+    keyHash: sha256hex('new-key-after-reset'),
+    status: 'active',
+    email: 'buyer@example.com'
+  });
+  await storage.createCheckoutSession({
+    id: 'cs_claim_stale',
+    accountId: 'acct_stale_claim',
+    accountKey: 'old-key-before-reset',
+    claimTokenHash: sha256hex('stale-token'),
+    status: 'completed',
+    claimed: 0
+  });
+  const res = await worker(new Request('https://example.com/v1/claim?session_id=cs_claim_stale&token=stale-token'));
+  assert.equal(res.status, 404);
+  const session = await storage.findCheckoutSession('cs_claim_stale');
+  assert.equal(session.claimed, 0, 'a stale claim must not consume the session');
+  assert.equal(session.accountKey, 'old-key-before-reset', 'the session key is left intact');
+});
+
 test('GET /v1/claim is a single atomic consume under concurrent requests', async () => {
   const env = createEnv({ PUBLIC_URL: 'https://example.com' });
   const storage = new InMemoryStorage();
@@ -1073,6 +1125,65 @@ test('recover answers generically, ignores unknown emails and cools down', async
   assert.equal(sent.length, 1, 'a second request inside the cooldown sends no email');
 });
 
+test('recover cooldown still applies after the previous token was used', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://example.com' });
+  const storage = new InMemoryStorage();
+  const sent = [];
+  const email = {
+    async send(message) {
+      sent.push(message);
+    }
+  };
+  const worker = createWorker({ env, storage, email });
+  await storage.createAccount({
+    id: 'acct_used_cool',
+    keyHash: sha256hex('used-cool-key'),
+    status: 'active',
+    email: 'used-cool@example.com'
+  });
+  const recover = () => worker(new Request('https://example.com/v1/account/recover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'used-cool@example.com' })
+  }));
+  assert.equal((await recover()).status, 200);
+  assert.equal(sent.length, 1);
+  const linkLine = sent[0].text
+    .split('\n')
+    .find((line) => line.startsWith('https://example.com/reset.html?token='));
+  const token = new URL(linkLine).searchParams.get('token');
+  const reset = await worker(new Request('https://example.com/v1/account/reset', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token })
+  }));
+  assert.equal(reset.status, 200, 'the recovery token is consumed by the reset');
+  assert.equal((await recover()).status, 200);
+  assert.equal(sent.length, 1, 'a used token still arms the cooldown');
+});
+
+test('latest recovery token lookup keeps newest recording order within one second', async () => {
+  const storage = new InMemoryStorage();
+  const createdAt = 1_700_000_000_000;
+  await storage.createRecoveryToken({
+    tokenHash: 'older-hash',
+    accountId: 'acct_same_second',
+    expiresAt: createdAt + 60000,
+    createdAt
+  });
+  await storage.createRecoveryToken({
+    tokenHash: 'newer-used-hash',
+    accountId: 'acct_same_second',
+    expiresAt: createdAt + 60000,
+    createdAt
+  });
+  storage.recoveryTokens.get('newer-used-hash').used = 1;
+  const newestUnused = await storage.findLatestRecoveryToken('acct_same_second');
+  assert.equal(newestUnused.tokenHash, 'older-hash', 'newest unused selection skips used tokens');
+  const newestAny = await storage.findLatestRecoveryTokenAny('acct_same_second');
+  assert.equal(newestAny.tokenHash, 'newer-used-hash', 'cooldown lookup returns the newest token regardless of used');
+});
+
 test('recover throttles requests per IP', async () => {
   const env = createEnv({ PUBLIC_URL: 'https://example.com', RECOVERY_IP_LIMIT: '2' });
   const storage = new InMemoryStorage();
@@ -1401,4 +1512,229 @@ test('POST /v1/billing/portal rejects bad keys, accounts without Stripe billing 
     })
   );
   assert.equal(noConfig.status, 502);
+});
+
+test('D1 consumeCheckoutSession requires the matching claim token hash, including crash recovery', async () => {
+  const storage = createD1Storage(createSqliteD1());
+  const tokenHash = sha256hex('right-token');
+  await storage.createCheckoutSession({
+    id: 'cs_d1_token',
+    accountId: 'acct_d1',
+    accountKey: 'secret-key',
+    claimTokenHash: tokenHash,
+    status: 'completed',
+    claimed: 0
+  });
+
+  assert.equal(await storage.consumeCheckoutSession('cs_d1_token', ''), null, 'missing token is rejected');
+  assert.equal(await storage.consumeCheckoutSession('cs_d1_token', sha256hex('wrong-token')), null);
+  let session = await storage.findCheckoutSession('cs_d1_token');
+  assert.equal(session.claimed, 0);
+  assert.equal(session.accountKey, 'secret-key');
+
+  const consumed = await storage.consumeCheckoutSession('cs_d1_token', tokenHash);
+  assert.equal(consumed.accountKey, 'secret-key');
+  assert.equal(await storage.consumeCheckoutSession('cs_d1_token', tokenHash), null);
+  session = await storage.findCheckoutSession('cs_d1_token');
+  assert.equal(session.claimed, 1);
+  assert.equal(session.accountKey, '');
+
+  // Simulate a crash after claiming but before the key column was cleared.
+  await storage.createCheckoutSession({
+    id: 'cs_d1_crash',
+    accountId: 'acct_d1',
+    accountKey: 'leftover-key',
+    claimTokenHash: tokenHash,
+    status: 'completed',
+    claimed: 1
+  });
+  assert.equal(await storage.consumeCheckoutSession('cs_d1_crash', sha256hex('wrong-token')), null);
+  assert.equal((await storage.findCheckoutSession('cs_d1_crash')).accountKey, 'leftover-key');
+  const recovered = await storage.consumeCheckoutSession('cs_d1_crash', tokenHash);
+  assert.equal(recovered.accountKey, 'leftover-key');
+  assert.equal(await storage.consumeCheckoutSession('cs_d1_crash', tokenHash), null);
+});
+
+test('InMemory consumeCheckoutSession rejects a mismatched claim token hash', async () => {
+  const storage = new InMemoryStorage();
+  await storage.createCheckoutSession({
+    id: 'cs_mem_token',
+    accountId: 'acct_mem',
+    accountKey: 'mem-key',
+    claimTokenHash: sha256hex('right-token'),
+    status: 'completed',
+    claimed: 0
+  });
+  assert.equal(await storage.consumeCheckoutSession('cs_mem_token', sha256hex('wrong-token')), null);
+  const session = await storage.findCheckoutSession('cs_mem_token');
+  assert.equal(session.claimed, 0);
+  assert.equal(session.accountKey, 'mem-key');
+  assert.equal((await storage.consumeCheckoutSession('cs_mem_token', sha256hex('right-token'))).accountKey, 'mem-key');
+});
+
+test('findLatestRecoveryToken ignores used tokens and prefers the newest same-second token', async () => {
+  for (const storage of [new InMemoryStorage(), createD1Storage(createSqliteD1())]) {
+    const label = storage instanceof InMemoryStorage ? 'in-memory' : 'D1';
+    await storage.createRecoveryToken({
+      tokenHash: 'hash-used',
+      accountId: 'acct_tokens',
+      expiresAt: 999999,
+      createdAt: 1000,
+      used: 1
+    });
+    await storage.createRecoveryToken({
+      tokenHash: 'hash-newer-unused',
+      accountId: 'acct_tokens',
+      expiresAt: 999999,
+      createdAt: 1000,
+      used: 0
+    });
+    await storage.createRecoveryToken({
+      tokenHash: 'hash-older-unused',
+      accountId: 'acct_tokens',
+      expiresAt: 999999,
+      createdAt: 900,
+      used: 0
+    });
+    const latest = await storage.findLatestRecoveryToken('acct_tokens');
+    assert.equal(latest && latest.tokenHash, 'hash-newer-unused', `${label}: newest unused token wins`);
+    await storage.invalidateRecoveryTokens('acct_tokens');
+    assert.equal(await storage.findLatestRecoveryToken('acct_tokens'), null, `${label}: used tokens are excluded`);
+  }
+});
+
+test('allowRequest resets exactly at the window boundary and enforces max consistently', async () => {
+  for (const storage of [new InMemoryStorage(), createD1Storage(createSqliteD1())]) {
+    const label = storage instanceof InMemoryStorage ? 'in-memory' : 'D1';
+    assert.equal(await storage.allowRequest('limit:max2', 0, 1000, 2), true, label);
+    assert.equal(await storage.allowRequest('limit:max2', 999, 1000, 2), true, label);
+    assert.equal(await storage.allowRequest('limit:max2', 999, 1000, 2), false, `${label}: third call in window blocked`);
+    assert.equal(await storage.allowRequest('limit:max2', 1000, 1000, 2), true, `${label}: exact boundary starts a new window`);
+    assert.equal(await storage.allowRequest('limit:max2', 1000, 1000, 2), true, label);
+    assert.equal(await storage.allowRequest('limit:max2', 1000, 1000, 2), false, label);
+  }
+});
+
+test('reset leaves the recovery token unconsumed for an inactive account', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://example.com' });
+  const storage = new InMemoryStorage();
+  const worker = createWorker({ env, storage });
+  await storage.createAccount({
+    id: 'acct_reset_inactive',
+    keyHash: sha256hex('inactive-old-key'),
+    status: 'inactive',
+    email: 'inactive@example.com'
+  });
+  const token = 'inactive-recovery-token';
+  const tokenHash = sha256hex(token);
+  await storage.createRecoveryToken({
+    tokenHash,
+    accountId: 'acct_reset_inactive',
+    expiresAt: Date.now() + 60000,
+    createdAt: Date.now(),
+    used: 0
+  });
+
+  const blocked = await worker(new Request('https://example.com/v1/account/reset', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token })
+  }));
+  assert.equal(blocked.status, 400);
+  assert.equal(storage.recoveryTokens.get(tokenHash).used, 0, 'inactive account must not burn the token');
+
+  await storage.updateAccount('acct_reset_inactive', { status: 'active' });
+  const ok = await worker(new Request('https://example.com/v1/account/reset', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token })
+  }));
+  assert.equal(ok.status, 200);
+  const data = await ok.json();
+  assert.ok(await storage.findAccountByKeyHash(sha256hex(data.accountKey)));
+});
+
+test('D1 consumeRecoveryToken only consumes for an active account', async () => {
+  const storage = createD1Storage(createSqliteD1());
+  await storage.createAccount({
+    id: 'acct_d1_recovery',
+    keyHash: sha256hex('old-key'),
+    status: 'inactive',
+    email: 'd1@example.com'
+  });
+  await storage.createRecoveryToken({
+    tokenHash: sha256hex('d1-token'),
+    accountId: 'acct_d1_recovery',
+    expiresAt: Date.now() + 60000,
+    createdAt: Date.now(),
+    used: 0
+  });
+  assert.equal(await storage.consumeRecoveryToken(sha256hex('d1-token'), Date.now()), null);
+  assert.equal((await storage.findLatestRecoveryToken('acct_d1_recovery')).used, 0);
+  await storage.updateAccount('acct_d1_recovery', { status: 'active' });
+  assert.equal(await storage.consumeRecoveryToken(sha256hex('d1-token'), Date.now()), 'acct_d1_recovery');
+  assert.equal(await storage.findLatestRecoveryToken('acct_d1_recovery'), null);
+});
+
+test('concurrent reset requests rotate the key exactly once', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://example.com' });
+  const storage = new InMemoryStorage();
+  const worker = createWorker({ env, storage });
+  await storage.createAccount({
+    id: 'acct_reset_race',
+    keyHash: sha256hex('before-race'),
+    status: 'active',
+    email: 'race@example.com'
+  });
+  const token = 'race-reset-token';
+  await storage.createRecoveryToken({
+    tokenHash: sha256hex(token),
+    accountId: 'acct_reset_race',
+    expiresAt: Date.now() + 60000,
+    createdAt: Date.now(),
+    used: 0
+  });
+  const responses = await Promise.all([
+    worker(new Request('https://example.com/v1/account/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token })
+    })),
+    worker(new Request('https://example.com/v1/account/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token })
+    }))
+  ]);
+  const statuses = responses.map((res) => res.status).sort();
+  assert.deepEqual(statuses, [200, 400]);
+  const winner = responses.find((res) => res.status === 200);
+  const { accountKey } = await winner.json();
+  const account = await storage.findAccountById('acct_reset_race');
+  assert.equal(account.keyHash, sha256hex(accountKey));
+  assert.equal(await storage.findAccountByKeyHash(sha256hex('before-race')), null);
+});
+
+test('claim returns 404 instead of a stale key after a recovery reset rotated keyHash', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://example.com' });
+  const storage = new InMemoryStorage();
+  const worker = createWorker({ env, storage });
+  await storage.createAccount({
+    id: 'acct_stale_claim',
+    keyHash: sha256hex('rotated-key'),
+    status: 'active',
+    email: 'stale@example.com'
+  });
+  await storage.createCheckoutSession({
+    id: 'cs_stale_claim',
+    accountId: 'acct_stale_claim',
+    accountKey: 'pre-reset-key',
+    claimTokenHash: sha256hex('stale-token'),
+    status: 'completed',
+    claimed: 0
+  });
+  const res = await worker(new Request('https://example.com/v1/claim?session_id=cs_stale_claim&token=stale-token'));
+  assert.equal(res.status, 404);
+  const body = await res.json();
+  assert.equal(body.accountKey, undefined, 'stale key is never returned');
 });

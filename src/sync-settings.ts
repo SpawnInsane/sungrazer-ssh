@@ -135,7 +135,13 @@ export interface SyncSettingsDeps {
 }
 
 export function bindSyncSettings(deps: SyncSettingsDeps) {
-  const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const get = <T extends HTMLElement = HTMLElement>(id: string): T => {
+    const element = document.getElementById(id);
+    if (!element) {
+      throw new Error(`Sync settings are missing the #${id} element.`);
+    }
+    return element as T;
+  };
 
   const statusArea = get("sync-status-area");
   const summary = get("sync-status-summary");
@@ -165,6 +171,9 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
   const disconnectCancel = get<HTMLButtonElement>("sync-disconnect-cancel");
   const recoveryDialog = get<HTMLDialogElement>("sync-recovery-code-dialog");
   const recoveryCodeInput = get<HTMLInputElement>("sync-recovery-code-value");
+  const recoveryWarning = document.getElementById(
+    "sync-recovery-code-warning",
+  ) as HTMLElement | null;
   const copyRecoveryButton = get<HTMLButtonElement>("sync-copy-recovery-code");
   const recoveryDoneButton = get<HTMLButtonElement>("sync-recovery-code-done");
 
@@ -234,19 +243,42 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
     }
   }
 
-  async function refresh(): Promise<void> {
+  let lastRefreshError: string | null = null;
+
+  async function refresh(): Promise<SyncStatus | null> {
     try {
       const status = await deps.syncStatus();
+      lastRefreshError = null;
       showError(null);
       renderStatus(status);
+      return status;
     } catch (reason) {
-      showError(errorMessage(reason));
+      lastRefreshError = errorMessage(reason);
+      showError(lastRefreshError);
+      return null;
     }
   }
 
-  function showRecoveryCode(code: string): void {
+  function clearRecoveryWarning(): void {
+    if (!recoveryWarning) return;
+    recoveryWarning.textContent = "";
+    recoveryWarning.hidden = true;
+  }
+
+  function showRecoveryWarning(message: string): void {
+    if (!recoveryWarning) return;
+    recoveryWarning.textContent = message;
+    recoveryWarning.hidden = false;
+  }
+
+  function showRecoveryCode(code: string, warning: string | null = null): void {
     recoveryCodeInput.value = code;
-    recoveryDialog.showModal();
+    if (warning) {
+      showRecoveryWarning(warning);
+    } else {
+      clearRecoveryWarning();
+    }
+    if (!recoveryDialog.open) recoveryDialog.showModal();
   }
 
   provider.addEventListener("change", updateProviderFields);
@@ -281,8 +313,23 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
     }
     try {
       const result = await deps.syncSetup(assembleSyncSetup(values));
-      if (values.action === "create" && result.recoveryCode) showRecoveryCode(result.recoveryCode);
-      await refresh();
+      const status = await refresh();
+      if (values.action === "create" && result.recoveryCode) {
+        if (status?.configured) {
+          showRecoveryCode(result.recoveryCode);
+        } else if (status) {
+          showRecoveryCode(
+            result.recoveryCode,
+            "Setup succeeded, but sync status still reports not configured. Save this one-time recovery code now — it will not be shown again.",
+          );
+        } else {
+          const detail = lastRefreshError ? `: ${lastRefreshError}` : "";
+          showRecoveryCode(
+            result.recoveryCode,
+            `Setup succeeded, but sync status could not be refreshed${detail}. Save this one-time recovery code now — it will not be shown again.`,
+          );
+        }
+      }
       deps.onSyncApplied?.();
     } catch (reason) {
       showError(errorMessage(reason));

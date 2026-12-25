@@ -36,7 +36,9 @@ use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::profiles::{BackupDevice, Profiles};
-use crate::vault::{CredentialScope, ExportedVaultCredential, Vault};
+use crate::vault::{
+    CredentialScope, ExportedVaultCredential, ImportLoginError, Vault,
+};
 
 const FORMAT: &str = "sungrazer-credentials";
 const FORMAT_VERSION: u32 = 1;
@@ -672,7 +674,7 @@ pub async fn import_backup_credentials(
         let mut imported = 0;
         let mut skipped = 0;
         for entry in entries {
-            match vault.import_login(
+            match vault.import_login_tracked(
                 &entry.key,
                 &source,
                 &entry.name,
@@ -680,11 +682,18 @@ pub async fn import_backup_credentials(
                 &entry.password,
                 entry.scope,
             ) {
-                Ok(id) => {
+                Ok(stored) => {
+                    // A duplicate is refreshed in place and still bound to its
+                    // device, so it counts as imported rather than left out.
+                    ids.insert(entry.key, stored.id);
                     imported += 1;
-                    ids.insert(entry.key, id);
                 }
-                Err(_) => skipped += 1,
+                // Benign per-entry data problems stay reported as skipped, but
+                // a storage, permission or locked-store failure must fail the
+                // whole command so the UI keeps the backup and the operator
+                // can retry after fixing the environment.
+                Err(ImportLoginError::Skipped(_)) => skipped += 1,
+                Err(ImportLoginError::Failed(message)) => return Err(message),
             }
         }
         Ok(BackupCredentialImport {

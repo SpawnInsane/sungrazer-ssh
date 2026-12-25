@@ -76,6 +76,46 @@ pub(crate) struct SyncVaultEntry {
     pub password: Option<Zeroizing<String>>,
 }
 
+/// Result of importing one login from a backup or settings export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ImportedLogin {
+    pub id: Uuid,
+    /// The vault already held this export's login, so the import refreshed it
+    /// in place instead of creating a new entry.
+    pub duplicate: bool,
+}
+
+/// Why an imported login was not stored. `Skipped` is a benign per-entry
+/// condition (invalid entry data); `Failed` is a storage, permission or
+/// locked-store failure that must be surfaced so the caller does not treat the
+/// whole import as successful. An entry that already exists is not an error:
+/// it is refreshed in place and reported through `ImportedLogin::duplicate`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ImportLoginError {
+    Skipped(String),
+    Failed(String),
+}
+
+impl ImportLoginError {
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::Skipped(message) | Self::Failed(message) => message,
+        }
+    }
+
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::Skipped(message) | Self::Failed(message) => message,
+        }
+    }
+}
+
+impl std::fmt::Display for ImportLoginError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.message())
+    }
+}
+
 impl Vault {
     pub fn new(directory: PathBuf) -> Self {
         Self {
@@ -326,18 +366,49 @@ impl Vault {
         username: &str,
         password: &Zeroizing<String>,
         scope: CredentialScope,
-    ) -> Result<Uuid, String> {
+    ) -> Result<Uuid, ImportLoginError> {
+        self.import_login_tracked(key, source, name, username, password, scope)
+            .map(|imported| imported.id)
+    }
+
+    /// Like `import_login`, but also reports whether the vault already held
+    /// this export's login (a duplicate refreshed in place).
+    pub(crate) fn import_login_tracked(
+        &self,
+        key: &str,
+        source: &str,
+        name: &str,
+        username: &str,
+        password: &Zeroizing<String>,
+        scope: CredentialScope,
+    ) -> Result<ImportedLogin, ImportLoginError> {
         let key = key.trim();
         let source = source.trim();
         if key.is_empty() || source.is_empty() {
-            return Err("The settings export is missing the login's identity.".into());
+            return Err(ImportLoginError::Skipped(
+                "The settings export is missing the login's identity.".into(),
+            ));
         }
         if key.chars().count() > 300 || source.chars().count() > 300 {
-            return Err("The settings export carries an unusable login identity.".into());
+            return Err(ImportLoginError::Skipped(
+                "The settings export carries an unusable login identity.".into(),
+            ));
+        }
+        // These are per-entry data problems: skip the entry without treating
+        // the whole import as a storage failure.
+        if !crate::ssh::valid_username(username) {
+            return Err(ImportLoginError::Skipped(
+                "Enter a valid SSH username, or leave it blank to use the device username.".into(),
+            ));
+        }
+        if let Err(error) = validate_password(password) {
+            return Err(ImportLoginError::Skipped(error));
         }
         let (existing, label) = {
-            let _lock = self.transaction()?;
-            let entries = self.read()?;
+            let _lock = self
+                .transaction()
+                .map_err(ImportLoginError::Failed)?;
+            let entries = self.read().map_err(ImportLoginError::Failed)?;
             let trimmed = name.trim();
             match entries.iter().find(|entry| {
                 entry.import_source.as_deref() == Some(source)
@@ -348,16 +419,19 @@ impl Vault {
                 None => (None, free_label(&entries, trimmed, username)),
             }
         };
-        let entries = self.upsert(
-            existing,
-            CredentialFields {
-                name: label.clone(),
-                username: username.to_owned(),
-                password: Some(password.as_str().to_owned()),
-            },
-            Some(scope),
-            Some((source.to_owned(), key.to_owned())),
-        )?;
+        let duplicate = existing.is_some();
+        let entries = self
+            .upsert(
+                existing,
+                CredentialFields {
+                    name: label.clone(),
+                    username: username.to_owned(),
+                    password: Some(password.as_str().to_owned()),
+                },
+                Some(scope),
+                Some((source.to_owned(), key.to_owned())),
+            )
+            .map_err(ImportLoginError::Failed)?;
         entries
             .iter()
             .find(|entry| {
@@ -365,8 +439,13 @@ impl Vault {
                     && entry.import_key.as_deref() == Some(key)
                     && entry.username == username
             })
-            .map(|entry| entry.id)
-            .ok_or_else(|| "The imported login could not be stored.".to_string())
+            .map(|entry| ImportedLogin {
+                id: entry.id,
+                duplicate,
+            })
+            .ok_or_else(|| {
+                ImportLoginError::Failed("The imported login could not be stored.".to_string())
+            })
     }
 
     /// Every saved login for the sync engine. Passwords are read only when
@@ -898,6 +977,63 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[1].name, "Site login (2)");
         assert_eq!(entries[1].username, "admin");
+    }
+
+    #[test]
+    fn import_errors_distinguish_skipped_entries_from_store_failures() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Vault::new(directory.path().to_path_buf());
+        let password = Zeroizing::new("secret".to_string());
+        // Invalid entry data is a benign per-entry skip.
+        let bad_username = vault
+            .import_login_tracked(
+                "credential:site login",
+                "export-a",
+                "Site login",
+                "bad\nuser",
+                &password,
+                CredentialScope::Shared,
+            )
+            .unwrap_err();
+        assert!(matches!(bad_username, ImportLoginError::Skipped(_)));
+        let empty_password = vault
+            .import_login_tracked(
+                "credential:site login",
+                "export-a",
+                "Site login",
+                "netops",
+                &Zeroizing::new(String::new()),
+                CredentialScope::Shared,
+            )
+            .unwrap_err();
+        assert!(matches!(empty_password, ImportLoginError::Skipped(_)));
+        assert!(vault.read().unwrap().is_empty());
+
+        // Importing the same export login twice refreshes it in place and
+        // reports the second import as a duplicate.
+        let first = vault
+            .import_login_tracked(
+                "credential:site login",
+                "export-a",
+                "Site login",
+                "netops",
+                &password,
+                CredentialScope::Shared,
+            )
+            .unwrap();
+        assert!(!first.duplicate);
+        let again = vault
+            .import_login_tracked(
+                "credential:site login",
+                "export-a",
+                "Site login",
+                "netops",
+                &password,
+                CredentialScope::Shared,
+            )
+            .unwrap();
+        assert!(again.duplicate);
+        assert_eq!(again.id, first.id);
     }
 
     #[test]

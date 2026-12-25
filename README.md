@@ -561,7 +561,7 @@ providers:
 | --- | --- | --- |
 | **Sync file in a cloud folder** | Free | A folder inside a cloud drive you already sync (Dropbox, OneDrive, iCloud Drive, Nextcloud, …). |
 | **WebDAV server** | Free | A WebDAV folder URL, username, and password over HTTPS. |
-| **Sungrazer Sync** | $5/month | An account key from the Sungrazer Sync subscription ([subscribe on the website](https://sungrazer.dev/#sync)); the server stores the encrypted file plus account metadata (checkout email, Stripe customer/subscription ids, account-key hash, and a pending account key until first claim). |
+| **Sungrazer Sync** | $5/month | An account key from the Sungrazer Sync subscription ([subscribe on the website](https://sungrazer.dev/#sync)). After checkout completes, Sungrazer emails a one-time claim link to the checkout address; open it to reveal the key once, then paste it here. The server stores the encrypted file plus account metadata (checkout email, Stripe customer/subscription ids, account-key hash, claim-token hash, and a pending account key until first claim). |
 
 The $5/month Sungrazer Sync price only covers the cost of running the sync
 relay server. Two free options — a cloud folder or your own WebDAV server —
@@ -580,6 +580,8 @@ result and how many records moved. Setting up a sync shows the same progress
 window while keys are prepared or unlocked and records are exchanged. While
 Sungrazer SSH is open it also checks the sync location about every two
 minutes and refreshes the device list when another computer's changes arrive.
+
+After checkout, the Stripe success page only carries the Checkout session id; the account key is revealed only through the one-time claim link emailed to the address used at checkout (the link works once and includes a separate emailed claim token, so the session id alone cannot claim the key).
 
 Lost the Sungrazer Sync account key? Enter the email used at checkout at `https://sync.sungrazer.dev/recover.html` and follow the one-time link emailed from `noreply@sungrazer.dev`. It issues a new account key and stops the old one from working; the encrypted sync file and your sync passphrase or recovery code are unchanged, so you still need that passphrase or recovery code to decrypt the library on the new key. To manage or cancel the subscription, update the payment card, or view invoices, open `https://billing.sungrazer.dev/billing.html` and enter the account key, or sign in with your checkout email using Stripe's [billing login link](https://billing.stripe.com/p/login/eVqdR9gGU7g1gVn0sH1Jm00).
 
