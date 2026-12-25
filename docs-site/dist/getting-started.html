@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Getting started · Sungrazer SSH Docs</title>
+  <meta name="description" content="Install Sungrazer SSH, add your first devices, connect, and learn the workspace layout.">
+  <meta name="theme-color" content="#070c14">
+  <link rel="canonical" href="https://docs.sungrazer.dev/getting-started">
+  <link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+  <link rel="alternate" type="text/markdown" title="Markdown source" href="/content/getting-started.md">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Sungrazer SSH Docs">
+  <meta property="og:title" content="Getting started · Sungrazer SSH Docs">
+  <meta property="og:description" content="Install Sungrazer SSH, add your first devices, connect, and learn the workspace layout.">
+  <meta property="og:url" content="https://docs.sungrazer.dev/getting-started">
+  <link rel="preload" href="/assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/assets/docs.css">
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <a class="docs-brand" href="https://sungrazer.dev/" aria-label="Sungrazer SSH website">
+        <img src="/assets/logo.svg" width="30" height="30" alt="">
+        <span class="docs-brand-word">Sungrazer<span>SSH</span></span>
+      </a>
+      <span class="docs-divider" aria-hidden="true">/</span>
+      <a class="docs-section-link" href="/">Docs</a>
+    </div>
+    <div class="topbar-right">
+      <button class="search-trigger" id="search-trigger" type="button" aria-label="Search documentation">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+        <span class="search-label">Search docs</span>
+        <kbd>Ctrl K</kbd>
+      </button>
+      <a class="topbar-icon" href="https://sungrazer.dev/" title="sungrazer.dev" aria-label="Main website">sungrazer.dev</a>
+      <a class="topbar-icon topbar-icon-gh" href="https://github.com/SpawnInsane/sungrazer-ssh" title="GitHub repository" aria-label="GitHub repository"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.36-3.88-1.36-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.78 1.19 1.78 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.7 5.4-5.27 5.69.41.36.78 1.06.78 2.14v3.17c0 .31.2.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg></a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="Documentation navigation">
+      <nav class="sidebar-nav">
+        <div class="side-group"><p class="side-label">Overview</p><a class="side-link" href="/">Documentation</a><a class="side-link" href="/changelog">Changelog</a></div>
+<div class="side-group"><p class="side-label">Guide</p><a class="side-link is-active" href="/getting-started" aria-current="page">Getting started</a><a class="side-link" href="/devices">Device library</a><a class="side-link" href="/sessions">Sessions &amp; Tabs</a><a class="side-link" href="/sync">Sync across computers</a><a class="side-link" href="/security">Security model</a><a class="side-link" href="/cli">Command-line reference</a></div>
+<div class="side-group"><p class="side-label">Reference</p><a class="side-link" href="/architecture">Architecture</a><a class="side-link" href="/ai-agents">Guide for AI agents</a><a class="side-link" href="/troubleshooting">Troubleshooting</a><a class="side-link" href="/contributing">Contributing</a></div>
+      </nav>
+      <div class="sidebar-foot">
+        <a href="https://sungrazer.dev/#download">Download Sungrazer SSH</a>
+        <a href="https://github.com/SpawnInsane/sungrazer-ssh/releases">Releases</a>
+        <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/SECURITY.md">Security policy</a>
+        <span>MPL-2.0 · © 2026 SpawnInsane</span>
+      </div>
+    </aside>
+    <div class="sidebar-scrim" id="sidebar-scrim" hidden></div>
+
+    <main class="content" id="content">
+      <div class="article-meta">
+        <span class="meta-section">Guide</span>
+        <span class="meta-sep" aria-hidden="true">/</span><span>Getting started</span>
+      </div>
+      <article class="prose">
+        <h1>Getting started</h1>
+        <p>Sungrazer SSH is a desktop workspace for routers, switches, firewalls, and other hosts. It keeps a whole network reachable from one window: a device library organised in folders, SSH, SFTP, Telnet, raw TCP and serial consoles, many sessions at once in tabs, columns or rows, broadcast commands, logon automation, and a live security badge that names how each session is protected. The backend is Rust with Tauri 2, the terminal front end is xterm.js, and passwords live in the operating system credential store instead of in a spreadsheet.</p>
+<h2 id="requirements"><a class="heading-anchor" href="#requirements" aria-hidden="true" tabindex="-1">#</a>Requirements</h2>
+<div class="table-wrap"><table><thead><tr><th>Requirement</th><th>Notes</th></tr></thead><tbody><tr><td>OS</td><td>Any modern OS supported by SSH.</td></tr>
+<tr><td>OpenSSH client</td><td><code>ssh</code> and <code>sftp</code> must be on your <code>PATH</code>. On Windows, enable the <strong>OpenSSH Client</strong> optional feature if <code>ssh -V</code> fails. Win32-OpenSSH 9.9 or newer enables post-quantum key exchange.</td></tr>
+<tr><td>Build from source</td><td>Node.js 24 with npm, a stable Rust toolchain, and the platform-specific <a href="https://v2.tauri.app/start/prerequisites/" rel="noopener">Tauri prerequisites</a>.</td></tr></tbody></table></div>
+<h2 id="install-from-github-releases"><a class="heading-anchor" href="#install-from-github-releases" aria-hidden="true" tabindex="-1">#</a>Install from GitHub Releases</h2>
+<p>Download the signed installer for your platform from the <a href="https://github.com/SpawnInsane/sungrazer-ssh/releases" rel="noopener">releases page</a>:</p>
+<div class="table-wrap"><table><thead><tr><th>Platform</th><th>Artifact</th></tr></thead><tbody><tr><td>Windows</td><td><code>.exe</code> setup</td></tr>
+<tr><td>macOS</td><td><code>.dmg</code> bundle</td></tr>
+<tr><td>Linux</td><td><code>.AppImage</code></td></tr></tbody></table></div>
+<p>After installation, open the app and pick <strong>Express connect</strong>, or save the device first with <strong>Add device</strong> so it appears in the library next time. Saving a password needs an unlocked credential store; see <a href="/devices#credentials-vault-basics" data-markdown-link="true">Credentials</a>.</p>
+<h2 id="first-connection"><a class="heading-anchor" href="#first-connection" aria-hidden="true" tabindex="-1">#</a>First connection</h2>
+<ol>
+<li>Put <code>ssh</code> and <code>sftp</code> on your <code>PATH</code>.</li>
+<li>Open the app.</li>
+<li>Run <strong>Express connect</strong>, or choose <strong>Add device</strong> to save a named connection.</li>
+<li>Choose the transport: <strong>SSH</strong>, <strong>SFTP</strong>, <strong>Telnet</strong>, or <strong>Raw TCP</strong>.</li>
+<li>Enter a hostname, IP address, or an OpenSSH config alias.</li>
+<li>Click <strong>Save to device library</strong> to create a profile and connect in one step.</li>
+</ol>
+<p>If you choose <strong>Add device</strong> without connecting, connect later by double-clicking the entry or pressing <strong>Enter</strong> on it in the device library. See <a href="/devices" data-markdown-link="true">Device library</a> for folders and search.</p>
+<h3 id="express-connect"><a class="heading-anchor" href="#express-connect" aria-hidden="true" tabindex="-1">#</a>Express connect</h3>
+<p><strong>Express connect</strong> opens a one-time connection using a hostname, IP address, or OpenSSH config alias. Choose <strong>SSH</strong>, <strong>SFTP</strong>, <strong>Telnet</strong>, or <strong>Raw TCP</strong>. Select <strong>Save to device library</strong> to create a profile and connect in one step.</p>
+<h3 id="add-device"><a class="heading-anchor" href="#add-device" aria-hidden="true" tabindex="-1">#</a>Add device</h3>
+<p><strong>Add device</strong> saves a named connection. Type a folder path such as <code>Lab / Switches</code>, or create the folder from the sidebar first.</p>
+<h3 id="verify-the-host-key"><a class="heading-anchor" href="#verify-the-host-key" aria-hidden="true" tabindex="-1">#</a>Verify the host key</h3>
+<p>Verify unknown host fingerprints against a trusted source before accepting them in the terminal. On the first connection, compare the fingerprint in the host key dialog with a trusted source before selecting <strong>Trust host key</strong>; OpenSSH records the accepted key and continues the connection.</p>
+<h2 id="workspace-overview"><a class="heading-anchor" href="#workspace-overview" aria-hidden="true" tabindex="-1">#</a>Workspace overview</h2>
+<p>The window is organized as follows:</p>
+<ul>
+<li><strong>Device Manager</strong> — the left rail listing saved devices, folders, and terminals.</li>
+<li><strong>Workspace header</strong> — shows the selected device, the layout picker, and the <strong>Find</strong>, <strong>Tools</strong>, and gear buttons.</li>
+<li><strong>Status bar</strong> — shows the current terminal&#39;s negotiated security details (cipher, MAC, key exchange, host key algorithm) and a <strong>PQ Safe</strong> badge for post-quantum key exchange.</li>
+<li><strong>Tools / Find / gear</strong> — the <strong>gear</strong> opens Settings (terminal settings, shortcuts, connection defaults, command library, keyword highlighting, credential vault, known hosts, import/export, diagnostics, updates). <strong>Tools</strong> holds local shells, serial consoles, the byte inspector, the input composer, session logs, transcripts, and the scratchpad. <strong>Find</strong> (<code>Ctrl+Shift+F</code>) opens the terminal search bar.</li>
+<li><strong>Save / disconnect</strong> — right-click the tab to save, disconnect, reconnect, or close a session.</li>
+</ul>
+<h3 id="device-manager"><a class="heading-anchor" href="#device-manager" aria-hidden="true" tabindex="-1">#</a>Device Manager</h3>
+<p>The Device Manager lists saved devices in folders. Right-click a folder to add subfolders, rename, move, or delete it. Drag-and-drop ordering persists between launches; toolbar buttons expand/collapse all folders, switch to compact list mode, and minimize the panel to a narrow rail.</p>
+<h3 id="header"><a class="heading-anchor" href="#header" aria-hidden="true" tabindex="-1">#</a>Header</h3>
+<p>The header holds the <strong>gear</strong> (Settings) button, the <strong>Tools</strong> menu, and <strong>Find</strong> (<code>Ctrl+Shift+F</code>). Settings opens with <code>Ctrl+,</code>.</p>
+<h3 id="status-bar"><a class="heading-anchor" href="#status-bar" aria-hidden="true" tabindex="-1">#</a>Status bar</h3>
+<p>The status bar names the cipher, MAC or key-exchange hash, key exchange, and host key algorithm in use, turns amber on CBC, 3DES, RC4, MD5, or SHA-1, and labels Telnet, raw TCP, and serial as <strong>Unencrypted</strong>. Hover it to see per-direction encryption, key exchange, and host key algorithm.</p>
+<h2 id="keyboard-shortcuts"><a class="heading-anchor" href="#keyboard-shortcuts" aria-hidden="true" tabindex="-1">#</a>Keyboard shortcuts</h2>
+<p>Every command has an editable key. The defaults cover sessions and tabs, the terminal, the workspace, the command window, and Settings itself. A few of the most-used defaults:</p>
+<div class="table-wrap"><table><thead><tr><th>Action</th><th>Default keys</th></tr></thead><tbody><tr><td>New device (add and connect)</td><td>Alt+C</td></tr>
+<tr><td>Express connect</td><td>Alt+Q</td></tr>
+<tr><td>Local shell</td><td>Alt+Shift+L</td></tr>
+<tr><td>SFTP session for the active tab</td><td>Alt+P</td></tr>
+<tr><td>Reconnect active tab</td><td>Alt+Shift+R</td></tr>
+<tr><td>Disconnect active tab</td><td>Alt+D</td></tr>
+<tr><td>Active sessions</td><td>Alt+Z</td></tr>
+<tr><td>Next tab / Previous tab</td><td>Ctrl+Tab / Ctrl+Shift+Tab</td></tr>
+<tr><td>Find in terminal</td><td>Ctrl+Shift+F</td></tr>
+<tr><td>Copy selection</td><td>Ctrl+Shift+C, Ctrl+Insert</td></tr>
+<tr><td>Paste</td><td>Ctrl+Shift+V, Shift+Insert</td></tr>
+<tr><td>Toggle the Device Manager</td><td>Alt+M</td></tr>
+<tr><td>Settings</td><td>Ctrl+,</td></tr></tbody></table></div>
+<p>The full table and the editor live in <a href="/sessions#keyboard-shortcuts" data-markdown-link="true">Sessions &amp; Tabs</a>.</p>
+<h2 id="build-from-source"><a class="heading-anchor" href="#build-from-source" aria-hidden="true" tabindex="-1">#</a>Build from source</h2>
+<p>With Node.js 24 and npm installed:</p>
+<pre><code class="hljs language-sh">npm ci
+npm run tauri build
+</code></pre><p>This pulls a stable Rust toolchain and builds the Tauri application for the current platform. See the <a href="https://v2.tauri.app/distribute/" rel="noopener">Tauri packaging guide</a> for platform requirements.</p>
+<h2 id="keeping-the-app-updated"><a class="heading-anchor" href="#keeping-the-app-updated" aria-hidden="true" tabindex="-1">#</a>Keeping the app updated</h2>
+<p>The status bar shows the installed version in the bottom-right corner. Select it, or use <strong>Settings → Updates</strong> and select <strong>Check now</strong>, to ask GitHub for the newest published release. Update checks are on by default and only read release metadata from <code>api.github.com</code>; <strong>Install update</strong> downloads the signed installer, verifies it against the update key built into the app, installs it in place, and restarts Sungrazer SSH — nothing is downloaded or executed before you confirm. See <a href="/sessions#updates" data-markdown-link="true">Sessions &amp; Tabs</a> for the full list of options.</p>
+<h2 id="where-to-go-next"><a class="heading-anchor" href="#where-to-go-next" aria-hidden="true" tabindex="-1">#</a>Where to go next</h2>
+<ul>
+<li><a href="/devices" data-markdown-link="true">Device library</a> — folders, import/export, credentials, connection defaults, key exchange.</li>
+<li><a href="/sessions" data-markdown-link="true">Sessions &amp; Tabs</a> — tabs, layouts, snapshots, command window, logging, keyword highlighting, known hosts, logon automation, and terminal emulations.</li>
+<li><a href="/security" data-markdown-link="true">Security model</a> — credential handling, post-quantum exchange, and vulnerability reporting.</li>
+<li><a href="/cli" data-markdown-link="true">Command-line reference</a> — headless export and import.</li>
+</ul>
+<h2 id="getting-help"><a class="heading-anchor" href="#getting-help" aria-hidden="true" tabindex="-1">#</a>Getting help</h2>
+<p>Report vulnerabilities privately using the <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/SECURITY.md" rel="noopener">security policy</a>. The app is released under the Mozilla Public License 2.0; see <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/LICENSE.md" rel="noopener">LICENSE.md</a> on GitHub.</p>
+
+      </article>
+
+      <footer class="article-foot">
+        <div class="article-source">
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/docs-site/content/getting-started.md" rel="noopener">Edit on GitHub <span aria-hidden="true">↗</span></a>
+          <a href="/content/getting-started.md" data-raw-link>View as Markdown</a>
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh" rel="noopener">Source repository <span aria-hidden="true">↗</span></a>
+        </div>
+        <div class="article-foot-meta">
+          <span>Found a problem? Open an <a href="https://github.com/SpawnInsane/sungrazer-ssh/issues" rel="noopener">issue</a> or read <a href="/contributing">Contributing</a>.</span>
+          <span>AI agents: this page is at <code>https://docs.sungrazer.dev/content/getting-started.md</code></span>
+        </div>
+      </footer>
+
+      <nav class="pager" aria-label="Pagination"><a class="pager-link pager-prev" href="/changelog"><span>Previous</span><strong>Changelog</strong></a><a class="pager-link pager-next" href="/devices"><span>Next</span><strong>Device library</strong></a></nav>
+    </main>
+
+    <nav class="toc" aria-label="On this page"><p class="toc-label">On this page</p><a class="toc-link toc-depth-2" href="#requirements">Requirements</a><a class="toc-link toc-depth-2" href="#install-from-github-releases">Install from GitHub Releases</a><a class="toc-link toc-depth-2" href="#first-connection">First connection</a><a class="toc-link toc-depth-3" href="#express-connect">Express connect</a><a class="toc-link toc-depth-3" href="#add-device">Add device</a><a class="toc-link toc-depth-3" href="#verify-the-host-key">Verify the host key</a><a class="toc-link toc-depth-2" href="#workspace-overview">Workspace overview</a><a class="toc-link toc-depth-3" href="#device-manager">Device Manager</a><a class="toc-link toc-depth-3" href="#header">Header</a><a class="toc-link toc-depth-3" href="#status-bar">Status bar</a><a class="toc-link toc-depth-2" href="#keyboard-shortcuts">Keyboard shortcuts</a><a class="toc-link toc-depth-2" href="#build-from-source">Build from source</a><a class="toc-link toc-depth-2" href="#keeping-the-app-updated">Keeping the app updated</a><a class="toc-link toc-depth-2" href="#where-to-go-next">Where to go next</a><a class="toc-link toc-depth-2" href="#getting-help">Getting help</a></nav>
+  </div>
+
+  <dialog class="search-dialog" id="search-dialog" aria-label="Search documentation">
+    <div class="search-box">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+      <input id="search-input" type="search" placeholder="Search titles, headings and text…" autocomplete="off" spellcheck="false" aria-label="Search query">
+      <kbd>Esc</kbd>
+    </div>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="Search results"></ul>
+    <p class="search-hint" id="search-hint">Type to search across every page. <span aria-hidden="true">↑↓</span> to move, <span aria-hidden="true">Enter</span> to open.</p>
+  </dialog>
+
+  <script src="/assets/docs.js" defer></script>
+</body>
+</html>

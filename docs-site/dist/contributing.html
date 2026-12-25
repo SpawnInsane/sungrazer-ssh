@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Contributing · Sungrazer SSH Docs</title>
+  <meta name="description" content="How to set up a Sungrazer SSH development environment, follow the branch flow and commit rules, keep release notes current, and report issues.">
+  <meta name="theme-color" content="#070c14">
+  <link rel="canonical" href="https://docs.sungrazer.dev/contributing">
+  <link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+  <link rel="alternate" type="text/markdown" title="Markdown source" href="/content/contributing.md">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Sungrazer SSH Docs">
+  <meta property="og:title" content="Contributing · Sungrazer SSH Docs">
+  <meta property="og:description" content="How to set up a Sungrazer SSH development environment, follow the branch flow and commit rules, keep release notes current, and report issues.">
+  <meta property="og:url" content="https://docs.sungrazer.dev/contributing">
+  <link rel="preload" href="/assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/assets/docs.css">
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <a class="docs-brand" href="https://sungrazer.dev/" aria-label="Sungrazer SSH website">
+        <img src="/assets/logo.svg" width="30" height="30" alt="">
+        <span class="docs-brand-word">Sungrazer<span>SSH</span></span>
+      </a>
+      <span class="docs-divider" aria-hidden="true">/</span>
+      <a class="docs-section-link" href="/">Docs</a>
+    </div>
+    <div class="topbar-right">
+      <button class="search-trigger" id="search-trigger" type="button" aria-label="Search documentation">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+        <span class="search-label">Search docs</span>
+        <kbd>Ctrl K</kbd>
+      </button>
+      <a class="topbar-icon" href="https://sungrazer.dev/" title="sungrazer.dev" aria-label="Main website">sungrazer.dev</a>
+      <a class="topbar-icon topbar-icon-gh" href="https://github.com/SpawnInsane/sungrazer-ssh" title="GitHub repository" aria-label="GitHub repository"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.36-3.88-1.36-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.78 1.19 1.78 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.7 5.4-5.27 5.69.41.36.78 1.06.78 2.14v3.17c0 .31.2.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg></a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="Documentation navigation">
+      <nav class="sidebar-nav">
+        <div class="side-group"><p class="side-label">Overview</p><a class="side-link" href="/">Documentation</a><a class="side-link" href="/changelog">Changelog</a></div>
+<div class="side-group"><p class="side-label">Guide</p><a class="side-link" href="/getting-started">Getting started</a><a class="side-link" href="/devices">Device library</a><a class="side-link" href="/sessions">Sessions &amp; Tabs</a><a class="side-link" href="/sync">Sync across computers</a><a class="side-link" href="/security">Security model</a><a class="side-link" href="/cli">Command-line reference</a></div>
+<div class="side-group"><p class="side-label">Reference</p><a class="side-link" href="/architecture">Architecture</a><a class="side-link" href="/ai-agents">Guide for AI agents</a><a class="side-link" href="/troubleshooting">Troubleshooting</a><a class="side-link is-active" href="/contributing" aria-current="page">Contributing</a></div>
+      </nav>
+      <div class="sidebar-foot">
+        <a href="https://sungrazer.dev/#download">Download Sungrazer SSH</a>
+        <a href="https://github.com/SpawnInsane/sungrazer-ssh/releases">Releases</a>
+        <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/SECURITY.md">Security policy</a>
+        <span>MPL-2.0 · © 2026 SpawnInsane</span>
+      </div>
+    </aside>
+    <div class="sidebar-scrim" id="sidebar-scrim" hidden></div>
+
+    <main class="content" id="content">
+      <div class="article-meta">
+        <span class="meta-section">Reference</span>
+        <span class="meta-sep" aria-hidden="true">/</span><span>Contributing</span>
+      </div>
+      <article class="prose">
+        <h1>Contributing</h1>
+        <p>Thanks for helping improve Sungrazer SSH. Bug reports, reproduction steps, and focused pull requests are welcome. By participating, you agree to follow the <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/CODE_OF_CONDUCT.md" rel="noopener">Code of Conduct</a>; by contributing, you also agree to the <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/CLA.md" rel="noopener">Contributor License Agreement</a>. This page summarizes the workflow; the repository&#39;s <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/CONTRIBUTING.md" rel="noopener">CONTRIBUTING.md</a>, <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/AGENTS.md" rel="noopener">AGENTS.md</a>, <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/RELEASES.md" rel="noopener">RELEASES.md</a>, and <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/SECURITY.md" rel="noopener">SECURITY.md</a> remain the sources of truth.</p>
+<h2 id="development-setup-and-prerequisites"><a class="heading-anchor" href="#development-setup-and-prerequisites" aria-hidden="true" tabindex="-1">#</a>Development setup and prerequisites</h2>
+<p>Install Node.js 24 with npm, a stable Rust toolchain, and the platform-specific <a href="https://v2.tauri.app/start/prerequisites/" rel="noopener">Tauri prerequisites</a>. Put <code>ssh</code> and <code>sftp</code> on your <code>PATH</code>; on Windows, enable the <strong>OpenSSH Client</strong> optional feature if <code>ssh -V</code> fails.</p>
+<pre><code class="hljs language-sh">npm ci
+npm run tauri dev
+</code></pre><p>Follow the platform guidance in the <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/README.md" rel="noopener">README</a> when a second development server is already running on the default port. Do not commit <code>dist/</code>, <code>node_modules/</code>, or Rust <code>target/</code> output.</p>
+<h2 id="coding-conventions"><a class="heading-anchor" href="#coding-conventions" aria-hidden="true" tabindex="-1">#</a>Coding conventions</h2>
+<ul>
+<li><strong>TypeScript frontend</strong> in <code>src/</code> — plain modules consumed by <code>src/main.ts</code>; no UI framework. Settings logic lives in <code>src/settings-window.ts</code>, device management in <code>src/device-library.ts</code> and <code>src/saved-sessions.ts</code>.</li>
+<li><strong>Rust backend</strong> in <code>src-tauri/src/</code> — session handling (<code>ssh.rs</code>, <code>telnet.rs</code>), the credential vault (<code>vault.rs</code>), device backups (<code>device_backup.rs</code>), CLI entry point (<code>cli.rs</code>), and diagnostics logging (<code>diagnostics.rs</code>).</li>
+<li><strong>Unit tests live alongside the code they cover</strong>: frontend tests are vitest files named <code>src/*.test.ts</code> (for example <code>paste.test.ts</code>, <code>updates.test.ts</code>, <code>settings-export.test.ts</code>), run by <code>vitest.config.ts</code> with <code>include: [&quot;src/**/*.test.ts&quot;]</code>. Rust tests are <code>#[cfg(test)]</code> modules inside the <code>.rs</code> files; the release scripts in <code>.github/scripts/</code> carry their own <code>node:assert</code> runners (<code>.github/scripts/*.test.cjs</code>).</li>
+<li>Treat imported command libraries, button payloads, device profiles, logon automation text, keyword sets, and remote terminal output as untrusted input. They must never trigger local execution or reach a session the operator did not select.</li>
+</ul>
+<h2 id="checks-before-you-push"><a class="heading-anchor" href="#checks-before-you-push" aria-hidden="true" tabindex="-1">#</a>Checks before you push</h2>
+<p>Run the checks that cover the code you touched, and make sure they pass:</p>
+<pre><code class="hljs language-sh">npm run check          <span class="hljs-comment"># TypeScript type check</span>
+npm <span class="hljs-built_in">test</span>               <span class="hljs-comment"># frontend unit tests</span>
+<span class="hljs-built_in">cd</span> src-tauri &amp;&amp; cargo <span class="hljs-built_in">test</span>   <span class="hljs-comment"># backend tests</span>
+</code></pre><p><code>npm run build</code> runs the type check and the production frontend build. Backend tests that exercise the credential vault need an unlocked OS secret store to pass: Secret Service on Linux (for example <code>gnome-keyring</code>), Keychain on macOS, or Credential Manager on Windows.</p>
+<h2 id="branch-flow-and-branch-protection"><a class="heading-anchor" href="#branch-flow-and-branch-protection" aria-hidden="true" tabindex="-1">#</a>Branch flow and branch protection</h2>
+<p>Changes flow through three protected branches:</p>
+<ol>
+<li>Create your branch from <code>develop</code> and open the pull request against <code>develop</code>. Pull requests into <code>pre-release</code> or <code>main</code> are rejected by the required <strong>Branch flow</strong> check.</li>
+<li><code>develop</code> is promoted to <code>pre-release</code>, which publishes a release candidate (<code>vX.Y.Z-rc.N</code>) and its signed installers.</li>
+<li><code>pre-release</code> is promoted to <code>main</code>, which publishes the stable release.</li>
+</ol>
+<p>All three branches require a pull request, require signed commits, and block force pushes and deletion. The <code>Branch flow</code> check runs from the default branch (<code>pull_request_target</code>) and only allows <code>develop</code> → <code>pre-release</code> and <code>pre-release</code> → <code>main</code> promotions. Automated dependency updates (<code>renovate.json</code>, <code>.github/dependabot.yml</code>) are pinned to <code>develop</code> like any other change. See <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/.github/SETUP.md" rel="noopener">repository setup</a> for the trusted-workflow policy the gate checks depend on.</p>
+<h2 id="commit-messages"><a class="heading-anchor" href="#commit-messages" aria-hidden="true" tabindex="-1">#</a>Commit messages</h2>
+<p>Versioning is automated from <a href="https://www.conventionalcommits.org/" rel="noopener">Conventional Commits</a>, so use a conventional subject. A <code>feat</code> raises the minor version, a <code>fix</code> raises the patch version, and a merge without either only raises the candidate number. Examples:</p>
+<pre><code class="hljs language-text">fix: keep search open when a folder collapses
+feat: add a serial baud picker
+chore: start next release notes
+docs: refresh the credential vault screenshot
+</code></pre><ul>
+<li><strong>Commits must be signed with GPG</strong> — required by branch protection on <code>develop</code>, <code>pre-release</code>, and <code>main</code>.</li>
+<li><strong>Never let automation pick a major version</strong>: do not mark a commit as a breaking change to request one. A major release is created only when the maintainer explicitly asks for it, via <code>.github/release-major-version</code>; describe a breaking change to the maintainer in the pull request instead.</li>
+</ul>
+<h2 id="release-notes-and-the-docs-only-change-classifier"><a class="heading-anchor" href="#release-notes-and-the-docs-only-change-classifier" aria-hidden="true" tabindex="-1">#</a>Release notes and the docs-only change classifier</h2>
+<ul>
+<li>Add a concise, user-facing entry to <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/body.md" rel="noopener"><code>body.md</code></a> for every change; release notes accumulate there until the next stable release and are reset only after a <code>pre-release</code> → <code>main</code> merge.</li>
+<li>Do not overwrite or remove existing release-note entries during the cycle.</li>
+<li>A merge that only changes documentation or repository bookkeeping cuts no release candidate and builds no installers, because it cannot change the app. <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/.github/scripts/detect-program-changes.cjs" rel="noopener"><code>.github/scripts/detect-program-changes.cjs</code></a> decides which paths count: <code>docs/</code>, prose documents outside <code>src/</code> and <code>src-tauri/</code>, <code>.github/</code>, editor settings, and repository metadata are non-program; the frontend, the Rust backend, build inputs, installer workflows, and tests always release. It fails closed — anything unrecognized counts as a program change.</li>
+</ul>
+<h2 id="screenshots-for-ui-changes"><a class="heading-anchor" href="#screenshots-for-ui-changes" aria-hidden="true" tabindex="-1">#</a>Screenshots for UI changes</h2>
+<p>Any change that alters what a user sees or does requires the affected screenshots and recordings to be updated in the same commit and pull request, before the change is called done. That covers a new, renamed, moved, resized, or removed control; new or reworded titles, labels, hints, placeholders, tooltips, or menu entries; changed layout, spacing, colours, or icons; a different empty, loading, error, warning, or status state; and any interaction whose flow now differs.</p>
+<ul>
+<li>Capture at a <strong>1440x900</strong> viewport, then crop the image to the element it documents (dialog, panel, or sidebar rail).</li>
+<li>Screenshots and recordings come from a <strong>demo device library only</strong>: never real hosts, usernames, or credentials; blur any address or hostname that survives a capture.</li>
+<li>Refresh <strong>every</strong> affected image in <code>docs/media/</code>, <code>hero.png</code> included — one dialog, header, or status bar can appear in several crops. When an affected capture cannot be produced in your environment, name the stale images in the pull request body.</li>
+</ul>
+<h2 id="security-expectations-and-policy-updates"><a class="heading-anchor" href="#security-expectations-and-policy-updates" aria-hidden="true" tabindex="-1">#</a>Security expectations and policy updates</h2>
+<p>Sungrazer SSH connects to real network equipment with real credentials. Preserve OpenSSH host verification, never bypass the host key prompt, keep passwords in the OS credential store and out of logs, error messages, exports, and frontend storage, and never put a password or key in expect/send steps, initial commands, or button payloads — those are stored unencrypted as configuration. Update <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/SECURITY.md" rel="noopener">SECURITY.md</a> in the same pull request whenever a change affects trust boundaries, security invariants, deployment security, or workflow security. Report suspected vulnerabilities privately through the <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/SECURITY.md" rel="noopener">security policy</a>, never in a public issue.</p>
+<h2 id="ai-review-on-promotion-pull-requests"><a class="heading-anchor" href="#ai-review-on-promotion-pull-requests" aria-hidden="true" tabindex="-1">#</a>AI review on promotion pull requests</h2>
+<p>The optional AI review (<code>.github/workflows/ai-review.yml</code>) reviews the <code>develop</code> → <code>pre-release</code> promotion pull request. It sends the diff, title, and description to OpenRouter and submits the model&#39;s answer as a pull-request review:</p>
+<ul>
+<li><strong><code>OPENROUTER_API_KEY</code></strong> (repository secret) enables the review; without it the review does not run.</li>
+<li><strong><code>OPENROUTER_MODEL</code></strong> (repository variable) picks the model; it defaults to <code>openrouter/auto</code>.</li>
+<li><strong><code>AI_REVIEW_ENFORCE</code></strong> (repository variable) controls enforcement: the default <code>1</code> makes a changes-requested verdict fail the required <code>AI review</code> check and block the promotion; <code>0</code> keeps the job advisory.</li>
+</ul>
+<p>Blocking findings arrive as <strong>changes requested</strong>, and every new commit triggers a fresh review. The <code>pre-release</code> → <code>main</code> release pull request is not reviewed again — the candidate was already reviewed on the way into <code>pre-release</code>. The workflow runs as <code>pull_request_target</code> from the default branch and checks out the protected base branch, so a promotion cannot alter the review script that evaluates it.</p>
+<h2 id="ci-workflows"><a class="heading-anchor" href="#ci-workflows" aria-hidden="true" tabindex="-1">#</a>CI workflows</h2>
+<div class="table-wrap"><table><thead><tr><th>Workflow</th><th>What it does</th></tr></thead><tbody><tr><td><strong>Branch flow</strong> (<code>branch-flow.yml</code>)</td><td>Required check allowing only <code>develop</code> → <code>pre-release</code> → <code>main</code>; runs from the default branch against the base commit.</td></tr>
+<tr><td><strong>AI review</strong> (<code>ai-review.yml</code>)</td><td>OpenRouter review of the <code>develop</code> → <code>pre-release</code> promotion pull request; required on <code>pre-release</code>.</td></tr>
+<tr><td><strong>Pre-release build</strong> (<code>pre-release.yml</code>)</td><td>On a merged pull request into <code>pre-release</code>: computes the release-candidate version, commits version metadata, builds and publishes the candidate with signed installers and <code>latest.json</code>.</td></tr>
+<tr><td><strong>Bump version</strong> (<code>bumpversion.yml</code>)</td><td>On a push to <code>main</code>: computes the stable version, verifies <code>src/version.json</code>, builds installers, publishes the GitHub release from <code>body.md</code>, and resets release notes.</td></tr>
+<tr><td><strong>Sync release version</strong> (<code>sync-release-version.yml</code>)</td><td>On a <code>pre-release</code> → <code>main</code> pull request: commits the calculated stable version into <code>pre-release</code> before the merge.</td></tr>
+<tr><td><strong>Build desktop installers</strong> (<code>build-installers.yml</code>)</td><td>Reusable packaging job for Windows x64, macOS universal, and Linux x64 installers, signed with <code>TAURI_SIGNING_PRIVATE_KEY</code> for the updater.</td></tr>
+<tr><td><strong>CodeQL</strong> (<code>codeql.yml</code>)</td><td>Code scanning of the promotion pull request into <code>main</code> and pushes to <code>main</code>, for actions, javascript-typescript, and rust.</td></tr>
+<tr><td><strong>Website</strong> (<code>website.yml</code>)</td><td>Builds <code>docs-site/</code> and runs <code>.github/scripts/check-website.mjs</code> when <code>site/</code>, <code>docs-site/</code>, or the checker changes, so broken links or build failures surface on the pull request.</td></tr>
+<tr><td><strong>Deploy website</strong> (<code>deploy-website.yml</code>)</td><td>On merge to <code>main</code> for <code>site/</code> or <code>docs-site/</code> changes, and on every published stable release, deploys both Cloudflare Pages projects with Wrangler using <code>CLOUDFLARE_API_TOKEN</code> and <code>CLOUDFLARE_ACCOUNT_ID</code>. The docs build also regenerates the changelog page from the GitHub Releases feed.</td></tr></tbody></table></div>
+<h2 id="reporting-issues"><a class="heading-anchor" href="#reporting-issues" aria-hidden="true" tabindex="-1">#</a>Reporting issues</h2>
+<ul>
+<li>Search the open and closed issues before opening a new one, and use the issue templates (<code>bug-report.yml</code>, <code>feature-request.yml</code>) so a report includes the app version, platform, and connection type.</li>
+<li>Open an issue before starting a large feature, a storage or protocol change, or any refactor that touches more than one area, so the approach can be agreed on first.</li>
+<li>Never include passwords, private keys, tokens, device credentials, or sensitive terminal output in an issue, pull request, or attachment. Redact production hostnames and addresses where they are not needed to reproduce the problem.</li>
+</ul>
+<h2 id="where-to-go-next"><a class="heading-anchor" href="#where-to-go-next" aria-hidden="true" tabindex="-1">#</a>Where to go next</h2>
+<ul>
+<li><a href="/ai-agents" data-markdown-link="true">Guide for AI agents</a> — invariants, repository map, safe commands, and machine-readable entry points.</li>
+<li><a href="/security" data-markdown-link="true">Security model</a> — credential vault, export encryption, host keys, post-quantum key exchange, signed updates.</li>
+<li><a href="/cli" data-markdown-link="true">Command-line reference</a> — headless export and import.</li>
+<li><a href="/troubleshooting" data-markdown-link="true">Troubleshooting</a> — common failures and fixes.</li>
+</ul>
+
+      </article>
+
+      <footer class="article-foot">
+        <div class="article-source">
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/docs-site/content/contributing.md" rel="noopener">Edit on GitHub <span aria-hidden="true">↗</span></a>
+          <a href="/content/contributing.md" data-raw-link>View as Markdown</a>
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh" rel="noopener">Source repository <span aria-hidden="true">↗</span></a>
+        </div>
+        <div class="article-foot-meta">
+          <span>Found a problem? Open an <a href="https://github.com/SpawnInsane/sungrazer-ssh/issues" rel="noopener">issue</a> or read <a href="/contributing">Contributing</a>.</span>
+          <span>AI agents: this page is at <code>https://docs.sungrazer.dev/content/contributing.md</code></span>
+        </div>
+      </footer>
+
+      <nav class="pager" aria-label="Pagination"><a class="pager-link pager-prev" href="/troubleshooting"><span>Previous</span><strong>Troubleshooting</strong></a></nav>
+    </main>
+
+    <nav class="toc" aria-label="On this page"><p class="toc-label">On this page</p><a class="toc-link toc-depth-2" href="#development-setup-and-prerequisites">Development setup and prerequisites</a><a class="toc-link toc-depth-2" href="#coding-conventions">Coding conventions</a><a class="toc-link toc-depth-2" href="#checks-before-you-push">Checks before you push</a><a class="toc-link toc-depth-2" href="#branch-flow-and-branch-protection">Branch flow and branch protection</a><a class="toc-link toc-depth-2" href="#commit-messages">Commit messages</a><a class="toc-link toc-depth-2" href="#release-notes-and-the-docs-only-change-classifier">Release notes and the docs-only change classifier</a><a class="toc-link toc-depth-2" href="#screenshots-for-ui-changes">Screenshots for UI changes</a><a class="toc-link toc-depth-2" href="#security-expectations-and-policy-updates">Security expectations and policy updates</a><a class="toc-link toc-depth-2" href="#ai-review-on-promotion-pull-requests">AI review on promotion pull requests</a><a class="toc-link toc-depth-2" href="#ci-workflows">CI workflows</a><a class="toc-link toc-depth-2" href="#reporting-issues">Reporting issues</a><a class="toc-link toc-depth-2" href="#where-to-go-next">Where to go next</a></nav>
+  </div>
+
+  <dialog class="search-dialog" id="search-dialog" aria-label="Search documentation">
+    <div class="search-box">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+      <input id="search-input" type="search" placeholder="Search titles, headings and text…" autocomplete="off" spellcheck="false" aria-label="Search query">
+      <kbd>Esc</kbd>
+    </div>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="Search results"></ul>
+    <p class="search-hint" id="search-hint">Type to search across every page. <span aria-hidden="true">↑↓</span> to move, <span aria-hidden="true">Enter</span> to open.</p>
+  </dialog>
+
+  <script src="/assets/docs.js" defer></script>
+</body>
+</html>

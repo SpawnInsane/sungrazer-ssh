@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Architecture · Sungrazer SSH Docs</title>
+  <meta name="description" content="Technical reference for the Sungrazer SSH desktop client (Tauri 2 + Rust + TypeScript + xterm.js), covering data flow, module map, session lifecycle, credential store, update signing, and build/test flow.">
+  <meta name="theme-color" content="#070c14">
+  <link rel="canonical" href="https://docs.sungrazer.dev/architecture">
+  <link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+  <link rel="alternate" type="text/markdown" title="Markdown source" href="/content/architecture.md">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Sungrazer SSH Docs">
+  <meta property="og:title" content="Architecture · Sungrazer SSH Docs">
+  <meta property="og:description" content="Technical reference for the Sungrazer SSH desktop client (Tauri 2 + Rust + TypeScript + xterm.js), covering data flow, module map, session lifecycle, credential store, update signing, and build/test flow.">
+  <meta property="og:url" content="https://docs.sungrazer.dev/architecture">
+  <link rel="preload" href="/assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/assets/docs.css">
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <a class="docs-brand" href="https://sungrazer.dev/" aria-label="Sungrazer SSH website">
+        <img src="/assets/logo.svg" width="30" height="30" alt="">
+        <span class="docs-brand-word">Sungrazer<span>SSH</span></span>
+      </a>
+      <span class="docs-divider" aria-hidden="true">/</span>
+      <a class="docs-section-link" href="/">Docs</a>
+    </div>
+    <div class="topbar-right">
+      <button class="search-trigger" id="search-trigger" type="button" aria-label="Search documentation">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+        <span class="search-label">Search docs</span>
+        <kbd>Ctrl K</kbd>
+      </button>
+      <a class="topbar-icon" href="https://sungrazer.dev/" title="sungrazer.dev" aria-label="Main website">sungrazer.dev</a>
+      <a class="topbar-icon topbar-icon-gh" href="https://github.com/SpawnInsane/sungrazer-ssh" title="GitHub repository" aria-label="GitHub repository"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.36-3.88-1.36-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.78 1.19 1.78 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.7 5.4-5.27 5.69.41.36.78 1.06.78 2.14v3.17c0 .31.2.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg></a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="Documentation navigation">
+      <nav class="sidebar-nav">
+        <div class="side-group"><p class="side-label">Overview</p><a class="side-link" href="/">Documentation</a><a class="side-link" href="/changelog">Changelog</a></div>
+<div class="side-group"><p class="side-label">Guide</p><a class="side-link" href="/getting-started">Getting started</a><a class="side-link" href="/devices">Device library</a><a class="side-link" href="/sessions">Sessions &amp; Tabs</a><a class="side-link" href="/sync">Sync across computers</a><a class="side-link" href="/security">Security model</a><a class="side-link" href="/cli">Command-line reference</a></div>
+<div class="side-group"><p class="side-label">Reference</p><a class="side-link is-active" href="/architecture" aria-current="page">Architecture</a><a class="side-link" href="/ai-agents">Guide for AI agents</a><a class="side-link" href="/troubleshooting">Troubleshooting</a><a class="side-link" href="/contributing">Contributing</a></div>
+      </nav>
+      <div class="sidebar-foot">
+        <a href="https://sungrazer.dev/#download">Download Sungrazer SSH</a>
+        <a href="https://github.com/SpawnInsane/sungrazer-ssh/releases">Releases</a>
+        <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/SECURITY.md">Security policy</a>
+        <span>MPL-2.0 · © 2026 SpawnInsane</span>
+      </div>
+    </aside>
+    <div class="sidebar-scrim" id="sidebar-scrim" hidden></div>
+
+    <main class="content" id="content">
+      <div class="article-meta">
+        <span class="meta-section">Reference</span>
+        <span class="meta-sep" aria-hidden="true">/</span><span>Architecture</span>
+      </div>
+      <article class="prose">
+        <h1>Architecture</h1>
+        <h2 id="high-level-data-flow"><a class="heading-anchor" href="#high-level-data-flow" aria-hidden="true" tabindex="-1">#</a>High-level data flow</h2>
+<p>Sungrazer SSH is a Tauri 2 desktop app that delegates <strong>SSH, SFTP, Telnet, and raw TCP</strong> sessions to the system OpenSSH binary. Its frontend runs in an xterm.js webview (<code>http://127.0.0.1:1420</code>); the backend is Rust with Tauri IPC channels. Credentials live in the operating system&#39;s native credential store (Keychain / Credential Manager / Secret Service), while device backups are AES‑256‑CBC encrypted with bcrypt‑pbkdf passphrase derivation. Post‑quantum hybrid key exchange (<code>mlkem768x25519-sha256</code>, <code>sntrup761x25519-sha512</code>) is negotiated per device via <code>KexAlgorithms</code>.</p>
+<pre><code class="hljs">[Web UI] (src/main.ts / src/desktop.ts)
+    └─→ Tauri IPC Channel&lt;SessionEvent&gt;
+            └─→ Rust handler (main.rs invoke_handler)
+                 ├─ start_session() → spawn_pty()
+                 │       ├─ OpenSSH / sftp / telnet / raw TCP child process
+                 │       ├─ stream bytes via mpsc output channel
+                 │       ├─ send_output() → SessionEvent::Output (base64 bytes)
+                 │       └─ pump thread → xterm.js transcript viewer
+                 └─→ write_session() / resize_session() / close_session()
+</code></pre><p>Terminal output is captured in a background thread (<code>ssh-output</code>), chunked into <code>Chunk::Data</code> messages, forwarded through an MPSC receiver, and sent as <code>SessionEvent::Output { data: STANDARD.encode(bytes) }</code>. Input bytes are written directly to the session writer via <code>write_session()</code>. Resizing updates the PTY via <code>master.resize(cols, rows)</code> and re-frames the Telnet codec. Host-key verification prompts appear in the dialog before any password is sent. On the frontend, <code>desktop.startSession()</code> passes an event callback: <code>event.type === &quot;output&quot;</code> decodes base64 data and feeds it to the <code>Terminal.write()</code> method. Typing in xterm.js is handled by <code>terminal.onData()</code>, which queues input to the session writer; resize is forwarded via <code>desktop.resizeSession()</code>.</p>
+<h2 id="transports"><a class="heading-anchor" href="#transports" aria-hidden="true" tabindex="-1">#</a>Transports</h2>
+<div class="table-wrap"><table><thead><tr><th>Transport</th><th>Implementation</th></tr></thead><tbody><tr><td><strong>SSH</strong></td><td>System <code>ssh</code> binary on a PTY; <code>spawn_pty</code> in <code>src-tauri/src/ssh.rs</code> creates a PTY and launches the OpenSSH binary with arguments derived from <code>Endpoint</code></td></tr>
+<tr><td><strong>SFTP</strong></td><td>System <code>sftp</code> binary on a PTY; same <code>start_session</code> path; port flag <code>-P</code></td></tr>
+<tr><td><strong>Telnet</strong></td><td>RFC‑854 option negotiation via <code>TelnetCodec</code> (<code>src-tauri/src/telnet.rs</code>); bypasses OpenSSH entirely, driven by <code>start_network_session</code> over <code>TcpStream</code></td></tr>
+<tr><td><strong>Raw TCP</strong></td><td>Plain byte pipe over <code>TcpStream</code>; bypasses OpenSSH, also via <code>start_network_session</code></td></tr>
+<tr><td><strong>Serial</strong></td><td><code>serial2</code> + native <code>tty</code> paths (<code>/dev/tty*</code> / <code>COM*</code>); <code>start_serial_session</code> in <code>src-tauri/src/ssh.rs</code></td></tr>
+<tr><td><strong>Local shell</strong></td><td><code>COMSPEC</code>/<code>SHELL</code> via PTY; <code>local_shell()</code> in <code>src-tauri/src/ssh.rs</code></td></tr></tbody></table></div>
+<h2 id="module-map"><a class="heading-anchor" href="#module-map" aria-hidden="true" tabindex="-1">#</a>Module map</h2>
+<div class="table-wrap"><table><thead><tr><th>File</th><th>Responsibility</th></tr></thead><tbody><tr><td><code>src-tauri/src/main.rs</code></td><td>App bootstrap, Tauri builder, <code>setup</code> (diagnostics, legacy adoption, profiles, vault), <code>invoke_handler!</code> registration</td></tr>
+<tr><td><code>src-tauri/src/cli.rs</code></td><td>Headless CLI (<code>--list-sessions</code>, <code>--export</code>, <code>--import</code>, <code>--help</code>, <code>--version</code>), <code>config_dir()</code>, <code>run_from_args()</code></td></tr>
+<tr><td><code>src-tauri/src/ssh.rs</code></td><td>Core session logic: <code>Endpoint</code>, <code>validate_endpoint</code>, <code>start_session</code>, <code>start_network_session</code>, <code>start_serial_session</code>, <code>spawn_pty</code>, <code>classify_host_key_trial</code>, <code>send_output</code>, <code>DebugStream</code></td></tr>
+<tr><td><code>src-tauri/src/askpass.rs</code></td><td>Local token-auth helper: binds <code>SSH_ASKPASS</code>, <code>SSH_ASKPASS_REQUIRE=force</code>, token-based password prompt over TCP (<code>SUNGRAZER_ASKPASS_PORT</code>)</td></tr>
+<tr><td><code>src-tauri/src/vault.rs</code></td><td>Shared credential vault: <code>Vault::new(dir)</code>, <code>read/resolve/import_login/save/remove/prune</code>, legacy service <code>com.spawninsane.sungrazer-ssh.vault</code></td></tr>
+<tr><td><code>src-tauri/src/profiles.rs</code></td><td><code>Profile</code>, <code>Profiles</code> (JSON store), folder-grouped device tree, import/export/backup, references tracking</td></tr>
+<tr><td><code>src-tauri/src/known_hosts.rs</code></td><td>Parses/edits <code>~/.ssh/known_hosts</code> (one entry per line, <code>hashed</code> flag for `</td></tr>
+<tr><td><code>src-tauri/src/settings_export.rs</code></td><td>Decodes <code>03:</code>/<code>02:</code> hex secrets via bcrypt‑pbkdf + AES‑256‑CBC, decrypts into OS credential store</td></tr>
+<tr><td><code>src-tauri/src/exports.rs</code></td><td>Printable transcripts (<code>sungrazer-ssh-transcript-*.html</code>), printable page handling</td></tr>
+<tr><td><code>src-tauri/src/cipher.rs</code></td><td><code>parse_debug_cipher()</code> extracts negotiated algorithms from OpenSSH <code>-v -E</code> logs → status bar badge</td></tr>
+<tr><td><code>src-tauri/src/device_backup.rs</code></td><td>Version‑1 plain backup, version‑2 encrypted backup (AES‑256‑CBC + HMAC‑SHA256 + bcrypt KDF), <code>WRONG_PASSPHRASE</code> rejection</td></tr>
+<tr><td><code>src-tauri/src/telnet.rs</code></td><td>Telnet negotiation codec (<code>TelnetCodec</code>) for RFC‑854 option negotiation</td></tr>
+<tr><td><code>src-tauri/src/logging.rs</code></td><td>Per-session log writers (<code>LogWriter</code>), stamped filenames, redacted credential values</td></tr>
+<tr><td><code>src-tauri/src/updates.rs</code></td><td>In-place signed releases: <code>manifest_endpoint()</code>, <code>check_for_update()</code>, <code>install_update()</code>, <code>restart_app()</code></td></tr>
+<tr><td><code>src/main.ts</code> / <code>src/workspace.ts</code></td><td>Webview preferences in <code>localStorage</code>: <code>keys.settings</code> (<code>sungrazer-ssh-terminal-v1</code>), <code>keys.snapshots</code>, <code>keys.deviceLibrary</code> (<code>sungrazer-ssh-device-library-v1</code>), <code>keys.defaults</code>, <code>keys.keywords</code></td></tr>
+<tr><td><code>src/desktop.ts</code></td><td>Webview preferences in <code>localStorage</code>, <code>invoke</code> wrappers for <code>start_session</code>, <code>write_session</code>, <code>resize_session</code>, <code>close_session</code>, <code>set_session_logging</code></td></tr></tbody></table></div>
+<h2 id="session-spawn-output-and-input"><a class="heading-anchor" href="#session-spawn-output-and-input" aria-hidden="true" tabindex="-1">#</a>Session spawn, output, and input</h2>
+<ol>
+<li><strong><code>start_session(...)</code></strong>: resolves the endpoint (host/port/username), validates via <code>Endpoint::validated()</code>, probes post-quantum policy via <code>post_quantum::capabilities()</code>, opens host-key dialog when <code>use_vault</code> and a saved login exist, builds the SSH command with <code>-o StrictHostKeyChecking=ask … PasswordAuthentication=yes … PreferredAuthentications=password … BatchMode=no … ControlPath=none …</code>, sets <code>TERM=xterm-256color</code>, env <code>SSH_ASKPASS=&lt;binary&gt;</code>, <code>SSH_ASKPASS_REQUIRE=force</code>, removes <code>SSH_ASKPASS_PROMPT</code>, then calls <code>start_process(...)</code>.</li>
+<li><strong><code>start_process(...)</code></strong>: enforces session limit (&lt;16), spawns PTY via <code>native_pty_system().openpty(size)</code>, inserts <code>{id}</code> into the <code>Sessions</code> map, launches <code>spawn_pty(command, size, askpass)</code>.</li>
+<li><strong><code>spawn_pty</code></strong>: creates a PTY pair, spawns <code>command.get_argv()[0]</code> (e.g. <code>ssh -p 22 -J jump_host -tt -v …</code>), pipes stdout to a reader thread feeding <code>Chunk::Data</code>, drops the slave after spawn.</li>
+<li><strong>Legacy fallback</strong>: if the first probe finds only legacy host keys, kills the modern child, re-runs with <code>legacy=true</code> (adds <code>+ssh-rsa</code>). Servers offering modern algorithms are never downgraded.</li>
+<li><strong>Command building</strong> (<code>command_with_vault</code>): adds <code>-o</code> flags for authentication modes, compression, forwards, keepalive, X11, SOCKS, exit-on-forward-failure. Vault sessions pass <code>-o StrictHostKeyChecking=ask -o PasswordAuthentication=yes -o KbdInteractiveAuthentication=no -o PubkeyAuthentication=no -o PreferredAuthentications=password -o NumberOfPasswordPrompts=1 -o BatchMode=no -o ControlMaster=no -o ControlPath=none -o PermitLocalCommand=no -o ProxyCommand=none -o ProxyJump=none</code>.</li>
+<li><strong>Output pipeline</strong>: pump thread feeds <code>DebugStream</code> → <code>send_output()</code> → <code>SessionEvent::Output { data }</code> → <code>sink.send(...)</code> → waiter thread sends <code>SessionEvent::Exit { status }</code> when the child exits.</li>
+<li><strong>Input</strong>: <code>write_session(state, id, bytes)</code> spawns a blocking thread that writes <code>bytes</code> to the session writer (max 16 KB per call).</li>
+</ol>
+<h2 id="askpass-vault-injection"><a class="heading-anchor" href="#askpass-vault-injection" aria-hidden="true" tabindex="-1">#</a>Askpass / Vault injection</h2>
+<ul>
+<li><strong>Askpass</strong> (<code>src-tauri/src/askpass.rs</code>): binds a local TCP listener on port <code>SUNGRAZER_ASKPASS_PORT</code>, sends a random UUID token, then the expected prompt <code>username@host&#39;s password:</code>, waits for correct password, then asks host-key confirmation via <code>confirm_host_key</code>. Uses <code>Zeroizing&lt;String&gt;</code> so the token never appears in memory logs.</li>
+<li><strong>Vault</strong> (<code>src-tauri/src/vault.rs</code>): <code>Vault::new(dir)</code> creates <code>dir/credentials.json</code> plus <code>credentials.lock</code>. Entries keyed by UUID, stored as JSON with fields <code>id, name, username, scope, import_source, import_key</code>. Legacy service <code>com.spawninsane.sungrazer-ssh.vault</code> is adopted on first read. <code>resolve(id)</code> returns <code>(username, password)</code> reading from keyring (<code>SERVICE</code> or <code>LEGACY_SERVICE</code>); <code>import_login(...)</code> upserts; <code>save(...)</code> persists the encrypted payload; <code>export_credentials(...)</code> exports shared vault entries plus referenced session logins.</li>
+</ul>
+<h2 id="data-storage-per-os"><a class="heading-anchor" href="#data-storage-per-os" aria-hidden="true" tabindex="-1">#</a>Data storage per OS</h2>
+<div class="table-wrap"><table><thead><tr><th>Layer</th><th>Path</th><th>Description</th></tr></thead><tbody><tr><td>Config / app data dir</td><td><code>SUNGRAZER_SSH_CONFIG_DIR</code> override or per-OS base joined with identifier <code>dev.sungrazer.ssh</code>: Windows <code>%APPDATA%\dev.sungrazer.ssh</code>, macOS <code>$HOME/Library/Application Support/dev.sungrazer.ssh</code>, Linux <code>$XDG_DATA_HOME/dev.sungrazer.ssh</code> or <code>~/.local/share/dev.sungrazer.ssh</code></td><td>Holds <code>profiles.json</code>, <code>settings.json</code>, <code>snapshots</code>, <code>logs/</code> subdirectory, <code>credentials.lock</code></td></tr>
+<tr><td>Device library</td><td><code>&lt;config_dir&gt;/profiles.json</code></td><td>Device definitions: <code>name, group, protocol, host, username, port, credentialId, options</code>; groups map to subfolders</td></tr>
+<tr><td>Diagnostic log</td><td><code>&lt;config_dir&gt;/logs/sungrazer.log</code> (<code>CURRENT_FILE</code>)</td><td>Size-rotated (1 MB limit, 5 archives) app log</td></tr>
+<tr><td>Session logs</td><td><code>&lt;config_dir&gt;/logs/</code> (via <code>app_log_dir()</code>)</td><td><code>sungrazer-ssh-session-{YYYYMMDD-HHMMSS}.log</code> or <code>sungrazer-ssh-{host}-{YYYYMMDD-HHMMSS}.log</code></td></tr>
+<tr><td>Vault</td><td><code>&lt;config_dir&gt;/credentials.json</code></td><td><code>Vault.file = directory.join(&quot;credentials.json&quot;)</code>; service <code>dev.sungrazer.ssh.vault</code></td></tr>
+<tr><td>Known hosts</td><td><code>~/.ssh/known_hosts</code> (absolute path from <code>path()</code>)</td><td>One entry per line: <code>host,key_type,key</code>, hashed flag for `</td></tr>
+<tr><td>Device backups</td><td>User-chosen export target folder</td><td>Version‑1 plain JSON; version‑2 encrypted JSON; <code>export_backup(path, filter)</code> in <code>profiles.rs</code></td></tr>
+<tr><td>LocalStorage (web view)</td><td><code>sungrazer-ssh-terminal-v1</code>, <code>sungrazer-ssh-snapshots-v1</code>, <code>sungrazer-ssh-notes-v1</code>, <code>sungrazer-ssh-reopen-devices-v1</code>, <code>sungrazer-ssh-connection-defaults-v1</code>, <code>sungrazer-ssh-device-library-v1</code>, <code>sungrazer-ssh-sidebar-v1</code>, <code>sungrazer-ssh-keywords-v1</code></td><td>Persisted UI state: settings, snapshots, notes, connection defaults, device library, sidebar, keywords</td></tr></tbody></table></div>
+<h2 id="tauri-capabilities-csp"><a class="heading-anchor" href="#tauri-capabilities-csp" aria-hidden="true" tabindex="-1">#</a>Tauri capabilities &amp; CSP</h2>
+<p>The app defines <strong>only</strong> a CSP in <code>tauri.conf.json &gt; app.security.csp</code>:</p>
+<pre><code class="hljs language-css">default-<span class="hljs-attribute">src</span> &#x27;self&#x27;;
+script-<span class="hljs-attribute">src</span> &#x27;self&#x27;;
+style-<span class="hljs-attribute">src</span> &#x27;self&#x27; &#x27;unsafe-inline&#x27;;
+<span class="hljs-selector-tag">img</span>-<span class="hljs-attribute">src</span> &#x27;self&#x27; data:;
+connect-<span class="hljs-attribute">src</span> &#x27;self&#x27; ipc: http://ipc.localhost;
+frame-<span class="hljs-attribute">src</span> &#x27;<span class="hljs-attribute">none</span>&#x27;;
+<span class="hljs-selector-tag">object</span>-<span class="hljs-attribute">src</span> &#x27;<span class="hljs-attribute">none</span>&#x27;;
+base-uri &#x27;<span class="hljs-attribute">none</span>&#x27;
+</code></pre><p>No explicit capability declarations exist; all plugin invocations (dialog, opener, updater) happen from the Rust side via <code>invoke_handler!</code> and <code>setup</code>, so they are not exposed to the webview. The updater plugin&#39;s <code>pubkey</code> (<code>dW50cnVzdGVk...</code>) signs installers; the private key lives only as a repository secret (<code>TAURI_SIGNING_PRIVATE_KEY</code>).</p>
+<h2 id="update-mechanism"><a class="heading-anchor" href="#update-mechanism" aria-hidden="true" tabindex="-1">#</a>Update mechanism</h2>
+<ul>
+<li>Endpoints published by <code>updates.rs</code>: <code>manifest_endpoint(tag)</code> → <code>https://github.com/SpawnInsane/sungrazer-ssh/releases/download/{tag}/latest.json</code>. The updater plugin verifies the downloaded installer&#39;s signature against the embedded minisign public key before execution.</li>
+<li>Each release publishes a signed <code>latest.json</code> manifest alongside assets. Flow: <code>check_for_update</code> → <code>open_release_page</code> → <code>install_update</code> → user confirmation → download → verify manifest → execute.</li>
+<li>In-place updates require operator confirmation in the updates dialog; after confirmation the signed installer is fetched over HTTPS and verified against the compiled public key.</li>
+</ul>
+<h2 id="build-test-commands"><a class="heading-anchor" href="#build-test-commands" aria-hidden="true" tabindex="-1">#</a>Build / test commands</h2>
+<pre><code class="hljs language-sh">npm ci
+npm run check          <span class="hljs-comment"># tsc --noEmit</span>
+npm <span class="hljs-built_in">test</span>               <span class="hljs-comment"># vitest run</span>
+npm run build          <span class="hljs-comment"># check + vite build</span>
+
+<span class="hljs-built_in">cd</span> src-tauri &amp;&amp; cargo <span class="hljs-built_in">test</span>   <span class="hljs-comment"># unit + integration tests; tests requiring a running Secret Service (dbus) may need to be skipped on headless Linux</span>
+
+npm run tauri build      <span class="hljs-comment"># produces dist/</span>
+npm run dev             <span class="hljs-comment"># vite --host 127.0.0.1:1420 --strictPort</span>
+</code></pre><h2 id="ipc-command-surface"><a class="heading-anchor" href="#ipc-command-surface" aria-hidden="true" tabindex="-1">#</a>IPC command surface</h2>
+<p>The following functions are registered via <code>invoke_handler!</code> in <code>src-tauri/src/main.rs</code>:</p>
+<div class="table-wrap"><table><thead><tr><th>Function</th><th>Category</th></tr></thead><tbody><tr><td><code>profiles::list_profiles</code></td><td>Profile management</td></tr>
+<tr><td><code>profiles::rename_profile_folder</code></td><td>Profile folder rename</td></tr>
+<tr><td><code>profiles::move_profile_entries</code></td><td>Move profile entries between folders</td></tr>
+<tr><td><code>profiles::delete_profile_folders</code></td><td>Delete profile folders</td></tr>
+<tr><td><code>profiles::save_profile</code></td><td>Persist profile JSON</td></tr>
+<tr><td><code>profiles::update_profiles</code></td><td>Update profile fields</td></tr>
+<tr><td><code>profiles::delete_profile</code></td><td>Delete a single profile</td></tr>
+<tr><td><code>profiles::import_profiles</code></td><td>Import profiles from another source</td></tr>
+<tr><td><code>vault::list_credentials</code></td><td>List vault credentials</td></tr>
+<tr><td><code>vault::save_credential</code></td><td>Save credential to vault</td></tr>
+<tr><td><code>vault::delete_credential</code></td><td>Remove credential from vault</td></tr>
+<tr><td><code>settings_export::import_settings_logins</code></td><td>Export settings logins</td></tr>
+<tr><td><code>device_backup::export_device_backup</code></td><td>Export device backup</td></tr>
+<tr><td><code>device_backup::import_backup_credentials</code></td><td>Import backups into vault</td></tr>
+<tr><td><code>exports::save_text</code></td><td>Printable text export</td></tr>
+<tr><td><code>exports::open_printable</code></td><td>Open printable page</td></tr>
+<tr><td><code>clipboard::read_clipboard_text</code></td><td>Read clipboard text</td></tr>
+<tr><td><code>known_hosts::list_known_hosts</code></td><td>List known hosts</td></tr>
+<tr><td><code>known_hosts::remove_known_host</code></td><td>Remove a known host entry</td></tr>
+<tr><td><code>post_quantum::ssh_capabilities</code></td><td>Probe system SSH for PQ support</td></tr>
+<tr><td><code>ssh::validate_endpoint</code></td><td>Validate endpoint URL/port/username</td></tr>
+<tr><td><code>ssh::start_session</code></td><td>Start a session (PTY + child process)</td></tr>
+<tr><td><code>ssh::start_network_session</code></td><td>Start network-only session (Telnet/TCP/raw)</td></tr>
+<tr><td><code>ssh::list_serial_ports</code></td><td>List available serial ports</td></tr>
+<tr><td><code>ssh::start_serial_session</code></td><td>Start a local shell session</td></tr>
+<tr><td><code>ssh::write_session</code></td><td>Write input bytes to session writer</td></tr>
+<tr><td><code>ssh::resize_session</code></td><td>Resize PTY window</td></tr>
+<tr><td><code>ssh::close_session</code></td><td>Close session and clean up</td></tr>
+<tr><td><code>ssh::set_session_logging</code></td><td>Configure per-session logging level</td></tr>
+<tr><td><code>diagnostics::diagnostic_log</code></td><td>Log diagnostic events</td></tr>
+<tr><td><code>diagnostics::reveal_diagnostic_log</code></td><td>Reveal logged diagnostics</td></tr>
+<tr><td><code>diagnostics::log_ui_error</code></td><td>Log UI errors</td></tr>
+<tr><td><code>updates::check_for_update</code></td><td>Check for newer release</td></tr>
+<tr><td><code>updates::open_release_page</code></td><td>Open release page in browser</td></tr>
+<tr><td><code>updates::open_issue_page</code></td><td>Open issue tracker page</td></tr>
+<tr><td><code>updates::install_update</code></td><td>Install update installer</td></tr>
+<tr><td><code>updates::restart_app</code></td><td>Restart app on update</td></tr></tbody></table></div>
+<h2 id="release-flow"><a class="heading-anchor" href="#release-flow" aria-hidden="true" tabindex="-1">#</a>Release flow</h2>
+<p>Changes flow <code>develop</code> → <code>pre-release</code> → <code>main</code>. Commits must be <strong>signed</strong>; force pushes are rejected. Branch flow enforced by CI (<code>ai-review.yml</code> triggers an <strong>AI review</strong> when the <code>OPENROUTER_API_KEY</code> repo secret is set; blocking findings arrive as <strong>changes requested</strong> and fail the required <code>AI review</code> check). Releasable paths counted by <code>.github/scripts/detect-program-changes.cjs</code> (everything except frontend/Rust/build inputs counts as program change). <code>RELEASE_SYNC_TOKEN</code> and <code>RELEASE_GPG_KEY</code> push version commits; <code>TAURI_SIGNING_PRIVATE_KEY</code> signs installers. Conventional commits (<code>fix:</code>, <code>feat:</code>) compute the next version; the project never auto-bumps to a new major version — a major release requires an explicit maintainer request. <code>body.md</code> notes accumulate between <code>pre-release</code> and <code>main</code> merges.</p>
+<h2 id="relative-links"><a class="heading-anchor" href="#relative-links" aria-hidden="true" tabindex="-1">#</a>Relative links</h2>
+<ul>
+<li><a href="/security" data-markdown-link="true">Security model</a> — credential store, export encryption, host keys, PQ exchange.</li>
+<li><a href="/ai-agents" data-markdown-link="true">Guide for AI agents</a> — invariants, repository map, safe commands, machine-readable entry points.</li>
+<li>Repository: <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/src-tauri/src/*.rs" rel="noopener">https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/src-tauri/src/*.rs</a>, tauri.conf.json, README.md, AGENTS.md, RELEASES.md.</li>
+</ul>
+
+      </article>
+
+      <footer class="article-foot">
+        <div class="article-source">
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/docs-site/content/architecture.md" rel="noopener">Edit on GitHub <span aria-hidden="true">↗</span></a>
+          <a href="/content/architecture.md" data-raw-link>View as Markdown</a>
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh" rel="noopener">Source repository <span aria-hidden="true">↗</span></a>
+        </div>
+        <div class="article-foot-meta">
+          <span>Found a problem? Open an <a href="https://github.com/SpawnInsane/sungrazer-ssh/issues" rel="noopener">issue</a> or read <a href="/contributing">Contributing</a>.</span>
+          <span>AI agents: this page is at <code>https://docs.sungrazer.dev/content/architecture.md</code></span>
+        </div>
+      </footer>
+
+      <nav class="pager" aria-label="Pagination"><a class="pager-link pager-prev" href="/cli"><span>Previous</span><strong>Command-line reference</strong></a><a class="pager-link pager-next" href="/ai-agents"><span>Next</span><strong>Guide for AI agents</strong></a></nav>
+    </main>
+
+    <nav class="toc" aria-label="On this page"><p class="toc-label">On this page</p><a class="toc-link toc-depth-2" href="#high-level-data-flow">High-level data flow</a><a class="toc-link toc-depth-2" href="#transports">Transports</a><a class="toc-link toc-depth-2" href="#module-map">Module map</a><a class="toc-link toc-depth-2" href="#session-spawn-output-and-input">Session spawn, output, and input</a><a class="toc-link toc-depth-2" href="#askpass-vault-injection">Askpass / Vault injection</a><a class="toc-link toc-depth-2" href="#data-storage-per-os">Data storage per OS</a><a class="toc-link toc-depth-2" href="#tauri-capabilities-csp">Tauri capabilities &amp; CSP</a><a class="toc-link toc-depth-2" href="#update-mechanism">Update mechanism</a><a class="toc-link toc-depth-2" href="#build-test-commands">Build / test commands</a><a class="toc-link toc-depth-2" href="#ipc-command-surface">IPC command surface</a><a class="toc-link toc-depth-2" href="#release-flow">Release flow</a><a class="toc-link toc-depth-2" href="#relative-links">Relative links</a></nav>
+  </div>
+
+  <dialog class="search-dialog" id="search-dialog" aria-label="Search documentation">
+    <div class="search-box">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+      <input id="search-input" type="search" placeholder="Search titles, headings and text…" autocomplete="off" spellcheck="false" aria-label="Search query">
+      <kbd>Esc</kbd>
+    </div>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="Search results"></ul>
+    <p class="search-hint" id="search-hint">Type to search across every page. <span aria-hidden="true">↑↓</span> to move, <span aria-hidden="true">Enter</span> to open.</p>
+  </dialog>
+
+  <script src="/assets/docs.js" defer></script>
+</body>
+</html>

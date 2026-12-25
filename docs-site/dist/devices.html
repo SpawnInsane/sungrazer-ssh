@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Device library · Sungrazer SSH Docs</title>
+  <meta name="description" content="How to manage saved SSH devices — folders, adding/connecting, searching, importing/exporting CSV/JSON/XML, credentials, defaults, and key exchange.">
+  <meta name="theme-color" content="#070c14">
+  <link rel="canonical" href="https://docs.sungrazer.dev/devices">
+  <link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+  <link rel="alternate" type="text/markdown" title="Markdown source" href="/content/devices.md">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Sungrazer SSH Docs">
+  <meta property="og:title" content="Device library · Sungrazer SSH Docs">
+  <meta property="og:description" content="How to manage saved SSH devices — folders, adding/connecting, searching, importing/exporting CSV/JSON/XML, credentials, defaults, and key exchange.">
+  <meta property="og:url" content="https://docs.sungrazer.dev/devices">
+  <link rel="preload" href="/assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/assets/docs.css">
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <a class="docs-brand" href="https://sungrazer.dev/" aria-label="Sungrazer SSH website">
+        <img src="/assets/logo.svg" width="30" height="30" alt="">
+        <span class="docs-brand-word">Sungrazer<span>SSH</span></span>
+      </a>
+      <span class="docs-divider" aria-hidden="true">/</span>
+      <a class="docs-section-link" href="/">Docs</a>
+    </div>
+    <div class="topbar-right">
+      <button class="search-trigger" id="search-trigger" type="button" aria-label="Search documentation">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+        <span class="search-label">Search docs</span>
+        <kbd>Ctrl K</kbd>
+      </button>
+      <a class="topbar-icon" href="https://sungrazer.dev/" title="sungrazer.dev" aria-label="Main website">sungrazer.dev</a>
+      <a class="topbar-icon topbar-icon-gh" href="https://github.com/SpawnInsane/sungrazer-ssh" title="GitHub repository" aria-label="GitHub repository"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.36-3.88-1.36-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.78 1.19 1.78 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.7 5.4-5.27 5.69.41.36.78 1.06.78 2.14v3.17c0 .31.2.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg></a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="Documentation navigation">
+      <nav class="sidebar-nav">
+        <div class="side-group"><p class="side-label">Overview</p><a class="side-link" href="/">Documentation</a><a class="side-link" href="/changelog">Changelog</a></div>
+<div class="side-group"><p class="side-label">Guide</p><a class="side-link" href="/getting-started">Getting started</a><a class="side-link is-active" href="/devices" aria-current="page">Device library</a><a class="side-link" href="/sessions">Sessions &amp; Tabs</a><a class="side-link" href="/sync">Sync across computers</a><a class="side-link" href="/security">Security model</a><a class="side-link" href="/cli">Command-line reference</a></div>
+<div class="side-group"><p class="side-label">Reference</p><a class="side-link" href="/architecture">Architecture</a><a class="side-link" href="/ai-agents">Guide for AI agents</a><a class="side-link" href="/troubleshooting">Troubleshooting</a><a class="side-link" href="/contributing">Contributing</a></div>
+      </nav>
+      <div class="sidebar-foot">
+        <a href="https://sungrazer.dev/#download">Download Sungrazer SSH</a>
+        <a href="https://github.com/SpawnInsane/sungrazer-ssh/releases">Releases</a>
+        <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/SECURITY.md">Security policy</a>
+        <span>MPL-2.0 · © 2026 SpawnInsane</span>
+      </div>
+    </aside>
+    <div class="sidebar-scrim" id="sidebar-scrim" hidden></div>
+
+    <main class="content" id="content">
+      <div class="article-meta">
+        <span class="meta-section">Guide</span>
+        <span class="meta-sep" aria-hidden="true">/</span><span>Device library</span>
+      </div>
+      <article class="prose">
+        <h1>Device library</h1>
+        <p>Sungrazer SSH keeps a whole network reachable from one window. The <strong>Device Manager</strong> is the left rail of the desktop view; it lists every saved device as a folder or session, lets you expand/collapse branches, drag items between tabs, and create new top-level folders via right-click on the blank space. Double-clicking a saved device or pressing <strong>Enter</strong> connects it immediately. Right-click menus offer connect, open SFTP, edit settings, move, or export redacted profiles (<code>Shift+F10</code>).</p>
+<h2 id="folders"><a class="heading-anchor" href="#folders" aria-hidden="true" tabindex="-1">#</a>Folders</h2>
+<ul>
+<li>Create a top-level folder by right-clicking the <strong>Device Manager</strong> heading or an empty area.</li>
+<li>Expand or collapse any folder with its arrow; add subfolders, rename it, or move it. <strong>Cut folder</strong> and <strong>Paste folder</strong> move a branch across folders.</li>
+<li>Delete a folder asks for confirmation before removing the folder and the saved devices inside it.</li>
+</ul>
+<p>The saved order persists between launches. Width, compact list mode, and minimized state are remembered while search is active.</p>
+<h2 id="selecting-and-arranging"><a class="heading-anchor" href="#selecting-and-arranging" aria-hidden="true" tabindex="-1">#</a>Selecting and arranging</h2>
+<ul>
+<li>Click a session or folder to select it. <strong>Shift-click</strong> selects the visible range; <strong>Alt-click</strong>, <strong>Ctrl-click</strong>, or <strong>Command-click</strong> toggles single items.</li>
+<li>Drag the selection onto a folder, or onto the <strong>Device Manager</strong> heading, to move it to the top level.</li>
+<li>Drag sessions above or below a sibling, or drop folders along the top or bottom edge of a sibling, to reorder them. Move up and down in the right-click menu do the same from the keyboard.</li>
+<li>Resize the Device Manager width by dragging its right edge; double-click or press <strong>Enter</strong> on it, or use arrow keys.</li>
+</ul>
+<p>Toolbar buttons expand or collapse every folder at once, switch the list to <strong>compact</strong> mode (names only), and minimize the panel to a narrow rail. All actions are disabled while a search is active because search shows every match open.</p>
+<h2 id="search"><a class="heading-anchor" href="#search" aria-hidden="true" tabindex="-1">#</a>Search</h2>
+<p>Search matches name, folder, host, username, description, or protocol. End a search with <code>/</code> to match folders recursively. Use the terminal search bar (<strong>Find</strong>, <code>Ctrl+Shift+F</code>) for live output queries.</p>
+<h2 id="importing-and-exporting-devices"><a class="heading-anchor" href="#importing-and-exporting-devices" aria-hidden="true" tabindex="-1">#</a>Importing and exporting devices</h2>
+<h3 id="import-export-formats"><a class="heading-anchor" href="#import-export-formats" aria-hidden="true" tabindex="-1">#</a>Import / export formats</h3>
+<p>Settings → Import and export reads three formats:</p>
+<ol>
+<li>A Sungrazer SSH JSON backup,</li>
+<li>CSV/TSV with a header row,</li>
+<li>Another SSH client&#39;s settings export XML.</li>
+</ol>
+<h3 id="export-dialog"><a class="heading-anchor" href="#export-dialog" aria-hidden="true" tabindex="-1">#</a>Export dialog</h3>
+<p>Opens an export dialog that writes a JSON backup. By default the backup holds devices only — no passwords and no local vault references. Check <strong>Include passwords and saved logins</strong> to add the passwords saved for the exported devices and every login in the credential store; the dialog then requires a passphrase of at least 8 characters and encrypts the saved logins with it. Skipping the passphrase imports devices without the saved logins. Re-importing the same backup refreshes those logins instead of duplicating them.</p>
+<p>From a settings export (JSON or XML) also carries over:</p>
+<ul>
+<li>Session and folder names</li>
+<li>SSH, SFTP, Telnet, raw TCP transports</li>
+<li>Hosts, usernames, ports, descriptions, identity file paths, and jump hosts</li>
+<li>Saved logins become vault entries; session-only passwords stay bound to that session</li>
+</ul>
+<h3 id="csv-and-tsv"><a class="heading-anchor" href="#csv-and-tsv" aria-hidden="true" tabindex="-1">#</a>CSV and TSV</h3>
+<p>Use a header row. Required column:</p>
+<div class="table-wrap"><table><thead><tr><th>Column</th><th>Required</th><th>Meaning</th></tr></thead><tbody><tr><td><code>host</code></td><td>Yes</td><td>Hostname or IP address of the device.</td></tr>
+<tr><td><code>name</code></td><td>No</td><td>Name shown in the device library.</td></tr>
+<tr><td><code>username</code></td><td>No</td><td>Login name for the device.</td></tr>
+<tr><td><code>port</code></td><td>No</td><td>Port to connect to.</td></tr>
+<tr><td><code>group</code></td><td>No</td><td>Folder path, e.g. <code>Lab / Switches</code>.</td></tr>
+<tr><td><code>description</code></td><td>No</td><td>Free-text note for the device.</td></tr>
+<tr><td><code>protocol</code></td><td>No</td><td>One of <code>ssh</code>, <code>sftp</code>, <code>telnet</code>, or <code>raw</code>.</td></tr></tbody></table></div>
+<p>Manage multiple profiles at once, change description/folder/username/port in bulk, or share selected profiles via <strong>Export selected</strong>. Exports up to 32 MB import in one step.</p>
+<h3 id="from-another-clients-settings-export-xml"><a class="heading-anchor" href="#from-another-clients-settings-export-xml" aria-hidden="true" tabindex="-1">#</a>From another client&#39;s settings export (XML)</h3>
+<p>An XML export can carry over folders, transports, jump hosts, identity paths, and the saved logins themselves. Each password is decrypted in the app and written straight to the OS credential store, never to the device library. If the export was protected with a configuration passphrase, the import asks for it once and lets you skip the logins it cannot unlock. Passwords are encrypted with a user-chosen passphrase when included.</p>
+<h3 id="bulk-edits-limits"><a class="heading-anchor" href="#bulk-edits-limits" aria-hidden="true" tabindex="-1">#</a>Bulk edits &amp; limits</h3>
+<ul>
+<li>RDP, serial, local shell, and template sessions are skipped.</li>
+<li>Empty folders are not created.</li>
+<li>Folder paths longer than 60 characters keep their deepest folders.</li>
+<li>Progress during export shows each stage with a filling ring; large exports may show a progress window.</li>
+</ul>
+<h2 id="connection-defaults"><a class="heading-anchor" href="#connection-defaults" aria-hidden="true" tabindex="-1">#</a>Connection defaults</h2>
+<p><strong>Settings → Connection defaults</strong> prefills SSH options and terminal preferences in Express connect and new profiles. Leave <strong>Username</strong> and <strong>Port</strong> blank to use OpenSSH configuration or the client defaults.</p>
+<p>Profiles can specify:</p>
+<ul>
+<li>Identity and certificate paths.</li>
+<li>Jump hosts, including a comma-separated chain.</li>
+<li>Keepalives, compression, agent forwarding, and X11 forwarding.</li>
+<li>A SOCKS port and TCP forwards. App-configured forward listeners request loopback binding; OpenSSH configuration can supply additional rules.</li>
+</ul>
+<p>Telnet and raw TCP are built into Sungrazer SSH. Telnet negotiates terminal type and window size, so resizing the window reaches the device.</p>
+<p>Verify unknown host fingerprints against a trusted source before accepting them in the terminal.</p>
+<h2 id="credentials-vault-basics"><a class="heading-anchor" href="#credentials-vault-basics" aria-hidden="true" tabindex="-1">#</a>Credentials (vault basics)</h2>
+<p>Open <strong>Settings → Credential vault</strong>, then select a saved login in the device editor. A username on the saved login takes precedence over the device username.</p>
+<p>Passwords are stored in the operating system credential store:</p>
+<ul>
+<li>Linux: Secret Service</li>
+<li>macOS: Keychain</li>
+<li>Windows: Credential Manager</li>
+</ul>
+<p>To save a password you need a direct SSH or SFTP connection and an OpenSSH client with <code>SSH_ASKPASS</code> support. On the first connection compare the fingerprint in the host key dialog with a trusted source before selecting <strong>Trust host key</strong>. OpenSSH records the accepted key and continues the connection with the saved password. Use <strong>Connect manually</strong> or <strong>Express connect</strong> for jump hosts, keyboard-interactive authentication, or MFA.</p>
+<h2 id="ssh-options-per-device-connection"><a class="heading-anchor" href="#ssh-options-per-device-connection" aria-hidden="true" tabindex="-1">#</a>SSH options per device / connection</h2>
+<ul>
+<li>Identity file path and certificate path.</li>
+<li>Jump hosts (comma-separated chain).</li>
+<li>Keepalives, compression, agent forwarding, and X11 forwarding.</li>
+<li>SOCKS port and TCP forwards.</li>
+</ul>
+<h2 id="key-exchange-ssh-options-key-exchange"><a class="heading-anchor" href="#key-exchange-ssh-options-key-exchange" aria-hidden="true" tabindex="-1">#</a>Key exchange (SSH options → Key exchange)</h2>
+<p>Each SSH device can set its key exchange under <strong>SSH options → Key exchange</strong>:</p>
+<div class="table-wrap"><table><thead><tr><th>Option</th><th>Behavior</th></tr></thead><tbody><tr><td><strong>OpenSSH default</strong></td><td>Leaves the order to the client, which already prefers a post-quantum hybrid.</td></tr>
+<tr><td><strong>Post-quantum preferred</strong></td><td>Puts every post-quantum method the client offers first and keeps classical methods as fallback.</td></tr>
+<tr><td><strong>Post-quantum only</strong></td><td>Refuses to connect unless a post-quantum method is negotiated.</td></tr></tbody></table></div>
+<p>The editor shows what the installed client supports and disables the post-quantum choices when none exist. The Windows inbox client (9.5p2) supports none; install <strong>Win32-OpenSSH 9.9 or newer</strong> to enable this feature.</p>
+<p>The status bar turns the badge teal with a soft glow and adds a smaller <strong>PQ Safe</strong> line when the negotiated key exchange is a post-quantum hybrid. Its tooltip marks a host key as post-quantum when the server proves an ML-DSA key. Key agreement and authentication are reported separately: a hybrid key exchange protects recorded traffic from later decryption, while the host key algorithm says how the device proved its identity.</p>
+<h2 id="legacy-host-keys"><a class="heading-anchor" href="#legacy-host-keys" aria-hidden="true" tabindex="-1">#</a>Legacy host keys</h2>
+<p>Some older network devices present only an RSA host key signed with SHA-1 (<code>ssh-rsa</code>). Sungrazer SSH tries modern algorithms first and, only when the device offers nothing newer, retries offering <code>ssh-rsa</code>. The host key fingerprint is still verified before any password is sent. Devices presenting only DSA (<code>ssh-dss</code>) keys cannot be reached, because current OpenSSH no longer supports DSA.</p>
+<h2 id="command-line-backup"><a class="heading-anchor" href="#command-line-backup" aria-hidden="true" tabindex="-1">#</a>Command-line backup</h2>
+<p>The <code>sungrazer-ssh</code> binary also operates on the same device library headlessly:</p>
+<pre><code class="hljs language-sh">sungrazer-ssh <span class="hljs-attr">--list-sessions</span>
+sungrazer-ssh <span class="hljs-attr">--export</span> devices.json <span class="hljs-attr">--include</span> <span class="hljs-string">&#x27;Lab/*&#x27;</span> <span class="hljs-attr">--exclude</span> <span class="hljs-string">&#x27;*scratch*&#x27;</span>
+sungrazer-ssh <span class="hljs-attr">--import</span> devices.json
+</code></pre><p>The command-line <code>--export</code> never includes passwords or local vault references; use the desktop export dialog to include saved logins protected by a passphrase. Filters match a device name, folder, or <code>folder/name</code> and support <code>*</code> and <code>?</code>. See the <a href="/cli" data-markdown-link="true">Command-line reference</a> for all switches and the <code>SUNGRAZER_SSH_CONFIG_DIR</code> environment variable.</p>
+
+      </article>
+
+      <footer class="article-foot">
+        <div class="article-source">
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/docs-site/content/devices.md" rel="noopener">Edit on GitHub <span aria-hidden="true">↗</span></a>
+          <a href="/content/devices.md" data-raw-link>View as Markdown</a>
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh" rel="noopener">Source repository <span aria-hidden="true">↗</span></a>
+        </div>
+        <div class="article-foot-meta">
+          <span>Found a problem? Open an <a href="https://github.com/SpawnInsane/sungrazer-ssh/issues" rel="noopener">issue</a> or read <a href="/contributing">Contributing</a>.</span>
+          <span>AI agents: this page is at <code>https://docs.sungrazer.dev/content/devices.md</code></span>
+        </div>
+      </footer>
+
+      <nav class="pager" aria-label="Pagination"><a class="pager-link pager-prev" href="/getting-started"><span>Previous</span><strong>Getting started</strong></a><a class="pager-link pager-next" href="/sessions"><span>Next</span><strong>Sessions &amp; Tabs</strong></a></nav>
+    </main>
+
+    <nav class="toc" aria-label="On this page"><p class="toc-label">On this page</p><a class="toc-link toc-depth-2" href="#folders">Folders</a><a class="toc-link toc-depth-2" href="#selecting-and-arranging">Selecting and arranging</a><a class="toc-link toc-depth-2" href="#search">Search</a><a class="toc-link toc-depth-2" href="#importing-and-exporting-devices">Importing and exporting devices</a><a class="toc-link toc-depth-3" href="#import-export-formats">Import / export formats</a><a class="toc-link toc-depth-3" href="#export-dialog">Export dialog</a><a class="toc-link toc-depth-3" href="#csv-and-tsv">CSV and TSV</a><a class="toc-link toc-depth-3" href="#from-another-clients-settings-export-xml">From another client's settings export (XML)</a><a class="toc-link toc-depth-3" href="#bulk-edits-limits">Bulk edits &amp; limits</a><a class="toc-link toc-depth-2" href="#connection-defaults">Connection defaults</a><a class="toc-link toc-depth-2" href="#credentials-vault-basics">Credentials (vault basics)</a><a class="toc-link toc-depth-2" href="#ssh-options-per-device-connection">SSH options per device / connection</a><a class="toc-link toc-depth-2" href="#key-exchange-ssh-options-key-exchange">Key exchange (SSH options → Key exchange)</a><a class="toc-link toc-depth-2" href="#legacy-host-keys">Legacy host keys</a><a class="toc-link toc-depth-2" href="#command-line-backup">Command-line backup</a></nav>
+  </div>
+
+  <dialog class="search-dialog" id="search-dialog" aria-label="Search documentation">
+    <div class="search-box">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+      <input id="search-input" type="search" placeholder="Search titles, headings and text…" autocomplete="off" spellcheck="false" aria-label="Search query">
+      <kbd>Esc</kbd>
+    </div>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="Search results"></ul>
+    <p class="search-hint" id="search-hint">Type to search across every page. <span aria-hidden="true">↑↓</span> to move, <span aria-hidden="true">Enter</span> to open.</p>
+  </dialog>
+
+  <script src="/assets/docs.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Troubleshooting · Sungrazer SSH Docs</title>
+  <meta name="description" content="Practical fixes for common issues in Sungrazer SSH, grounded in code and README">
+  <meta name="theme-color" content="#070c14">
+  <link rel="canonical" href="https://docs.sungrazer.dev/troubleshooting">
+  <link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+  <link rel="alternate" type="text/markdown" title="Markdown source" href="/content/troubleshooting.md">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Sungrazer SSH Docs">
+  <meta property="og:title" content="Troubleshooting · Sungrazer SSH Docs">
+  <meta property="og:description" content="Practical fixes for common issues in Sungrazer SSH, grounded in code and README">
+  <meta property="og:url" content="https://docs.sungrazer.dev/troubleshooting">
+  <link rel="preload" href="/assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/assets/docs.css">
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <a class="docs-brand" href="https://sungrazer.dev/" aria-label="Sungrazer SSH website">
+        <img src="/assets/logo.svg" width="30" height="30" alt="">
+        <span class="docs-brand-word">Sungrazer<span>SSH</span></span>
+      </a>
+      <span class="docs-divider" aria-hidden="true">/</span>
+      <a class="docs-section-link" href="/">Docs</a>
+    </div>
+    <div class="topbar-right">
+      <button class="search-trigger" id="search-trigger" type="button" aria-label="Search documentation">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+        <span class="search-label">Search docs</span>
+        <kbd>Ctrl K</kbd>
+      </button>
+      <a class="topbar-icon" href="https://sungrazer.dev/" title="sungrazer.dev" aria-label="Main website">sungrazer.dev</a>
+      <a class="topbar-icon topbar-icon-gh" href="https://github.com/SpawnInsane/sungrazer-ssh" title="GitHub repository" aria-label="GitHub repository"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.36-3.88-1.36-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.78 1.19 1.78 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.7 5.4-5.27 5.69.41.36.78 1.06.78 2.14v3.17c0 .31.2.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg></a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="Documentation navigation">
+      <nav class="sidebar-nav">
+        <div class="side-group"><p class="side-label">Overview</p><a class="side-link" href="/">Documentation</a><a class="side-link" href="/changelog">Changelog</a></div>
+<div class="side-group"><p class="side-label">Guide</p><a class="side-link" href="/getting-started">Getting started</a><a class="side-link" href="/devices">Device library</a><a class="side-link" href="/sessions">Sessions &amp; Tabs</a><a class="side-link" href="/sync">Sync across computers</a><a class="side-link" href="/security">Security model</a><a class="side-link" href="/cli">Command-line reference</a></div>
+<div class="side-group"><p class="side-label">Reference</p><a class="side-link" href="/architecture">Architecture</a><a class="side-link" href="/ai-agents">Guide for AI agents</a><a class="side-link is-active" href="/troubleshooting" aria-current="page">Troubleshooting</a><a class="side-link" href="/contributing">Contributing</a></div>
+      </nav>
+      <div class="sidebar-foot">
+        <a href="https://sungrazer.dev/#download">Download Sungrazer SSH</a>
+        <a href="https://github.com/SpawnInsane/sungrazer-ssh/releases">Releases</a>
+        <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/SECURITY.md">Security policy</a>
+        <span>MPL-2.0 · © 2026 SpawnInsane</span>
+      </div>
+    </aside>
+    <div class="sidebar-scrim" id="sidebar-scrim" hidden></div>
+
+    <main class="content" id="content">
+      <div class="article-meta">
+        <span class="meta-section">Reference</span>
+        <span class="meta-sep" aria-hidden="true">/</span><span>Troubleshooting</span>
+      </div>
+      <article class="prose">
+        <h1>Troubleshooting</h1>
+        <p>This page covers practical fixes for common issues in Sungrazer SSH. All fixes are grounded in the codebase and README.</p>
+<h2 id="sshsftp-not-found-or-too-old"><a class="heading-anchor" href="#sshsftp-not-found-or-too-old" aria-hidden="true" tabindex="-1">#</a>SSH/SFTP not found or too old</h2>
+<ul>
+<li><strong><code>ssh</code> or <code>sftp</code> not on <code>PATH</code></strong>: Install Node.js 24 with npm and ensure <code>ssh</code> and <code>sftp</code> binaries are on PATH. On macOS/Linux, install the system package (<code>brew install openssh</code>, <code>apt-get install openssh</code>).</li>
+<li><strong>OpenSSH too old for post-quantum</strong>: The <strong>Post-quantum preferred</strong> and <strong>Post-quantum only</strong> policies require OpenSSH 9.9 or newer. The Windows inbox client (9.5p2) advertises no post-quantum methods. Install <a href="https://github.com/PowerShell/Win32-OpenSSH/releases" rel="noopener">Win32-OpenSSH 9.9+</a> or leave the key-exchange policy as <strong>OpenSSH default</strong>.</li>
+<li><strong>Build from source</strong>: Run <code>npm ci &amp;&amp; npm run tauri build</code> with a stable Rust toolchain and Node.js 24+.</li>
+</ul>
+<h2 id="windows-openssh-95p2-no-pq"><a class="heading-anchor" href="#windows-openssh-95p2-no-pq" aria-hidden="true" tabindex="-1">#</a>Windows OpenSSH 9.5p2 no PQ</h2>
+<ul>
+<li>OpenSSH 9.5p2 (the Windows inbox variant) does not support <code>mlkem768x25519-sha256</code> or any hybrid key exchange. To enable post-quantum key exchange, install a newer OpenSSH build and make sure it is on <code>PATH</code> before the inbox client. Alternatively, set each device&#39;s key exchange policy to <strong>OpenSSH default</strong> and rely on the client&#39;s built-in hybrid preference.</li>
+</ul>
+<h2 id="secret-service-unavailable-on-linux"><a class="heading-anchor" href="#secret-service-unavailable-on-linux" aria-hidden="true" tabindex="-1">#</a>Secret service unavailable on Linux</h2>
+<ul>
+<li>If the diagnostic log shows <em>&quot;Could not access the system credential store. Check that an unlocked Secret Service is running&quot;</em> or the vault cannot read saved logins, ensure a Secret Service implementation is running (e.g., <code>xdg-desktop-portal</code> or <code>gnome-keyring</code>). Alternatively, seed the store with <code>ssh-keyring</code> or configure <code>GNOME_KEYRING</code> environment variables.</li>
+</ul>
+<h2 id="saved-password-options-greyed-askpass-limitations"><a class="heading-anchor" href="#saved-password-options-greyed-askpass-limitations" aria-hidden="true" tabindex="-1">#</a>Saved password options greyed / askpass limitations</h2>
+<ul>
+<li><strong>Vault-unavailable</strong>: If the credential store is locked (Keychain on macOS, Secret Service on Linux, Credential Manager on Windows), the saved-login UI may appear disabled. Unlock the store and retry.</li>
+<li><strong>Askpass pipe limit</strong>: Passwords longer than 1023 bytes or containing newlines/nulls are rejected by the askpass helper (<code>vault.rs:402-406</code>).</li>
+<li><strong>No vault on headless CLI</strong>: <code>--import</code> never restores saved logins. Use the desktop export dialog with a passphrase if logins are needed.</li>
+</ul>
+<h2 id="host-key-mismatch"><a class="heading-anchor" href="#host-key-mismatch" aria-hidden="true" tabindex="-1">#</a>Host key mismatch</h2>
+<ul>
+<li>If the app reports that the host key has changed, OpenSSH detected a fingerprint difference from the stored entry in <code>~/.ssh/known_hosts</code>. This often occurs after a device is re-imaged or a firewall changes the server&#39;s fingerprint. Select <strong>Don&#39;t trust</strong> to abort, or <strong>Trust</strong> only if you confirm the new fingerprint from a trusted source. The known-hosts editor allows removing or auditing entries.</li>
+</ul>
+<h2 id="legacy-device-only-offers-ssh-rsa-ssh-dss"><a class="heading-anchor" href="#legacy-device-only-offers-ssh-rsa-ssh-dss" aria-hidden="true" tabindex="-1">#</a>Legacy device only offers ssh-rsa / ssh-dss</h2>
+<ul>
+<li><strong>ssh-rsa (SHA-1 RSA)</strong>: The app retries once with <code>HostKeyAlgorithms=+ssh-rsa</code> when the server offers nothing newer. If the connection still fails, the device is legacy-only and requires an SSH client that still accepts <code>ssh-rsa</code>. Consider upgrading the device&#39;s SSH server.</li>
+<li><strong>ssh-dss (DSA)</strong>: <strong>Refused entirely</strong>. Current OpenSSH no longer supports DSA, and the app does not re-enable it. Such devices cannot be reached with Sungrazer SSH.</li>
+</ul>
+<h2 id="telnetrawserial-unencrypted-notice"><a class="heading-anchor" href="#telnetrawserial-unencrypted-notice" aria-hidden="true" tabindex="-1">#</a>Telnet/raw/serial unencrypted notice</h2>
+<ul>
+<li>The status bar badge labels Telnet, raw TCP, and serial sessions <strong>Unencrypted</strong>. No encryption is negotiated for these transports. If confidentiality is required, use SSH or SFTP instead. The app does not provide a setting to encrypt these transports.</li>
+</ul>
+<h2 id="serial-port-permissions"><a class="heading-anchor" href="#serial-port-permissions" aria-hidden="true" tabindex="-1">#</a>Serial port permissions</h2>
+<ul>
+<li>On Linux, the serial port must be accessible to the current user. Add the user to the <code>dialout</code> group (<code>usermod -aG dialout $USER</code>) or adjust <code>chmod</code>/<code>chown</code> on the device node. On macOS, ensure the port is not exclusively held by another process. On Windows, confirm the COM port is not in use by another application and that the user has read/write access.</li>
+</ul>
+<h2 id="multiline-paste-bracketed-paste-behavior"><a class="heading-anchor" href="#multiline-paste-bracketed-paste-behavior" aria-hidden="true" tabindex="-1">#</a>Multiline paste / bracketed paste behavior</h2>
+<ul>
+<li>When pasting text containing line breaks, a <strong>Confirm multi-line paste</strong> dialog appears showing the destination and clipboard contents, how many lines the paste would run, and a <strong>&quot;Do not show this dialog again&quot;</strong> choice. Tick <strong>Override line send delay</strong> to send the clipboard one line at a time at a chosen interval so slow consoles keep up; pressing any key during paced paste stops the remaining lines.</li>
+<li>If the remote terminal has <strong>bracketed paste mode</strong> enabled, the clipboard is sent as one block with framing sequences. The app respects the &quot;Override line send delay&quot; choice: with it ticked, lines are sent one at a time without bracketed framing; unticked, the full block is sent.</li>
+</ul>
+<h2 id="logs-and-diagnostics-location"><a class="heading-anchor" href="#logs-and-diagnostics-location" aria-hidden="true" tabindex="-1">#</a>Logs and Diagnostics location</h2>
+<ul>
+<li>The application log is at <code>logs/sungrazer.log</code> inside the app data directory. On first run, the directory is created automatically. The log rotates by size (1 MB per file, 5 archives kept). Credential-shaped values (<code>password=</code>, <code>passphrase:</code>, <code>secret=</code>, <code>token=</code>) are replaced with <code>[redacted]</code>. To reveal the log folder, use <strong>Settings → Diagnostics → Reveal in file manager</strong>, or run <code>sungrazer-ssh</code> with the Diagnostics window open.</li>
+<li>Diagnostic records capture startup, connection attempts with host/user names, negotiated algorithms, update outcomes, and errors, plus front-end errors forwarded as one-line messages. They never record key material or terminal output. Values assigned to credential markers are replaced with <code>[redacted]</code>.</li>
+</ul>
+<h2 id="updates-checkinstall-failures"><a class="heading-anchor" href="#updates-checkinstall-failures" aria-hidden="true" tabindex="-1">#</a>Updates check/install failures</h2>
+<ul>
+<li><strong>GitHub rate limited (403/429)</strong>: Wait a few minutes and retry. The update check hits <code>api.github.com/repos/SpawnInsane/sungrazer-ssh/releases?per_page=50</code> with a 15-second timeout.</li>
+<li><strong>No newer release</strong>: The app compares the running version against published GitHub releases. If you are on the latest stable, no update is available. Turn on <strong>Include pre-release and release-candidate versions</strong> in Settings → Updates to see <code>vX.Y.Z-rc.N</code> builds.</li>
+<li><strong>Install abort</strong>: The in-place installer is verified against the minisign public key compiled into the app. If verification fails, the install aborts and an error is logged. This must not happen under normal circumstances; if it does, contact maintainers.</li>
+</ul>
+<h2 id="transcript-cleanup"><a class="heading-anchor" href="#transcript-cleanup" aria-hidden="true" tabindex="-1">#</a>Transcript cleanup</h2>
+<ul>
+<li>Printed transcripts are written to a private cache file and deleted about ten minutes after the viewer closes. If a transcript page appears stuck, closing and reprinting it should clear the previous page. Transcripts are never written to the system temporary directory.</li>
+</ul>
+<h2 id="high-dpi-terminal-rendering-basics"><a class="heading-anchor" href="#high-dpi-terminal-rendering-basics" aria-hidden="true" tabindex="-1">#</a>High-DPI / terminal rendering basics</h2>
+<ul>
+<li>The terminal uses <strong>xterm.js</strong> with 256-colour mode (default). If rendering appears blurry on high-DPI displays, ensure the app is not being scaled by the window manager. On Windows, right-click the executable → <strong>Properties → Compatibility → Disable display scaling on high DPI setting</strong>. On macOS/Linux, the Tauri window scales automatically per platform conventions.</li>
+</ul>
+<h2 id="how-to-report-bugs"><a class="heading-anchor" href="#how-to-report-bugs" aria-hidden="true" tabindex="-1">#</a>How to report bugs</h2>
+<p>Report bugs via the <a href="https://github.com/SpawnInsane/sungrazer-ssh/issues" rel="noopener">GitHub Issues</a> form. The app pre-fills the form with the installed version, operating system, and a template. Include:</p>
+<ul>
+<li>The affected version or commit.</li>
+<li>Your operating system and version.</li>
+<li>Steps to reproduce the issue.</li>
+<li>Error messages or diagnostic log excerpts (sensitive values already redacted).</li>
+<li>For connection issues, the host/IP, port, and protocol (SSH/SFTP/Telnet/raw/serial).</li>
+<li>For UI bugs, a screenshot or recording is helpful.</li>
+</ul>
+<p>Do not include passwords, private keys, or sensitive terminal output in bug reports. Use the <a href="https://github.com/SpawnInsane/sungrazer-ssh/security" rel="noopener">Security Advisory</a> flow for issues that could expose credentials or bypass host verification.</p>
+<h2 id="post-quantum-badge-not-teal"><a class="heading-anchor" href="#post-quantum-badge-not-teal" aria-hidden="true" tabindex="-1">#</a>Post-quantum badge not teal</h2>
+<ul>
+<li>Verify the installed client supports post-quantum exchange (<code>ssh -V</code> shows 9.9 or newer).</li>
+<li>Confirm the device&#39;s key exchange policy is <strong>Post-quantum preferred</strong> or <strong>Post-quantum only</strong>, not <strong>OpenSSH default</strong> (which still negotiates hybrid when available).</li>
+<li>If the client advertises no post-quantum method, the app refuses <strong>Post-quantum only</strong> rather than downgrading; switch the policy back to <strong>OpenSSH default</strong>.</li>
+<li>The badge reports what OpenSSH actually negotiated — the app runs the system <code>ssh</code> binary and reads algorithms from its verbose debug output (<code>-v -E</code>).</li>
+</ul>
+<h2 id="corrupted-or-missing-credential-store"><a class="heading-anchor" href="#corrupted-or-missing-credential-store" aria-hidden="true" tabindex="-1">#</a>Corrupted or missing credential store</h2>
+<ul>
+<li>If read_password reports <em>&quot;The operating system no longer has this password. Update the saved login&quot;</em>, the OS store entry is gone (e.g. after OS reinstall or keychain reset). Edit the saved login in <strong>Settings → Credential vault</strong> to restore it.</li>
+<li>The vault stores <code>credentials.json</code> inside the vault directory (see the <code>Vault</code> struct in <code>src-tauri/src/vault.rs</code>). Do not edit it by hand — use the vault UI so the keyring entry stays in sync.</li>
+<li>Legacy service <code>com.spawninsane.sungrazer-ssh.vault</code> is still read on upgrade; adopt happens on first read (<code>vault.rs:426-459</code>).</li>
+</ul>
+<h2 id="network-device-unreachable-at-all"><a class="heading-anchor" href="#network-device-unreachable-at-all" aria-hidden="true" tabindex="-1">#</a>Network device unreachable at all</h2>
+<ul>
+<li>Confirm the host is reachable with <code>ssh user@host</code> from a terminal. Sungrazer SSH uses the same <code>ssh</code>/<code>sftp</code> binaries, so anything that fails there fails here too.</li>
+<li>For Telnet/raw TCP, Telnet negotiates terminal type and window size; raw TCP is a byte pipe. If neither connects, check the host, port, and any firewall between client and device.</li>
+</ul>
+<h2 id="not-covered"><a class="heading-anchor" href="#not-covered" aria-hidden="true" tabindex="-1">#</a>Not covered</h2>
+<ul>
+<li>Telnet/raw/serial session encryption: none exists. Use SSH for confidentiality.</li>
+<li>Command-line import of saved logins: not supported. Use the desktop export dialog instead.</li>
+</ul>
+
+      </article>
+
+      <footer class="article-foot">
+        <div class="article-source">
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/docs-site/content/troubleshooting.md" rel="noopener">Edit on GitHub <span aria-hidden="true">↗</span></a>
+          <a href="/content/troubleshooting.md" data-raw-link>View as Markdown</a>
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh" rel="noopener">Source repository <span aria-hidden="true">↗</span></a>
+        </div>
+        <div class="article-foot-meta">
+          <span>Found a problem? Open an <a href="https://github.com/SpawnInsane/sungrazer-ssh/issues" rel="noopener">issue</a> or read <a href="/contributing">Contributing</a>.</span>
+          <span>AI agents: this page is at <code>https://docs.sungrazer.dev/content/troubleshooting.md</code></span>
+        </div>
+      </footer>
+
+      <nav class="pager" aria-label="Pagination"><a class="pager-link pager-prev" href="/ai-agents"><span>Previous</span><strong>Guide for AI agents</strong></a><a class="pager-link pager-next" href="/contributing"><span>Next</span><strong>Contributing</strong></a></nav>
+    </main>
+
+    <nav class="toc" aria-label="On this page"><p class="toc-label">On this page</p><a class="toc-link toc-depth-2" href="#sshsftp-not-found-or-too-old">SSH/SFTP not found or too old</a><a class="toc-link toc-depth-2" href="#windows-openssh-95p2-no-pq">Windows OpenSSH 9.5p2 no PQ</a><a class="toc-link toc-depth-2" href="#secret-service-unavailable-on-linux">Secret service unavailable on Linux</a><a class="toc-link toc-depth-2" href="#saved-password-options-greyed-askpass-limitations">Saved password options greyed / askpass limitations</a><a class="toc-link toc-depth-2" href="#host-key-mismatch">Host key mismatch</a><a class="toc-link toc-depth-2" href="#legacy-device-only-offers-ssh-rsa-ssh-dss">Legacy device only offers ssh-rsa / ssh-dss</a><a class="toc-link toc-depth-2" href="#telnetrawserial-unencrypted-notice">Telnet/raw/serial unencrypted notice</a><a class="toc-link toc-depth-2" href="#serial-port-permissions">Serial port permissions</a><a class="toc-link toc-depth-2" href="#multiline-paste-bracketed-paste-behavior">Multiline paste / bracketed paste behavior</a><a class="toc-link toc-depth-2" href="#logs-and-diagnostics-location">Logs and Diagnostics location</a><a class="toc-link toc-depth-2" href="#updates-checkinstall-failures">Updates check/install failures</a><a class="toc-link toc-depth-2" href="#transcript-cleanup">Transcript cleanup</a><a class="toc-link toc-depth-2" href="#high-dpi-terminal-rendering-basics">High-DPI / terminal rendering basics</a><a class="toc-link toc-depth-2" href="#how-to-report-bugs">How to report bugs</a><a class="toc-link toc-depth-2" href="#post-quantum-badge-not-teal">Post-quantum badge not teal</a><a class="toc-link toc-depth-2" href="#corrupted-or-missing-credential-store">Corrupted or missing credential store</a><a class="toc-link toc-depth-2" href="#network-device-unreachable-at-all">Network device unreachable at all</a><a class="toc-link toc-depth-2" href="#not-covered">Not covered</a></nav>
+  </div>
+
+  <dialog class="search-dialog" id="search-dialog" aria-label="Search documentation">
+    <div class="search-box">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+      <input id="search-input" type="search" placeholder="Search titles, headings and text…" autocomplete="off" spellcheck="false" aria-label="Search query">
+      <kbd>Esc</kbd>
+    </div>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="Search results"></ul>
+    <p class="search-hint" id="search-hint">Type to search across every page. <span aria-hidden="true">↑↓</span> to move, <span aria-hidden="true">Enter</span> to open.</p>
+  </dialog>
+
+  <script src="/assets/docs.js" defer></script>
+</body>
+</html>
