@@ -26,3 +26,4 @@
 - Importing a device backup now merges its custom colour schemes with your local schemes instead of replacing them, remaps colliding ids, and reports how many were added or skipped.
 - The docs site now sanitizes release-note HTML and link/image URLs, sends a restrictive Content-Security-Policy, and the sync relay enforces atomic conditional document writes and treats Stripe cancellation as terminal.
 - Sync relay account claims are now single-use and atomic without reactivating accounts; recovery emails are rate-limited per account and per IP, and imported custom-scheme merges report schemes dropped by a full library.
+- The AI review now sends only the changes since its previous review on a promotion pull request and reviews diff chunks in parallel, so a re-review after a small fix finishes in minutes instead of re-reading the whole release.
