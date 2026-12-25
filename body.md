@@ -12,3 +12,4 @@
 - Copy, paste, and select-all keep their native behaviour in text fields and dialogs keep the keyboard while open, so shortcuts never interrupt typing.
 - The diagnostic log now bounds its clipboard read to the block it locked and unlocks it on every path, replaces credential-shaped values with `[redacted]` before writing, keeps targets on one line, and starts a rotated file with the same owner-only permissions as a new one.
 - Known hosts now has its own shield icon in the settings list instead of repeating the credential vault padlock.
+- The AI review now sends only the changes since its previous review on a promotion pull request and reviews diff chunks in parallel, so a re-review after a small fix finishes in minutes instead of re-reading the whole release.
