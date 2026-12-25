@@ -161,6 +161,7 @@
 }
 
 * { box-sizing: border-box; }
+html, body { background: var(--bg); }
 body { margin: 0; }
 button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }

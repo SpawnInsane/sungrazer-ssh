@@ -497,13 +497,27 @@ impl Vault {
         }
         // The index no longer references these logins, so removing their OS
         // secrets is now safe.
+        let mut delete_error: Option<String> = None;
         for id in delete_set {
             if upsert_ids.contains(&id) || !existing_ids.contains(&id) {
                 continue;
             }
-            let secret = key(id)?;
-            delete_password(&secret)?;
-            delete_legacy(id);
+            let secret = match key(id) {
+                Ok(secret) => secret,
+                Err(error) => {
+                    delete_error.get_or_insert(error);
+                    continue;
+                }
+            };
+            match delete_password(&secret) {
+                Ok(()) => delete_legacy(id),
+                Err(error) => {
+                    delete_error.get_or_insert(error);
+                }
+            }
+        }
+        if let Some(error) = delete_error {
+            return Err(error);
         }
         Ok(())
     }

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tempfile::NamedTempFile;
 
@@ -159,8 +159,27 @@ fn folder_file(config: &ProviderConfig) -> Result<PathBuf, String> {
     Ok(folder.join(SYNC_FILE_NAME))
 }
 
+fn take_folder_lock(folder: &Path) -> Result<std::fs::File, String> {
+    let lock_path = folder.join("sungrazer-sync.lock");
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|_| "Could not lock the sync folder.".to_string())?;
+    lock.lock()
+        .map_err(|_| "Could not lock the sync folder.".to_string())?;
+    // This is an advisory local lock. Cross-machine ordering relies on the
+    // cloud-sync client propagating the renamed file before the next sync.
+    Ok(lock)
+}
+
 fn fetch_folder(config: &ProviderConfig) -> Result<Fetched, String> {
     let file = folder_file(config)?;
+    let folder = file
+        .parent()
+        .ok_or_else(|| "The sync folder is unavailable.".to_string())?;
+    let _lock = take_folder_lock(folder)?;
     match fs::read(&file) {
         Ok(bytes) => {
             if bytes.len() > MAX_DOCUMENT_BYTES {
@@ -183,15 +202,7 @@ fn store_folder(
     let folder = file
         .parent()
         .ok_or_else(|| TransportError::Message("The sync folder is unavailable.".into()))?;
-    let lock_path = folder.join("sungrazer-sync.lock");
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)
-        .map_err(|_| TransportError::Message("Could not lock the sync folder.".into()))?;
-    lock.lock()
-        .map_err(|_| TransportError::Message("Could not lock the sync folder.".into()))?;
+    let _lock = take_folder_lock(folder).map_err(TransportError::Message)?;
     let current = match fs::read(&file) {
         Ok(existing) => Some(hash_hex(&existing)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,

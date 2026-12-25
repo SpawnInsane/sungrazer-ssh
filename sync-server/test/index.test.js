@@ -1120,7 +1120,7 @@ test('recover throttles requests per account and does not mint while a link is l
     for (const token of storage.recoveryTokens.values()) {
       token.used = 1;
       token.expiresAt = 0;
-      token.createdAt = Date.now() - 120000;
+      token.createdAt = Date.now() - 600000;
     }
   };
   assert.equal((await request()).status, 200);

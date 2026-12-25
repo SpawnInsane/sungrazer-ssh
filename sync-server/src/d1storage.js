@@ -164,24 +164,35 @@ export function createD1Storage(db) {
       return Object.assign({}, session, patch);
     },
     async consumeCheckoutSession(id) {
-      // Atomically claim the session before reading/clearing its one-time key:
-      // concurrent requests cannot both see claimed = 0.
-      const result = await db
+      // One statement claims the session and returns its key; a retry after a
+      // lost response can still consume a row that was claimed but not cleared.
+      const row = await db
         .prepare(
-          "UPDATE checkout_sessions SET claimed = 1 WHERE id = ?1 AND claimed = 0 AND status = 'completed'"
+          "UPDATE checkout_sessions SET claimed = 1 " +
+            "WHERE id = ?1 AND claimed = 0 AND status = 'completed' " +
+            "RETURNING id, account_id, account_key"
         )
         .bind(id)
-        .run();
-      const changes = result && result.meta ? result.meta.changes : 0;
-      if (changes !== 1) return null;
-      const row = await db
-        .prepare('SELECT id, account_id, account_key FROM checkout_sessions WHERE id = ?1')
-        .bind(id)
         .first();
-      if (!row) return null;
+      if (!row) {
+        // Recover a claim whose key was left behind by a crash before clearing.
+        const pending = await db
+          .prepare(
+            "SELECT id, account_id, account_key FROM checkout_sessions " +
+              "WHERE id = ?1 AND claimed = 1 AND status = 'completed' AND account_key != ''"
+          )
+          .bind(id)
+          .first();
+        if (!pending) return null;
+        await db
+          .prepare("UPDATE checkout_sessions SET account_key = '' WHERE id = ?1 AND account_key = ?2")
+          .bind(id, pending.account_key)
+          .run();
+        return { id: pending.id, accountId: pending.account_id, accountKey: pending.account_key };
+      }
       await db
-        .prepare("UPDATE checkout_sessions SET account_key = '' WHERE id = ?1")
-        .bind(id)
+        .prepare("UPDATE checkout_sessions SET account_key = '' WHERE id = ?1 AND account_key = ?2")
+        .bind(id, row.account_key)
         .run();
       return { id: row.id, accountId: row.account_id, accountKey: row.account_key };
     },
@@ -271,18 +282,12 @@ export function createD1Storage(db) {
     },
     async consumeRecoveryToken(tokenHash, now) {
       const row = await db
-        .prepare('SELECT account_id FROM recovery_tokens WHERE token_hash = ?1')
-        .bind(tokenHash)
-        .first();
-      if (!row) return null;
-      const result = await db
         .prepare(
-          'UPDATE recovery_tokens SET used = 1 WHERE token_hash = ?1 AND used = 0 AND expires_at > ?2'
+          'UPDATE recovery_tokens SET used = 1 WHERE token_hash = ?1 AND used = 0 AND expires_at > ?2 RETURNING account_id'
         )
         .bind(tokenHash, now)
-        .run();
-      const changes = result && result.meta ? result.meta.changes : 0;
-      return changes === 1 ? row.account_id : null;
+        .first();
+      return row ? row.account_id : null;
     },
     async invalidateRecoveryTokens(accountId) {
       await db
@@ -291,26 +296,18 @@ export function createD1Storage(db) {
         .run();
     },
     async allowRequest(key, now, windowMs, max) {
+      const cutoff = now - windowMs;
       const row = await db
-        .prepare('SELECT window_start, count FROM rate_limits WHERE key = ?1')
-        .bind(key)
+        .prepare(
+          'INSERT INTO rate_limits (key, window_start, count) VALUES (?1, ?2, 1) ' +
+            'ON CONFLICT(key) DO UPDATE SET ' +
+            'count = CASE WHEN rate_limits.window_start <= ?3 THEN 1 ELSE rate_limits.count + 1 END, ' +
+            'window_start = CASE WHEN rate_limits.window_start <= ?3 THEN ?2 ELSE rate_limits.window_start END ' +
+            'RETURNING count'
+        )
+        .bind(key, now, cutoff)
         .first();
-      if (!row || now - row.window_start >= windowMs) {
-        await db
-          .prepare(
-            'INSERT INTO rate_limits (key, window_start, count) VALUES (?1, ?2, 1) ' +
-              'ON CONFLICT(key) DO UPDATE SET window_start = ?2, count = 1'
-          )
-          .bind(key, now)
-          .run();
-        return true;
-      }
-      if (row.count >= max) return false;
-      await db
-        .prepare('UPDATE rate_limits SET count = count + 1 WHERE key = ?1')
-        .bind(key)
-        .run();
-      return true;
+      return Boolean(row && row.count <= max);
     }
   };
 }
