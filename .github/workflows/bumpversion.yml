@@ -24,6 +24,7 @@ jobs:
       new_version: ${{ steps.calculated_version.outputs.new_version }}
       previous_tag: ${{ steps.calculated_version.outputs.previous_tag }}
       program_changed: ${{ steps.program_changes.outputs.program_changed }}
+      prepared: ${{ steps.verify_version.outputs.prepared }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -64,6 +65,7 @@ jobs:
           node .github/scripts/detect-program-changes.cjs "$RUNNER_TEMP/changed-paths.txt"
 
       - name: Verify checked-in version
+        id: verify_version
         env:
           CALCULATED_TAG: ${{ steps.calculated_version.outputs.new_tag }}
         run: |
@@ -72,14 +74,56 @@ jobs:
             echo "::error::Unable to calculate the next release version."
             exit 1
           fi
-          if [ "$FILE_TAG" != "$CALCULATED_TAG" ]; then
-            echo "::error::src/version.json contains $FILE_TAG; expected $CALCULATED_TAG."
+          if [ "$FILE_TAG" = "$CALCULATED_TAG" ]; then
+            echo "prepared=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The prepare-on-PR job normally sets src/version.json on the
+          # pre-release -> main pull request. It cannot run while that pull
+          # request has merge conflicts, so main can still carry the
+          # candidate's prerelease version here: bump it in a follow-up commit
+          # and stop; the push starts a fresh run that publishes the release.
+          case "$FILE_TAG" in
+            "$CALCULATED_TAG"-rc.*)
+              echo "src/version.json holds prerelease $FILE_TAG; preparing $CALCULATED_TAG."
+              echo "prepared=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::src/version.json contains $FILE_TAG; expected $CALCULATED_TAG."
+              exit 1
+              ;;
+          esac
+
+      - name: Configure signed commits
+        if: steps.verify_version.outputs.prepared == 'true'
+        uses: ./.github/actions/sign-commits
+        with:
+          key: ${{ secrets.RELEASE_GPG_KEY }}
+
+      - name: Commit prepared version
+        if: steps.verify_version.outputs.prepared == 'true'
+        env:
+          NEXT_TAG: ${{ steps.calculated_version.outputs.new_tag }}
+        run: |
+          node -e 'const fs = require("node:fs"); fs.writeFileSync("src/version.json", JSON.stringify({version: process.env.NEXT_TAG}, null, 2) + "\n");'
+          git add src/version.json
+          git commit -S --author="github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>" -m "chore: prepare ${NEXT_TAG} release"
+
+      - name: Push prepared version
+        if: steps.verify_version.outputs.prepared == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_SYNC_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Configure the RELEASE_SYNC_TOKEN repository secret before preparing a release version."
             exit 1
           fi
+          gh auth setup-git
+          git push origin HEAD:main
 
   build_installers:
     needs: calculate_version
-    if: needs.calculate_version.outputs.program_changed == 'true'
+    if: needs.calculate_version.outputs.program_changed == 'true' && needs.calculate_version.outputs.prepared != 'true'
     uses: ./.github/workflows/build-installers.yml
     with:
       ref: ${{ github.sha }}
@@ -91,7 +135,7 @@ jobs:
     needs:
       - calculate_version
       - build_installers
-    if: needs.calculate_version.outputs.program_changed == 'true'
+    if: needs.calculate_version.outputs.program_changed == 'true' && needs.calculate_version.outputs.prepared != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
