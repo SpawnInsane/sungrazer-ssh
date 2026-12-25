@@ -32,7 +32,7 @@ secrets:
 
 | Secret | Value |
 | --- | --- |
-| `CLOUDFLARE_API_TOKEN` | API token scoped to the account's Pages (edit), account settings (read), zone DNS (edit), zone (read), and zone rules (edit, for the `www` redirect) |
+| `CLOUDFLARE_API_TOKEN` | API token scoped to Pages (edit) and account settings (read) only. Do not grant zone DNS (edit) or zone rules (edit) to the stored token. Use a separate temporary token for one-off DNS/redirect setup, and rotate any broader token stored in GitHub. |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account ID that owns the `sungrazer.dev` zone and both Pages projects |
 
 To redeploy manually, build the docs and run

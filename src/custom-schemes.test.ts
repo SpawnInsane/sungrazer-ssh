@@ -5,6 +5,7 @@ import {
   createCustomScheme,
   importScheme,
   isKnownScheme,
+  mergeCustomSchemes,
   parseCustomSchemes,
   parseItermColors,
   parseSchemeJson,
@@ -105,6 +106,24 @@ describe("custom colour schemes", () => {
     expect(() => setSchemeSlot(base, "foreground", "purple")).toThrow(/Invalid colour/);
     const reset = resetSchemeSlot({ ...base, foreground: "#123456" }, "foreground");
     expect(reset.foreground).toBe(baseThemeFor("#0b111a").foreground);
+  });
+
+  it("merges imported schemes without replacing local ones", () => {
+    const local = createCustomScheme({ name: "Local", theme: baseThemeFor("#111111") }, []);
+    const fresh = createCustomScheme({ name: "Fresh", theme: baseThemeFor("#fafafa") }, [local.id]);
+    const clash = { id: local.id, name: "Imported clash", theme: baseThemeFor("#00ff00") };
+    const merged = mergeCustomSchemes([local], [local, clash, fresh], 100);
+    expect(merged.schemes[0]).toEqual(local);
+    expect(merged.added).toBe(2);
+    expect(merged.skipped).toBe(1);
+    expect(merged.remappedIds[local.id]).toBe("custom-imported-clash");
+    expect(merged.schemes.some((scheme) => scheme.id === "custom-imported-clash")).toBe(true);
+    expect(merged.schemes.some((scheme) => scheme.id === fresh.id)).toBe(true);
+
+    const capped = mergeCustomSchemes([local], [fresh, clash], 1);
+    expect(capped.schemes).toEqual([local]);
+    expect(capped.added).toBe(0);
+    expect(capped.skipped).toBe(2);
   });
 
   it("resolves bundled, custom, and system schemes", () => {

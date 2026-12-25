@@ -1,10 +1,12 @@
 //! Sync document format, hybrid logical clock and merge rules.
 //!
-//! The remote document is a JSON envelope (the wrapped data key) plus a map of
-//! encrypted records keyed by `kind:id`. Each local change is sealed under the
-//! sync data key with associated data binding its kind, id, revision, device
-//! and deletion flag. Conflicts resolve last-write-wins on a hybrid logical
-//! clock, and the losing edit is returned so the caller can archive it.
+//! The sync data key is wrapped in a JSON envelope plus a map of encrypted
+//! records keyed by `kind:id`. Each local change is sealed under the sync data
+//! key with associated data binding its kind, id, revision, device and deletion
+//! flag (including empty authenticated tombstones). Local-only changes get a
+//! hybrid logical clock revision; when both sides changed and local edit times
+//! are unavailable the remote edit wins, and the losing edit is returned so the
+//! caller can archive it.
 
 use crate::sync_crypto::{self, SealedBytes, SyncEnvelope, SyncKey};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -289,13 +291,19 @@ fn make_record(
 }
 
 pub(crate) fn decrypt_record(record: &SyncRecord, crypto_key: &SyncKey) -> Result<Option<Vec<u8>>, String> {
-    if record.deleted {
-        return Ok(None);
-    }
     let plaintext = sync_crypto::open(crypto_key, &record.aad(), &record.sealed).map_err(|_| {
         "A synced record could not be decrypted; the sync data may be damaged.".to_string()
     })?;
-    Ok(Some(plaintext))
+    if record.deleted {
+        // Tombstones carry no payload, but the seal must still authenticate:
+        // otherwise anyone who can write the storage could forge a deletion.
+        if !plaintext.is_empty() {
+            return Err("A synced deletion record is malformed.".into());
+        }
+        Ok(None)
+    } else {
+        Ok(Some(plaintext))
+    }
 }
 
 fn synced_from_record(record: &SyncRecord, hash: String) -> SyncedRecord {
@@ -516,6 +524,13 @@ pub fn reconcile_with_progress<F: FnMut(usize, usize)>(
             }
             (true, true) => {
                 let Some(remote) = remote else {
+                    if local_record.is_none() {
+                        // Both sides deleted the record and it is already gone
+                        // from the remote document: converged.
+                        state_records.remove(&map_key);
+                        on_progress(done, total);
+                        continue;
+                    }
                     let revision = next_revision(&mut state.clock, now);
                     push_local(
                         &map_key,
@@ -531,34 +546,26 @@ pub fn reconcile_with_progress<F: FnMut(usize, usize)>(
                     on_progress(done, total);
                     continue;
                 };
-                let local_revision = next_revision(&mut state.clock, now);
-                let local_wins = local_revision.order_with(
-                    &device_id,
-                    &remote.updated_at,
-                    &remote.device_id,
-                ) == std::cmp::Ordering::Greater;
-                if local_wins {
-                    let remote_payload = decrypt_record(remote, crypto_key).ok().flatten();
-                    push_local(
-                        &map_key,
-                        kind,
-                        id,
-                        local_record,
-                        local_revision,
-                        &device_id,
-                        crypto_key,
-                        &mut outcome,
-                        &mut state_records,
-                    )?;
-                    outcome.conflicts.push(ConflictArchive {
-                        kind,
-                        id: id.to_owned(),
-                        winner: ConflictWinner::Local,
-                        loser_payload: remote_payload,
-                        winner_device: device_id.clone(),
-                        loser_device: remote.device_id.clone(),
-                    });
+                let remote_payload = decrypt_record(remote, crypto_key)?;
+                let same_content = match (local_record, remote_payload.as_deref()) {
+                    (None, None) => true,
+                    (Some(local), Some(payload)) => local.payload.as_slice() == payload,
+                    _ => false,
+                };
+                if same_content {
+                    // Identical content (including both sides deleting) is
+                    // converged, not a conflict; adopt the remote revision.
+                    outcome.records.insert(map_key.clone(), remote.clone());
+                    let hash = remote_payload
+                        .as_deref()
+                        .map(hash_payload)
+                        .unwrap_or_default();
+                    state_records.insert(map_key.clone(), synced_from_record(remote, hash));
                 } else {
+                    // Per-record local edit times are not available, so prefer
+                    // the remote edit and archive the local losing payload
+                    // rather than letting the sync clock let a stale local
+                    // copy overwrite a newer remote change.
                     apply_remote(
                         &map_key,
                         kind,
@@ -899,7 +906,8 @@ mod tests {
             Some(&remote_payload[..])
         );
 
-        // Reset and let the local edit win with a newer clock.
+        // Without per-record local edit times, a conflict prefers the remote
+        // edit and archives the local losing payload.
         let mut state = SyncState::new(device.clone());
         let mut baseline = BTreeMap::new();
         baseline.insert(map_key.clone(), record.clone());
@@ -920,16 +928,46 @@ mod tests {
                 &other,
             ),
         );
-        let local_wins = reconcile(&local, &doc, &mut state, &key, now + 6_000).unwrap();
-        assert_eq!(local_wins.conflicts.len(), 1);
-        assert_eq!(local_wins.conflicts[0].winner, ConflictWinner::Local);
+        let remote_wins_again = reconcile(&local, &doc, &mut state, &key, now + 6_000).unwrap();
+        assert_eq!(remote_wins_again.conflicts.len(), 1);
+        assert_eq!(remote_wins_again.conflicts[0].winner, ConflictWinner::Remote);
         assert_eq!(
-            local_wins.conflicts[0].loser_payload.as_deref(),
+            remote_wins_again.conflicts[0].loser_payload.as_deref(),
+            Some(&local_new[..])
+        );
+        assert_eq!(remote_wins_again.pushed, 0);
+        assert_eq!(remote_wins_again.pulled, 1);
+        assert_eq!(remote_wins_again.records[&map_key].device_id, other);
+        assert_eq!(
+            remote_wins_again.local_changes[0].payload.as_deref(),
             Some(&remote_payload[..])
         );
-        assert_eq!(local_wins.pushed, 1);
-        assert_eq!(local_wins.records[&map_key].device_id, device);
-        assert!(local_wins.local_changes.is_empty());
+    }
+
+    #[test]
+    fn forged_tombstones_are_rejected() {
+        let (key, envelope) = crypto();
+        let map_key = record_key(RecordKind::Device, &Uuid::new_v4().to_string());
+        let (kind, id) = split_record_key(&map_key).unwrap();
+        let forged = SyncRecord {
+            kind,
+            id: id.to_owned(),
+            updated_at: Revision { ms: 9_999, counter: 0 },
+            device_id: Uuid::new_v4().to_string(),
+            deleted: true,
+            sealed: SealedBytes {
+                nonce: STANDARD.encode([0u8; 24]),
+                ciphertext: STANDARD.encode([0u8; 16]),
+            },
+        };
+        let local = BTreeMap::new();
+        let mut document = empty_document(envelope);
+        document.records.insert(map_key, forged);
+        let mut state = SyncState::new(Uuid::new_v4().to_string());
+        let error = reconcile(&local, &document, &mut state, &key, 1_000)
+            .err()
+            .expect("a forged tombstone must not delete a local record");
+        assert!(error.contains("could not be decrypted"));
     }
 
     #[test]

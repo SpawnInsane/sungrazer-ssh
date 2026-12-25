@@ -49,13 +49,28 @@ export function createD1Storage(db) {
       return account;
     },
     async updateAccount(id, patch) {
-      const account = await this.findAccountById(id);
-      if (!account) return null;
-      const next = Object.assign({}, account, patch);
-      await db
-        .prepare('UPDATE accounts SET key_hash = ?1, status = ?2, email = ?3 WHERE id = ?4')
-        .bind(next.keyHash, next.status, next.email || null, id)
-        .run();
+      const existing = await this.findAccountById(id);
+      if (!existing) return null;
+      const columns = [];
+      const values = [];
+      const fieldMap = { keyHash: 'key_hash', status: 'status', email: 'email' };
+      for (const [field, column] of Object.entries(fieldMap)) {
+        if (patch && Object.prototype.hasOwnProperty.call(patch, field)) {
+          columns.push(`${column} = ?${values.length + 1}`);
+          values.push(field === 'email' ? patch.email || null : patch[field]);
+        }
+      }
+      // Only touch columns present in the patch: a Stripe webhook updating
+      // status must never overwrite a concurrent key rotation (or vice versa).
+      if (columns.length) {
+        values.push(id);
+        await db
+          .prepare(`UPDATE accounts SET ${columns.join(', ')} WHERE id = ?${values.length}`)
+          .bind(...values)
+          .run();
+      }
+      const next = Object.assign({}, existing, patch);
+      if (next.email === undefined) next.email = existing.email;
       return next;
     },
     async getDocument(accountId) {
@@ -65,8 +80,27 @@ export function createD1Storage(db) {
         .first();
       return row ? { body: row.body, etag: row.etag } : null;
     },
-    async putDocument(accountId, body) {
+    async putDocument(accountId, body, condition = null) {
       const etag = computeEtag(body);
+      if (condition && condition.createOnly) {
+        const result = await db
+          .prepare(
+            'INSERT INTO documents (account_id, body, etag) VALUES (?1, ?2, ?3) ' +
+              'ON CONFLICT(account_id) DO NOTHING'
+          )
+          .bind(accountId, body, etag)
+          .run();
+        const changes = result && result.meta ? result.meta.changes : 0;
+        return changes === 1 ? { body, etag } : null;
+      }
+      if (condition && condition.ifMatch !== undefined) {
+        const result = await db
+          .prepare('UPDATE documents SET body = ?2, etag = ?3 WHERE account_id = ?1 AND etag = ?4')
+          .bind(accountId, body, etag, condition.ifMatch)
+          .run();
+        const changes = result && result.meta ? result.meta.changes : 0;
+        return changes === 1 ? { body, etag } : null;
+      }
       await db
         .prepare(
           'INSERT INTO documents (account_id, body, etag) VALUES (?1, ?2, ?3) ' +

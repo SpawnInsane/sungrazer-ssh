@@ -441,7 +441,14 @@ export function createWorker(config = {}) {
       return jsonResponse(400, { error: 'missing precondition' });
     }
 
-    const result = await storage.putDocument(account.id, text);
+    const result = hasIfMatch
+      ? await storage.putDocument(account.id, text, { ifMatch: doc.etag })
+      : await storage.putDocument(account.id, text, { createOnly: true });
+    if (!result) {
+      return hasIfMatch
+        ? jsonResponse(412, { error: 'etag mismatch' })
+        : jsonResponse(409, { error: 'document already exists' });
+    }
     return new Response(null, { status: 204, headers: { ETag: result.etag } });
   }
 
@@ -619,6 +626,19 @@ export function createWorker(config = {}) {
     if (!obj || !obj.id) return;
     const sessionRec = await storage.findCheckoutSession(obj.id);
     if (!sessionRec) return;
+    // Stripe can redeliver events. A session already completed is done; a
+    // partially processed session (activation written, completion flag not)
+    // still reaches the idempotent updates below.
+    if (sessionRec.status === 'completed') return;
+    const existingSubscription = obj.subscription
+      ? await storage.findStripeSubscription(obj.subscription)
+      : null;
+    // A canceled subscription is terminal: a late or replayed checkout event
+    // must not reactivate it.
+    if (existingSubscription && existingSubscription.status === 'canceled') {
+      await storage.updateCheckoutSession(sessionRec.id, { status: 'completed' });
+      return;
+    }
     const customerEmail =
       normalizeEmail(obj.customer_details && obj.customer_details.email) ||
       normalizeEmail(obj.customer_email);
@@ -641,15 +661,14 @@ export function createWorker(config = {}) {
     }
 
     if (obj.subscription) {
-      const existing = await storage.findStripeSubscription(obj.subscription);
-      if (!existing) {
+      if (!existingSubscription) {
         await storage.createStripeSubscription({
           id: obj.subscription,
           accountId: sessionRec.accountId,
           customerId: obj.customer || null,
           status: 'active'
         });
-      } else {
+      } else if (existingSubscription.status !== 'canceled') {
         await storage.updateStripeSubscription(obj.subscription, {
           accountId: sessionRec.accountId,
           customerId: obj.customer || null,
@@ -666,12 +685,19 @@ export function createWorker(config = {}) {
     if (!obj || !obj.id) return;
     const subRec = await storage.findStripeSubscription(obj.id);
     if (!subRec) return;
-    const status = obj.status === 'active' || obj.status === 'trialing' ? 'active' : 'inactive';
+    // Cancellation is terminal; out-of-order active updates must not revive it.
+    if (subRec.status === 'canceled') return;
+    const rawStatus = obj.status || 'inactive';
+    if (rawStatus === 'canceled') {
+      await handleSubscriptionDeleted(event);
+      return;
+    }
+    const status = rawStatus === 'active' || rawStatus === 'trialing' ? 'active' : 'inactive';
     const account = await storage.findAccountById(subRec.accountId);
     if (account) {
       await storage.updateAccount(account.id, { status });
     }
-    await storage.updateStripeSubscription(subRec.id, { status: obj.status || status });
+    await storage.updateStripeSubscription(subRec.id, { status: rawStatus });
   }
 
   async function handleSubscriptionDeleted(event) {

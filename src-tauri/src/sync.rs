@@ -699,6 +699,13 @@ fn run_sync_loop_with_progress(
             now,
             |done, total| report_progress(progress, "syncing", done, total),
         )?;
+        // Archive losing edits before overwriting the remote document or
+        // applying local changes: if either later step fails, the losing
+        // plaintext is still recoverable. A Conflict retry may archive the same
+        // loser twice, which is harmless.
+        if !conflicts.is_empty() {
+            archive_conflicts(manager, key, &conflicts)?;
+        }
         if pushed > 0 {
             // Only write when this device has something new to say. A poll
             // that only pulled remote changes (or found nothing) leaves the
@@ -724,7 +731,6 @@ fn run_sync_loop_with_progress(
             backup_local_library(manager)?;
         }
         apply_local_changes(profiles, vault, local_changes)?;
-        archive_conflicts(manager, key, &conflicts)?;
         working_state.records = state_records;
         working_state.last_sync_at = Some(timestamp());
         working_state.last_result = Some(summary_line(pulled, pushed, conflict_count));
@@ -1491,6 +1497,123 @@ mod tests {
         .unwrap();
         assert_eq!(steady.pulled, 0);
         assert_eq!(steady.pushed, 0);
+    }
+
+    #[test]
+    fn conflict_is_archived_before_apply_can_fail() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cloud");
+        fs::create_dir_all(&folder).unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base);
+        let provider = ProviderConfig {
+            provider: "folder".into(),
+            folder: Some(folder.to_string_lossy().to_string()),
+            webdav_url: None,
+            relay_url: None,
+            username: None,
+        };
+        let config = SyncConfig {
+            provider,
+            device_name: "A".into(),
+            include_credentials: false,
+        };
+        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1).unwrap();
+        let empty = SyncDocument {
+            format: DOCUMENT_FORMAT.to_string(),
+            version: DOCUMENT_VERSION,
+            include_credentials: false,
+            envelope,
+            records: BTreeMap::new(),
+        };
+        let bytes = sync_model::encode_document(&empty).unwrap();
+        tauri::async_runtime::block_on(sync_transport::store(&config.provider, None, &bytes, None))
+            .unwrap();
+
+        let device_id = Uuid::new_v4();
+        let local_payload = serde_json::to_vec(&serde_json::json!({
+            "id": device_id, "name": "Core switch", "group": "Lab",
+            "host": "10.0.0.1", "username": "netops"
+        }))
+        .unwrap();
+        profiles
+            .apply_sync(vec![(device_id, local_payload)], vec![])
+            .unwrap();
+        let first = run_sync_loop(
+            &manager,
+            &profiles,
+            &vault,
+            config.clone(),
+            SyncState::new(Uuid::new_v4().to_string()),
+            &key,
+        )
+        .unwrap();
+        assert_eq!(first.pushed, 1);
+        let state = load_state(&manager).unwrap().unwrap();
+
+        // A conflicting local edit and an invalid remote payload that wins.
+        let local_payload = serde_json::to_vec(&serde_json::json!({
+            "id": device_id, "name": "Core switch", "group": "Lab",
+            "host": "10.0.0.2", "username": "netops"
+        }))
+        .unwrap();
+        profiles
+            .apply_sync(vec![(device_id, local_payload)], vec![])
+            .unwrap();
+        let fetched =
+            tauri::async_runtime::block_on(sync_transport::fetch(&config.provider, None))
+                .unwrap();
+        let (mut document, etag) = match fetched {
+            Fetched::Present { bytes, etag } => {
+                (sync_model::decode_document(&bytes).unwrap(), etag)
+            }
+            Fetched::Missing => panic!("expected the sync document"),
+        };
+        let map_key = sync_model::record_key(RecordKind::Device, &device_id.to_string());
+        let existing = document.records[&map_key].updated_at;
+        let revision = sync_model::Revision {
+            ms: existing.ms + 1_000,
+            counter: 0,
+        };
+        let other_device = Uuid::new_v4().to_string();
+        let aad = sync_model::record_aad(
+            RecordKind::Device,
+            &device_id.to_string(),
+            revision,
+            &other_device,
+            false,
+        );
+        let sealed = sync_crypto::seal(&key, &aad, b"not valid device json").unwrap();
+        document.records.insert(
+            map_key,
+            sync_model::SyncRecord {
+                kind: RecordKind::Device,
+                id: device_id.to_string(),
+                updated_at: revision,
+                device_id: other_device,
+                deleted: false,
+                sealed,
+            },
+        );
+        let bytes = sync_model::encode_document(&document).unwrap();
+        tauri::async_runtime::block_on(sync_transport::store(
+            &config.provider,
+            None,
+            &bytes,
+            Some(&etag),
+        ))
+        .unwrap();
+
+        let outcome = run_sync_loop(&manager, &profiles, &vault, config, state, &key).err();
+        assert!(outcome.is_some(), "applying the invalid remote device fails");
+        let conflicts = manager.directory.join(CONFLICT_DIR);
+        assert!(
+            conflicts.exists() && fs::read_dir(&conflicts).unwrap().next().is_some(),
+            "the losing local edit was archived before the apply failed"
+        );
     }
 
     #[test]

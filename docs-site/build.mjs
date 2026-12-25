@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Marked } from "marked";
 import { markedHighlight } from "marked-highlight";
 import hljs from "highlight.js";
@@ -163,7 +163,7 @@ function renderPage(markdown, pageName) {
       },
       link({ href, title, tokens }) {
         const inner = this.parser.parseInline(tokens);
-        const rewritten = rewriteHref(href);
+        const rewritten = rewriteHref(safeUrl(href));
         const external = /^https?:\/\//i.test(rewritten);
         const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
         const externalAttr = external ? ' rel="noopener"' : "";
@@ -171,6 +171,11 @@ function renderPage(markdown, pageName) {
           ? ` data-markdown-link="true"`
           : "";
         return `<a href="${escapeHtml(rewritten || "")}"${titleAttr}${externalAttr}${rawLink}>${inner}</a>`;
+      },
+      image({ href, title, text }) {
+        const url = safeUrl(href || "");
+        const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+        return `<img src="${escapeHtml(url)}"${titleAttr} alt="${escapeHtml(text || "")}">`;
       },
       table(token) {
         const header = token.header
@@ -463,6 +468,15 @@ async function fetchStableReleases() {
   }
 }
 
+function safeUrl(href) {
+  if (!href) return "";
+  // Allow relative URLs that start with /, #, or have no scheme at all.
+  if (/^[\/#]/.test(href) || !/^[a-z][a-z0-9+.-]*:/i.test(href)) return href;
+  const scheme = href.match(/^([a-z][a-z0-9+.-]*):/i)[1].toLowerCase();
+  if (["http", "https", "mailto"].includes(scheme)) return href;
+  return "";
+}
+
 function renderReleaseBody(body) {
   const marked = new Marked(
     markedHighlight({
@@ -481,13 +495,26 @@ function renderReleaseBody(body) {
   marked.use({
     gfm: true,
     renderer: {
+      // Release notes are untrusted input: escape every raw HTML token so no
+      // tag from the markdown (script, img onerror, inline handlers) survives.
+      html(token) {
+        const text = typeof token === "string" ? token : token?.text ?? "";
+        return escapeHtml(text);
+      },
       heading({ tokens }) {
-        return `<h4 class="release-heading">${this.parser.parseInline(tokens)}</h4>\n`;
+        return `<h4 class="release-heading">${this.parser.parseInline(tokens)}</h4>
+`;
       },
       link({ href, title, tokens }) {
         const inner = this.parser.parseInline(tokens);
+        const url = safeUrl(href || "");
         const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
-        return `<a href="${escapeHtml(href || "")}"${titleAttr} rel="noopener">${inner}</a>`;
+        return `<a href="${escapeHtml(url)}"${titleAttr} rel="noopener">${inner}</a>`;
+      },
+      image({ href, title, text }) {
+        const url = safeUrl(href || "");
+        const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+        return `<img src="${escapeHtml(url)}"${titleAttr} alt="${escapeHtml(text || "")}">`;
       },
     },
   });
@@ -583,7 +610,7 @@ async function build() {
 
   writeFileSync(
     join(OUT_DIR, "_headers"),
-    `/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  X-Frame-Options: DENY\n  Permissions-Policy: camera=(), microphone=(), geolocation=()\n\n/assets/*\n  Cache-Control: public, max-age=604800\n\n/content/*\n  Access-Control-Allow-Origin: *\n`
+    `/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  X-Frame-Options: DENY\n  Permissions-Policy: camera=(), microphone=(), geolocation=()\n  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\n\n/assets/*\n  Cache-Control: public, max-age=604800\n\n/content/*\n  Access-Control-Allow-Origin: *\n`
   );
 
   /* llms.txt — concise, link-first index following the llmstxt.org convention. */
@@ -632,4 +659,8 @@ async function build() {
   for (const page of pages) console.log(`  ${page.url.padEnd(24)} ${page.title}`);
 }
 
-await build();
+export { renderChangelog, renderReleaseBody, safeUrl };
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await build();
+}

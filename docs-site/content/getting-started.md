@@ -122,4 +122,4 @@ The status bar shows the installed version in the bottom-right corner. Select it
 
 ## Getting help
 
-Report vulnerabilities privately using the [security policy](https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/SECURITY.md). The app is released under the Mozilla Public License 2.0; see [LICENSE.md](https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/LICENSE.md) on GitHub.
+Report vulnerabilities privately using the [security policy](https://github.com/SpawnInsane/sungrazer-ssh/blob/main/SECURITY.md). The app is released under the Mozilla Public License 2.0; see [LICENSE.md](https://github.com/SpawnInsane/sungrazer-ssh/blob/main/LICENSE.md) on GitHub.

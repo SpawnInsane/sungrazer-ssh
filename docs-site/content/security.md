@@ -7,7 +7,7 @@ section: Guide
 
 
 
-Sungrazer SSH is a local Tauri desktop app that delegates SSH, SFTP, Telnet, and raw TCP sessions to the system OpenSSH binary. Its frontend runs in a webview and its backend is Rust, with credentials stored in the operating system's native credential store and device backups encrypted under operator-chosen passphrases.
+Sungrazer SSH is a local Tauri desktop app that delegates SSH and SFTP sessions to the system OpenSSH binary. Telnet, raw TCP, and serial are unencrypted backend implementations built into the app and bypass OpenSSH entirely. Its frontend runs in a webview and its backend is Rust, with credentials stored in the operating system's native credential store; device backups are plain JSON unless the operator chooses a version-2 passphrase-protected export, which encrypts the saved-login credentials block.
 
 ## Credential store and unlock requirement
 
@@ -123,6 +123,6 @@ This CSP blocks external scripts, frames, and object sources while allowing inli
 
 ## Reporting vulnerabilities
 
-Report suspected vulnerabilities privately to the repository owner. Use the [GitHub Security Advisory](https://github.com/SpawnInsane/sungrazer-ssh/security) on the repository, or file a private issue using the repository's security reporting flow. Include the affected version or commit, your operating system, the conditions needed to reproduce the issue, and the security impact. Redact passwords, private keys, tokens, and sensitive terminal output from attachments. Keep reports private while the issue is investigated.
+Report suspected vulnerabilities privately using GitHub's [private vulnerability reporting](https://github.com/SpawnInsane/sungrazer-ssh/security/advisories/new) flow on the repository. Include the affected version or commit, your operating system, the conditions needed to reproduce the issue, and the security impact. Redact passwords, private keys, tokens, and sensitive terminal output from attachments. Keep reports private while the issue is investigated.
 
-Sungrazer SSH is released under the [MPL-2.0](LICENSE.md). The name and logo are covered by the separate [trademark policy](TRADEMARK.md).
+Sungrazer SSH is released under the [MPL-2.0](https://github.com/SpawnInsane/sungrazer-ssh/blob/main/LICENSE.md). The name and logo are covered by the separate [trademark policy](https://github.com/SpawnInsane/sungrazer-ssh/blob/main/TRADEMARK.md).

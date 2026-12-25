@@ -230,7 +230,7 @@ async fn fetch_http(
     } else if let Some(token) = bearer {
         request = request.bearer_auth(token);
     }
-    let response = request
+    let mut response = request
         .send()
         .await
         .map_err(|_| "Could not reach the sync server.".to_string())?;
@@ -252,20 +252,23 @@ async fn fetch_http(
         .get(reqwest::header::ETAG)
         .and_then(|value| value.to_str().ok())
         .map(strong_etag);
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|_| "The sync server response could not be read.".to_string())?;
-    if bytes.len() > MAX_DOCUMENT_BYTES {
-        return Err("The sync file is larger than the 1 MiB limit.".into());
+    let mut bytes = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                if bytes.len().saturating_add(chunk.len()) > MAX_DOCUMENT_BYTES {
+                    return Err("The sync file is larger than the 1 MiB limit.".into());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(_) => return Err("The sync server response could not be read.".into()),
+        }
     }
     // A missing ETag would make conditional saving impossible; use the content
     // hash instead so the next store still detects a concurrent change.
     let etag = etag.unwrap_or_else(|| format!("\"{}\"", hash_hex(&bytes)));
-    Ok(Fetched::Present {
-        bytes: bytes.to_vec(),
-        etag,
-    })
+    Ok(Fetched::Present { bytes, etag })
 }
 
 /// Weak validators cannot be used in If-Match; use their strong form.

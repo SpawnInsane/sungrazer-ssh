@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import { createWorker } from '../src/index.js';
 import { InMemoryStorage } from '../src/storage.js';
+import { createD1Storage } from '../src/d1storage.js';
 import { sha256hex, hmacHex } from '../src/util.js';
 
 // create a test env – overrides default PUBLIC_URL; tests supply the rest they need
@@ -270,6 +271,95 @@ test('PUT /v1/doc with If-None-Match * when doc exists returns 409', async () =>
     body: JSON.stringify({ b: 2 })
   }));
   assert.equal(res.status, 409);
+});
+
+test('concurrent PUTs with the same If-Match keep one winner and reject the stale write', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://example.com' });
+  const storage = new InMemoryStorage();
+  const worker = createWorker({ env, storage });
+  await storage.createAccount({
+    id: 'acct_cas',
+    keyHash: sha256hex('somekey'),
+    status: 'active',
+    email: null
+  });
+  const put = (headers, body) => worker(new Request('https://example.com/v1/doc', {
+    method: 'PUT',
+    headers: { Authorization: 'Bearer somekey', 'Content-Type': 'application/json', ...headers },
+    body
+  }));
+  assert.equal((await put({ 'If-None-Match': '*' }, JSON.stringify({ version: 1 }))).status, 204);
+  const etag = (await storage.getDocument('acct_cas')).etag;
+  const [first, second] = await Promise.all([
+    put({ 'If-Match': etag }, JSON.stringify({ version: 2, writer: 'a' })),
+    put({ 'If-Match': etag }, JSON.stringify({ version: 2, writer: 'b' }))
+  ]);
+  assert.deepEqual([first.status, second.status].sort(), [204, 412]);
+  const winner = first.status === 204 ? { version: 2, writer: 'a' } : { version: 2, writer: 'b' };
+  assert.deepEqual(JSON.parse((await storage.getDocument('acct_cas')).body), winner);
+});
+
+test('concurrent create-only PUTs keep one winner and reject the other with 409', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://example.com' });
+  const storage = new InMemoryStorage();
+  const worker = createWorker({ env, storage });
+  await storage.createAccount({
+    id: 'acct_create_cas',
+    keyHash: sha256hex('somekey'),
+    status: 'active',
+    email: null
+  });
+  const put = (body) => worker(new Request('https://example.com/v1/doc', {
+    method: 'PUT',
+    headers: { Authorization: 'Bearer somekey', 'Content-Type': 'application/json', 'If-None-Match': '*' },
+    body
+  }));
+  const [first, second] = await Promise.all([put(JSON.stringify({ who: 'a' })), put(JSON.stringify({ who: 'b' }))]);
+  assert.deepEqual([first.status, second.status].sort(), [204, 409]);
+  const winner = first.status === 204 ? { who: 'a' } : { who: 'b' };
+  assert.deepEqual(JSON.parse((await storage.getDocument('acct_create_cas')).body), winner);
+});
+
+test('D1 updateAccount writes only the patched columns', async () => {
+  const statements = [];
+  const row = { id: 'acct_patch', key_hash: 'old-hash', status: 'active', email: 'buyer@example.com' };
+  const db = {
+    prepare(sql) {
+      const entry = { sql, params: [] };
+      statements.push(entry);
+      return {
+        bind(...params) {
+          entry.params = params;
+          return {
+            async first() {
+              return row;
+            },
+            async run() {
+              return { meta: { changes: 1 } };
+            }
+          };
+        }
+      };
+    }
+  };
+  const storage = createD1Storage(db);
+  const updated = await storage.updateAccount('acct_patch', { status: 'inactive' });
+  assert.equal(updated.status, 'inactive');
+  assert.equal(updated.keyHash, 'old-hash');
+  assert.equal(updated.email, 'buyer@example.com');
+  const update = statements.find((entry) => entry.sql.startsWith('UPDATE accounts'));
+  assert.ok(update, 'an UPDATE ran');
+  assert.match(update.sql, /status = \?1/);
+  assert.equal(update.sql.includes('key_hash'), false, 'status-only patch must not rewrite key_hash');
+  assert.equal(update.sql.includes('email'), false, 'status-only patch must not rewrite email');
+  assert.deepEqual(update.params, ['inactive', 'acct_patch']);
+
+  statements.length = 0;
+  await storage.updateAccount('acct_patch', { keyHash: 'new-hash' });
+  const keyUpdate = statements.find((entry) => entry.sql.startsWith('UPDATE accounts'));
+  assert.match(keyUpdate.sql, /key_hash = \?1/);
+  assert.equal(keyUpdate.sql.includes('status'), false);
+  assert.deepEqual(keyUpdate.params, ['new-hash', 'acct_patch']);
 });
 
 test('PUT /v1/doc with If-Match when no doc exists returns 404', async () => {
@@ -628,6 +718,119 @@ test('customer.subscription.updated maps the Stripe status to account access', a
   res = await send('active');
   assert.equal(res.status, 200);
   assert.equal((await storage.findAccountById('acct_sub')).status, 'active');
+});
+
+test('webhook replay and out-of-order events cannot reactivate a cancelled subscription', async () => {
+  const env = createEnv({
+    PUBLIC_URL: 'https://example.com',
+    STRIPE_WEBHOOK_SECRET: 'whsec_test_123'
+  });
+  const storage = new InMemoryStorage();
+  const worker = createWorker({ env, storage });
+  const send = async (payload) => {
+    const timestamp = Math.floor(Date.now() / 1000);
+    const body = JSON.stringify(payload);
+    const sig = hmacHex(env.STRIPE_WEBHOOK_SECRET, `${timestamp}.${body}`);
+    return worker(new Request('https://example.com/v1/stripe/webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Stripe-Signature': `t=${timestamp},v1=${sig}` },
+      body
+    }));
+  };
+  const checkoutCompleted = () => ({
+    type: 'checkout.session.completed',
+    data: {
+      object: {
+        id: 'cs_replay',
+        subscription: 'sub_replay',
+        customer: 'cus_replay',
+        customer_details: { email: 'buyer@example.com' }
+      }
+    }
+  });
+  await storage.createCheckoutSession({
+    id: 'cs_replay',
+    accountId: 'acct_replay',
+    accountKey: 'replay-key',
+    status: 'pending',
+    claimed: 0
+  });
+
+  // First delivery activates the account and subscription.
+  assert.equal((await send(checkoutCompleted())).status, 200);
+  assert.equal((await storage.findAccountById('acct_replay')).status, 'active');
+  assert.equal((await storage.findStripeSubscription('sub_replay')).status, 'active');
+  assert.equal((await storage.findCheckoutSession('cs_replay')).status, 'completed');
+
+  // Duplicate completed event is a no-op.
+  assert.equal((await send(checkoutCompleted())).status, 200);
+  assert.equal((await storage.findAccountById('acct_replay')).status, 'active');
+
+  // Cancellation is terminal.
+  assert.equal((await send({
+    type: 'customer.subscription.deleted',
+    data: { object: { id: 'sub_replay' } }
+  })).status, 200);
+  assert.equal((await storage.findAccountById('acct_replay')).status, 'inactive');
+  assert.equal((await storage.findStripeSubscription('sub_replay')).status, 'canceled');
+
+  // Replay of an old active update and a replayed checkout event must not revive it.
+  assert.equal((await send({
+    type: 'customer.subscription.updated',
+    data: { object: { id: 'sub_replay', status: 'active' } }
+  })).status, 200);
+  assert.equal((await storage.findAccountById('acct_replay')).status, 'inactive');
+  assert.equal((await storage.findStripeSubscription('sub_replay')).status, 'canceled');
+  // Simulate a partially processed session whose completed flag was never set.
+  await storage.updateCheckoutSession('cs_replay', { status: 'pending' });
+  assert.equal((await send(checkoutCompleted())).status, 200);
+  assert.equal((await storage.findAccountById('acct_replay')).status, 'inactive');
+  assert.equal((await storage.findStripeSubscription('sub_replay')).status, 'canceled');
+  assert.equal((await storage.findCheckoutSession('cs_replay')).status, 'completed');
+});
+
+test('a partially processed checkout completes idempotently', async () => {
+  const env = createEnv({
+    PUBLIC_URL: 'https://example.com',
+    STRIPE_WEBHOOK_SECRET: 'whsec_test_123'
+  });
+  const storage = new InMemoryStorage();
+  const worker = createWorker({ env, storage });
+  await storage.createCheckoutSession({
+    id: 'cs_partial',
+    accountId: 'acct_partial',
+    accountKey: 'partial-key',
+    status: 'pending',
+    claimed: 0
+  });
+  await storage.createAccount({
+    id: 'acct_partial',
+    keyHash: sha256hex('partial-key'),
+    status: 'active',
+    email: 'buyer@example.com'
+  });
+  await storage.createStripeSubscription({
+    id: 'sub_partial',
+    accountId: 'acct_partial',
+    customerId: 'cus_partial',
+    status: 'active'
+  });
+  const payload = {
+    type: 'checkout.session.completed',
+    data: { object: { id: 'cs_partial', subscription: 'sub_partial', customer: 'cus_partial' } }
+  };
+  const timestamp = Math.floor(Date.now() / 1000);
+  const body = JSON.stringify(payload);
+  const sig = hmacHex(env.STRIPE_WEBHOOK_SECRET, `${timestamp}.${body}`);
+  const res = await worker(new Request('https://example.com/v1/stripe/webhook', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Stripe-Signature': `t=${timestamp},v1=${sig}` },
+    body
+  }));
+  assert.equal(res.status, 200);
+  assert.equal((await storage.findCheckoutSession('cs_partial')).status, 'completed');
+  assert.equal((await storage.findAccountById('acct_partial')).status, 'active');
+  assert.equal((await storage.findStripeSubscription('sub_partial')).status, 'active');
 });
 
 test('GET /claim.html returns HTML page', async () => {

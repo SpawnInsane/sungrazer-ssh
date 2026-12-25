@@ -11,7 +11,7 @@ This page covers practical fixes for common issues in Sungrazer SSH. All fixes a
 
 ## SSH/SFTP not found or too old
 
-- **`ssh` or `sftp` not on `PATH`**: Install Node.js 24 with npm and ensure `ssh` and `sftp` binaries are on PATH. On macOS/Linux, install the system package (`brew install openssh`, `apt-get install openssh`).
+- **`ssh` or `sftp` not on `PATH`**: Install the OpenSSH client and ensure `ssh` and `sftp` binaries are on PATH. On macOS: `brew install openssh`. On Linux: `apt-get install openssh` (or your distro's OpenSSH client package). On Windows, enable the **OpenSSH Client** optional feature (Settings → Apps → Optional Features → Add an optional feature → OpenSSH Client), or install [Win32-OpenSSH](https://github.com/PowerShell/Win32-OpenSSH/releases). On all platforms, verify with `ssh -V`.
 - **OpenSSH too old for post-quantum**: The **Post-quantum preferred** and **Post-quantum only** policies require OpenSSH 9.9 or newer. The Windows inbox client (9.5p2) advertises no post-quantum methods. Install [Win32-OpenSSH 9.9+](https://github.com/PowerShell/Win32-OpenSSH/releases) or leave the key-exchange policy as **OpenSSH default**.
 - **Build from source**: Run `npm ci && npm run tauri build` with a stable Rust toolchain and Node.js 24+.
 
@@ -21,7 +21,7 @@ This page covers practical fixes for common issues in Sungrazer SSH. All fixes a
 
 ## Secret service unavailable on Linux
 
-- If the diagnostic log shows *"Could not access the system credential store. Check that an unlocked Secret Service is running"* or the vault cannot read saved logins, ensure a Secret Service implementation is running (e.g., `xdg-desktop-portal` or `gnome-keyring`). Alternatively, seed the store with `ssh-keyring` or configure `GNOME_KEYRING` environment variables.
+- If the diagnostic log shows *"Could not access the system credential store. Check that an unlocked Secret Service is running"* or the vault cannot read saved logins, start and unlock a real Secret Service provider such as GNOME Keyring or KWallet with Secret Service enabled. Do not use `xdg-desktop-portal`, `ssh-keyring`, or `GNOME_KEYRING` environment variables — none of these provide a Secret Service implementation.
 
 ## Saved password options greyed / askpass limitations
 

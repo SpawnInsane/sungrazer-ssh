@@ -733,6 +733,9 @@ input::placeholder { color: var(--placeholder); opacity: 1; }
 .button svg { width: 16px; height: 16px; }
 .primary { color: var(--accent-ink); background: var(--accent); border-color: var(--accent-border); }
 .primary:hover { background: var(--accent-bright); }
+/* The default focus ring uses the accent colour, which disappears against an
+   accent-filled primary button; draw an ink-coloured ring inside it instead. */
+.primary:focus-visible { outline-color: var(--accent-ink); outline-offset: -4px; }
 .secondary { color: var(--text-soft); background: var(--surface-3); border-color: var(--line-strong); }
 .secondary:hover { background: var(--hover-strong); }
 .danger { color: var(--danger); background: var(--danger-bg); border-color: var(--danger-border); }
