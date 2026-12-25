@@ -129,14 +129,45 @@ export function createD1Storage(db) {
     async updateCheckoutSession(id, patch) {
       const session = await this.findCheckoutSession(id);
       if (!session) return null;
-      const next = Object.assign({}, session, patch);
-      await db
+      const columns = [];
+      const values = [];
+      const fieldMap = { status: 'status', claimed: 'claimed', accountKey: 'account_key' };
+      for (const [field, column] of Object.entries(fieldMap)) {
+        if (patch && Object.prototype.hasOwnProperty.call(patch, field)) {
+          columns.push(`${column} = ?${values.length + 1}`);
+          values.push(field === 'accountKey' ? patch.accountKey || '' : field === 'claimed' ? patch.claimed ? 1 : 0 : patch[field]);
+        }
+      }
+      if (columns.length) {
+        values.push(id);
+        await db
+          .prepare(`UPDATE checkout_sessions SET ${columns.join(', ')} WHERE id = ?${values.length}`)
+          .bind(...values)
+          .run();
+      }
+      return Object.assign({}, session, patch);
+    },
+    async consumeCheckoutSession(id) {
+      // Atomically claim the session before reading/clearing its one-time key:
+      // concurrent requests cannot both see claimed = 0.
+      const result = await db
         .prepare(
-          'UPDATE checkout_sessions SET status = ?1, claimed = ?2, account_key = ?3 WHERE id = ?4'
+          "UPDATE checkout_sessions SET claimed = 1 WHERE id = ?1 AND claimed = 0 AND status = 'completed'"
         )
-        .bind(next.status, next.claimed || 0, next.accountKey || '', id)
+        .bind(id)
         .run();
-      return next;
+      const changes = result && result.meta ? result.meta.changes : 0;
+      if (changes !== 1) return null;
+      const row = await db
+        .prepare('SELECT id, account_id, account_key FROM checkout_sessions WHERE id = ?1')
+        .bind(id)
+        .first();
+      if (!row) return null;
+      await db
+        .prepare("UPDATE checkout_sessions SET account_key = '' WHERE id = ?1")
+        .bind(id)
+        .run();
+      return { id: row.id, accountId: row.account_id, accountKey: row.account_key };
     },
     async findStripeSubscription(id) {
       const row = await db
@@ -157,14 +188,23 @@ export function createD1Storage(db) {
     async updateStripeSubscription(id, patch) {
       const sub = await this.findStripeSubscription(id);
       if (!sub) return null;
-      const next = Object.assign({}, sub, patch);
-      await db
-        .prepare(
-          'UPDATE stripe_subscriptions SET account_id = ?1, customer_id = ?2, status = ?3 WHERE id = ?4'
-        )
-        .bind(next.accountId, next.customerId || null, next.status || 'active', id)
-        .run();
-      return next;
+      const columns = [];
+      const values = [];
+      const fieldMap = { accountId: 'account_id', customerId: 'customer_id', status: 'status' };
+      for (const [field, column] of Object.entries(fieldMap)) {
+        if (patch && Object.prototype.hasOwnProperty.call(patch, field)) {
+          columns.push(`${column} = ?${values.length + 1}`);
+          values.push(field === 'customerId' ? patch.customerId || null : field === 'status' ? patch.status || 'active' : patch[field]);
+        }
+      }
+      if (columns.length) {
+        values.push(id);
+        await db
+          .prepare(`UPDATE stripe_subscriptions SET ${columns.join(', ')} WHERE id = ?${values.length}`)
+          .bind(...values)
+          .run();
+      }
+      return Object.assign({}, sub, patch);
     },
     async findStripeCustomerId(accountId) {
       const row = await db
@@ -233,6 +273,28 @@ export function createD1Storage(db) {
         .prepare('UPDATE recovery_tokens SET used = 1 WHERE account_id = ?1 AND used = 0')
         .bind(accountId)
         .run();
+    },
+    async allowRequest(key, now, windowMs, max) {
+      const row = await db
+        .prepare('SELECT window_start, count FROM rate_limits WHERE key = ?1')
+        .bind(key)
+        .first();
+      if (!row || now - row.window_start >= windowMs) {
+        await db
+          .prepare(
+            'INSERT INTO rate_limits (key, window_start, count) VALUES (?1, ?2, 1) ' +
+              'ON CONFLICT(key) DO UPDATE SET window_start = ?2, count = 1'
+          )
+          .bind(key, now)
+          .run();
+        return true;
+      }
+      if (row.count >= max) return false;
+      await db
+        .prepare('UPDATE rate_limits SET count = count + 1 WHERE key = ?1')
+        .bind(key)
+        .run();
+      return true;
     }
   };
 }

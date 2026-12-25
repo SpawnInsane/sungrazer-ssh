@@ -542,6 +542,12 @@ test('GET /v1/claim returns accountKey for unclaimed completed session, then 404
   const env = createEnv({ PUBLIC_URL: 'https://example.com' });
   const storage = new InMemoryStorage();
   const worker = createWorker({ env, storage });
+  await storage.createAccount({
+    id: 'acct_claim',
+    keyHash: sha256hex('my_super_secret_key'),
+    status: 'active',
+    email: 'buyer@example.com'
+  });
   await storage.createCheckoutSession({
     id: 'cs_claim_1',
     accountId: 'acct_claim',
@@ -553,12 +559,78 @@ test('GET /v1/claim returns accountKey for unclaimed completed session, then 404
   assert.equal(res.status, 200);
   const data = await res.json();
   assert.equal(data.accountKey, 'my_super_secret_key');
+  // Claiming must not mutate account status or key hash.
+  const account = await storage.findAccountById('acct_claim');
+  assert.equal(account.status, 'active');
+  assert.equal(account.keyHash, sha256hex('my_super_secret_key'));
   // The session should now be marked claimed and stop holding the raw key
   const session = await storage.findCheckoutSession('cs_claim_1');
   assert.equal(session.claimed, 1);
   assert.equal(session.accountKey, '', 'the plaintext key is cleared after the first claim');
   const res2 = await worker(new Request('https://example.com/v1/claim?session_id=cs_claim_1'));
   assert.equal(res2.status, 404, `expected 404 but got ${res2.status}`);
+});
+
+test('GET /v1/claim does not reactivate an inactive account or invent missing ones', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://example.com' });
+  const storage = new InMemoryStorage();
+  const worker = createWorker({ env, storage });
+  await storage.createAccount({
+    id: 'acct_inactive',
+    keyHash: sha256hex('inactive-key'),
+    status: 'inactive',
+    email: null
+  });
+  await storage.createCheckoutSession({
+    id: 'cs_claim_inactive',
+    accountId: 'acct_inactive',
+    accountKey: 'inactive-key',
+    status: 'completed',
+    claimed: 0
+  });
+  const res = await worker(new Request('https://example.com/v1/claim?session_id=cs_claim_inactive'));
+  assert.equal(res.status, 404);
+  const account = await storage.findAccountById('acct_inactive');
+  assert.equal(account.status, 'inactive', 'claiming leaves the account inactive');
+  assert.equal((await storage.findCheckoutSession('cs_claim_inactive')).claimed, 0);
+
+  await storage.createCheckoutSession({
+    id: 'cs_claim_missing',
+    accountId: 'acct_missing',
+    accountKey: 'missing-key',
+    status: 'completed',
+    claimed: 0
+  });
+  const missing = await worker(new Request('https://example.com/v1/claim?session_id=cs_claim_missing'));
+  assert.equal(missing.status, 409);
+  assert.equal(await storage.findAccountById('acct_missing'), null, 'claiming does not create an account');
+});
+
+test('GET /v1/claim is a single atomic consume under concurrent requests', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://example.com' });
+  const storage = new InMemoryStorage();
+  const worker = createWorker({ env, storage });
+  await storage.createAccount({
+    id: 'acct_race',
+    keyHash: sha256hex('race-key'),
+    status: 'active',
+    email: null
+  });
+  await storage.createCheckoutSession({
+    id: 'cs_claim_race',
+    accountId: 'acct_race',
+    accountKey: 'race-key',
+    status: 'completed',
+    claimed: 0
+  });
+  const responses = await Promise.all([
+    worker(new Request('https://example.com/v1/claim?session_id=cs_claim_race')),
+    worker(new Request('https://example.com/v1/claim?session_id=cs_claim_race'))
+  ]);
+  const statuses = responses.map((response) => response.status).sort();
+  assert.deepEqual(statuses, [200, 404]);
+  const ok = responses.find((response) => response.status === 200);
+  assert.equal((await ok.json()).accountKey, 'race-key');
 });
 
 test('POST /v1/checkout starts a monthly subscription session with an unclaimed key', async () => {
@@ -990,6 +1062,69 @@ test('recover answers generically, ignores unknown emails and cools down', async
   }));
   assert.equal(second.status, 200);
   assert.equal(sent.length, 1, 'a second request inside the cooldown sends no email');
+});
+
+test('recover throttles requests per IP', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://example.com', RECOVERY_IP_LIMIT: '2' });
+  const storage = new InMemoryStorage();
+  const sent = [];
+  const email = { async send(message) { sent.push(message); } };
+  const worker = createWorker({ env, storage, email });
+  for (const [id, address] of [['a', 'a@example.com'], ['b', 'b@example.com'], ['c', 'c@example.com']]) {
+    await storage.createAccount({
+      id: `acct_ip_${id}`,
+      keyHash: sha256hex(`key-${id}`),
+      status: 'active',
+      email: address
+    });
+  }
+  for (const address of ['a@example.com', 'b@example.com', 'c@example.com']) {
+    const res = await worker(new Request('https://example.com/v1/account/recover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.9' },
+      body: JSON.stringify({ email: address })
+    }));
+    assert.equal(res.status, 200);
+    assert.ok((await res.json()).message.includes('If an account exists'));
+  }
+  assert.equal(sent.length, 2, 'the third request from the same IP is silently dropped');
+});
+
+test('recover throttles requests per account and does not mint while a link is live', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://example.com', RECOVERY_ACCOUNT_LIMIT: '2' });
+  const storage = new InMemoryStorage();
+  const sent = [];
+  const email = { async send(message) { sent.push(message); } };
+  const worker = createWorker({ env, storage, email });
+  await storage.createAccount({
+    id: 'acct_account_limit',
+    keyHash: sha256hex('account-limit-key'),
+    status: 'active',
+    email: 'limit@example.com'
+  });
+  const request = () => worker(new Request('https://example.com/v1/account/recover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.10' },
+    body: JSON.stringify({ email: 'limit@example.com' })
+  }));
+  const expireToken = () => {
+    for (const token of storage.recoveryTokens.values()) {
+      token.used = 1;
+      token.expiresAt = 0;
+      token.createdAt = Date.now() - 120000;
+    }
+  };
+  assert.equal((await request()).status, 200);
+  assert.equal(sent.length, 1);
+  // While the first link is still live, asking again neither mints nor mails.
+  assert.equal((await request()).status, 200);
+  assert.equal(sent.length, 1, 'a live link is not replaced');
+  expireToken();
+  assert.equal((await request()).status, 200);
+  assert.equal(sent.length, 2);
+  expireToken();
+  assert.equal((await request()).status, 200);
+  assert.equal(sent.length, 2, 'the per-account window limit blocks the third send');
 });
 
 test('recover stays generic when the email provider fails', async () => {

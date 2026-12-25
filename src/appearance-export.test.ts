@@ -23,6 +23,22 @@ describe("exported appearance settings", () => {
     expect(parseExportedAppearance({ ...valid, accent: "" }).accent).toBe("");
   });
 
+  it("accepts the terminal-following theme and keeps it on round-trip", () => {
+    const terminalTheme: ExportedAppearance = { ...valid, theme: "terminal" };
+    expect(parseExportedAppearance(terminalTheme)).toEqual(terminalTheme);
+    const exported = appearanceForExport({
+      theme: "terminal",
+      accent: "#7AA2F7",
+      fontSize: 16,
+      lineHeight: 1.6,
+      density: "compact",
+    });
+    expect(exported.theme).toBe("terminal");
+    expect(parseExportedAppearance(exported).theme).toBe("terminal");
+    const backup = buildDeviceBackup([], false, terminalTheme);
+    expect(parseDevices(backup, "backup.json").appearance?.theme).toBe("terminal");
+  });
+
   it("rejects unknown keys, themes, and densities instead of falling back", () => {
     expect(() => parseExportedAppearance({ ...valid, extra: true })).toThrow(/Unknown appearance setting "extra"/);
     expect(() => parseExportedAppearance({ ...valid, theme: "solarized" })).toThrow(/Unknown appearance theme/);

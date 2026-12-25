@@ -116,6 +116,7 @@ describe("custom colour schemes", () => {
     expect(merged.schemes[0]).toEqual(local);
     expect(merged.added).toBe(2);
     expect(merged.skipped).toBe(1);
+    expect(merged.dropped).toEqual([]);
     expect(merged.remappedIds[local.id]).toBe("custom-imported-clash");
     expect(merged.schemes.some((scheme) => scheme.id === "custom-imported-clash")).toBe(true);
     expect(merged.schemes.some((scheme) => scheme.id === fresh.id)).toBe(true);
@@ -124,6 +125,7 @@ describe("custom colour schemes", () => {
     expect(capped.schemes).toEqual([local]);
     expect(capped.added).toBe(0);
     expect(capped.skipped).toBe(2);
+    expect(capped.dropped).toEqual([fresh.id, local.id]);
   });
 
   it("resolves bundled, custom, and system schemes", () => {

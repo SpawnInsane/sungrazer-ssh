@@ -2153,7 +2153,10 @@ importFile.addEventListener("change", async () => {
         populateSchemeSelect();
         refreshSchemeSettings();
         if (merged.added || merged.skipped) {
-          schemeNote = ` ${merged.added} custom colour ${merged.added === 1 ? "scheme" : "schemes"} merged${merged.skipped ? `, ${merged.skipped} skipped` : ""}.`;
+          const dropped = merged.dropped.length
+            ? ` (${merged.dropped.length} dropped because the custom colour scheme library is full)`
+            : "";
+          schemeNote = ` ${merged.added} custom colour ${merged.added === 1 ? "scheme" : "schemes"} merged${merged.skipped ? `, ${merged.skipped} skipped${dropped}` : ""}.`;
         }
       }
       appThemeId = appearance.theme;
@@ -2588,6 +2591,7 @@ bgFileInput.addEventListener("change", () => {
       localStorage.setItem(keys.settings, JSON.stringify(settings));
       refreshTerminalSettings();
       updateTerminalSettings();
+      applyAppearance();
       setBackgroundStatus("Background image set.");
     } catch (error) {
       setBackgroundStatus(errorMessage(error));
@@ -2601,6 +2605,7 @@ bgImageClearButton.addEventListener("click", () => {
   localStorage.setItem(keys.settings, JSON.stringify(settings));
   refreshTerminalSettings();
   updateTerminalSettings();
+  applyAppearance();
   setBackgroundStatus("Background image removed.");
 });
 
