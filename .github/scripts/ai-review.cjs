@@ -397,10 +397,13 @@ function decodeFindings(body) {
 }
 
 /**
- * 1-based numbers of prior findings a maintainer has answered since the
- * previous review: a trusted human review or comment posted after the prior
- * review's submitted_at that names the finding's file (path or basename) or its
- * title counts as an answer. The workflow's own reviews never count.
+ * 1-based numbers of prior findings a maintainer has explicitly answered since
+ * the previous review. A trusted human review or comment posted after the
+ * prior review's submitted_at counts only when it references the finding
+ * specifically: by its prompt number (`P2`), by the finding's file and line
+ * (`ai-review.yml:86`, `ai-review.yml line 86`), or by its full title. A bare
+ * mention of the file or a stale reply is not an answer. The workflow's own
+ * reviews and entries without a timestamp never count.
  */
 function answeredFindings({ findings, priorReview, reviews = [], comments = [], login = "github-actions[bot]" }) {
   const since = String((priorReview && priorReview.submitted_at) || "");
@@ -409,22 +412,31 @@ function answeredFindings({ findings, priorReview, reviews = [], comments = [], 
     if (!isTrustedPeer(entry, login)) continue;
     if (entry.user && entry.user.login === login) continue;
     const at = String(entry.submitted_at || entry.created_at || "");
-    if (since && at && at <= since) continue;
+    if (!at) continue;
+    if (since && at <= since) continue;
     if (typeof entry.body === "string" && entry.body.trim()) replies.push(entry.body.toLowerCase());
   }
   const answered = new Set();
   if (!replies.length) return answered;
+  const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   (findings || []).forEach((finding, index) => {
+    const number = index + 1;
     const file = String(finding.file || "").toLowerCase();
-    const base = file.split("/").pop();
-    const title = String(finding.title || "").toLowerCase();
-    const mentioned = replies.some(
+    const base = file.split("/").pop() || file;
+    const title = String(finding.title || "").toLowerCase().trim();
+    const line = Number.isInteger(finding.line) ? finding.line : null;
+    const byNumber = new RegExp(`\\bP${number}\\b`, "i");
+    const byFileLine =
+      file && line !== null
+        ? new RegExp(`(?:${escape(file)}|${escape(base)})\\D{0,16}?(?::|line\\s+)${line}\\b`, "i")
+        : null;
+    const referenced = replies.some(
       (text) =>
-        (file && text.includes(file)) ||
-        (base && base.length > 4 && text.includes(base)) ||
+        byNumber.test(text) ||
+        (byFileLine !== null && byFileLine.test(text)) ||
         (title.length > 12 && text.includes(title)),
     );
-    if (mentioned) answered.add(index + 1);
+    if (referenced) answered.add(number);
   });
   return answered;
 }
