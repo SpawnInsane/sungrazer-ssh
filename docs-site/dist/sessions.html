@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sessions &amp; Tabs · Sungrazer SSH Docs</title>
+  <meta name="description" content="Managing multiple terminal sessions — tabs, columns/rows layouts, active sessions dialog, snapshots, command windows, logging, keyword highlighting, known hosts, logon automation, and terminal emulations.">
+  <meta name="theme-color" content="#070c14">
+  <link rel="canonical" href="https://docs.sungrazer.dev/sessions">
+  <link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+  <link rel="alternate" type="text/markdown" title="Markdown source" href="/content/sessions.md">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Sungrazer SSH Docs">
+  <meta property="og:title" content="Sessions &amp; Tabs · Sungrazer SSH Docs">
+  <meta property="og:description" content="Managing multiple terminal sessions — tabs, columns/rows layouts, active sessions dialog, snapshots, command windows, logging, keyword highlighting, known hosts, logon automation, and terminal emulations.">
+  <meta property="og:url" content="https://docs.sungrazer.dev/sessions">
+  <link rel="preload" href="/assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/assets/docs.css">
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <a class="docs-brand" href="https://sungrazer.dev/" aria-label="Sungrazer SSH website">
+        <img src="/assets/logo.svg" width="30" height="30" alt="">
+        <span class="docs-brand-word">Sungrazer<span>SSH</span></span>
+      </a>
+      <span class="docs-divider" aria-hidden="true">/</span>
+      <a class="docs-section-link" href="/">Docs</a>
+    </div>
+    <div class="topbar-right">
+      <button class="search-trigger" id="search-trigger" type="button" aria-label="Search documentation">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+        <span class="search-label">Search docs</span>
+        <kbd>Ctrl K</kbd>
+      </button>
+      <a class="topbar-icon" href="https://sungrazer.dev/" title="sungrazer.dev" aria-label="Main website">sungrazer.dev</a>
+      <a class="topbar-icon topbar-icon-gh" href="https://github.com/SpawnInsane/sungrazer-ssh" title="GitHub repository" aria-label="GitHub repository"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.36-3.88-1.36-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.78 1.19 1.78 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.7 5.4-5.27 5.69.41.36.78 1.06.78 2.14v3.17c0 .31.2.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg></a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="Documentation navigation">
+      <nav class="sidebar-nav">
+        <div class="side-group"><p class="side-label">Overview</p><a class="side-link" href="/">Documentation</a><a class="side-link" href="/changelog">Changelog</a></div>
+<div class="side-group"><p class="side-label">Guide</p><a class="side-link" href="/getting-started">Getting started</a><a class="side-link" href="/devices">Device library</a><a class="side-link is-active" href="/sessions" aria-current="page">Sessions &amp; Tabs</a><a class="side-link" href="/sync">Sync across computers</a><a class="side-link" href="/security">Security model</a><a class="side-link" href="/cli">Command-line reference</a></div>
+<div class="side-group"><p class="side-label">Reference</p><a class="side-link" href="/architecture">Architecture</a><a class="side-link" href="/ai-agents">Guide for AI agents</a><a class="side-link" href="/troubleshooting">Troubleshooting</a><a class="side-link" href="/contributing">Contributing</a></div>
+      </nav>
+      <div class="sidebar-foot">
+        <a href="https://sungrazer.dev/#download">Download Sungrazer SSH</a>
+        <a href="https://github.com/SpawnInsane/sungrazer-ssh/releases">Releases</a>
+        <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/SECURITY.md">Security policy</a>
+        <span>MPL-2.0 · © 2026 SpawnInsane</span>
+      </div>
+    </aside>
+    <div class="sidebar-scrim" id="sidebar-scrim" hidden></div>
+
+    <main class="content" id="content">
+      <div class="article-meta">
+        <span class="meta-section">Guide</span>
+        <span class="meta-sep" aria-hidden="true">/</span><span>Sessions &amp; Tabs</span>
+      </div>
+      <article class="prose">
+        <h1>Sessions &amp; Tabs</h1>
+        <p>Sungrazer SSH can run many terminals at once. Each <strong>session</strong> is a separate terminal where you connect to a host or run commands; each <strong>tab</strong> is a view of one session&#39;s output. Right-clicking a tab lets you clone, disconnect, reconnect, rename, save, or edit the session, close it, move other tabs around, or delete all tabs. The layout picker switches between <strong>tabs</strong>, <strong>columns</strong>, and <strong>rows</strong>. Workspace snapshots save the full session definitions plus the current tab/tile layout so they can be restored on startup.</p>
+<h2 id="layouts"><a class="heading-anchor" href="#layouts" aria-hidden="true" tabindex="-1">#</a>Layouts</h2>
+<p>Switch between:</p>
+<div class="table-wrap"><table><thead><tr><th>Layout</th><th>What it shows</th></tr></thead><tbody><tr><td><strong>Tabs</strong></td><td>One tab per open session.</td></tr>
+<tr><td><strong>Columns</strong></td><td>Multiple sessions side by side in a single column.</td></tr>
+<tr><td><strong>Rows</strong></td><td>A vertical list of sessions stacked above each other.</td></tr></tbody></table></div>
+<p>Enter a new name to save, rename, or duplicate a snapshot. <strong>Replace from current</strong> captures the current sessions and layout under the selected snapshot name. <strong>Open on startup</strong> makes that snapshot take precedence over reopening the last saved device tabs.</p>
+<h2 id="active-sessions-dialog"><a class="heading-anchor" href="#active-sessions-dialog" aria-hidden="true" tabindex="-1">#</a>Active sessions dialog</h2>
+<p>The active sessions dialog lists every open session with actions: <strong>Disconnect</strong>, <strong>Reconnect</strong>, <strong>Clone</strong>, <strong>Rename</strong>, <strong>Save</strong>, <strong>Edit</strong>, etc. You can right-click a tab to perform any of these, or use keyboard shortcuts (Alt+Z to close, Alt+Shift+C to clone, Ctrl+Tab for next tab).</p>
+<ul>
+<li><strong>Close tab</strong>: <code>Ctrl+F4</code></li>
+<li><strong>Next tab</strong>: <code>Ctrl+Tab</code></li>
+<li><strong>Previous tab</strong>: <code>Ctrl+Shift+Tab</code></li>
+<li><strong>Select tab N</strong>: <code>Alt+1</code> … <code>Alt+9</code>; <code>Alt+0</code> for tab 10</li>
+<li><strong>Active sessions filter</strong>: filters, disconnects, reconnects, closes in bulk, clones or reorders selected sessions.</li>
+</ul>
+<p>Disconnecting keeps the output visible; reconnecting or cloning starts a fresh terminal. Reopening the last saved device tabs takes precedence when an &quot;Open on startup&quot; snapshot exists.</p>
+<h2 id="terminal-settings-and-reopening-tabs"><a class="heading-anchor" href="#terminal-settings-and-reopening-tabs" aria-hidden="true" tabindex="-1">#</a>Terminal settings and reopening tabs</h2>
+<p><strong>Settings → Appearance</strong> picks a named window theme (Midnight, Graphite, Paper, or High contrast), follows the system, or matches the active terminal colour scheme (tinting panels and borders from the scheme with computed readable text and an accent from the scheme&#39;s cursor), and sets an accent colour from presets or a custom colour, warning when a custom accent has too little contrast against the background; the choice applies immediately. <strong>Settings → Terminal</strong> reopens saved SSH and SFTP device tabs at startup. This is off by default. The same pane chooses the colour scheme (including following the system), sets a minimum contrast ratio so low-contrast text is adjusted to stay readable (off, WCAG AA 4.5:1, or WCAG AAA 7:1), picks the font family, weight, bold weight, line height, and letter spacing, sets the cursor style, blink, width, and inactive look, adjusts the padding around the terminal, toggles drawing bold text in the bright ANSI colours, and stops the app from confirming multiline paste. Device and Express connect terminal preferences can override appearance, scrollback, terminal size, and the <code>TERM</code> value.</p>
+<h2 id="multiline-paste-confirmation"><a class="heading-anchor" href="#multiline-paste-confirmation" aria-hidden="true" tabindex="-1">#</a>Multiline paste confirmation</h2>
+<p>Pasting text containing line breaks opens <strong>Confirm multi-line paste</strong>, which shows the destination, the clipboard contents, how many lines the paste would run, and a <strong>&quot;Do not show this dialog again&quot;</strong> choice. To send the clipboard one line at a time without bracketed framing, check <strong>Override line send delay</strong> (<code>pasteSkipConfirm</code>). Pressing any key during the paced paste stops the remaining lines. The dialog appears for every multiline paste, including into applications that enable bracketed paste; there the clipboard is sent as one block unless line delay is set, which sends it line by line.</p>
+<h2 id="command-window-and-button-bar"><a class="heading-anchor" href="#command-window-and-button-bar" aria-hidden="true" tabindex="-1">#</a>Command window and button bar</h2>
+<p>The <strong>Command window</strong> sends typed text or a saved command to the active session, the visible sessions, or every open session, and keeps a local history of what was sent. The <strong>Button bar</strong> holds reusable buttons that send text to a chosen scope (e.g., send to the active session, visible sessions, or all sessions). Buttons can be added, edited, or removed via the button bar editor.</p>
+<h2 id="command-library"><a class="heading-anchor" href="#command-library" aria-hidden="true" tabindex="-1">#</a>Command library</h2>
+<p><strong>Settings → Command library</strong> organizes reusable commands into folders and supports JSON backup and import. Right-click a saved command to review, edit, duplicate, or remove it. The composer shows the target terminal before sending, and multiline clipboard pastes also open a review dialog.</p>
+<h2 id="logging-and-transcripts"><a class="heading-anchor" href="#logging-and-transcripts" aria-hidden="true" tabindex="-1">#</a>Logging and transcripts</h2>
+<ul>
+<li><strong>Tools → Start session log</strong> records terminal output on demand. Select <strong>Log file</strong> in the status bar to see its path. Logs may contain commands or sensitive values echoed by the remote terminal.</li>
+<li><strong>Tools → Print transcript</strong> opens the active transcript as a printable page in your default viewer. The page is written to a private file in the app&#39;s cache folder, removed about ten minutes after it opens, and any earlier print pages are cleared the next time you print.</li>
+<li><strong>Settings → Diagnostics</strong> shows the application log and can reveal startup, connection attempts and errors, update checks, and crashes. Credential-shaped values (<code>password=</code>, <code>passphrase:</code>, <code>secret=</code>, <code>token=</code>) are replaced with <code>[redacted]</code> before writing. The log lives in <code>logs/sungrazer.log</code> inside the app data directory and rolls older records aside.</li>
+</ul>
+<h2 id="keyword-highlighting-and-known-hosts"><a class="heading-anchor" href="#keyword-highlighting-and-known-hosts" aria-hidden="true" tabindex="-1">#</a>Keyword highlighting and known hosts</h2>
+<ul>
+<li><strong>Settings → Keyword highlighting</strong> keeps named keyword sets. Enabled sets colour matched text in every open terminal. Each rule can set a colour, bold, reverse video, underline, blink, case sensitivity, and whether it is a regular expression. Import <code>.ini</code> files read a keyword list with colours, styles, and regex.</li>
+<li><strong>Settings → Known hosts</strong> lists <code>~/.ssh/known_hosts</code> with key type and SHA-256 fingerprint, and can remove an entry. Removal leaves an audit comment instead of silently dropping the line.</li>
+</ul>
+<h2 id="logon-automation"><a class="heading-anchor" href="#logon-automation" aria-hidden="true" tabindex="-1">#</a>Logon automation</h2>
+<p>Each saved device can carry logon actions and logging settings:</p>
+<ul>
+<li><strong>Initial command</strong> is sent after the session connects. Enable <strong>Send a carriage return after connecting</strong> when the device needs an extra Enter first.</li>
+<li><strong>Expect / send steps</strong> run in order against incoming output.  Write one step per line as <code>expect =&gt; send</code>, optionally followed by <code>:: milliseconds</code> for the step timeout (allowed range 100–60000; default 30 seconds). <code>\r</code> and <code>\n</code> are accepted in responses.</li>
+<li><strong>Logging</strong> selects raw bytes or screen text, an optional file-name template (<code>%h</code> = host; date tokens such as <code>%Y%m%d</code> work), timestamping, midnight rollover, unique names, and append mode. File names cannot contain folders or control characters; logs are written to the app log directory with owner-only permissions where the platform supports it. Logging starts automatically when <strong>Start logging on connect</strong> is enabled.</li>
+</ul>
+<h2 id="terminal-emulation"><a class="heading-anchor" href="#terminal-emulation" aria-hidden="true" tabindex="-1">#</a>Terminal emulation</h2>
+<p>Devices and express connections can select an emulation: xterm with 256 colours (default), plain xterm, VT100, VT102, VT220, VT320, ANSI, SCO ANSI, Linux console, and a dumb terminal. The selection sets the <code>TERM</code> value for SSH and the negotiated terminal type for Telnet. TN3270, Wyse, and TVI emulations are not implemented; use a client that supports them for those devices.</p>
+<h2 id="keyboard-shortcuts"><a class="heading-anchor" href="#keyboard-shortcuts" aria-hidden="true" tabindex="-1">#</a>Keyboard shortcuts</h2>
+<p>Key bindings cover sessions, tabs, terminal, view, command window, and Settings. The defaults below are the starting point; you can add or replace bindings via <strong>Settings → Keyboard shortcuts</strong>.</p>
+<h3 id="sessions"><a class="heading-anchor" href="#sessions" aria-hidden="true" tabindex="-1">#</a>Sessions</h3>
+<div class="table-wrap"><table><thead><tr><th>Action</th><th>Default keys</th></tr></thead><tbody><tr><td>New device (add and connect)</td><td>Alt+C</td></tr>
+<tr><td>Express connect</td><td>Alt+Q</td></tr>
+<tr><td>Local shell</td><td>Alt+Shift+L</td></tr>
+<tr><td>SFTP session for the active tab</td><td>Alt+P</td></tr>
+<tr><td>Reconnect active tab</td><td>Alt+Shift+R</td></tr>
+<tr><td>Reconnect all ended tabs</td><td>Alt+A</td></tr>
+<tr><td>Disconnect active tab</td><td>Alt+D</td></tr>
+<tr><td>Disconnect all tabs</td><td>Alt+Shift+D</td></tr>
+<tr><td>Clone active tab</td><td>Alt+Shift+C</td></tr>
+<tr><td>Active sessions</td><td>Alt+Z</td></tr></tbody></table></div>
+<h3 id="tabs"><a class="heading-anchor" href="#tabs" aria-hidden="true" tabindex="-1">#</a>Tabs</h3>
+<div class="table-wrap"><table><thead><tr><th>Action</th><th>Default keys</th></tr></thead><tbody><tr><td>Next tab</td><td>Ctrl+Tab</td></tr>
+<tr><td>Previous tab</td><td>Ctrl+Shift+Tab</td></tr>
+<tr><td>Close tab</td><td>Ctrl+F4</td></tr>
+<tr><td>Select tab 1 to 9</td><td>Alt+1 to Alt+9</td></tr>
+<tr><td>Select tab 10</td><td>Alt+0</td></tr></tbody></table></div>
+<h3 id="terminal"><a class="heading-anchor" href="#terminal" aria-hidden="true" tabindex="-1">#</a>Terminal</h3>
+<div class="table-wrap"><table><thead><tr><th>Action</th><th>Default keys</th></tr></thead><tbody><tr><td>Copy selection</td><td>Ctrl+Shift+C, Ctrl+Insert</td></tr>
+<tr><td>Paste</td><td>Ctrl+Shift+V, Shift+Insert</td></tr>
+<tr><td>Select all output</td><td>Ctrl+Shift+A</td></tr>
+<tr><td>Find in terminal</td><td>Ctrl+Shift+F</td></tr>
+<tr><td>Clear screen</td><td>Ctrl+Shift+K</td></tr>
+<tr><td>Reset terminal</td><td>Not assigned</td></tr></tbody></table></div>
+<h3 id="view"><a class="heading-anchor" href="#view" aria-hidden="true" tabindex="-1">#</a>View</h3>
+<div class="table-wrap"><table><thead><tr><th>Action</th><th>Default keys</th></tr></thead><tbody><tr><td>Zoom in</td><td>Ctrl+=</td></tr>
+<tr><td>Zoom out</td><td>Ctrl+-</td></tr>
+<tr><td>Zoom reset</td><td>Ctrl+0</td></tr>
+<tr><td>Full screen</td><td>Alt+Enter</td></tr>
+<tr><td>Toggle Device Manager</td><td>Alt+M</td></tr>
+<tr><td>Command window</td><td>Alt+G</td></tr></tbody></table></div>
+<h3 id="command-window"><a class="heading-anchor" href="#command-window" aria-hidden="true" tabindex="-1">#</a>Command window</h3>
+<div class="table-wrap"><table><thead><tr><th>Action</th><th>Default keys</th></tr></thead><tbody><tr><td>Send to active session</td><td>Ctrl+Shift+T</td></tr>
+<tr><td>Send to visible sessions</td><td>Ctrl+Shift+B</td></tr>
+<tr><td>Send to all sessions</td><td>Ctrl+Shift+S</td></tr></tbody></table></div>
+<h3 id="application"><a class="heading-anchor" href="#application" aria-hidden="true" tabindex="-1">#</a>Application</h3>
+<div class="table-wrap"><table><thead><tr><th>Action</th><th>Default keys</th></tr></thead><tbody><tr><td>Settings</td><td>Ctrl+,</td></tr></tbody></table></div>
+<p>To change a binding, open <strong>Settings → Keyboard shortcuts</strong>, click the capsule, then press the replacement chord. <strong>Backspace</strong> clears the binding, <strong>Esc</strong> cancels, and <strong>+</strong> adds another binding to the same action. A chord that another action already uses moves to the action you are editing, so two commands never fire together. <strong>Reset</strong> restores one action and <strong>Reset all</strong> restores every default.</p>
+<h2 id="sftp-telnet-raw-tcp-serial"><a class="heading-anchor" href="#sftp-telnet-raw-tcp-serial" aria-hidden="true" tabindex="-1">#</a>SFTP, Telnet, raw TCP, serial</h2>
+<ul>
+<li><strong>SFTP</strong> session for the active tab: <code>Alt+P</code>.</li>
+<li><strong>Telnet</strong> negotiates terminal type and window size, so resizing the window reaches the device.</li>
+<li><strong>Raw TCP</strong> and <strong>serial</strong> consoles are built into the main window; the serial console needs operating-system access to the selected port (available via <strong>Tools</strong>).</li>
+<li>Ten terminal emulations are supported across devices and express connections.</li>
+</ul>
+<h2 id="updates"><a class="heading-anchor" href="#updates" aria-hidden="true" tabindex="-1">#</a>Updates</h2>
+<p>The status bar shows the installed version in the bottom-right corner. Select it, or go to <strong>Settings → Updates</strong> and choose <strong>Check now</strong> to ask GitHub for the newest published release. <strong>New version available</strong> appears under the version when a newer release exists.</p>
+<ul>
+<li>Check contacts <code>https://api.github.com/repos/SpawnInsane/sungrazer-ssh/releases</code> only for metadata; nothing else is fetched.</li>
+<li><strong>Check for updates when Sungrazer SSH starts</strong> is on by default. Turn it off to check only on demand.</li>
+<li>Include pre-release and release-candidate versions opts into <code>vX.Y.Z-rc.N</code> builds. Leave off to follow stable releases only.</li>
+<li>Install update downloads the signed installer for your platform, verifies it against the update key built into the app, installs it in place, and restarts Sungrazer SSH. It only runs after you confirm the download; nothing is downloaded or executed beforehand.</li>
+<li>Release page opens the GitHub release for a manual download instead. Older releases published before in-place updates existed have no manifest, offering only the release page.</li>
+<li>Each release publishes a signed <code>latest.json</code> next to the installers. Releases published before in-place updates had no manifest.</li>
+</ul>
+
+      </article>
+
+      <footer class="article-foot">
+        <div class="article-source">
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/docs-site/content/sessions.md" rel="noopener">Edit on GitHub <span aria-hidden="true">↗</span></a>
+          <a href="/content/sessions.md" data-raw-link>View as Markdown</a>
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh" rel="noopener">Source repository <span aria-hidden="true">↗</span></a>
+        </div>
+        <div class="article-foot-meta">
+          <span>Found a problem? Open an <a href="https://github.com/SpawnInsane/sungrazer-ssh/issues" rel="noopener">issue</a> or read <a href="/contributing">Contributing</a>.</span>
+          <span>AI agents: this page is at <code>https://docs.sungrazer.dev/content/sessions.md</code></span>
+        </div>
+      </footer>
+
+      <nav class="pager" aria-label="Pagination"><a class="pager-link pager-prev" href="/devices"><span>Previous</span><strong>Device library</strong></a><a class="pager-link pager-next" href="/sync"><span>Next</span><strong>Sync across computers</strong></a></nav>
+    </main>
+
+    <nav class="toc" aria-label="On this page"><p class="toc-label">On this page</p><a class="toc-link toc-depth-2" href="#layouts">Layouts</a><a class="toc-link toc-depth-2" href="#active-sessions-dialog">Active sessions dialog</a><a class="toc-link toc-depth-2" href="#terminal-settings-and-reopening-tabs">Terminal settings and reopening tabs</a><a class="toc-link toc-depth-2" href="#multiline-paste-confirmation">Multiline paste confirmation</a><a class="toc-link toc-depth-2" href="#command-window-and-button-bar">Command window and button bar</a><a class="toc-link toc-depth-2" href="#command-library">Command library</a><a class="toc-link toc-depth-2" href="#logging-and-transcripts">Logging and transcripts</a><a class="toc-link toc-depth-2" href="#keyword-highlighting-and-known-hosts">Keyword highlighting and known hosts</a><a class="toc-link toc-depth-2" href="#logon-automation">Logon automation</a><a class="toc-link toc-depth-2" href="#terminal-emulation">Terminal emulation</a><a class="toc-link toc-depth-2" href="#keyboard-shortcuts">Keyboard shortcuts</a><a class="toc-link toc-depth-3" href="#sessions">Sessions</a><a class="toc-link toc-depth-3" href="#tabs">Tabs</a><a class="toc-link toc-depth-3" href="#terminal">Terminal</a><a class="toc-link toc-depth-3" href="#view">View</a><a class="toc-link toc-depth-3" href="#command-window">Command window</a><a class="toc-link toc-depth-3" href="#application">Application</a><a class="toc-link toc-depth-2" href="#sftp-telnet-raw-tcp-serial">SFTP, Telnet, raw TCP, serial</a><a class="toc-link toc-depth-2" href="#updates">Updates</a></nav>
+  </div>
+
+  <dialog class="search-dialog" id="search-dialog" aria-label="Search documentation">
+    <div class="search-box">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+      <input id="search-input" type="search" placeholder="Search titles, headings and text…" autocomplete="off" spellcheck="false" aria-label="Search query">
+      <kbd>Esc</kbd>
+    </div>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="Search results"></ul>
+    <p class="search-hint" id="search-hint">Type to search across every page. <span aria-hidden="true">↑↓</span> to move, <span aria-hidden="true">Enter</span> to open.</p>
+  </dialog>
+
+  <script src="/assets/docs.js" defer></script>
+</body>
+</html>

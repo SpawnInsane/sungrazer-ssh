@@ -1,0 +1,100 @@
+<!-- Source: https://docs.sungrazer.dev/troubleshooting -->
+
+This page covers practical fixes for common issues in Sungrazer SSH. All fixes are grounded in the codebase and README.
+
+## SSH/SFTP not found or too old
+
+- **`ssh` or `sftp` not on `PATH`**: Install Node.js 24 with npm and ensure `ssh` and `sftp` binaries are on PATH. On macOS/Linux, install the system package (`brew install openssh`, `apt-get install openssh`).
+- **OpenSSH too old for post-quantum**: The **Post-quantum preferred** and **Post-quantum only** policies require OpenSSH 9.9 or newer. The Windows inbox client (9.5p2) advertises no post-quantum methods. Install [Win32-OpenSSH 9.9+](https://github.com/PowerShell/Win32-OpenSSH/releases) or leave the key-exchange policy as **OpenSSH default**.
+- **Build from source**: Run `npm ci && npm run tauri build` with a stable Rust toolchain and Node.js 24+.
+
+## Windows OpenSSH 9.5p2 no PQ
+
+- OpenSSH 9.5p2 (the Windows inbox variant) does not support `mlkem768x25519-sha256` or any hybrid key exchange. To enable post-quantum key exchange, install a newer OpenSSH build and make sure it is on `PATH` before the inbox client. Alternatively, set each device's key exchange policy to **OpenSSH default** and rely on the client's built-in hybrid preference.
+
+## Secret service unavailable on Linux
+
+- If the diagnostic log shows *"Could not access the system credential store. Check that an unlocked Secret Service is running"* or the vault cannot read saved logins, ensure a Secret Service implementation is running (e.g., `xdg-desktop-portal` or `gnome-keyring`). Alternatively, seed the store with `ssh-keyring` or configure `GNOME_KEYRING` environment variables.
+
+## Saved password options greyed / askpass limitations
+
+- **Vault-unavailable**: If the credential store is locked (Keychain on macOS, Secret Service on Linux, Credential Manager on Windows), the saved-login UI may appear disabled. Unlock the store and retry.
+- **Askpass pipe limit**: Passwords longer than 1023 bytes or containing newlines/nulls are rejected by the askpass helper (`vault.rs:402-406`).
+- **No vault on headless CLI**: `--import` never restores saved logins. Use the desktop export dialog with a passphrase if logins are needed.
+
+## Host key mismatch
+
+- If the app reports that the host key has changed, OpenSSH detected a fingerprint difference from the stored entry in `~/.ssh/known_hosts`. This often occurs after a device is re-imaged or a firewall changes the server's fingerprint. Select **Don't trust** to abort, or **Trust** only if you confirm the new fingerprint from a trusted source. The known-hosts editor allows removing or auditing entries.
+
+## Legacy device only offers ssh-rsa / ssh-dss
+
+- **ssh-rsa (SHA-1 RSA)**: The app retries once with `HostKeyAlgorithms=+ssh-rsa` when the server offers nothing newer. If the connection still fails, the device is legacy-only and requires an SSH client that still accepts `ssh-rsa`. Consider upgrading the device's SSH server.
+- **ssh-dss (DSA)**: **Refused entirely**. Current OpenSSH no longer supports DSA, and the app does not re-enable it. Such devices cannot be reached with Sungrazer SSH.
+
+## Telnet/raw/serial unencrypted notice
+
+- The status bar badge labels Telnet, raw TCP, and serial sessions **Unencrypted**. No encryption is negotiated for these transports. If confidentiality is required, use SSH or SFTP instead. The app does not provide a setting to encrypt these transports.
+
+## Serial port permissions
+
+- On Linux, the serial port must be accessible to the current user. Add the user to the `dialout` group (`usermod -aG dialout $USER`) or adjust `chmod`/`chown` on the device node. On macOS, ensure the port is not exclusively held by another process. On Windows, confirm the COM port is not in use by another application and that the user has read/write access.
+
+## Multiline paste / bracketed paste behavior
+
+- When pasting text containing line breaks, a **Confirm multi-line paste** dialog appears showing the destination and clipboard contents, how many lines the paste would run, and a **"Do not show this dialog again"** choice. Tick **Override line send delay** to send the clipboard one line at a time at a chosen interval so slow consoles keep up; pressing any key during paced paste stops the remaining lines.
+- If the remote terminal has **bracketed paste mode** enabled, the clipboard is sent as one block with framing sequences. The app respects the "Override line send delay" choice: with it ticked, lines are sent one at a time without bracketed framing; unticked, the full block is sent.
+
+## Logs and Diagnostics location
+
+- The application log is at `logs/sungrazer.log` inside the app data directory. On first run, the directory is created automatically. The log rotates by size (1 MB per file, 5 archives kept). Credential-shaped values (`password=`, `passphrase:`, `secret=`, `token=`) are replaced with `[redacted]`. To reveal the log folder, use **Settings → Diagnostics → Reveal in file manager**, or run `sungrazer-ssh` with the Diagnostics window open.
+- Diagnostic records capture startup, connection attempts with host/user names, negotiated algorithms, update outcomes, and errors, plus front-end errors forwarded as one-line messages. They never record key material or terminal output. Values assigned to credential markers are replaced with `[redacted]`.
+
+## Updates check/install failures
+
+- **GitHub rate limited (403/429)**: Wait a few minutes and retry. The update check hits `api.github.com/repos/SpawnInsane/sungrazer-ssh/releases?per_page=50` with a 15-second timeout.
+- **No newer release**: The app compares the running version against published GitHub releases. If you are on the latest stable, no update is available. Turn on **Include pre-release and release-candidate versions** in Settings → Updates to see `vX.Y.Z-rc.N` builds.
+- **Install abort**: The in-place installer is verified against the minisign public key compiled into the app. If verification fails, the install aborts and an error is logged. This must not happen under normal circumstances; if it does, contact maintainers.
+
+## Transcript cleanup
+
+- Printed transcripts are written to a private cache file and deleted about ten minutes after the viewer closes. If a transcript page appears stuck, closing and reprinting it should clear the previous page. Transcripts are never written to the system temporary directory.
+
+## High-DPI / terminal rendering basics
+
+- The terminal uses **xterm.js** with 256-colour mode (default). If rendering appears blurry on high-DPI displays, ensure the app is not being scaled by the window manager. On Windows, right-click the executable → **Properties → Compatibility → Disable display scaling on high DPI setting**. On macOS/Linux, the Tauri window scales automatically per platform conventions.
+
+## How to report bugs
+
+Report bugs via the [GitHub Issues](https://github.com/SpawnInsane/sungrazer-ssh/issues) form. The app pre-fills the form with the installed version, operating system, and a template. Include:
+
+- The affected version or commit.
+- Your operating system and version.
+- Steps to reproduce the issue.
+- Error messages or diagnostic log excerpts (sensitive values already redacted).
+- For connection issues, the host/IP, port, and protocol (SSH/SFTP/Telnet/raw/serial).
+- For UI bugs, a screenshot or recording is helpful.
+
+Do not include passwords, private keys, or sensitive terminal output in bug reports. Use the [Security Advisory](https://github.com/SpawnInsane/sungrazer-ssh/security) flow for issues that could expose credentials or bypass host verification.
+
+## Post-quantum badge not teal
+
+- Verify the installed client supports post-quantum exchange (`ssh -V` shows 9.9 or newer).
+- Confirm the device's key exchange policy is **Post-quantum preferred** or **Post-quantum only**, not **OpenSSH default** (which still negotiates hybrid when available).
+- If the client advertises no post-quantum method, the app refuses **Post-quantum only** rather than downgrading; switch the policy back to **OpenSSH default**.
+- The badge reports what OpenSSH actually negotiated — the app runs the system `ssh` binary and reads algorithms from its verbose debug output (`-v -E`).
+
+## Corrupted or missing credential store
+
+- If read_password reports *"The operating system no longer has this password. Update the saved login"*, the OS store entry is gone (e.g. after OS reinstall or keychain reset). Edit the saved login in **Settings → Credential vault** to restore it.
+- The vault stores `credentials.json` inside the vault directory (see the `Vault` struct in `src-tauri/src/vault.rs`). Do not edit it by hand — use the vault UI so the keyring entry stays in sync.
+- Legacy service `com.spawninsane.sungrazer-ssh.vault` is still read on upgrade; adopt happens on first read (`vault.rs:426-459`).
+
+## Network device unreachable at all
+
+- Confirm the host is reachable with `ssh user@host` from a terminal. Sungrazer SSH uses the same `ssh`/`sftp` binaries, so anything that fails there fails here too.
+- For Telnet/raw TCP, Telnet negotiates terminal type and window size; raw TCP is a byte pipe. If neither connects, check the host, port, and any firewall between client and device.
+
+## Not covered
+
+- Telnet/raw/serial session encryption: none exists. Use SSH for confidentiality.
+- Command-line import of saved logins: not supported. Use the desktop export dialog instead.

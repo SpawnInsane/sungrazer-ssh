@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guide for AI agents · Sungrazer SSH Docs</title>
+  <meta name="description" content="A machine-oriented operating guide for AI agents working with Sungrazer SSH, covering invariants, commands, data locations, and safe-change checklists.">
+  <meta name="theme-color" content="#070c14">
+  <link rel="canonical" href="https://docs.sungrazer.dev/ai-agents">
+  <link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+  <link rel="alternate" type="text/markdown" title="Markdown source" href="/content/ai-agents.md">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Sungrazer SSH Docs">
+  <meta property="og:title" content="Guide for AI agents · Sungrazer SSH Docs">
+  <meta property="og:description" content="A machine-oriented operating guide for AI agents working with Sungrazer SSH, covering invariants, commands, data locations, and safe-change checklists.">
+  <meta property="og:url" content="https://docs.sungrazer.dev/ai-agents">
+  <link rel="preload" href="/assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/assets/docs.css">
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <a class="docs-brand" href="https://sungrazer.dev/" aria-label="Sungrazer SSH website">
+        <img src="/assets/logo.svg" width="30" height="30" alt="">
+        <span class="docs-brand-word">Sungrazer<span>SSH</span></span>
+      </a>
+      <span class="docs-divider" aria-hidden="true">/</span>
+      <a class="docs-section-link" href="/">Docs</a>
+    </div>
+    <div class="topbar-right">
+      <button class="search-trigger" id="search-trigger" type="button" aria-label="Search documentation">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+        <span class="search-label">Search docs</span>
+        <kbd>Ctrl K</kbd>
+      </button>
+      <a class="topbar-icon" href="https://sungrazer.dev/" title="sungrazer.dev" aria-label="Main website">sungrazer.dev</a>
+      <a class="topbar-icon topbar-icon-gh" href="https://github.com/SpawnInsane/sungrazer-ssh" title="GitHub repository" aria-label="GitHub repository"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.36-3.88-1.36-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.78 1.19 1.78 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.7 5.4-5.27 5.69.41.36.78 1.06.78 2.14v3.17c0 .31.2.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg></a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="Documentation navigation">
+      <nav class="sidebar-nav">
+        <div class="side-group"><p class="side-label">Overview</p><a class="side-link" href="/">Documentation</a><a class="side-link" href="/changelog">Changelog</a></div>
+<div class="side-group"><p class="side-label">Guide</p><a class="side-link" href="/getting-started">Getting started</a><a class="side-link" href="/devices">Device library</a><a class="side-link" href="/sessions">Sessions &amp; Tabs</a><a class="side-link" href="/sync">Sync across computers</a><a class="side-link" href="/security">Security model</a><a class="side-link" href="/cli">Command-line reference</a></div>
+<div class="side-group"><p class="side-label">Reference</p><a class="side-link" href="/architecture">Architecture</a><a class="side-link is-active" href="/ai-agents" aria-current="page">Guide for AI agents</a><a class="side-link" href="/troubleshooting">Troubleshooting</a><a class="side-link" href="/contributing">Contributing</a></div>
+      </nav>
+      <div class="sidebar-foot">
+        <a href="https://sungrazer.dev/#download">Download Sungrazer SSH</a>
+        <a href="https://github.com/SpawnInsane/sungrazer-ssh/releases">Releases</a>
+        <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/SECURITY.md">Security policy</a>
+        <span>MPL-2.0 · © 2026 SpawnInsane</span>
+      </div>
+    </aside>
+    <div class="sidebar-scrim" id="sidebar-scrim" hidden></div>
+
+    <main class="content" id="content">
+      <div class="article-meta">
+        <span class="meta-section">Reference</span>
+        <span class="meta-sep" aria-hidden="true">/</span><span>Guide for AI agents</span>
+      </div>
+      <article class="prose">
+        <h1>Guide for AI agents</h1>
+        <p>Sungrazer SSH is a Tauri 2 desktop client for SSH, SFTP, Telnet, raw TCP, and serial consoles, with a Rust backend and TypeScript frontend. It manages a device library of saved connections and operates across Windows, macOS, and Linux. The project follows conventional commits, GPG-signed commits, signed installers, and a three-branch flow (develop → pre-release → main). AI agents must treat the repository as the single source of truth for all behaviour, configuration, and automation.</p>
+<h2 id="canonical-sources-of-truth"><a class="heading-anchor" href="#canonical-sources-of-truth" aria-hidden="true" tabindex="-1">#</a>Canonical sources of truth</h2>
+<ul>
+<li><code>README.md</code> — installation, configuration, usage, operator guidance</li>
+<li><code>AGENTS.md</code> — repository instructions for AI agents</li>
+<li><code>SECURITY.md</code> — credential handling, trust boundaries, vulnerability reporting</li>
+<li><code>body.md</code> — release-note accumulation</li>
+<li><code>llms.txt</code> and <code>llms-full.txt</code> — site-published machine-readable docs at <code>https://docs.sungrazer.dev</code></li>
+<li>Raw markdown under <code>https://docs.sungrazer.dev/content/&lt;page&gt;.md</code> for every published page</li>
+</ul>
+<h2 id="repository-map"><a class="heading-anchor" href="#repository-map" aria-hidden="true" tabindex="-1">#</a>Repository map</h2>
+<div class="table-wrap"><table><thead><tr><th>Path</th><th>Purpose</th></tr></thead><tbody><tr><td><code>docs-site/content/</code></td><td>Published Markdown pages (ai-agents.md, architecture.md, changelog.md, contributing.md, cli.md, devices.md, getting-started.md, index.md, security.md, sessions.md, troubleshooting.md)</td></tr>
+<tr><td><code>src/</code></td><td>TypeScript frontend source + <code>*.test.ts</code> unit tests</td></tr>
+<tr><td><code>src-tauri/</code></td><td>Rust backend (Cargo.toml, cli.rs, vault.rs, ssh.rs, diagnostics.rs, etc.)</td></tr>
+<tr><td><code>.github/workflows/</code></td><td>CI: <code>ai-review.yml</code>, <code>branch-flow.yml</code>, <code>build-installers.yml</code>, <code>bumpversion.yml</code>, <code>codeql.yml</code>, <code>deploy-website.yml</code>, <code>pre-release.yml</code>, <code>sync-release-version.yml</code>, <code>website.yml</code></td></tr>
+<tr><td><code>.github/scripts/</code></td><td><code>detect-program-changes.cjs</code>, <code>check-branch-flow.sh</code>, release automation helpers</td></tr>
+<tr><td><code>.github/actions/sign-commits</code></td><td>GPG-signing action imported from <code>RELEASE_GPG_KEY</code> secret</td></tr>
+<tr><td><code>renovate.json</code> / <code>.github/dependabot.yml</code></td><td>Dependency update config (base branch: <code>develop</code>)</td></tr>
+<tr><td><code>body.md</code></td><td>Release notes, accumulated between merges from <code>pre-release</code> into <code>main</code></td></tr>
+<tr><td><code>package.json</code> / <code>tsconfig.json</code> / <code>vitest.config.ts</code></td><td>Tooling config</td></tr></tbody></table></div>
+<h2 id="hard-invariants-and-constraints-an-agent-must-respect"><a class="heading-anchor" href="#hard-invariants-and-constraints-an-agent-must-respect" aria-hidden="true" tabindex="-1">#</a>Hard invariants and constraints an agent must respect</h2>
+<div class="table-wrap"><table><thead><tr><th>Invariant</th><th>Detail</th></tr></thead><tbody><tr><td><strong>Saved passwords never stored in device library</strong></td><td>Passwords exist only in the OS credential store (Keychain on macOS, Credential Manager on Windows, Secret Service on Linux). Device exports omit passwords by default.</td></tr>
+<tr><td><strong>Exports redact by default; passphrase &gt;= 8 chars required for saved logins</strong></td><td><code>--export</code> never includes passwords or vault references. The desktop export dialog includes saved logins only when <strong>Include passwords and saved logins</strong> is checked, requiring a passphrase &gt;= 8 chars (<code>bcrypt-pbkdf</code> + <code>AES-256-CBC</code> + <code>HMAC-SHA256</code>).</td></tr>
+<tr><td><strong>Never log credential-shaped values</strong></td><td>Diagnostic log redacts <code>password=</code>, <code>passphrase:</code>, <code>secret=</code>, <code>token=</code> (case-insensitive) before writing (<code>src-tauri/src/diagnostics.rs:272-324</code>).</td></tr>
+<tr><td><strong>PRs target <code>develop</code> and never push to <code>develop</code>/<code>pre-release</code>/<code>main</code></strong></td><td>All changes flow through pull requests against <code>develop</code>. Force pushes are rejected; automated dependency updates target <code>develop</code> only.</td></tr>
+<tr><td><strong>Commits must be signed with GPG</strong></td><td>Required on all three protected branches. Commits are signed via <code>.github/actions/sign-commits</code> using <code>RELEASE_GPG_KEY</code> repository secret.</td></tr>
+<tr><td><strong>Conventional commits</strong></td><td><code>fix:</code>, <code>feat:</code>, <code>chore:</code> etc. Versioning is automated from Conventional Commits; never mark a commit as breaking to request a major version.</td></tr>
+<tr><td><strong>Never let automation pick a major version</strong></td><td>Only the maintainer may create/update <code>.github/release-major-version</code>; otherwise the project refuses a new major version via automated versioning.</td></tr>
+<tr><td><strong>body.md release-note accumulation rule</strong></td><td>Release notes accumulate in <code>body.md</code> for all changes between <code>pre-release</code> → <code>main</code> merges. Reset only after a <code>pre-release</code> → <code>main</code> merge, beginning notes for the next cycle.</td></tr>
+<tr><td><strong>Update AGENTS.md instructions</strong></td><td>When repository instructions change (branch flow, release automation, screenshot rules, docs conventions), update <code>AGENTS.md</code> in the same pull request so agent guidance stays current.</td></tr>
+<tr><td><strong>Screenshot refresh rule when UI changes</strong></td><td>Capture at 1440x900 viewport, crop to the element (dialog, panel, or sidebar rail), use demo data only, blur any surviving address/hostname. Refresh every affected image in <code>docs/media/</code> and hero.png when any UI control, label, hint, tooltip, colour, icon, layout, or empty/loading/error/warning state changes.</td></tr>
+<tr><td><strong>Security-boundary changes update SECURITY.md</strong></td><td>Any change that affects trust boundaries, credential handling, deployment security, or workflow security must update <code>SECURITY.md</code> in the same PR.</td></tr></tbody></table></div>
+<h2 id="commands-to-check-build-and-test"><a class="heading-anchor" href="#commands-to-check-build-and-test" aria-hidden="true" tabindex="-1">#</a>Commands to check, build, and test</h2>
+<div class="table-wrap"><table><thead><tr><th>Action</th><th>Command</th></tr></thead><tbody><tr><td>Install dependencies</td><td><code>npm ci</code></td></tr>
+<tr><td>TypeScript type check</td><td><code>npm run check</code></td></tr>
+<tr><td>Frontend unit tests</td><td><code>npm test</code></td></tr>
+<tr><td>Build Tauri app</td><td><code>npm run tauri build</code></td></tr>
+<tr><td>Backend tests (cargo)</td><td><code>cd src-tauri &amp;&amp; cargo test</code></td></tr>
+<tr><td>Backend tests with vault</td><td><code>cd src-tauri &amp;&amp; cargo test</code> — vault-related tests require an unlocked Secret Service (Linux), Keychain (macOS), or Credential Manager (Windows) to pass.</td></tr>
+<tr><td>Release gate classifier</td><td><code>node .github/scripts/detect-program-changes.cjs &lt;changed-paths-file&gt;</code></td></tr></tbody></table></div>
+<h2 id="where-app-data-lives-per-os"><a class="heading-anchor" href="#where-app-data-lives-per-os" aria-hidden="true" tabindex="-1">#</a>Where app data lives per OS</h2>
+<div class="table-wrap"><table><thead><tr><th>OS</th><th>Default device library path</th></tr></thead><tbody><tr><td><strong>Windows</strong></td><td><code>%APPDATA%\dev.sungrazer.ssh</code></td></tr>
+<tr><td><strong>macOS</strong></td><td><code>~/Library/Application Support/dev.sungrazer.ssh</code></td></tr>
+<tr><td><strong>Linux (XDG)</strong></td><td><code>$XDG_DATA_HOME/dev.sungrazer.ssh</code> or <code>~/.local/share/dev.sungrazer.ssh</code></td></tr></tbody></table></div>
+<p>The <code>SUNGRAZER_SSH_CONFIG_DIR</code> environment variable points the headless CLI switches (<code>--list-sessions</code>, <code>--export</code>, <code>--import</code>) at another device library. The desktop app always uses its platform application-data directory.</p>
+<h2 id="operating-the-device-library-headlessly-via-cli-switches"><a class="heading-anchor" href="#operating-the-device-library-headlessly-via-cli-switches" aria-hidden="true" tabindex="-1">#</a>Operating the device library headlessly via CLI switches</h2>
+<pre><code class="hljs language-sh"><span class="hljs-comment"># List saved devices</span>
+sungrazer-ssh <span class="hljs-attr">--list-sessions</span>
+
+<span class="hljs-comment"># Export devices matching a folder pattern, excluding scratch devices</span>
+sungrazer-ssh <span class="hljs-attr">--export</span> devices.json <span class="hljs-attr">--include</span> <span class="hljs-string">&#x27;Lab/*&#x27;</span> <span class="hljs-attr">--exclude</span> <span class="hljs-string">&#x27;*scratch*&#x27;</span>
+
+<span class="hljs-comment"># Import a previously exported backup (devices only; logins not restored)</span>
+sungrazer-ssh <span class="hljs-attr">--import</span> backup.json
+</code></pre><h3 id="cli-switch-reference"><a class="heading-anchor" href="#cli-switch-reference" aria-hidden="true" tabindex="-1">#</a>CLI switch reference</h3>
+<div class="table-wrap"><table><thead><tr><th>Switch</th><th>Purpose</th></tr></thead><tbody><tr><td><code>--list-sessions</code></td><td>Print saved devices in the library. Exits after listing.</td></tr>
+<tr><td><code>--export FILE</code></td><td>Write JSON backup of saved devices to <code>FILE</code>. Never includes saved logins or vault references.</td></tr>
+<tr><td><code>--import FILE</code></td><td>Read devices from a JSON backup into the library. Does not import saved logins.</td></tr>
+<tr><td><code>--include PATTERN</code></td><td>Export only matching devices (repeatable; effective only with <code>--export</code>). Pattern matches device name, folder, or <code>folder/name</code>; supports <code>*</code> and <code>?</code>.</td></tr>
+<tr><td><code>--exclude PATTERN</code></td><td>Leave out matching devices (repeatable; effective only with <code>--export</code>).</td></tr>
+<tr><td><code>SUNGRAZER_SSH_CONFIG_DIR</code></td><td>Override default device library path per OS.</td></tr></tbody></table></div>
+<p>Filters match a device name, folder path, or <code>folder/name</code> and support <code>*</code> (any sequence) and <code>?</code> (single character). Empty patterns or patterns exceeding 120 characters are rejected.</p>
+<h2 id="safe-change-checklist-for-common-tasks"><a class="heading-anchor" href="#safe-change-checklist-for-common-tasks" aria-hidden="true" tabindex="-1">#</a>Safe-change checklist for common tasks</h2>
+<h3 id="add-a-setting"><a class="heading-anchor" href="#add-a-setting" aria-hidden="true" tabindex="-1">#</a>Add a setting</h3>
+<ol>
+<li>Define the setting in the appropriate Rust struct (for example <code>src-tauri/src/profiles.rs</code> for device-stored settings) and expose it over IPC.</li>
+<li>Add the UI control in the Settings window (TypeScript <code>src/settings-window.ts</code>).</li>
+<li>Document the setting in the relevant <code>docs-site/content/*.md</code> page.</li>
+<li>Run <code>npm run check &amp;&amp; npm test &amp;&amp; cargo test</code>; update <code>SECURITY.md</code> if a trust boundary is affected.</li>
+<li>Add a release-note entry to <code>body.md</code>; capture a 1440x900 screenshot cropped to the new control; refresh any affected images per the screenshot refresh rule.</li>
+</ol>
+<h3 id="add-a-feature"><a class="heading-anchor" href="#add-a-feature" aria-hidden="true" tabindex="-1">#</a>Add a feature</h3>
+<ol>
+<li>Implement the feature in Rust or TypeScript, adding <code>#[test]</code> / <code>vitest</code> tests alongside existing <code>src/*.test.ts</code> files.</li>
+<li>Ensure branch flow: create a feature branch from <code>develop</code>, open a PR targeting <code>develop</code>.</li>
+<li>Ensure Conventional Commits subject (e.g., <code>feat: add a serial baud picker</code>).</li>
+<li>Ensure GPG-signed commits.</li>
+<li>Run the full check suite: <code>npm ci &amp;&amp; npm run check &amp;&amp; npm test &amp;&amp; cargo test</code>.</li>
+<li>If the feature touches security boundaries, update <code>SECURITY.md</code>.</li>
+<li>Add a release-note entry to <code>body.md</code> and a documentation update to the relevant docs page.</li>
+<li>Capture UI screenshot at 1440x900, crop to element, demo data only, blur addresses.</li>
+</ol>
+<h3 id="change-ui"><a class="heading-anchor" href="#change-ui" aria-hidden="true" tabindex="-1">#</a>Change UI</h3>
+<ol>
+<li>Modify the TypeScript UI component; update any associated CSS.</li>
+<li>Verify the change against the screenshot refresh rule — any altered control, label, hint, tooltip, colour, icon, layout, or empty/loading/error/warning state requires a new 1440x900 cropped capture.</li>
+<li>Run the full check suite.</li>
+<li>If the change affects security or credential handling, update <code>SECURITY.md</code>.</li>
+<li>Add release-note entry to <code>body.md</code>; link to the updated docs page.</li>
+<li>Ensure branch flow: <code>develop</code> → <code>pre-release</code> → <code>main</code>.</li>
+</ol>
+<h3 id="change-storage-device-library-format-export-version-credential-store"><a class="heading-anchor" href="#change-storage-device-library-format-export-version-credential-store" aria-hidden="true" tabindex="-1">#</a>Change storage (device library format, export version, credential store)</h3>
+<ol>
+<li>Modify the Rust on-disk format or vault integration (<code>src-tauri/src/device_backup.rs</code>, <code>src-tauri/src/vault.rs</code>).</li>
+<li>Update the format-version detection logic if needed (v1 = plain JSON; v2 = encrypted credentials block).</li>
+<li>Run <code>cargo test</code>; vault tests require an unlocked Secret Service/Keychain/Credential Manager.</li>
+<li>If the change affects exported backup format, update <code>SECURITY.md</code> regarding encryption and passphrase requirements.</li>
+<li>Add/update docs in <code>docs-site/content/</code> for any new format or config dir behaviour.</li>
+<li>Run the full check suite and add release-note entry to <code>body.md</code>.</li>
+</ol>
+<h2 id="links-to-other-docs-pages"><a class="heading-anchor" href="#links-to-other-docs-pages" aria-hidden="true" tabindex="-1">#</a>Links to other docs pages</h2>
+<ul>
+<li><a href="/architecture" data-markdown-link="true">Architecture</a> — project architecture overview</li>
+<li><a href="/security" data-markdown-link="true">Security model</a> — credential vault, export encryption, host keys, post-quantum key exchange, signed updates</li>
+<li><a href="/cli" data-markdown-link="true">Command-line reference</a> — headless export and import switches</li>
+<li><a href="/devices" data-markdown-link="true">Device library</a> — folders, import/export, credentials, connection defaults, key exchange</li>
+<li><a href="/sessions" data-markdown-link="true">Sessions &amp; Tabs</a> — tabs, layouts, snapshots, command window, logging, keyword highlighting, known hosts, logon automation, terminal emulations</li>
+<li><a href="/getting-started" data-markdown-link="true">Getting started</a> — install, add first devices, connect, workspace layout</li>
+<li><a href="/troubleshooting" data-markdown-link="true">Troubleshooting</a> — common fixes grounded in code and README</li>
+<li><a href="/contributing" data-markdown-link="true">Contributing</a> — branch flow, commit signing, release-note rules, CI workflows, how to report issues</li>
+<li><a href="/" data-markdown-link="true">Index</a> — manual and internals reference</li>
+</ul>
+
+      </article>
+
+      <footer class="article-foot">
+        <div class="article-source">
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/docs-site/content/ai-agents.md" rel="noopener">Edit on GitHub <span aria-hidden="true">↗</span></a>
+          <a href="/content/ai-agents.md" data-raw-link>View as Markdown</a>
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh" rel="noopener">Source repository <span aria-hidden="true">↗</span></a>
+        </div>
+        <div class="article-foot-meta">
+          <span>Found a problem? Open an <a href="https://github.com/SpawnInsane/sungrazer-ssh/issues" rel="noopener">issue</a> or read <a href="/contributing">Contributing</a>.</span>
+          <span>AI agents: this page is at <code>https://docs.sungrazer.dev/content/ai-agents.md</code></span>
+        </div>
+      </footer>
+
+      <nav class="pager" aria-label="Pagination"><a class="pager-link pager-prev" href="/architecture"><span>Previous</span><strong>Architecture</strong></a><a class="pager-link pager-next" href="/troubleshooting"><span>Next</span><strong>Troubleshooting</strong></a></nav>
+    </main>
+
+    <nav class="toc" aria-label="On this page"><p class="toc-label">On this page</p><a class="toc-link toc-depth-2" href="#canonical-sources-of-truth">Canonical sources of truth</a><a class="toc-link toc-depth-2" href="#repository-map">Repository map</a><a class="toc-link toc-depth-2" href="#hard-invariants-and-constraints-an-agent-must-respect">Hard invariants and constraints an agent must respect</a><a class="toc-link toc-depth-2" href="#commands-to-check-build-and-test">Commands to check, build, and test</a><a class="toc-link toc-depth-2" href="#where-app-data-lives-per-os">Where app data lives per OS</a><a class="toc-link toc-depth-2" href="#operating-the-device-library-headlessly-via-cli-switches">Operating the device library headlessly via CLI switches</a><a class="toc-link toc-depth-3" href="#cli-switch-reference">CLI switch reference</a><a class="toc-link toc-depth-2" href="#safe-change-checklist-for-common-tasks">Safe-change checklist for common tasks</a><a class="toc-link toc-depth-3" href="#add-a-setting">Add a setting</a><a class="toc-link toc-depth-3" href="#add-a-feature">Add a feature</a><a class="toc-link toc-depth-3" href="#change-ui">Change UI</a><a class="toc-link toc-depth-3" href="#change-storage-device-library-format-export-version-credential-store">Change storage (device library format, export version, credential store)</a><a class="toc-link toc-depth-2" href="#links-to-other-docs-pages">Links to other docs pages</a></nav>
+  </div>
+
+  <dialog class="search-dialog" id="search-dialog" aria-label="Search documentation">
+    <div class="search-box">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+      <input id="search-input" type="search" placeholder="Search titles, headings and text…" autocomplete="off" spellcheck="false" aria-label="Search query">
+      <kbd>Esc</kbd>
+    </div>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="Search results"></ul>
+    <p class="search-hint" id="search-hint">Type to search across every page. <span aria-hidden="true">↑↓</span> to move, <span aria-hidden="true">Enter</span> to open.</p>
+  </dialog>
+
+  <script src="/assets/docs.js" defer></script>
+</body>
+</html>

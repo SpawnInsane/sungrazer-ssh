@@ -1,0 +1,135 @@
+<!-- Source: https://docs.sungrazer.dev/devices -->
+
+Sungrazer SSH keeps a whole network reachable from one window. The **Device Manager** is the left rail of the desktop view; it lists every saved device as a folder or session, lets you expand/collapse branches, drag items between tabs, and create new top-level folders via right-click on the blank space. Double-clicking a saved device or pressing **Enter** connects it immediately. Right-click menus offer connect, open SFTP, edit settings, move, or export redacted profiles (`Shift+F10`).
+
+## Folders
+
+- Create a top-level folder by right-clicking the **Device Manager** heading or an empty area.
+- Expand or collapse any folder with its arrow; add subfolders, rename it, or move it. **Cut folder** and **Paste folder** move a branch across folders.
+- Delete a folder asks for confirmation before removing the folder and the saved devices inside it.
+
+The saved order persists between launches. Width, compact list mode, and minimized state are remembered while search is active.
+
+## Selecting and arranging
+
+- Click a session or folder to select it. **Shift-click** selects the visible range; **Alt-click**, **Ctrl-click**, or **Command-click** toggles single items.
+- Drag the selection onto a folder, or onto the **Device Manager** heading, to move it to the top level.
+- Drag sessions above or below a sibling, or drop folders along the top or bottom edge of a sibling, to reorder them. Move up and down in the right-click menu do the same from the keyboard.
+- Resize the Device Manager width by dragging its right edge; double-click or press **Enter** on it, or use arrow keys.
+
+Toolbar buttons expand or collapse every folder at once, switch the list to **compact** mode (names only), and minimize the panel to a narrow rail. All actions are disabled while a search is active because search shows every match open.
+
+## Search
+
+Search matches name, folder, host, username, description, or protocol. End a search with `/` to match folders recursively. Use the terminal search bar (**Find**, `Ctrl+Shift+F`) for live output queries.
+
+## Importing and exporting devices
+
+### Import / export formats
+
+Settings → Import and export reads three formats:
+
+1. A Sungrazer SSH JSON backup,
+2. CSV/TSV with a header row,
+3. Another SSH client's settings export XML.
+
+### Export dialog
+
+Opens an export dialog that writes a JSON backup. By default the backup holds devices only — no passwords and no local vault references. Check **Include passwords and saved logins** to add the passwords saved for the exported devices and every login in the credential store; the dialog then requires a passphrase of at least 8 characters and encrypts the saved logins with it. Skipping the passphrase imports devices without the saved logins. Re-importing the same backup refreshes those logins instead of duplicating them.
+
+From a settings export (JSON or XML) also carries over:
+
+- Session and folder names
+- SSH, SFTP, Telnet, raw TCP transports
+- Hosts, usernames, ports, descriptions, identity file paths, and jump hosts
+- Saved logins become vault entries; session-only passwords stay bound to that session
+
+### CSV and TSV
+
+Use a header row. Required column:
+
+| Column | Required | Meaning |
+| --- | --- | --- |
+| `host` | Yes | Hostname or IP address of the device. |
+| `name` | No | Name shown in the device library. |
+| `username` | No | Login name for the device. |
+| `port` | No | Port to connect to. |
+| `group` | No | Folder path, e.g. `Lab / Switches`. |
+| `description` | No | Free-text note for the device. |
+| `protocol` | No | One of `ssh`, `sftp`, `telnet`, or `raw`. |
+
+Manage multiple profiles at once, change description/folder/username/port in bulk, or share selected profiles via **Export selected**. Exports up to 32 MB import in one step.
+
+### From another client's settings export (XML)
+
+An XML export can carry over folders, transports, jump hosts, identity paths, and the saved logins themselves. Each password is decrypted in the app and written straight to the OS credential store, never to the device library. If the export was protected with a configuration passphrase, the import asks for it once and lets you skip the logins it cannot unlock. Passwords are encrypted with a user-chosen passphrase when included.
+
+### Bulk edits & limits
+
+- RDP, serial, local shell, and template sessions are skipped.
+- Empty folders are not created.
+- Folder paths longer than 60 characters keep their deepest folders.
+- Progress during export shows each stage with a filling ring; large exports may show a progress window.
+
+## Connection defaults
+
+**Settings → Connection defaults** prefills SSH options and terminal preferences in Express connect and new profiles. Leave **Username** and **Port** blank to use OpenSSH configuration or the client defaults.
+
+Profiles can specify:
+
+- Identity and certificate paths.
+- Jump hosts, including a comma-separated chain.
+- Keepalives, compression, agent forwarding, and X11 forwarding.
+- A SOCKS port and TCP forwards. App-configured forward listeners request loopback binding; OpenSSH configuration can supply additional rules.
+
+Telnet and raw TCP are built into Sungrazer SSH. Telnet negotiates terminal type and window size, so resizing the window reaches the device.
+
+Verify unknown host fingerprints against a trusted source before accepting them in the terminal.
+
+## Credentials (vault basics)
+
+Open **Settings → Credential vault**, then select a saved login in the device editor. A username on the saved login takes precedence over the device username.
+
+Passwords are stored in the operating system credential store:
+- Linux: Secret Service
+- macOS: Keychain
+- Windows: Credential Manager
+
+To save a password you need a direct SSH or SFTP connection and an OpenSSH client with `SSH_ASKPASS` support. On the first connection compare the fingerprint in the host key dialog with a trusted source before selecting **Trust host key**. OpenSSH records the accepted key and continues the connection with the saved password. Use **Connect manually** or **Express connect** for jump hosts, keyboard-interactive authentication, or MFA.
+
+## SSH options per device / connection
+
+- Identity file path and certificate path.
+- Jump hosts (comma-separated chain).
+- Keepalives, compression, agent forwarding, and X11 forwarding.
+- SOCKS port and TCP forwards.
+
+## Key exchange (SSH options → Key exchange)
+
+Each SSH device can set its key exchange under **SSH options → Key exchange**:
+
+| Option | Behavior |
+| --- | --- |
+| **OpenSSH default** | Leaves the order to the client, which already prefers a post-quantum hybrid. |
+| **Post-quantum preferred** | Puts every post-quantum method the client offers first and keeps classical methods as fallback. |
+| **Post-quantum only** | Refuses to connect unless a post-quantum method is negotiated. |
+
+The editor shows what the installed client supports and disables the post-quantum choices when none exist. The Windows inbox client (9.5p2) supports none; install **Win32-OpenSSH 9.9 or newer** to enable this feature.
+
+The status bar turns the badge teal with a soft glow and adds a smaller **PQ Safe** line when the negotiated key exchange is a post-quantum hybrid. Its tooltip marks a host key as post-quantum when the server proves an ML-DSA key. Key agreement and authentication are reported separately: a hybrid key exchange protects recorded traffic from later decryption, while the host key algorithm says how the device proved its identity.
+
+## Legacy host keys
+
+Some older network devices present only an RSA host key signed with SHA-1 (`ssh-rsa`). Sungrazer SSH tries modern algorithms first and, only when the device offers nothing newer, retries offering `ssh-rsa`. The host key fingerprint is still verified before any password is sent. Devices presenting only DSA (`ssh-dss`) keys cannot be reached, because current OpenSSH no longer supports DSA.
+
+## Command-line backup
+
+The `sungrazer-ssh` binary also operates on the same device library headlessly:
+
+```sh
+sungrazer-ssh --list-sessions
+sungrazer-ssh --export devices.json --include 'Lab/*' --exclude '*scratch*'
+sungrazer-ssh --import devices.json
+```
+
+The command-line `--export` never includes passwords or local vault references; use the desktop export dialog to include saved logins protected by a passphrase. Filters match a device name, folder, or `folder/name` and support `*` and `?`. See the [Command-line reference](cli.md) for all switches and the `SUNGRAZER_SSH_CONFIG_DIR` environment variable.

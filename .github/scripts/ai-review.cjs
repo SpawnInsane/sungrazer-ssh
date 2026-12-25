@@ -140,6 +140,13 @@ function parseReview(raw) {
     verdict: normalizeVerdict(parsed.verdict),
     summary: typeof parsed.summary === "string" ? parsed.summary.trim() : "",
     blocking: entries(parsed.blocking),
+    // Numbers of prior blocking findings the model says this delta fixed or a
+    // maintainer answered; null when the model did not send the field at all.
+    resolvedPrior: Array.isArray(parsed.resolved_prior)
+      ? parsed.resolved_prior
+          .map((value) => Number(value))
+          .filter((value) => Number.isInteger(value) && value > 0)
+      : null,
     notes: (Array.isArray(parsed.notes) ? parsed.notes : []).filter((note) => typeof note === "string").map((note) => note.trim()).filter(Boolean),
   };
 }
@@ -234,7 +241,13 @@ function mergeReviews(reviews, { label = "full diff, no truncation" } = {}) {
   const summary = `Reviewed all ${reviews.length} diff chunks (${label}).${
     summaries.length ? `\n\n${summaries.join("\n\n")}` : ""
   }`;
-  return { verdict, summary, blocking, notes };
+  // Confirmations are trusted only when every chunk reported them; each chunk
+  // judged the full prior list, so the union is the set of findings resolved.
+  const resolvedLists = reviews.map((review) => review.resolvedPrior);
+  const resolvedPrior = resolvedLists.every((list) => Array.isArray(list))
+    ? [...new Set(resolvedLists.flat())].sort((left, right) => left - right)
+    : null;
+  return { verdict, summary, blocking, notes, resolvedPrior };
 }
 
 /** The bot review recorded for this commit, if it can be trusted to decide. */
@@ -296,16 +309,53 @@ function findPreviousReview(reviews, headSha, login = "github-actions[bot]", isA
   return candidates[0] || null;
 }
 
+/**
+ * File path of a `diff --git` header line, tolerating quoted paths. For a
+ * rename this is the new (b/) path, so a finding recorded against the old path
+ * never matches a hunk and is carried over — conservative by design.
+ */
+function diffPath(line) {
+  const match = /^diff --git (?:"a\/(.*?)"|a\/(.*?)) (?:"b\/(.*?)"|b\/(.*?))$/.exec(line);
+  if (!match) return null;
+  return (match[3] ?? match[4] ?? match[1] ?? match[2] ?? "").trim();
+}
+
 /** File paths named by a unified diff's `diff --git` headers. */
 function touchedFiles(diff) {
   const files = new Set();
-  const pattern = /^diff --git a\/(.+?) b\/(.+)$/gm;
-  let match;
-  while ((match = pattern.exec(String(diff || ""))) !== null) {
-    files.add(match[1].trim());
-    files.add(match[2].trim());
+  for (const line of String(diff || "").split("\n")) {
+    if (!line.startsWith("diff --git ")) continue;
+    const path = diffPath(line);
+    if (path) files.add(path);
+    const raw = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+    if (raw) {
+      files.add(raw[1].trim());
+      files.add(raw[2].trim());
+    }
   }
   return files;
+}
+
+/** New-file line ranges each diff file's `@@` hunks touch. */
+function hunkRanges(diff) {
+  const ranges = new Map();
+  let current = null;
+  for (const line of String(diff || "").split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      current = diffPath(line);
+      continue;
+    }
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (hunk && current) {
+      const start = Number(hunk[1]);
+      // A zero-count hunk (pure deletion, or a pure insertion's empty old side)
+      // still gets a one-line span at its start so that boundary is re-judged.
+      const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
+      if (!ranges.has(current)) ranges.set(current, []);
+      ranges.get(current).push([start, start + Math.max(count, 1) - 1]);
+    }
+  }
+  return ranges;
 }
 
 const FINDINGS_MARKER = "<!-- findings:";
@@ -347,25 +397,86 @@ function decodeFindings(body) {
 }
 
 /**
- * Carry forward findings from the previous review whose files the incremental
- * delta did not touch: the model only saw the delta, so it cannot tell whether
- * those were fixed. Returns null when the previous review blocked but its
- * findings cannot be recovered — the caller must then review the full diff
- * rather than risk silently clearing a block.
+ * 1-based numbers of prior findings a maintainer has explicitly answered since
+ * the previous review. A trusted human review or comment posted after the
+ * prior review's submitted_at counts only when it references the finding
+ * specifically: by its prompt number (`P2`), by the finding's file and line
+ * (`ai-review.yml:86`, `ai-review.yml line 86`), or by its full title. A bare
+ * mention of the file or a stale reply is not an answer. The workflow's own
+ * reviews and entries without a timestamp never count.
  */
-function carryOverFindings({ review, priorReview, delta }) {
+function answeredFindings({ findings, priorReview, reviews = [], comments = [], login = "github-actions[bot]" }) {
+  const since = String((priorReview && priorReview.submitted_at) || "");
+  const replies = [];
+  for (const entry of [...(reviews || []), ...(comments || [])]) {
+    if (!isTrustedPeer(entry, login)) continue;
+    if (entry.user && entry.user.login === login) continue;
+    const at = String(entry.submitted_at || entry.created_at || "");
+    if (!at) continue;
+    if (since && at <= since) continue;
+    if (typeof entry.body === "string" && entry.body.trim()) replies.push(entry.body.toLowerCase());
+  }
+  const answered = new Set();
+  if (!replies.length) return answered;
+  const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  (findings || []).forEach((finding, index) => {
+    const number = index + 1;
+    const file = String(finding.file || "").toLowerCase();
+    const base = file.split("/").pop() || file;
+    const title = String(finding.title || "").toLowerCase().trim();
+    const line = Number.isInteger(finding.line) ? finding.line : null;
+    const byNumber = new RegExp(`\\bP${number}\\b`, "i");
+    const byFileLine =
+      file && line !== null
+        ? new RegExp(`(?:${escape(file)}|${escape(base)})\\D{0,16}?(?::|line\\s+)${line}\\b`, "i")
+        : null;
+    const referenced = replies.some(
+      (text) =>
+        byNumber.test(text) ||
+        (byFileLine !== null && byFileLine.test(text)) ||
+        (title.length > 12 && text.includes(title)),
+    );
+    if (referenced) answered.add(number);
+  });
+  return answered;
+}
+
+/**
+ * Carry forward blocking findings from the previous review unless the model
+ * explicitly confirmed them fixed or answered. `resolvedPrior` is the list of
+ * 1-based finding numbers the model marked resolved after seeing the delta and
+ * the maintainer discussion. When the model did not report the field at all,
+ * fall back to a conservative rule: a finding is only treated as re-judged when
+ * this delta changes the lines it points at; everything else stays open.
+ * Returns null when the previous review blocked but its findings cannot be
+ * recovered — the caller must then review the full diff rather than risk
+ * silently clearing a block.
+ */
+function carryOverFindings({ review, priorReview, delta, resolvedPrior = null, answeredPrior = null }) {
+  if (priorReview.state === "DISMISSED") return { review, carried: [] };
   const previous = decodeFindings(priorReview.body);
   if (previous === null) {
     return priorReview.state === "CHANGES_REQUESTED" ? null : { review, carried: [] };
   }
-  const changed = touchedFiles(delta);
-  const carried = previous.filter((finding) => !finding.file || !changed.has(finding.file));
+  const answered = answeredPrior instanceof Set ? answeredPrior : new Set(answeredPrior || []);
+  const resolved =
+    Array.isArray(resolvedPrior) || answered.size
+      ? new Set([...(Array.isArray(resolvedPrior) ? resolvedPrior : []), ...answered])
+      : null;
+  const ranges = resolved ? null : hunkRanges(delta);
+  const stillOpen = (finding, index) => {
+    if (resolved) return !resolved.has(index + 1);
+    if (!finding.file || finding.line == null) return true;
+    const spans = (ranges && ranges.get(finding.file)) || [];
+    return !spans.some(([from, to]) => finding.line >= from - 5 && finding.line <= to + 5);
+  };
+  const carried = previous.filter((finding, index) => stillOpen(finding, index));
   if (!carried.length) return { review, carried: [] };
   const key = (finding) => `${finding.file}|${finding.title || String(finding.detail).split("\n")[0]}`;
   const seen = new Set((review.blocking || []).map(key));
   const extra = carried.filter((finding) => !seen.has(key(finding)));
   if (!extra.length) return { review, carried: [] };
-  const summary = `${review.summary ? `${review.summary}\n\n` : ""}${extra.length} blocking finding(s) from the previous review carry over: their files were not changed in this pass.`;
+  const summary = `${review.summary ? `${review.summary}\n\n` : ""}${extra.length} blocking finding(s) from the previous review carry over: this pass did not resolve them.`;
   return {
     review: {
       ...review,
@@ -456,7 +567,14 @@ async function github(path, init = {}) {
   return response.status === 204 ? null : response.json();
 }
 
-function buildPrompt({ repository, number, title, body, diff, discussion, part }) {
+function buildPrompt({ repository, number, title, body, diff, discussion, part, priorFindings = [] }) {
+  const prior = (Array.isArray(priorFindings) ? priorFindings : [])
+    .map((finding, index) => {
+      const location = finding.file ? `${finding.file}${finding.line ? `:${finding.line}` : ""}` : "(no file)";
+      const detail = finding.detail ? `\n   ${String(finding.detail).replace(/\n/g, "\n   ")}` : "";
+      return `P${index + 1}. ${location} — ${finding.title || "(untitled)"}${detail}`;
+    })
+    .join("\n");
   return [
     {
       role: "system",
@@ -466,8 +584,13 @@ function buildPrompt({ repository, number, title, body, diff, discussion, part }
         "Review the diff for real defects: incorrect logic, unhandled errors, security or trust-boundary mistakes, data loss, broken state, missing tests for changed behaviour, and workflow or release risks.",
         "Do not report style preferences, naming, or speculation about code you cannot see.",
         'When previous discussion is included, a maintainer answer to an earlier finding is evidence. Do not raise that finding again unless the answer is demonstrably wrong, and say exactly what it gets wrong if you do. Findings that were already fixed in a later commit are not findings.',
+        prior
+          ? 'This review covers only a delta. Previous blocking findings are listed with P numbers: decide each one against this delta and the discussion. A finding is resolved only when this delta changes the lines it points at, or a maintainer answered it; put the numbers of resolved findings in "resolved_prior". Every prior finding must appear in exactly one place: under "blocking" with the same file, line, title and detail if unresolved, or as a number in "resolved_prior" if resolved. Never omit one.'
+          : "",
         "Answer with a single JSON object and nothing else:",
-        '{"verdict":"request_changes"|"comment","summary":"one paragraph","blocking":[{"file":"path","line":42,"title":"short imperative title","detail":"why it matters and how to fix"}],"notes":["optional nit or test suggestion"]}',
+        prior
+          ? '{"verdict":"request_changes"|"comment","summary":"one paragraph","blocking":[{"file":"path","line":42,"title":"short imperative title","detail":"why it matters and how to fix"}],"resolved_prior":[1],"notes":["optional nit or test suggestion"]}'
+          : '{"verdict":"request_changes"|"comment","summary":"one paragraph","blocking":[{"file":"path","line":42,"title":"short imperative title","detail":"why it matters and how to fix"}],"notes":["optional nit or test suggestion"]}',
         'Use verdict "request_changes" only for problems that must be fixed before merging; otherwise "comment". Keep the answer under 400 words.',
       ].join(" "),
     },
@@ -478,6 +601,7 @@ function buildPrompt({ repository, number, title, body, diff, discussion, part }
         `Pull request #${number}: ${title}`,
         body.trim() ? `Description:\n${body.trim().slice(0, 4000)}` : "Description: (empty)",
         discussion ? `\nPrevious review discussion (newest last):\n${discussion}` : "",
+        prior ? `\nPrevious blocking findings (confirm each against this delta):\n${prior}` : "",
         "",
         part ? `Diff (part ${part}; review this chunk for defects, and do not assume this fragment is the whole change):` : "Diff:",
         "```diff",
@@ -621,7 +745,13 @@ function chooseReviewDiff({ reviews, headSha, login = "github-actions[bot]", raw
     }
     const files = touchedFiles(delta).size;
     log(`Incremental review: ${delta.length} of ${raw.length} characters changed since ${candidate.sha.slice(0, 7)} (${files} file(s)).`);
-    return { diff: delta, incremental: { since: candidate.sha.slice(0, 7), files }, previous: candidate.review };
+    return {
+      diff: delta,
+      incremental: { since: candidate.sha.slice(0, 7), files },
+      // A maintainer-dismissed review is still a valid diff base, but its
+      // findings are not carried into the new review.
+      previous: candidate.review.state === "DISMISSED" ? null : candidate.review,
+    };
   } catch (error) {
     log(`Falling back to the full diff: ${error.message}`);
     return fallback;
@@ -670,6 +800,7 @@ async function main() {
     raw,
     log: (message) => console.log(message),
   });
+  const priorFindings = incremental && previous ? decodeFindings(previous.body) || [] : [];
   const maxChunkChars = Number(process.env.OPENROUTER_MAX_DIFF || 60000);
   const chunks = diff.trim() ? chunkDiff(diff, maxChunkChars) : [];
   if (diff.trim() && chunks.length === 0) {
@@ -721,6 +852,7 @@ async function main() {
           diff: chunk,
           discussion,
           part: `${index + 1} of ${chunks.length}`,
+          priorFindings,
         }),
       );
       console.log(`Finished diff chunk ${index + 1}/${chunks.length}.`);
@@ -734,7 +866,20 @@ async function main() {
   }
 
   if (incremental && previous) {
-    const carried = carryOverFindings({ review, priorReview: previous, delta: diff });
+    const answeredPrior = answeredFindings({
+      findings: priorFindings,
+      priorReview: previous,
+      reviews,
+      comments,
+      login,
+    });
+    const carried = carryOverFindings({
+      review,
+      priorReview: previous,
+      delta: diff,
+      resolvedPrior: review.resolvedPrior ?? null,
+      answeredPrior,
+    });
     if (carried) {
       review = carried.review;
       if (carried.carried.length) {
@@ -774,4 +919,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { alreadyReviewed, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, carryOverFindings, chunkDiff, chooseReviewDiff, cleanComment, decodeFindings, encodeFindings, findPreviousReview, isTrustedPeer, mapPool, mergeReviews, normalizeVerdict, parseReview, reviewRequestBody, reviewSha, splitDiffSections, stripHtmlComments, touchedFiles };
+module.exports = { alreadyReviewed, answeredFindings, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, carryOverFindings, chunkDiff, chooseReviewDiff, cleanComment, decodeFindings, encodeFindings, findPreviousReview, isTrustedPeer, mapPool, mergeReviews, normalizeVerdict, parseReview, reviewRequestBody, reviewSha, splitDiffSections, stripHtmlComments, touchedFiles };

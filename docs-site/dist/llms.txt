@@ -1,0 +1,40 @@
+# Sungrazer SSH
+
+> Manual and internals reference for Sungrazer SSH — for the people who run networks and the AI agents that work alongside them.
+
+Sungrazer SSH is a free (MPL-2.0) desktop application built with Tauri 2, Rust, TypeScript, and xterm.js.
+It keeps a full network reachable from one window: a device library, SSH/SFTP via the system OpenSSH client,
+Telnet, raw TCP and serial consoles, workspace snapshots, broadcast commands, and a live security badge.
+Repository: https://github.com/SpawnInsane/sungrazer-ssh
+Website: https://sungrazer.dev
+
+## Documentation pages
+- [Documentation](https://docs.sungrazer.dev/): Manual and internals reference for Sungrazer SSH — for the people who run networks and the AI agents that work alongside them.
+- [Changelog](https://docs.sungrazer.dev/changelog): Every stable Sungrazer SSH release with its notes, newest first, straight from the GitHub Releases feed.
+- [Getting started](https://docs.sungrazer.dev/getting-started): Install Sungrazer SSH, add your first devices, connect, and learn the workspace layout.
+- [Device library](https://docs.sungrazer.dev/devices): How to manage saved SSH devices — folders, adding/connecting, searching, importing/exporting CSV/JSON/XML, credentials, defaults, and key exchange.
+- [Sessions & Tabs](https://docs.sungrazer.dev/sessions): Managing multiple terminal sessions — tabs, columns/rows layouts, active sessions dialog, snapshots, command windows, logging, keyword highlighting, known hosts, logon automation, and terminal emulations.
+- [Sync across computers](https://docs.sungrazer.dev/sync): Keep the device library and saved logins in step across computers with end-to-end encryption — free cloud-folder or WebDAV sync, or the Sungrazer Sync subscription.
+- [Security model](https://docs.sungrazer.dev/security): Security boundaries, credential handling, post-quantum exchange, and vulnerability reporting for Sungrazer SSH
+- [Command-line reference](https://docs.sungrazer.dev/cli): Binary name, headless switches, environment config, and backup format for Sungrazer SSH
+- [Architecture](https://docs.sungrazer.dev/architecture): Technical reference for the Sungrazer SSH desktop client (Tauri 2 + Rust + TypeScript + xterm.js), covering data flow, module map, session lifecycle, credential store, update signing, and build/test flow.
+- [Guide for AI agents](https://docs.sungrazer.dev/ai-agents): A machine-oriented operating guide for AI agents working with Sungrazer SSH, covering invariants, commands, data locations, and safe-change checklists.
+- [Troubleshooting](https://docs.sungrazer.dev/troubleshooting): Practical fixes for common issues in Sungrazer SSH, grounded in code and README
+- [Contributing](https://docs.sungrazer.dev/contributing): How to set up a Sungrazer SSH development environment, follow the branch flow and commit rules, keep release notes current, and report issues.
+
+## Machine-readable
+- [llms-full.txt](https://docs.sungrazer.dev/llms-full.txt): Every documentation page in one plain-text file
+- [search-index.json](https://docs.sungrazer.dev/search-index.json): Titles, headings and text for local search
+
+- [Documentation (Markdown)](https://docs.sungrazer.dev/content/index.md)
+- [Changelog (Markdown)](https://docs.sungrazer.dev/content/changelog.md)
+- [Getting started (Markdown)](https://docs.sungrazer.dev/content/getting-started.md)
+- [Device library (Markdown)](https://docs.sungrazer.dev/content/devices.md)
+- [Sessions & Tabs (Markdown)](https://docs.sungrazer.dev/content/sessions.md)
+- [Sync across computers (Markdown)](https://docs.sungrazer.dev/content/sync.md)
+- [Security model (Markdown)](https://docs.sungrazer.dev/content/security.md)
+- [Command-line reference (Markdown)](https://docs.sungrazer.dev/content/cli.md)
+- [Architecture (Markdown)](https://docs.sungrazer.dev/content/architecture.md)
+- [Guide for AI agents (Markdown)](https://docs.sungrazer.dev/content/ai-agents.md)
+- [Troubleshooting (Markdown)](https://docs.sungrazer.dev/content/troubleshooting.md)
+- [Contributing (Markdown)](https://docs.sungrazer.dev/content/contributing.md)
