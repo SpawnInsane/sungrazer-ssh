@@ -28,7 +28,7 @@ pub enum CredentialScope {
     Session,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Credential {
     id: Uuid,
     name: String,
@@ -54,6 +54,66 @@ pub struct CredentialFields {
 pub struct Vault {
     file: PathBuf,
     lock: Mutex<()>,
+}
+
+/// One saved login handed to the backup encoder. The password stays zeroized
+/// in memory and is only serialized inside the encrypted payload.
+pub(crate) struct ExportedVaultCredential {
+    pub id: Uuid,
+    pub name: String,
+    pub username: String,
+    pub scope: CredentialScope,
+    pub password: Zeroizing<String>,
+}
+
+/// One saved login handed to the sync engine, with its password only when the
+/// sync is configured to carry saved logins.
+pub(crate) struct SyncVaultEntry {
+    pub id: Uuid,
+    pub name: String,
+    pub username: String,
+    pub scope: CredentialScope,
+    pub password: Option<Zeroizing<String>>,
+}
+
+/// Result of importing one login from a backup or settings export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ImportedLogin {
+    pub id: Uuid,
+    /// The vault already held this export's login, so the import refreshed it
+    /// in place instead of creating a new entry.
+    pub duplicate: bool,
+}
+
+/// Why an imported login was not stored. `Skipped` is a benign per-entry
+/// condition (invalid entry data); `Failed` is a storage, permission or
+/// locked-store failure that must be surfaced so the caller does not treat the
+/// whole import as successful. An entry that already exists is not an error:
+/// it is refreshed in place and reported through `ImportedLogin::duplicate`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ImportLoginError {
+    Skipped(String),
+    Failed(String),
+}
+
+impl ImportLoginError {
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::Skipped(message) | Self::Failed(message) => message,
+        }
+    }
+
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::Skipped(message) | Self::Failed(message) => message,
+        }
+    }
+}
+
+impl std::fmt::Display for ImportLoginError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.message())
+    }
 }
 
 impl Vault {
@@ -123,6 +183,32 @@ impl Vault {
             .ok_or("This saved login is missing. Edit the device or reconnect manually.")?;
         let password = read_password(item.id)?;
         Ok((item.username, password))
+    }
+
+    /// Saved logins an encrypted device backup carries: every shared vault
+    /// login plus each session login one of the exported devices references.
+    pub(crate) fn export_credentials(
+        &self,
+        referenced: &HashSet<Uuid>,
+    ) -> Result<Vec<ExportedVaultCredential>, String> {
+        let _lock = self.transaction()?;
+        let entries = self.read()?;
+        let mut exported = Vec::new();
+        for entry in entries {
+            let included = entry.scope == CredentialScope::Shared || referenced.contains(&entry.id);
+            if !included {
+                continue;
+            }
+            let password = read_password(entry.id)?;
+            exported.push(ExportedVaultCredential {
+                id: entry.id,
+                name: entry.name,
+                username: entry.username,
+                scope: entry.scope,
+                password,
+            });
+        }
+        Ok(exported)
     }
 
     fn save(&self, id: Option<Uuid>, fields: CredentialFields) -> Result<Vec<Credential>, String> {
@@ -280,18 +366,49 @@ impl Vault {
         username: &str,
         password: &Zeroizing<String>,
         scope: CredentialScope,
-    ) -> Result<Uuid, String> {
+    ) -> Result<Uuid, ImportLoginError> {
+        self.import_login_tracked(key, source, name, username, password, scope)
+            .map(|imported| imported.id)
+    }
+
+    /// Like `import_login`, but also reports whether the vault already held
+    /// this export's login (a duplicate refreshed in place).
+    pub(crate) fn import_login_tracked(
+        &self,
+        key: &str,
+        source: &str,
+        name: &str,
+        username: &str,
+        password: &Zeroizing<String>,
+        scope: CredentialScope,
+    ) -> Result<ImportedLogin, ImportLoginError> {
         let key = key.trim();
         let source = source.trim();
         if key.is_empty() || source.is_empty() {
-            return Err("The settings export is missing the login's identity.".into());
+            return Err(ImportLoginError::Skipped(
+                "The settings export is missing the login's identity.".into(),
+            ));
         }
         if key.chars().count() > 300 || source.chars().count() > 300 {
-            return Err("The settings export carries an unusable login identity.".into());
+            return Err(ImportLoginError::Skipped(
+                "The settings export carries an unusable login identity.".into(),
+            ));
+        }
+        // These are per-entry data problems: skip the entry without treating
+        // the whole import as a storage failure.
+        if !crate::ssh::valid_username(username) {
+            return Err(ImportLoginError::Skipped(
+                "Enter a valid SSH username, or leave it blank to use the device username.".into(),
+            ));
+        }
+        if let Err(error) = validate_password(password) {
+            return Err(ImportLoginError::Skipped(error));
         }
         let (existing, label) = {
-            let _lock = self.transaction()?;
-            let entries = self.read()?;
+            let _lock = self
+                .transaction()
+                .map_err(ImportLoginError::Failed)?;
+            let entries = self.read().map_err(ImportLoginError::Failed)?;
             let trimmed = name.trim();
             match entries.iter().find(|entry| {
                 entry.import_source.as_deref() == Some(source)
@@ -302,16 +419,19 @@ impl Vault {
                 None => (None, free_label(&entries, trimmed, username)),
             }
         };
-        let entries = self.upsert(
-            existing,
-            CredentialFields {
-                name: label.clone(),
-                username: username.to_owned(),
-                password: Some(password.as_str().to_owned()),
-            },
-            Some(scope),
-            Some((source.to_owned(), key.to_owned())),
-        )?;
+        let duplicate = existing.is_some();
+        let entries = self
+            .upsert(
+                existing,
+                CredentialFields {
+                    name: label.clone(),
+                    username: username.to_owned(),
+                    password: Some(password.as_str().to_owned()),
+                },
+                Some(scope),
+                Some((source.to_owned(), key.to_owned())),
+            )
+            .map_err(ImportLoginError::Failed)?;
         entries
             .iter()
             .find(|entry| {
@@ -319,8 +439,166 @@ impl Vault {
                     && entry.import_key.as_deref() == Some(key)
                     && entry.username == username
             })
-            .map(|entry| entry.id)
-            .ok_or_else(|| "The imported login could not be stored.".to_string())
+            .map(|entry| ImportedLogin {
+                id: entry.id,
+                duplicate,
+            })
+            .ok_or_else(|| {
+                ImportLoginError::Failed("The imported login could not be stored.".to_string())
+            })
+    }
+
+    /// Every saved login for the sync engine. Passwords are read only when
+    /// `include_passwords` is true; a login whose OS entry is gone yields
+    /// `None` rather than failing the whole sync.
+    pub(crate) fn sync_snapshot(&self, include_passwords: bool) -> Result<Vec<SyncVaultEntry>, String> {
+        let _lock = self.transaction()?;
+        let entries = self.read()?;
+        let mut result = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let password = if include_passwords {
+                password_for_sync(entry.id)?
+            } else {
+                None
+            };
+            result.push(SyncVaultEntry {
+                id: entry.id,
+                name: entry.name,
+                username: entry.username,
+                scope: entry.scope,
+                password,
+            });
+        }
+        Ok(result)
+    }
+
+    /// Apply synced logins: upserts write the index and the OS credential
+    /// store, deletes remove both. Entries the sync did not mention are kept.
+    pub(crate) fn apply_sync(
+        &self,
+        upserts: Vec<SyncVaultEntry>,
+        deletes: Vec<Uuid>,
+    ) -> Result<(), String> {
+        for entry in &upserts {
+            let name = entry.name.trim();
+            if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+                return Err("A synced login has an invalid name.".into());
+            }
+            if !crate::ssh::valid_username(&entry.username) {
+                return Err(format!(
+                    "The synced login \"{name}\" has an invalid username."
+                ));
+            }
+            if let Some(password) = &entry.password {
+                validate_password(password)?;
+            }
+        }
+        let _lock = self.transaction()?;
+        let mut entries = self.read()?;
+        let mut changed_index = false;
+        let existing_ids: HashSet<Uuid> = entries.iter().map(|entry| entry.id).collect();
+        let delete_set: HashSet<Uuid> = deletes.into_iter().collect();
+        let upsert_ids: HashSet<Uuid> = upserts.iter().map(|entry| entry.id).collect();
+
+        // Remove deleted labels from the index, but leave their OS secrets in
+        // place until the new index has been written so a later failure cannot
+        // leave an index pointing at a password that is already gone.
+        for id in &delete_set {
+            if upsert_ids.contains(id) {
+                continue;
+            }
+            if let Some(index) = entries.iter().position(|entry| entry.id == *id) {
+                entries.remove(index);
+                changed_index = true;
+            }
+        }
+        for entry in &upserts {
+            let name = entry.name.trim().to_owned();
+            let username = entry.username.trim().to_owned();
+            let (import_source, import_key) = entries
+                .iter()
+                .find(|item| item.id == entry.id)
+                .map(|item| (item.import_source.clone(), item.import_key.clone()))
+                .unwrap_or((None, None));
+            let stored = Credential {
+                id: entry.id,
+                name,
+                username,
+                scope: entry.scope,
+                import_source,
+                import_key,
+            };
+            match entries.iter_mut().find(|item| item.id == entry.id) {
+                Some(existing) => {
+                    if *existing != stored {
+                        *existing = stored;
+                        changed_index = true;
+                    }
+                }
+                None => {
+                    entries.push(stored);
+                    changed_index = true;
+                }
+            }
+        }
+
+        // Write the new passwords first, keeping the previous values so they
+        // can be restored if a later write or the index save fails.
+        let mut applied: Vec<(Uuid, Option<Zeroizing<String>>)> = Vec::new();
+        for entry in &upserts {
+            let Some(password) = &entry.password else {
+                continue;
+            };
+            let secret = key(entry.id)?;
+            let previous = match secret.get_password() {
+                Ok(previous) => Some(Zeroizing::new(previous)),
+                Err(keyring::Error::NoEntry) => None,
+                Err(error) => return Err(keyring_error(error)),
+            };
+            if let Err(error) = secret.set_password(password.as_str()) {
+                for (id, previous) in applied.iter().rev() {
+                    restore_password(*id, previous.as_ref().map(|value| value.as_str()));
+                }
+                return Err(keyring_error(error));
+            }
+            applied.push((entry.id, previous));
+        }
+        if changed_index {
+            if let Err(error) = self.write(&entries) {
+                for (id, previous) in applied.iter().rev() {
+                    restore_password(*id, previous.as_ref().map(|value| value.as_str()));
+                }
+                return Err(error);
+            }
+        }
+        for (id, _) in &applied {
+            forget_legacy_if_current_readable(*id);
+        }
+        // The index no longer references these logins, so removing their OS
+        // secrets is now safe.
+        let mut delete_error: Option<String> = None;
+        for id in delete_set {
+            if upsert_ids.contains(&id) || !existing_ids.contains(&id) {
+                continue;
+            }
+            let secret = match key(id) {
+                Ok(secret) => secret,
+                Err(error) => {
+                    delete_error.get_or_insert(error);
+                    continue;
+                }
+            };
+            match delete_password(&secret) {
+                Ok(()) => delete_legacy(id),
+                Err(error) => {
+                    delete_error.get_or_insert(error);
+                }
+            }
+        }
+        if let Some(error) = delete_error {
+            return Err(error);
+        }
+        Ok(())
     }
 }
 
@@ -423,6 +701,32 @@ fn read_password(id: Uuid) -> Result<Zeroizing<String>, String> {
     }
 }
 
+/// Read a login's password for sync; a missing OS entry is reported as `None`
+/// so one absent password does not fail the whole sync.
+fn password_for_sync(id: Uuid) -> Result<Option<Zeroizing<String>>, String> {
+    let entry = key(id)?;
+    match entry.get_password() {
+        Ok(password) => {
+            let password = Zeroizing::new(password);
+            validate_password(&password)?;
+            Ok(Some(password))
+        }
+        Err(keyring::Error::NoEntry) => {
+            let legacy = legacy_key(id)?;
+            match legacy.get_password() {
+                Ok(password) => {
+                    let password = Zeroizing::new(password);
+                    validate_password(&password)?;
+                    Ok(Some(password))
+                }
+                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(error) => Err(keyring_error(error)),
+            }
+        }
+        Err(error) => Err(keyring_error(error)),
+    }
+}
+
 /// Drop the previous-service copy once this one can be read back. A save that
 /// did not take must not cost the only copy of the password.
 fn forget_legacy_if_current_readable(id: Uuid) {
@@ -448,6 +752,21 @@ fn delete_password(entry: &keyring::Entry) -> Result<(), String> {
     match entry.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(error) => Err(keyring_error(error)),
+    }
+}
+
+/// Best-effort restore of a password written during a failed sync apply.
+fn restore_password(id: Uuid, previous: Option<&str>) {
+    let Ok(entry) = key(id) else {
+        return;
+    };
+    match previous {
+        Some(previous) => {
+            let _ = entry.set_password(previous);
+        }
+        None => {
+            let _ = delete_password(&entry);
+        }
     }
 }
 
@@ -510,6 +829,82 @@ pub async fn delete_credential(app: tauri::AppHandle, id: Uuid) -> Result<Vec<Cr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_apply_keeps_login_index_without_passwords() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Vault::new(directory.path().to_path_buf());
+        let id = Uuid::new_v4();
+        vault
+            .apply_sync(
+                vec![SyncVaultEntry {
+                    id,
+                    name: "Core login".into(),
+                    username: "netops".into(),
+                    scope: CredentialScope::Shared,
+                    password: None,
+                }],
+                vec![],
+            )
+            .unwrap();
+        let entries = vault.read().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "Core login");
+        let snapshot = vault.sync_snapshot(false).unwrap();
+        assert_eq!(snapshot.len(), 1);
+        assert!(snapshot[0].password.is_none());
+        assert_eq!(snapshot[0].id, id);
+        // A login name that would violate the editor rules is refused before
+        // anything is written.
+        let bad = vault.apply_sync(
+            vec![SyncVaultEntry {
+                id: Uuid::new_v4(),
+                name: "x".repeat(81),
+                username: "netops".into(),
+                scope: CredentialScope::Shared,
+                password: None,
+            }],
+            vec![],
+        );
+        assert!(bad.is_err());
+    }
+
+    #[test]
+    fn sync_apply_preserves_import_metadata() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Vault::new(directory.path().to_path_buf());
+        let id = Uuid::new_v4();
+        vault
+            .write(&[Credential {
+                id,
+                name: "Imported login".into(),
+                username: "netops".into(),
+                scope: CredentialScope::Shared,
+                import_source: Some("export-a".into()),
+                import_key: Some("credential:site login".into()),
+            }])
+            .unwrap();
+        vault
+            .apply_sync(
+                vec![SyncVaultEntry {
+                    id,
+                    name: "Renamed by sync".into(),
+                    username: "netops".into(),
+                    scope: CredentialScope::Shared,
+                    password: None,
+                }],
+                vec![],
+            )
+            .unwrap();
+        let entries = vault.read().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "Renamed by sync");
+        assert_eq!(entries[0].import_source.as_deref(), Some("export-a"));
+        assert_eq!(
+            entries[0].import_key.as_deref(),
+            Some("credential:site login")
+        );
+    }
 
     #[test]
     fn application_metadata_contains_only_login_labels() {
@@ -582,6 +977,63 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[1].name, "Site login (2)");
         assert_eq!(entries[1].username, "admin");
+    }
+
+    #[test]
+    fn import_errors_distinguish_skipped_entries_from_store_failures() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Vault::new(directory.path().to_path_buf());
+        let password = Zeroizing::new("secret".to_string());
+        // Invalid entry data is a benign per-entry skip.
+        let bad_username = vault
+            .import_login_tracked(
+                "credential:site login",
+                "export-a",
+                "Site login",
+                "bad\nuser",
+                &password,
+                CredentialScope::Shared,
+            )
+            .unwrap_err();
+        assert!(matches!(bad_username, ImportLoginError::Skipped(_)));
+        let empty_password = vault
+            .import_login_tracked(
+                "credential:site login",
+                "export-a",
+                "Site login",
+                "netops",
+                &Zeroizing::new(String::new()),
+                CredentialScope::Shared,
+            )
+            .unwrap_err();
+        assert!(matches!(empty_password, ImportLoginError::Skipped(_)));
+        assert!(vault.read().unwrap().is_empty());
+
+        // Importing the same export login twice refreshes it in place and
+        // reports the second import as a duplicate.
+        let first = vault
+            .import_login_tracked(
+                "credential:site login",
+                "export-a",
+                "Site login",
+                "netops",
+                &password,
+                CredentialScope::Shared,
+            )
+            .unwrap();
+        assert!(!first.duplicate);
+        let again = vault
+            .import_login_tracked(
+                "credential:site login",
+                "export-a",
+                "Site login",
+                "netops",
+                &password,
+                CredentialScope::Shared,
+            )
+            .unwrap();
+        assert!(again.duplicate);
+        assert_eq!(again.id, first.id);
     }
 
     #[test]

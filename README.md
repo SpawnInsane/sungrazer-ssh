@@ -10,6 +10,8 @@
 </p>
 
 <p align="center">
+  <a href="https://sungrazer.dev">Website</a> ·
+  <a href="https://docs.sungrazer.dev">Docs</a> ·
   <a href="https://github.com/SpawnInsane/sungrazer-ssh/releases">Download</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#command-line">Command line</a>
@@ -50,6 +52,7 @@ backend is Rust with Tauri 2 and the terminal front end is xterm.js.
 - [Automate logon and logging](#automate-logon-and-logging)
 - [Terminal emulation](#terminal-emulation)
 - [Credentials](#credentials)
+- [Sync across computers](#sync-across-computers)
 - [Legacy host keys](#legacy-host-keys)
 - [Post-quantum key exchange](#post-quantum-key-exchange)
 - [Updates](#updates)
@@ -80,7 +83,22 @@ npm ci
 npm run tauri build
 ```
 
-That packages the app for the current platform. See the
+That packages the app for the current platform; it does **not** open it. Launch
+the built binary or bundle yourself:
+
+```sh
+./src-tauri/target/release/sungrazer-ssh
+# or the AppImage that `tauri build` wrote:
+chmod +x src-tauri/target/release/bundle/appimage/*.AppImage
+./src-tauri/target/release/bundle/appimage/*.AppImage
+```
+
+For a development build that starts the app automatically, run
+`npm run tauri dev` (it serves the frontend on port 1420 and launches the
+window). On Linux, if the binary exits or shows a blank window under Wayland or
+NVIDIA, try `WEBKIT_DISABLE_DMABUF_RENDERER=1 ./src-tauri/target/release/sungrazer-ssh`
+or `GDK_BACKEND=x11 ./src-tauri/target/release/sungrazer-ssh`; an AppImage needs
+FUSE 2 or can be run with `--appimage-extract-and-run`. See the
 [Tauri packaging and signing guide](https://v2.tauri.app/distribute/) for
 platform requirements.
 
@@ -94,8 +112,13 @@ platform requirements.
   amber on CBC, 3DES, RC4, MD5, or SHA-1, and labels Telnet, raw TCP, and serial
   as **Unencrypted**. See [Terminal security badge](#terminal-security-badge).
 - **Passwords in the operating system vault.** Saved logins live in Keychain,
-  Credential Manager, or Secret Service, and every export and backup omits them.
+  Credential Manager, or Secret Service. Device backups omit them by default;
+  an export can include them only when protected with a passphrase you choose.
   See [Credentials](#credentials).
+- **End-to-end encrypted sync.** Keep devices and saved logins in step across
+  computers with a free sync file in your cloud folder or a free WebDAV server,
+  or the $5/month Sungrazer Sync subscription. Everything is encrypted before
+  it leaves your computer. See [Sync across computers](#sync-across-computers).
 - **Migration from another SSH client.** One import carries over folders,
   transports, jump hosts, identity paths, and the saved logins themselves — each
   password decrypted once and written straight to the vault.
@@ -122,11 +145,11 @@ The workspace header carries a **gear** button, a **Tools** menu, and a **Find**
 button. The gear opens a Settings window with a scrollable list of sections and a
 search field pinned at the top of that list; the sections are Terminal,
 Keyboard shortcuts, Connection defaults, Command library, Keyword highlighting,
-Credential vault, Known hosts, Import and export, Diagnostics, and Updates. Open it with the gear button or
+Credential vault, Known hosts, Sync, Import and export, Diagnostics, and Updates. Open it with the gear button or
 **Ctrl+,**; terminal settings apply immediately. **Tools** holds the actions that
 work on the current workspace: local shells, serial consoles, the command
 window, the byte inspector, the input composer, session logs, transcripts, and
-the scratchpad. **Find**, or **Ctrl+Shift+F**, opens the terminal search bar.
+the scratchpad. **Find**, or **Ctrl+F**, opens the terminal search bar.
 
 <p align="center"><img src="docs/media/settings-window.png" alt="The gear button opens the Settings window: a left rail lists settings sections, with a search field pinned at the top" width="820"></p>
 
@@ -170,7 +193,7 @@ accelerators a terminal operator expects.
 | Copy selection | Ctrl+Shift+C, Ctrl+Insert |
 | Paste | Ctrl+Shift+V, Shift+Insert |
 | Select all output | Ctrl+Shift+A |
-| Find in terminal | Ctrl+Shift+F |
+| Find in terminal | Ctrl+F |
 | Clear screen | Ctrl+Shift+K |
 | Reset terminal | Not assigned |
 
@@ -266,8 +289,25 @@ while it is open.
 - **Settings → Import and export** reads three formats: a Sungrazer SSH JSON
   backup, CSV/TSV with a header row, and another SSH client's settings export
   XML.
-- **Settings → Import and export** writes a JSON backup. Exports never include
-  passwords or local vault references.
+- **Settings → Import and export** (and **Export selected** in the device
+  manager or the session list) opens an export dialog that writes a JSON
+  backup. By default the backup holds devices only: no passwords and no local
+  vault references. Check **Include passwords and saved logins** to add the
+  passwords saved for the exported devices and every login in the credential
+  vault; the dialog then requires a passphrase of at least 8 characters and
+  encrypts the saved logins with it.
+- Importing a backup that carries saved logins asks for that passphrase,
+  restores the logins into the credential store, and relinks each device to its
+  saved login. Skipping the passphrase imports the devices without the saved
+  logins. Re-importing the same backup refreshes its logins instead of
+  duplicating them.
+- A backup written from the desktop app also carries the appearance settings —
+  the app theme, accent colour, UI font size, line height, and density — and
+  importing it applies them. An appearance block is validated strictly: unknown
+  keys, unknown themes, invalid colours, or out-of-range values reject the file
+  with a clear message instead of falling back silently, and appearance never
+  touches credentials or connections. Backups without an appearance block leave
+  the current appearance alone.
 
 ### From a settings export
 
@@ -308,6 +348,8 @@ Use a header row. The `host` column is required.
 **Manage devices** opens multiple profiles at once, or changes their
 description, folder, username, or port in bulk. **Export selected** shares just
 the selected profiles and omits usernames, key paths, and jump hosts by default.
+It opens the same export dialog, so saved logins can be included with a
+passphrase there too.
 
 ## Connection defaults
 
@@ -337,8 +379,9 @@ in the terminal.
 <p align="center"><img src="docs/media/active-sessions.png" alt="The active sessions dialog listing open sessions with disconnect and reconnect actions" width="475"></p>
 
 - Right-click a tab to clone, disconnect, reconnect, rename, save, or edit the
-  session. Right-click terminal output to copy, review a clipboard paste, find
-  text, or open the command library for that terminal.
+  session, or to close the tab, other tabs, tabs to its right, disconnected
+  tabs, or all tabs. Right-click terminal output to copy, review a clipboard
+  paste, find text, or open the command library for that terminal.
 - **Layout** switches between tabs, columns, and rows.
 - **Active sessions** filters sessions, disconnects, reconnects, or closes them
   in bulk, and clones or reorders a selected session. Disconnecting keeps the
@@ -348,10 +391,44 @@ in the terminal.
   current** captures the current sessions and layout under the selected
   snapshot name. **Open on startup** makes that snapshot take precedence over
   reopening the last saved device tabs.
+- **Settings → Appearance** picks a named window theme (Midnight, Graphite,
+  Paper, or High contrast), follows the system, or matches the terminal colour
+  scheme, and sets an accent colour from presets or a custom colour. Button and
+  focus colours are derived to stay readable, and a warning appears when a
+  custom accent has too little contrast against the background. UI font size
+  (12–18 px), line height, and a Comfortable or Compact density are set in the
+  same pane; compact density tightens list rows, dialog padding, and toolbar
+  heights across the window, and the native window title bar and background
+  follow the active theme. Changes apply immediately.
 - **Settings → Terminal** reopens saved SSH and SFTP device tabs at startup;
-  this is off by default. Device and Express connect terminal preferences can
-  override appearance, scrollback, terminal size, and the SSH `TERM` value. The
-  same pane can stop the app from confirming a multiline paste.
+  this is off by default. It also chooses a terminal colour scheme (including
+  following the system), enforces a minimum text contrast ratio (off, WCAG AA,
+  or WCAG AAA), picks the font family, weight, bold weight, line height and
+  letter spacing, sets the cursor style, blink, width and inactive look, adjusts
+  the padding around the terminal, toggles bright bold text, chooses whether
+  the bundled JetBrains Mono face (SIL OFL) leads the font stack, enables
+  programming ligatures (off by default; needs a font with ligatures and can
+  affect column alignment), selects Unicode 11 character widths, turns on the
+  WebGL renderer (off by default; falls back to the DOM renderer if the
+  context is lost), and can stop the app from confirming a multiline paste.
+  Background opacity (20–100%), blur
+  radius, and an optional PNG, JPEG, WebP, or GIF image (up to 1.5 MB) with
+  cover, contain, stretch, or tile fit and a dim level soften the terminal;
+  while either is active the app automatically enforces at least WCAG AA text
+  contrast and keeps the text background from sitting at full brightness over
+  an image. On Windows the window is made transparent while a translucent
+  background is active; other platforms keep the opaque shell. Device and
+  Express connect terminal
+  preferences can override the colour scheme, font family, weights, line
+  height, letter spacing, padding, cursor style, blink, width and inactive
+  look, contrast floor, scrollback, terminal size, and the SSH `TERM` value —
+  leaving any field blank inherits the app default.
+- **Settings → Colour schemes** imports a palette from an iTerm2
+  `.itermcolors` file, a Windows Terminal scheme JSON, plain ANSI-slot JSON, or
+  a scheme copied from this app, by paste or file. Edit any custom scheme per
+  colour (with a reset on each slot), duplicate a built-in scheme, copy a
+  scheme as JSON to share, or delete it. Custom schemes join the terminal
+  colour scheme list and travel in device backups.
 - Pasting text with line breaks opens **Confirm multi-line paste**, which shows
   the destination and the clipboard contents, how many lines the paste would
   run, and a **Do not show this dialog again** choice. Tick **Override line
@@ -462,7 +539,9 @@ editor. A username on the saved login takes precedence over the device
 username.
 Passwords are stored in the operating system credential store: an unlocked
 Secret Service on Linux, Keychain on macOS, Credential Manager on Windows.
-Device backups omit passwords and local vault references.
+Device backups omit passwords and local vault references unless you choose
+**Include passwords and saved logins** in the export dialog, which requires a
+passphrase and encrypts them.
 
 Saved passwords require a direct SSH or SFTP connection and an OpenSSH client
 with `SSH_ASKPASS` support. On the first connection, compare the fingerprint in
@@ -470,6 +549,57 @@ the host key dialog with a trusted source before selecting **Trust host key**.
 OpenSSH records the accepted key and continues the connection with the saved
 password. Use **Connect manually** or **Express connect** for jump hosts,
 keyboard-interactive authentication, or MFA.
+
+## Sync across computers
+
+Open **Settings → Sync** to keep the device library, and optionally the saved
+logins, in step across computers. Sync is off until you set it up and every
+record is encrypted on your computer before it is uploaded. Choose one of three
+providers:
+
+| Provider | Cost | What it needs |
+| --- | --- | --- |
+| **Sync file in a cloud folder** | Free | A folder inside a cloud drive you already sync (Dropbox, OneDrive, iCloud Drive, Nextcloud, …). |
+| **WebDAV server** | Free | A WebDAV folder URL, username, and password over HTTPS. |
+| **Sungrazer Sync** | $5/month | An account key from the Sungrazer Sync subscription ([subscribe on the website](https://sungrazer.dev/#sync)). After checkout completes, Sungrazer emails a one-time claim link to the checkout address; open it to reveal the key once, then paste it here. The server stores the encrypted file plus account metadata (checkout email, Stripe customer/subscription ids, account-key hash, claim-token hash, and a pending account key until first claim). |
+
+The $5/month Sungrazer Sync price only covers the cost of running the sync
+relay server. Two free options — a cloud folder or your own WebDAV server —
+are available and do the same sync with the same encryption; no sync feature is
+reserved for the paid option.
+
+To start, pick a provider, choose **Create a new sync**, enter a sync passphrase
+of at least 10 characters, and choose whether to **Sync saved logins and
+passwords**. The one-time recovery code is shown once; store it safely, because
+it is the only way to join another computer if you forget the passphrase. On
+the next computer, choose **Join an existing sync** at the same location and
+enter the passphrase, or the recovery code. Select **Sync now** to exchange
+changes; a ring-style progress window shows the current stage (checking the
+location, syncing records, uploading, finishing) and the pane shows the last
+result and how many records moved. Setting up a sync shows the same progress
+window while keys are prepared or unlocked and records are exchanged. While
+Sungrazer SSH is open it also checks the sync location about every two
+minutes and refreshes the device list when another computer's changes arrive.
+
+After checkout, the Stripe success page only carries the Checkout session id; the account key is revealed only through the one-time claim link emailed to the address used at checkout (the link works once and includes a separate emailed claim token, so the session id alone cannot claim the key).
+
+Lost the Sungrazer Sync account key? Enter the email used at checkout at `https://sync.sungrazer.dev/recover.html` and follow the one-time link emailed from `noreply@sungrazer.dev`. It issues a new account key and stops the old one from working; the encrypted sync file and your sync passphrase or recovery code are unchanged, so you still need that passphrase or recovery code to decrypt the library on the new key. To manage or cancel the subscription, update the payment card, or view invoices, open `https://billing.sungrazer.dev/billing.html` and enter the account key, or sign in with your checkout email using Stripe's [billing login link](https://billing.stripe.com/p/login/eVqdR9gGU7g1gVn0sH1Jm00).
+
+Each device and login is a separate encrypted record. A change made on one
+computer is pushed and pulled on the next sync; when the same record changed on
+two computers, the edit already in the sync file wins and the local losing edit
+is kept encrypted under `sync/conflicts/` in the app data folder. Deleting a
+device or login removes it
+from the other computers. Before remote changes are applied, copies of
+`profiles.json` and `credentials.json` are saved under `sync/backups/`.
+
+Not synced: the device rail's folder order and collapsed state, the command
+library, keyword sets, shortcuts, connection defaults, terminal appearance,
+snapshots, logs, `known_hosts`, and the diagnostic log. **Disconnect** stops
+syncing on that computer and removes its sync key while keeping the local
+device library and saved logins. Losing both the passphrase and the recovery
+code is unrecoverable; no key is stored on the server. The
+[security model](SECURITY.md) describes the encryption and transport checks.
 
 ## Legacy host keys
 
@@ -554,15 +684,18 @@ sungrazer-ssh --import devices.json
 | `--exclude PATTERN` | Leave out matching devices; repeatable, `--export` only. |
 
 Filters match a device name, folder, or `folder/name` and support `*` and `?`.
-Exports never include passwords or local vault references. Set
-`SUNGRAZER_SSH_CONFIG_DIR` to point the headless switches at another device
-library. On Windows, run the executable from a terminal to see output.
+The command-line `--export` never includes passwords or local vault references;
+use the desktop export dialog to include saved logins protected by a passphrase.
+`--import` reads the devices from a version-1 or version-2 backup and does not
+import saved logins. Set `SUNGRAZER_SSH_CONFIG_DIR` to point the headless
+switches at another device library. On Windows, run the executable from a
+terminal to see output.
 
 ## Security and license
 
 Report vulnerabilities privately using the [security policy](SECURITY.md).
-Sungrazer SSH is released under the [Mozilla Public License 2.0](LICENSE.md).
+Sungrazer SSH is released under the [MPL-2.0](https://github.com/SpawnInsane/sungrazer-ssh/blob/main/LICENSE.md).
 You can use it at work, modify it, and ship it inside a commercial or closed
 product; the condition is that changes you make to Sungrazer SSH's own files
 have to be published under the same license, so a fork cannot be closed off.
-The name and logo are covered separately by the [trademark policy](TRADEMARK.md).
+The name and logo are covered separately by the [trademark policy](https://github.com/SpawnInsane/sungrazer-ssh/blob/main/TRADEMARK.md).

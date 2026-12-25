@@ -394,10 +394,32 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = Profiles::new(directory.path().to_owned());
         let path = directory.path().join("backup.json");
-        std::fs::write(&path, r#"{"version": 2, "devices": []}"#).unwrap();
+        std::fs::write(&path, r#"{"version": 3, "devices": []}"#).unwrap();
         assert!(store.import_backup(&path).is_err());
         std::fs::write(&path, "not json").unwrap();
         assert!(store.import_backup(&path).is_err());
+    }
+
+    #[test]
+    fn rejects_version_two_backups_in_the_cli_with_a_desktop_app_hint() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let path = directory.path().join("backup.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "version": 2,
+                "devices": [
+                    {"name": "Core", "group": "Lab", "host": "core.example", "username": "", "credentialKey": "backup:login:1"}
+                ],
+                "credentials": {"format": "sungrazer-credentials", "version": 1}
+            }"#,
+        )
+        .unwrap();
+        let error = store.import_backup(&path).unwrap_err();
+        assert!(error.contains("saved logins"), "error explains why: {error}");
+        assert!(error.contains("desktop app"), "error points to the desktop app: {error}");
+        assert!(store.summarize().unwrap().is_empty());
     }
 
     #[test]

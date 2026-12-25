@@ -1,18 +1,23 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
+import { WebglAddon } from "@xterm/addon-webgl";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
+import { LigaturesAddon } from "@xterm/addon-ligatures";
 import "@xterm/xterm/css/xterm.css";
 import "./style.css";
 import * as desktop from "./desktop";
 import type { Endpoint, KeyExchangePolicy, Profile, SerialOptions, SessionCipher, SessionKind, SshCapabilities } from "./desktop";
 import { icon, type Icon } from "./icons";
 import { bindDeviceManager } from "./device-library";
+import { bindDeviceExport } from "./device-export";
 import { bindSavedSessions } from "./saved-sessions";
 import { bindSidebarLayout } from "./sidebar-layout";
 import { bindCommandLibrary, type CommandTarget } from "./command-library";
 import { bindContextMenu, bindContextMenuControls, openContextMenu, type ContextAction } from "./context-menu";
+import { selectTabsToClose, type TabCloseScope } from "./tab-close";
 import { bindCredentialVault } from "./credential-vault";
-import { buildDeviceBackup, keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
+import { keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
 import type { SettingsLogin } from "./settings-export";
 import type { Layout, SessionDescriptor, Snapshot, TerminalSettings } from "./workspace";
 import { createHighlighter, type Highlighter } from "./highlight";
@@ -20,7 +25,8 @@ import { bindKeywordEditor, keywords } from "./keyword-highlighting";
 import { LogonRunner, emptyLogonActions, formatExpectSend, parseExpectSend, type LogonActions } from "./logon";
 import { bindCommandWindow, type SendScope } from "./command-window";
 import { bindButtonBar } from "./button-bar";
-import { describeUpdate, downloadProgress, notesPreview, parseUpdatePreferences, publishedLabel, releasePageUrl, type UpdateInfo } from "./updates";
+import { describeUpdate, downloadProgress, parseUpdatePreferences, publishedLabel, releasePageUrl, type UpdateInfo } from "./updates";
+import { renderReleaseNotes } from "./release-notes-view";
 import versionInfo from "./version.json";
 import { buildIssueUrl, detectPlatform, type FeedbackKind } from "./feedback";
 import { bindKnownHosts } from "./known-hosts";
@@ -30,10 +36,38 @@ import { defaultLogSettings } from "./desktop";
 import type { LogSettings } from "./desktop";
 import { protocolInfo } from "./protocols";
 import { importLabel, importPercent, ringOffset, type ImportStage } from "./import-progress";
+import { syncProgressLabel, syncProgressPercent, type SyncProgressStage } from "./sync-progress";
 import { describeCipher, describeKeyExchange } from "./session-cipher";
 import { importLogins } from "./import-logins";
 import { actionsForChord, chordFromEvent, loadBindings, type ShortcutBindings } from "./shortcuts";
 import { bindShortcutSettings } from "./shortcut-settings";
+import { bindSyncSettings } from "./sync-settings";
+import { listen } from "@tauri-apps/api/event";
+import {
+  accentContrastWarning, accentPresets, normalizeHexColor, parseAccent, parseThemeSelection,
+  resolveAppTheme, themeFromLegacyMode, withAccent, type ThemeSelection,
+} from "./app-themes";
+import type { AppearanceTokens, ResolvedAppearance } from "./app-appearance";
+import { chromeBaseForScheme, chromeTokensForScheme } from "./scheme-chrome";
+import { clampUiFontSize, clampUiLineHeight, parseUiDensity, readUiAppearance } from "./ui-appearance";
+import {
+  clampCursorWidth, clampFontWeight, clampFontWeightBold, clampLetterSpacing, clampLineHeight,
+  clampTerminalPadding, DEFAULT_TERMINAL_APPEARANCE, FONT_FAMILY_SUGGESTIONS,
+  parseCursorInactiveStyle, parseCursorStyle, terminalFontFamily,
+} from "./terminal-typography";
+
+import { appearanceForExport } from "./appearance-export";
+import {
+  backgroundLayerStyle, backgroundWithAlpha, clampBackgroundBlur, clampBackgroundDim, clampBackgroundOpacity,
+  DEFAULT_TERMINAL_BACKGROUND, effectiveContrastFloor, effectiveThemeAlpha, isTranslucent,
+  normalizeTerminalBackground, parseBackgroundFit, parseBackgroundImage, validateBackgroundImage,
+  type BackgroundFit, type TerminalBackground,
+} from "./terminal-background";
+import { DEFAULT_BRIGHT_BOLD, DEFAULT_MINIMUM_CONTRAST_RATIO, colourSchemes } from "./terminal-schemes";
+import {
+  createCustomScheme, EDITABLE_SLOTS, importScheme, isKnownScheme, MAX_CUSTOM_SCHEMES, mergeCustomSchemes, parseCustomSchemes,
+  resetSchemeSlot, resolveSchemeWithCustom, schemeShareJson, setSchemeSlot, type CustomScheme, type EditableSlot,
+} from "./custom-schemes";
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 for (const item of document.querySelectorAll<HTMLElement>("[data-icon]")) {
@@ -74,6 +108,10 @@ const forwardDirection = element<HTMLSelectElement>("forward-direction");
 const terminalFields = {
   theme: "terminalTheme", cursor: "terminalCursor", fontSize: "terminalFontSize", scrollback: "terminalScrollback",
   columns: "terminalColumns", rows: "terminalRows", term: "terminalTerm",
+  fontFamily: "terminalFontFamily", fontWeight: "terminalFontWeight", fontWeightBold: "terminalFontWeightBold",
+  lineHeight: "terminalLineHeight", letterSpacing: "terminalLetterSpacing", padding: "terminalPadding",
+  cursorBlink: "terminalCursorBlink", cursorWidth: "terminalCursorWidth", cursorInactive: "terminalCursorInactive",
+  minimumContrastRatio: "terminalContrastFloor",
 } as const;
 
 let profiles: Profile[] = [];
@@ -90,6 +128,19 @@ async function loadSshCapabilities(): Promise<SshCapabilities | null> {
 let libraryError = "";
 let layout: Layout = "tabs";
 let settings = readStored<TerminalSettings>(keys.settings, { theme: "dark", fontSize: 14, scrollback: 5000, confirmMultilinePaste: true });
+const storedAppTheme = readStored<string>(keys.appTheme, "");
+let appThemeId: ThemeSelection = storedAppTheme
+  ? parseThemeSelection(storedAppTheme)
+  : themeFromLegacyMode(readStored<unknown>(keys.appearance, null));
+let accentColor = parseAccent(readStored<unknown>(keys.appAccent, ""));
+let customSchemes: CustomScheme[] = (() => {
+  try {
+    return parseCustomSchemes(readStored<unknown>(keys.customSchemes, []));
+  } catch {
+    return [];
+  }
+})();
+let uiAppearance = readUiAppearance();
 let snapshots = readStored<Snapshot[]>(keys.snapshots, []);
 
 type SessionState = "starting" | "open" | "stopping" | "ended";
@@ -106,6 +157,8 @@ interface Session extends SessionDescriptor {
   terminal: Terminal;
   fit: FitAddon;
   find: SearchAddon;
+  webgl: WebglAddon | null;
+  ligatures: LigaturesAddon | null;
   state: SessionState;
   detail: string;
   id: string | null;
@@ -540,49 +593,103 @@ removeConfirm.addEventListener("click", async () => {
   }
 });
 
-const colors = {
-  background: "#0b111a",
-  foreground: "#d7e1ee",
-  cursor: "#6be6b7",
-  selectionBackground: "#2a4456",
-  black: "#1b2735",
-  red: "#f48586",
-  green: "#81deb3",
-  yellow: "#f1cb87",
-  blue: "#88b7f3",
-  magenta: "#c6a8ee",
-  cyan: "#83d4e4",
-  white: "#e8edf4",
-};
-
 const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 
-function terminalTheme(preference = settings.theme) {
-  const theme = preference === "system" ? (systemTheme.matches ? "dark" : "light") : preference;
-  if (theme === "light") {
-    return {
-      background: "#f6f8fb", foreground: "#102033", cursor: "#0c6149", selectionBackground: "#c1d9ef",
-      black: "#163047", red: "#a42232", green: "#287044", yellow: "#775400", blue: "#245ea6",
-      magenta: "#754694", cyan: "#146376", white: "#eef1f5",
-    };
+/** Tokens and base mode for the currently selected app theme. */
+function currentAppearanceTheme(): { tokens: AppearanceTokens; base: ResolvedAppearance } {
+  if (appThemeId === "terminal") {
+    const scheme = resolveSchemeWithCustom(customSchemes, storedScheme(settings.theme), systemTheme.matches);
+    return { tokens: chromeTokensForScheme(scheme), base: chromeBaseForScheme(scheme) };
   }
-  if (theme === "solarized") {
-    return {
-      background: "#002b36", foreground: "#93a1a1", cursor: "#eee8d5", selectionBackground: "#294f58",
-      black: "#073642", red: "#dc322f", green: "#859900", yellow: "#b58900", blue: "#268bd2",
-      magenta: "#d33682", cyan: "#2aa198", white: "#eee8d5",
-    };
+  const theme = resolveAppTheme(appThemeId, systemTheme.matches);
+  return { tokens: theme.tokens, base: theme.base };
+}
+
+/** Apply the resolved theme and accent tokens, colour scheme, and theme-colour meta tag. */
+function terminalBackground(): TerminalBackground {
+  return normalizeTerminalBackground({
+    opacity: settings.backgroundOpacity,
+    blur: settings.backgroundBlur,
+    dim: settings.backgroundDim,
+    fit: parseBackgroundFit(settings.backgroundFit),
+    image: parseBackgroundImage(settings.backgroundImage),
+  });
+}
+
+/** Desktop windows can only be truly transparent on Windows without private APIs. */
+function supportsDesktopTransparency(): boolean {
+  return desktop.isDesktop() && /Windows/i.test(navigator.userAgent);
+}
+
+function applyAppearance(): void {
+  const { tokens: themeTokens, base } = currentAppearanceTheme();
+  const tokens = withAccent(themeTokens, accentColor);
+  const root = document.documentElement;
+  root.dataset.theme = base;
+  root.style.colorScheme = base;
+  for (const [name, value] of Object.entries(tokens)) root.style.setProperty(name, value);
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (meta) meta.content = tokens["--bg"];
+  const translucent = isTranslucent(terminalBackground()) && supportsDesktopTransparency();
+  root.classList.toggle("terminal-translucent", translucent);
+  void desktop.setWindowAppearance(base, tokens["--bg"], translucent).catch(() => {});
+  const warning = accentContrastWarning(accentColor, tokens);
+  const warningEl = document.getElementById("appearance-accent-warning");
+  if (warningEl) {
+    warningEl.hidden = !warning;
+    warningEl.textContent = warning ?? "";
   }
-  return colors;
+}
+applyAppearance();
+
+/** Apply UI font size, line height, and density to the root element. */
+function applyUiAppearance(): void {
+  const root = document.documentElement;
+  root.style.setProperty("--ui-font-size", `${uiAppearance.fontSize}px`);
+  root.style.setProperty("--ui-line-height", String(uiAppearance.lineHeight));
+  root.dataset.density = uiAppearance.density;
+}
+applyUiAppearance();
+
+/** A stored scheme id, falling back to the default when the value is unknown. */
+function storedScheme(id: string | null | undefined): string {
+  return id && isKnownScheme(id, customSchemes) ? id : "dark";
+}
+
+/** The legibility floor as an xterm contrast ratio; 0 disables enforcement. */
+function contrastFloor(value: number | undefined): number {
+  return value === 4.5 || value === 7 ? value : DEFAULT_MINIMUM_CONTRAST_RATIO;
 }
 
 function terminalOptions(endpoint: Endpoint | null) {
   const prefs = endpoint?.terminal;
+  const scheme = storedScheme(prefs?.theme ?? settings.theme);
+  const background = terminalBackground();
+  const baseTheme = resolveSchemeWithCustom(customSchemes, scheme, systemTheme.matches).theme;
+  const alpha = effectiveThemeAlpha(background);
+  const baseColour = String(baseTheme.background ?? "#0b111a");
+  const theme = alpha < 1
+    ? { ...baseTheme, background: backgroundWithAlpha(baseColour, alpha) }
+    : baseTheme;
   return {
-    theme: terminalTheme(prefs?.theme ?? settings.theme),
+    theme,
+    allowTransparency: true,
     fontSize: prefs?.fontSize ?? settings.fontSize,
     scrollback: prefs?.scrollback ?? settings.scrollback,
-    cursorStyle: prefs?.cursor ?? "bar",
+    cursorStyle: prefs?.cursor ?? parseCursorStyle(settings.cursorStyle),
+    cursorBlink: prefs?.cursorBlink ?? settings.cursorBlink ?? DEFAULT_TERMINAL_APPEARANCE.cursorBlink,
+    cursorWidth: clampCursorWidth(prefs?.cursorWidth ?? settings.cursorWidth),
+    cursorInactiveStyle: parseCursorInactiveStyle(prefs?.cursorInactive ?? settings.cursorInactiveStyle),
+    fontFamily: terminalFontFamily(prefs?.fontFamily ?? settings.fontFamily, settings.bundledFont !== false),
+    fontWeight: clampFontWeight(prefs?.fontWeight ?? settings.fontWeight),
+    fontWeightBold: clampFontWeightBold(prefs?.fontWeightBold ?? settings.fontWeightBold),
+    lineHeight: clampLineHeight(prefs?.lineHeight ?? settings.lineHeight),
+    letterSpacing: clampLetterSpacing(prefs?.letterSpacing ?? settings.letterSpacing),
+    minimumContrastRatio: effectiveContrastFloor(
+      contrastFloor(prefs?.minimumContrastRatio ?? settings.minimumContrastRatio),
+      background,
+    ),
+    drawBoldTextInBrightColors: settings.brightBold ?? DEFAULT_BRIGHT_BOLD,
   } as const;
 }
 
@@ -868,15 +975,14 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
     ...terminalOptions(endpoint),
     cols: columns ?? 80,
     rows: rows ?? 24,
-    fontFamily: '"Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace',
-    lineHeight: 1.24,
-    cursorBlink: true,
     allowProposedApi: true, // xterm's search addon uses terminal decorations.
   });
   const fit = new FitAddon();
   const find = new SearchAddon();
   terminal.loadAddon(fit);
   terminal.loadAddon(find);
+  terminal.loadAddon(new Unicode11Addon());
+  terminal.unicode.activeVersion = settings.unicode11 === false ? "6" : "11";
   // Keep URLs received from SSH hosts as terminal text.
   terminal.parser.registerOscHandler(8, () => true);
   const pane = make("div", "terminal-pane");
@@ -885,10 +991,11 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
   const surface = make("div", "terminal-content");
   surface.classList.toggle("fixed-terminal-grid", columns != null || rows != null);
   surface.classList.toggle("fixed-terminal-width", columns != null);
+  surface.style.setProperty("--terminal-padding", `${sessionPadding(endpoint)}px`);
   pane.append(paneLabel, surface);
   panes.append(pane);
   const session: Session = {
-    endpoint, name, originalName: name, kind, serial, pane, terminal, fit, find, state: "starting", detail: `Starting ${sessionKinds[kind]}`,
+    endpoint, name, originalName: name, kind, serial, pane, terminal, fit, find, webgl: null, ligatures: null, state: "starting", detail: `Starting ${sessionKinds[kind]}`,
     id: null, removed: false, inputQueue: Promise.resolve(), pendingInput: [], logging: false, logPath: null, logPending: false,
     cipher: null,
     logSettings: endpoint?.logging ?? defaultLogSettings(),
@@ -914,6 +1021,8 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
   active = session;
   renderSessions();
   terminal.open(surface);
+  applyRendererAddons(session);
+  applyTerminalBackdrop(pane);
   fitTerminals(true);
   if (!findBar.hidden) findInTerminal();
   terminal.onData((text) => {
@@ -1412,9 +1521,19 @@ function showSessionMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement,
         openCommandLibrary(commandTarget(session));
       } },
       { label: "Save transcript…", run: () => session.removed ? undefined : saveText("transcript", getTranscript(session.terminal)) },
+    ],
+    [
       { label: "Close tab", run: () => removeSession(session) },
+      { label: "Close other tabs", disabled: selectTabsToClose(sessions, session, "others").length === 0, run: () => closeTabs("others", session) },
+      { label: "Close tabs to the right", disabled: selectTabsToClose(sessions, session, "right").length === 0, run: () => closeTabs("right", session) },
+      { label: "Close disconnected tabs", disabled: selectTabsToClose(sessions, session, "disconnected").length === 0, run: () => closeTabs("disconnected", session) },
+      { label: "Close all tabs", run: () => closeTabs("all", session) },
     ],
   ], (error) => message(errorMessage(error)));
+}
+
+function closeTabs(scope: TabCloseScope, session: Session) {
+  for (const target of selectTabsToClose(sessions, session, scope)) void removeSession(target);
 }
 
 function showTerminalMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement, session: Session) {
@@ -1723,8 +1842,19 @@ async function saveText(kind: Parameters<typeof desktop.saveText>[0], text: stri
 element("export-transcript").addEventListener("click", () => {
   if (active) void saveText("transcript", getTranscript(active.terminal));
 });
+const deviceExport = bindDeviceExport({
+  message,
+  appearance: () => appearanceForExport({
+    theme: appThemeId,
+    accent: accentColor,
+    fontSize: uiAppearance.fontSize,
+    lineHeight: uiAppearance.lineHeight,
+    density: uiAppearance.density,
+    customSchemes,
+  }),
+});
 element("export-devices").addEventListener("click", () => {
-  void saveText("profiles", buildDeviceBackup(profiles));
+  void deviceExport.open(profiles);
 });
 
 const importFile = element<HTMLInputElement>("import-file");
@@ -1869,6 +1999,72 @@ async function exportFingerprint(text: string): Promise<string> {
 }
 
 /**
+ * A version-2 backup encrypts its saved logins with a passphrase chosen at
+ * export time. Ask until it unlocks, or skip to import the devices alone.
+ */
+function askBackupPassphrase(wrong: boolean): Promise<string | null> {
+  const passphraseDialog = element<HTMLDialogElement>("backup-passphrase");
+  const passphraseForm = element<HTMLFormElement>("backup-passphrase-form");
+  const input = element<HTMLInputElement>("backup-passphrase-value");
+  const error = element("backup-passphrase-error");
+  const skip = element<HTMLButtonElement>("skip-backup-passphrase");
+  element("backup-passphrase-hint").textContent = wrong
+    ? "That passphrase did not unlock the saved logins. Try again, or skip to import the devices without them."
+    : "This backup includes saved logins protected with a passphrase. Enter it to restore them, or skip to import the devices without them.";
+  error.hidden = true;
+  input.value = "";
+  passphraseDialog.showModal();
+  input.focus();
+  return new Promise((resolve) => {
+    const finish = (value: string | null) => {
+      passphraseForm.removeEventListener("submit", submit);
+      skip.removeEventListener("click", cancel);
+      passphraseDialog.removeEventListener("cancel", dismiss);
+      input.value = "";
+      if (passphraseDialog.open) passphraseDialog.close();
+      resolve(value);
+    };
+    const submit = (event: SubmitEvent) => {
+      event.preventDefault();
+      const value = input.value;
+      if (!value) {
+        error.textContent = "Enter the backup passphrase, or skip the logins.";
+        error.hidden = false;
+        return;
+      }
+      finish(value);
+    };
+    const cancel = () => finish(null);
+    const dismiss = (event: Event) => {
+      event.preventDefault();
+      finish(null);
+    };
+    passphraseForm.addEventListener("submit", submit);
+    skip.addEventListener("click", cancel);
+    passphraseDialog.addEventListener("cancel", dismiss);
+  });
+}
+
+async function unlockBackupCredentials(
+  credentials: desktop.EncryptedBackupCredentials,
+): Promise<desktop.BackupCredentialImport | null> {
+  let wrong = false;
+  for (;;) {
+    const passphrase = await askBackupPassphrase(wrong);
+    if (passphrase === null) return null;
+    try {
+      return await desktop.importBackupCredentials(passphrase, credentials);
+    } catch (error) {
+      if (error instanceof desktop.BackupPassphraseError) {
+        wrong = true;
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+/**
  * Store the export's saved logins in batches, keeping the ring's login stage in
  * step and pausing it for the passphrase prompt when a password stays locked.
  * Every store call carries the export fingerprint, so re-importing the same
@@ -1898,16 +2094,42 @@ importFile.addEventListener("change", async () => {
     const text = await readImportFile(file, (read, total) => reportImportProgress("reading", read, Math.max(total, 1)));
     reportImportProgress("parsing");
     await nextPaint();
-    const { devices, logins, bindings } = parseDevices(text, file.name);
+    const { devices, logins, bindings, backupCredentials, appearance } = parseDevices(text, file.name);
     const source = await exportFingerprint(text);
-    let ids: (string | null)[] = [];
+    const slots = new Map<string, string | null>();
+    let totalLogins = 0;
+    let importedLogins = 0;
+    let skippedLogins = 0;
     if (logins.length) {
       const stored = logins.filter((login) => login.secret).length;
       reportImportProgress("logins", 0, Math.max(stored, 1));
-      ids = await collectLoginIds(logins, source);
+      const ids = await collectLoginIds(logins, source);
+      logins.forEach((login, index) => slots.set(login.key, ids[index] ?? null));
+      const imported = logins.filter((_login, index) => Boolean(ids[index])).length;
+      totalLogins += logins.length;
+      importedLogins += imported;
+      skippedLogins += logins.length - imported;
+    }
+    if (backupCredentials && backupCredentials.count > 0) {
+      if (desktop.isDesktop()) {
+        reportImportProgress("logins", 1, 1);
+        paintImportProgress("logins", 1, 1, "Unlocking saved logins…");
+        const result = await unlockBackupCredentials(backupCredentials);
+        if (result) {
+          for (const [key, id] of Object.entries(result.ids)) slots.set(key, id);
+          totalLogins += result.imported + result.skipped;
+          importedLogins += result.imported;
+          skippedLogins += result.skipped;
+        } else {
+          totalLogins += backupCredentials.count;
+          skippedLogins += backupCredentials.count;
+        }
+      } else {
+        totalLogins += backupCredentials.count;
+        skippedLogins += backupCredentials.count;
+      }
     }
     reportImportProgress("logins", 1, 1);
-    const slots = new Map(logins.map((login, index) => [login.key, ids[index] ?? null]));
     devices.forEach((device, index) => {
       const key = bindings[index];
       if (!key) return;
@@ -1919,12 +2141,35 @@ importFile.addEventListener("change", async () => {
     setProfiles(await desktop.importProfiles(devices));
     renderDevices();
     const added = profiles.length - before;
-    const imported = logins.filter((_login, index) => Boolean(ids[index])).length;
-    const left = logins.length - imported;
-    const suffix = logins.length
-      ? ` and ${imported} ${imported === 1 ? "login" : "logins"}${left ? ` (${left} password${left === 1 ? "" : "s"} left out)` : ""}.`
+    const suffix = totalLogins
+      ? ` and ${importedLogins} ${importedLogins === 1 ? "login" : "logins"}${skippedLogins ? ` (${skippedLogins} password${skippedLogins === 1 ? "" : "s"} left out)` : ""}.`
       : ".";
-    message(`Imported ${added} ${added === 1 ? "device" : "devices"}${suffix}`);
+    let schemeNote = "";
+    if (appearance) {
+      if (appearance.customSchemes) {
+        const merged = mergeCustomSchemes(customSchemes, appearance.customSchemes);
+        customSchemes = merged.schemes;
+        localStorage.setItem(keys.customSchemes, JSON.stringify(customSchemes));
+        populateSchemeSelect();
+        refreshSchemeSettings();
+        if (merged.added || merged.skipped) {
+          const dropped = merged.dropped.length
+            ? ` (${merged.dropped.length} dropped because the custom colour scheme library is full)`
+            : "";
+          schemeNote = ` ${merged.added} custom colour ${merged.added === 1 ? "scheme" : "schemes"} merged${merged.skipped ? `, ${merged.skipped} skipped${dropped}` : ""}.`;
+        }
+      }
+      appThemeId = appearance.theme;
+      accentColor = appearance.accent;
+      uiAppearance = { fontSize: appearance.ui.fontSize, lineHeight: appearance.ui.lineHeight, density: appearance.ui.density };
+      localStorage.setItem(keys.appTheme, JSON.stringify(appThemeId));
+      localStorage.setItem(keys.appAccent, JSON.stringify(accentColor));
+      localStorage.setItem(keys.ui, JSON.stringify(uiAppearance));
+      applyAppearance();
+      applyUiAppearance();
+      refreshAppearanceSettings();
+    }
+    message(`Imported ${added} ${added === 1 ? "device" : "devices"}${suffix}${appearance ? ` Appearance settings were applied.${schemeNote}` : ""}`);
     paintImportProgress("devices", 1, 1, "Import complete");
     // Let the full ring read as finished before the window goes away.
     if (importProgressOpen) await new Promise((resolve) => window.setTimeout(resolve, 260));
@@ -1990,7 +2235,7 @@ function showUpdate(info: UpdateInfo | null) {
   if (!info) return;
   updateVersion.textContent = `${info.tag}${info.prerelease ? " · pre-release" : ""}`;
   updatePublished.textContent = publishedLabel(info.publishedAt);
-  updateNotes.textContent = notesPreview(info.notes) || "No release notes were published for this release.";
+  renderReleaseNotes(updateNotes, info.notes);
 }
 
 async function checkForUpdates(manual: boolean) {
@@ -2115,53 +2360,493 @@ if (desktop.isDesktop() && updatePreferences.auto) {
 }
 
 const settingsWindow = element<HTMLDialogElement>("settings-window");
+const appearanceThemeSelect = element<HTMLSelectElement>("appearance-theme");
+const appearanceAccentPreset = element<HTMLSelectElement>("appearance-accent-preset");
+const appearanceAccentCustom = element<HTMLInputElement>("appearance-accent-custom");
+const uiFontSizeInput = element<HTMLInputElement>("ui-font-size");
+const uiLineHeightInput = element<HTMLInputElement>("ui-line-height");
+const uiDensitySelect = element<HTMLSelectElement>("ui-density");
 const selectedTheme = element<HTMLSelectElement>("terminal-theme");
+const fontFamilyInput = element<HTMLInputElement>("terminal-font-family");
+const lineHeightInput = element<HTMLInputElement>("terminal-line-height");
+const fontWeightInput = element<HTMLInputElement>("terminal-font-weight");
+const fontWeightBoldInput = element<HTMLInputElement>("terminal-font-weight-bold");
+const letterSpacingInput = element<HTMLInputElement>("terminal-letter-spacing");
 const fontSize = element<HTMLInputElement>("terminal-font-size");
 const scrollback = element<HTMLInputElement>("terminal-scrollback");
+const paddingInput = element<HTMLInputElement>("terminal-padding");
+const cursorStyleSelect = element<HTMLSelectElement>("terminal-cursor-style");
+const cursorInactiveSelect = element<HTMLSelectElement>("terminal-cursor-inactive");
+const cursorWidthInput = element<HTMLInputElement>("terminal-cursor-width");
+const cursorBlinkInput = element<HTMLInputElement>("terminal-cursor-blink");
+const contrastFloorSelect = element<HTMLSelectElement>("terminal-contrast-floor");
+const brightBoldToggle = element<HTMLInputElement>("terminal-bright-bold");
+const bundledFontToggle = element<HTMLInputElement>("terminal-bundled-font");
+const ligaturesToggle = element<HTMLInputElement>("terminal-ligatures");
+const unicode11Toggle = element<HTMLInputElement>("terminal-unicode11");
+const webglToggle = element<HTMLInputElement>("terminal-webgl");
+const bgOpacityInput = element<HTMLInputElement>("terminal-bg-opacity");
+const bgBlurInput = element<HTMLInputElement>("terminal-bg-blur");
+const bgDimInput = element<HTMLInputElement>("terminal-bg-dim");
+const bgFitSelect = element<HTMLSelectElement>("terminal-bg-fit");
+const bgImageButton = element<HTMLButtonElement>("terminal-bg-image");
+const bgImageClearButton = element<HTMLButtonElement>("terminal-bg-image-clear");
+const bgFileInput = element<HTMLInputElement>("terminal-bg-file");
+const bgStatus = element("terminal-bg-status");
 const reopenDevices = element<HTMLInputElement>("reopen-devices");
 const confirmPaste = element<HTMLInputElement>("confirm-multiline-paste");
+
+const fontFamilies = element<HTMLDataListElement>("terminal-font-families");
+for (const family of FONT_FAMILY_SUGGESTIONS) {
+  const option = document.createElement("option");
+  option.value = family;
+  fontFamilies.append(option);
+}
 
 function clampSetting(value: number, fallback: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, Math.round(value)));
 }
 
+function saveAppearance(): void {
+  localStorage.setItem(keys.appTheme, JSON.stringify(appThemeId));
+  localStorage.setItem(keys.appAccent, JSON.stringify(accentColor));
+  applyAppearance();
+}
+
+function refreshAppearanceSettings(): void {
+  appearanceThemeSelect.value = appThemeId;
+  const isPreset = accentColor !== "" && accentPresets.some((preset) => preset.value === accentColor);
+  const isCustom = accentColor !== "" && !isPreset;
+  appearanceAccentPreset.value = accentColor === "" ? "" : isPreset ? accentColor : "custom";
+  appearanceAccentCustom.disabled = !isCustom;
+  appearanceAccentCustom.value = accentColor || currentAppearanceTheme().tokens["--accent"];
+  uiFontSizeInput.value = String(uiAppearance.fontSize);
+  uiLineHeightInput.value = String(uiAppearance.lineHeight);
+  uiDensitySelect.value = uiAppearance.density;
+}
+
+function applyUiSettings(): void {
+  uiAppearance = {
+    fontSize: clampUiFontSize(uiFontSizeInput.valueAsNumber, uiAppearance.fontSize),
+    lineHeight: clampUiLineHeight(uiLineHeightInput.valueAsNumber, uiAppearance.lineHeight),
+    density: parseUiDensity(uiDensitySelect.value),
+  };
+  uiFontSizeInput.value = String(uiAppearance.fontSize);
+  uiLineHeightInput.value = String(uiAppearance.lineHeight);
+  localStorage.setItem(keys.ui, JSON.stringify(uiAppearance));
+  applyUiAppearance();
+}
+
+for (const input of [uiFontSizeInput, uiLineHeightInput, uiDensitySelect]) {
+  input.addEventListener("change", applyUiSettings);
+}
+
+appearanceThemeSelect.addEventListener("change", () => {
+  appThemeId = parseThemeSelection(appearanceThemeSelect.value);
+  saveAppearance();
+  refreshAppearanceSettings();
+});
+
+appearanceAccentPreset.addEventListener("change", () => {
+  const choice = appearanceAccentPreset.value;
+  if (choice === "custom") {
+    accentColor = normalizeHexColor(appearanceAccentCustom.value) ?? "";
+    appearanceAccentCustom.disabled = false;
+  } else {
+    accentColor = parseAccent(choice);
+    appearanceAccentCustom.disabled = true;
+  }
+  saveAppearance();
+  refreshAppearanceSettings();
+});
+
+appearanceAccentCustom.addEventListener("input", () => {
+  accentColor = parseAccent(appearanceAccentCustom.value);
+  saveAppearance();
+});
+
+function applyTerminalPadding(): void {
+  document.documentElement.style.setProperty("--terminal-padding", `${clampTerminalPadding(settings.padding)}px`);
+}
+applyTerminalPadding();
+
 function refreshTerminalSettings(): void {
-  selectedTheme.value = settings.theme;
+  populateSchemeSelect();
+  selectedTheme.value = storedScheme(settings.theme);
+  fontFamilyInput.value = settings.fontFamily ?? DEFAULT_TERMINAL_APPEARANCE.fontFamily;
+  lineHeightInput.value = String(clampLineHeight(settings.lineHeight));
+  fontWeightInput.value = String(clampFontWeight(settings.fontWeight));
+  fontWeightBoldInput.value = String(clampFontWeightBold(settings.fontWeightBold));
+  letterSpacingInput.value = String(clampLetterSpacing(settings.letterSpacing));
   fontSize.value = String(settings.fontSize);
   scrollback.value = String(settings.scrollback);
+  paddingInput.value = String(clampTerminalPadding(settings.padding));
+  cursorStyleSelect.value = parseCursorStyle(settings.cursorStyle);
+  cursorInactiveSelect.value = parseCursorInactiveStyle(settings.cursorInactiveStyle);
+  cursorWidthInput.value = String(clampCursorWidth(settings.cursorWidth));
+  cursorBlinkInput.checked = settings.cursorBlink ?? DEFAULT_TERMINAL_APPEARANCE.cursorBlink;
   reopenDevices.checked = Boolean(settings.reopenDevices);
   confirmPaste.checked = confirmMultilinePaste();
+  contrastFloorSelect.value = String(contrastFloor(settings.minimumContrastRatio));
+  brightBoldToggle.checked = settings.brightBold ?? DEFAULT_BRIGHT_BOLD;
+  bundledFontToggle.checked = settings.bundledFont !== false;
+  ligaturesToggle.checked = settings.ligatures === true;
+  unicode11Toggle.checked = settings.unicode11 !== false;
+  webglToggle.checked = settings.webgl === true;
+  const background = terminalBackground();
+  bgOpacityInput.value = String(background.opacity);
+  bgBlurInput.value = String(background.blur);
+  bgDimInput.value = String(background.dim);
+  bgFitSelect.value = background.fit;
+  bgImageClearButton.disabled = !background.image;
 }
 
 function applyTerminalSettings(): void {
   settings = {
-    theme: selectedTheme.value as TerminalSettings["theme"],
+    theme: storedScheme(selectedTheme.value),
+    fontFamily: fontFamilyInput.value.trim(),
+    fontWeight: clampFontWeight(fontWeightInput.valueAsNumber, clampFontWeight(settings.fontWeight)),
+    fontWeightBold: clampFontWeightBold(fontWeightBoldInput.valueAsNumber, clampFontWeightBold(settings.fontWeightBold)),
+    lineHeight: clampLineHeight(lineHeightInput.valueAsNumber, clampLineHeight(settings.lineHeight)),
+    letterSpacing: clampLetterSpacing(letterSpacingInput.valueAsNumber, clampLetterSpacing(settings.letterSpacing)),
     fontSize: clampSetting(fontSize.valueAsNumber, settings.fontSize, 10, 32),
     scrollback: clampSetting(scrollback.valueAsNumber, settings.scrollback, 100, 128000),
-    reopenDevices: reopenDevices.checked,
+    padding: clampTerminalPadding(paddingInput.valueAsNumber, clampTerminalPadding(settings.padding)),
+    cursorStyle: parseCursorStyle(cursorStyleSelect.value),
+    cursorInactiveStyle: parseCursorInactiveStyle(cursorInactiveSelect.value),
+    cursorWidth: clampCursorWidth(cursorWidthInput.valueAsNumber, clampCursorWidth(settings.cursorWidth)),
+    cursorBlink: cursorBlinkInput.checked,
     confirmMultilinePaste: confirmPaste.checked,
+    reopenDevices: reopenDevices.checked,
+    minimumContrastRatio: contrastFloor(Number(contrastFloorSelect.value)),
+    brightBold: brightBoldToggle.checked,
+    bundledFont: bundledFontToggle.checked,
+    ligatures: ligaturesToggle.checked,
+    unicode11: unicode11Toggle.checked,
+    webgl: webglToggle.checked,
+    backgroundOpacity: clampBackgroundOpacity(bgOpacityInput.value),
+    backgroundBlur: clampBackgroundBlur(bgBlurInput.value),
+    backgroundDim: clampBackgroundDim(bgDimInput.value),
+    backgroundFit: parseBackgroundFit(bgFitSelect.value),
+    backgroundImage: parseBackgroundImage(settings.backgroundImage),
   };
+  bgOpacityInput.value = String(settings.backgroundOpacity);
+  bgBlurInput.value = String(settings.backgroundBlur);
+  bgDimInput.value = String(settings.backgroundDim);
+  bgFitSelect.value = String(settings.backgroundFit);
+  contrastFloorSelect.value = String(settings.minimumContrastRatio);
   fontSize.value = String(settings.fontSize);
   scrollback.value = String(settings.scrollback);
+  lineHeightInput.value = String(settings.lineHeight);
+  fontWeightInput.value = String(settings.fontWeight);
+  fontWeightBoldInput.value = String(settings.fontWeightBold);
+  letterSpacingInput.value = String(settings.letterSpacing);
+  paddingInput.value = String(settings.padding);
+  cursorWidthInput.value = String(settings.cursorWidth);
   localStorage.setItem(keys.settings, JSON.stringify(settings));
   if (settings.reopenDevices) rememberOpenDevices();
   else localStorage.removeItem(keys.reopen);
+  applyTerminalPadding();
+  refreshTerminalSettings();
   updateTerminalSettings();
+  if (appThemeId === "terminal") applyAppearance();
 }
 
 // Terminal settings apply as soon as each control changes; there is no Apply button.
-for (const input of [selectedTheme, fontSize, scrollback, reopenDevices, confirmPaste]) {
+for (const input of [
+  selectedTheme, fontFamilyInput, lineHeightInput, fontWeightInput, fontWeightBoldInput, letterSpacingInput,
+  fontSize, scrollback, paddingInput, cursorStyleSelect, cursorInactiveSelect, cursorWidthInput, cursorBlinkInput,
+  contrastFloorSelect, brightBoldToggle, bundledFontToggle, ligaturesToggle, unicode11Toggle, webglToggle,
+  bgOpacityInput, bgBlurInput, bgDimInput, bgFitSelect,
+  reopenDevices, confirmPaste,
+]) {
   input.addEventListener("change", applyTerminalSettings);
 }
 
+const BG_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+const BG_IMAGE_MAX_BYTES = 1_500_000;
+
+function setBackgroundStatus(text: string): void {
+  bgStatus.textContent = text || "With translucency or an image set, at least WCAG AA text contrast is kept automatically and text never sits on an image at full brightness. Images are stored locally as PNG, JPEG, WebP, or GIF data (up to 1.5 MB).";
+}
+
+bgImageButton.addEventListener("click", () => bgFileInput.click());
+bgFileInput.addEventListener("change", () => {
+  const file = bgFileInput.files?.[0];
+  bgFileInput.value = "";
+  if (!file) return;
+  if (!BG_IMAGE_TYPES.includes(file.type)) {
+    setBackgroundStatus("Choose a PNG, JPEG, WebP, or GIF image. SVG and other formats are not accepted.");
+    return;
+  }
+  if (file.size > BG_IMAGE_MAX_BYTES) {
+    setBackgroundStatus("That image is larger than 1.5 MB; choose a smaller one.");
+    return;
+  }
+  const reader = new FileReader();
+  reader.addEventListener("load", () => {
+    try {
+      const image = validateBackgroundImage(reader.result);
+      settings = { ...settings, backgroundImage: image };
+      localStorage.setItem(keys.settings, JSON.stringify(settings));
+      refreshTerminalSettings();
+      updateTerminalSettings();
+      applyAppearance();
+      setBackgroundStatus("Background image set.");
+    } catch (error) {
+      setBackgroundStatus(errorMessage(error));
+    }
+  });
+  reader.addEventListener("error", () => setBackgroundStatus("Could not read that image file."));
+  reader.readAsDataURL(file);
+});
+bgImageClearButton.addEventListener("click", () => {
+  settings = { ...settings, backgroundImage: "" };
+  localStorage.setItem(keys.settings, JSON.stringify(settings));
+  refreshTerminalSettings();
+  updateTerminalSettings();
+  applyAppearance();
+  setBackgroundStatus("Background image removed.");
+});
+
+// ---- Custom colour schemes ----------------------------------------------
+const schemeImportText = element<HTMLTextAreaElement>("scheme-import-text");
+const schemeImportButton = element<HTMLButtonElement>("scheme-import");
+const schemeImportFileButton = element<HTMLButtonElement>("scheme-import-file");
+const schemeFileInput = element<HTMLInputElement>("scheme-file-input");
+const schemeImportName = element<HTMLInputElement>("scheme-import-name");
+const schemeImportStatus = element("scheme-import-status");
+const customSchemeSelect = element<HTMLSelectElement>("custom-scheme-select");
+const customSchemeEditor = element("custom-scheme-editor");
+const schemeDuplicateSource = element<HTMLSelectElement>("scheme-duplicate-source");
+const schemeDuplicateButton = element<HTMLButtonElement>("scheme-duplicate");
+const schemeCopyButton = element<HTMLButtonElement>("scheme-copy");
+const schemeDeleteButton = element<HTMLButtonElement>("scheme-delete");
+
+function populateSchemeSelect(): void {
+  const entries: [string, string][] = [
+    ...Object.values(colourSchemes).map((scheme): [string, string] => [scheme.id, scheme.name]),
+    ...customSchemes.map((scheme): [string, string] => [scheme.id, scheme.name]),
+    ["system", "Follow system"],
+  ];
+  selectedTheme.replaceChildren(...entries.map(([value, label]) => {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    return option;
+  }));
+}
+
+function slotLabel(slot: EditableSlot): string {
+  const words = slot.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function schemeStatus(text: string): void {
+  schemeImportStatus.textContent = text;
+}
+
+function activeCustomScheme(): CustomScheme | undefined {
+  return customSchemes.find((scheme) => scheme.id === customSchemeSelect.value) ?? customSchemes[0];
+}
+
+function persistCustomSchemes(): void {
+  localStorage.setItem(keys.customSchemes, JSON.stringify(customSchemes));
+  populateSchemeSelect();
+  refreshSchemeSettings();
+  if (appThemeId === "terminal") applyAppearance();
+  updateTerminalSettings();
+}
+
+function refreshSchemeSettings(): void {
+  const selected = customSchemeSelect.value;
+  customSchemeSelect.replaceChildren(...customSchemes.map((scheme) => {
+    const option = document.createElement("option");
+    option.value = scheme.id;
+    option.textContent = scheme.name;
+    return option;
+  }));
+  if (customSchemes.some((scheme) => scheme.id === selected)) customSchemeSelect.value = selected;
+  const active = activeCustomScheme();
+  schemeCopyButton.disabled = !active;
+  schemeDeleteButton.disabled = !active;
+  if (!active) {
+    customSchemeEditor.replaceChildren();
+    return;
+  }
+  customSchemeSelect.value = active.id;
+  customSchemeEditor.replaceChildren(...EDITABLE_SLOTS.map((slot) => {
+    const row = make("div", "scheme-row");
+    const label = make("span", "", slotLabel(slot));
+    const input = document.createElement("input");
+    input.type = "color";
+    input.value = /^#[0-9a-f]{6}$/i.test(String(active.theme[slot])) ? String(active.theme[slot]) : "#000000";
+    input.setAttribute("aria-label", `${slotLabel(slot)} colour`);
+    input.addEventListener("change", () => {
+      try {
+        const current = customSchemes.find((scheme) => scheme.id === active.id);
+        if (!current) return;
+        const theme = setSchemeSlot(current.theme, slot, input.value);
+        customSchemes = customSchemes.map((scheme) => scheme.id === active.id ? { ...scheme, theme } : scheme);
+        persistCustomSchemes();
+      } catch (error) {
+        schemeStatus(errorMessage(error));
+      }
+    });
+    const reset = make("button", "button small secondary", "Reset");
+    reset.type = "button";
+    reset.setAttribute("aria-label", `Reset ${slotLabel(slot)} colour`);
+    reset.addEventListener("click", () => {
+      const current = customSchemes.find((scheme) => scheme.id === active.id);
+      if (!current) return;
+      const theme = resetSchemeSlot(current.theme, slot);
+      customSchemes = customSchemes.map((scheme) => scheme.id === active.id ? { ...scheme, theme } : scheme);
+      persistCustomSchemes();
+    });
+    row.append(label, input, reset);
+    return row;
+  }));
+}
+
+function importSchemeText(text: string, filename?: string): void {
+  try {
+    if (customSchemes.length >= MAX_CUSTOM_SCHEMES) throw new Error(`Store up to ${MAX_CUSTOM_SCHEMES} custom colour schemes.`);
+    const parsed = importScheme(text, { filename, name: schemeImportName.value.trim() || undefined });
+    const created = createCustomScheme(parsed, customSchemes.map((scheme) => scheme.id));
+    customSchemes = [...customSchemes, created];
+    persistCustomSchemes();
+    customSchemeSelect.value = created.id;
+    refreshSchemeSettings();
+    schemeImportText.value = "";
+    schemeImportName.value = "";
+    schemeStatus(`Imported "${created.name}".`);
+  } catch (error) {
+    schemeStatus(errorMessage(error));
+  }
+}
+
+schemeDuplicateSource.replaceChildren(...Object.values(colourSchemes).map((scheme) => {
+  const option = document.createElement("option");
+  option.value = scheme.id;
+  option.textContent = scheme.name;
+  return option;
+}));
+
+schemeImportButton.addEventListener("click", () => importSchemeText(schemeImportText.value));
+schemeImportFileButton.addEventListener("click", () => schemeFileInput.click());
+schemeFileInput.addEventListener("change", () => {
+  const file = schemeFileInput.files?.[0];
+  schemeFileInput.value = "";
+  if (!file) return;
+  void file.text().then((text) => importSchemeText(text, file.name)).catch((error) => schemeStatus(errorMessage(error)));
+});
+customSchemeSelect.addEventListener("change", refreshSchemeSettings);
+schemeDuplicateButton.addEventListener("click", () => {
+  try {
+    if (customSchemes.length >= MAX_CUSTOM_SCHEMES) throw new Error(`Store up to ${MAX_CUSTOM_SCHEMES} custom colour schemes.`);
+    const source = colourSchemes[schemeDuplicateSource.value as keyof typeof colourSchemes] ?? colourSchemes.dark;
+    const created = createCustomScheme({ name: `${source.name} copy`, theme: source.theme }, customSchemes.map((scheme) => scheme.id));
+    customSchemes = [...customSchemes, created];
+    persistCustomSchemes();
+    customSchemeSelect.value = created.id;
+    refreshSchemeSettings();
+    schemeStatus(`Duplicated "${source.name}".`);
+  } catch (error) {
+    schemeStatus(errorMessage(error));
+  }
+});
+schemeCopyButton.addEventListener("click", () => {
+  const active = activeCustomScheme();
+  if (!active) return;
+  if (!navigator.clipboard) {
+    schemeStatus("Copying is not available here.");
+    return;
+  }
+  const json = schemeShareJson(active.name, active.theme);
+  void navigator.clipboard.writeText(json)
+    .then(() => schemeStatus(`Copied "${active.name}" as JSON.`))
+    .catch((error) => schemeStatus(errorMessage(error)));
+});
+schemeDeleteButton.addEventListener("click", () => {
+  const active = activeCustomScheme();
+  if (!active) return;
+  customSchemes = customSchemes.filter((scheme) => scheme.id !== active.id);
+  if (settings.theme === active.id) {
+    settings = { ...settings, theme: "dark" };
+    localStorage.setItem(keys.settings, JSON.stringify(settings));
+  }
+  persistCustomSchemes();
+  refreshTerminalSettings();
+  schemeStatus(`Deleted "${active.name}".`);
+});
+
+function sessionPadding(endpoint: Endpoint | null): number {
+  return clampTerminalPadding(endpoint?.terminal?.padding ?? settings.padding);
+}
+
+/** Enable or dispose the optional ligatures and WebGL renderer addons. */
+function applyRendererAddons(session: Session): void {
+  const { terminal } = session;
+  if (session.removed || session.state === "stopping" || session.state === "ended" || !terminal.element) return;
+  if (settings.ligatures === true && !session.ligatures) {
+    const addon = new LigaturesAddon();
+    try {
+      terminal.loadAddon(addon);
+      session.ligatures = addon;
+    } catch {
+      try { addon.dispose(); } catch { /* already disposed */ }
+      session.ligatures = null;
+    }
+  } else if (settings.ligatures !== true && session.ligatures) {
+    session.ligatures.dispose();
+    session.ligatures = null;
+  }
+  if (settings.webgl === true && !session.webgl) {
+    const addon = new WebglAddon();
+    try {
+      addon.onContextLoss(() => {
+        addon.dispose();
+        session.webgl = null;
+      });
+      terminal.loadAddon(addon);
+      session.webgl = addon;
+    } catch {
+      try { addon.dispose(); } catch { /* already disposed */ }
+      session.webgl = null;
+    }
+  } else if (settings.webgl !== true && session.webgl) {
+    session.webgl.dispose();
+    session.webgl = null;
+  }
+}
+
+/** Paint the blur/dim/image backdrop layer behind a terminal pane. */
+function applyTerminalBackdrop(pane: HTMLElement): void {
+  const content = pane.querySelector<HTMLElement>(".terminal-content");
+  if (!content) return;
+  const style = backgroundLayerStyle(terminalBackground());
+  content.style.setProperty("--terminal-bg-image", style.image);
+  content.style.setProperty("--terminal-bg-size", style.size);
+  content.style.setProperty("--terminal-bg-repeat", style.repeat);
+  content.style.setProperty("--terminal-bg-blur", style.blur);
+  content.style.setProperty("--terminal-bg-dim", style.dim);
+}
+
 function updateTerminalSettings(): void {
-  for (const { terminal, endpoint } of sessions) {
+  for (const session of sessions) {
+    const { terminal, endpoint, pane } = session;
     terminal.options = terminalOptions(endpoint);
+    terminal.unicode.activeVersion = settings.unicode11 === false ? "6" : "11";
+    applyRendererAddons(session);
+    applyTerminalBackdrop(pane);
+    pane.querySelector<HTMLElement>(".terminal-content")?.style.setProperty("--terminal-padding", `${sessionPadding(endpoint)}px`);
   }
   fitTerminals();
+  applyAppearance();
 }
 systemTheme.addEventListener("change", () => {
+  if (appThemeId === "system") applyAppearance();
   if (settings.theme === "system" || sessions.some(({ endpoint }) => endpoint?.terminal?.theme === "system")) {
     updateTerminalSettings();
   }
@@ -2210,6 +2895,115 @@ const shortcutSettings = bindShortcutSettings({
 });
 shortcutBindings = shortcutSettings.bindings;
 
+// ---- Sync progress -------------------------------------------------------
+const syncProgressDialog = element<HTMLDialogElement>("sync-progress-dialog");
+const syncProgressTitle = element("sync-progress-title");
+const syncProgressRing = document.getElementById("sync-progress-ring-value") as unknown as SVGCircleElement;
+const syncProgressRingBox = element("sync-progress-ring");
+const syncProgressPercentText = element("sync-progress-percent");
+const syncProgressStageText = element("sync-progress-stage");
+const syncProgressCircumference = 2 * Math.PI * Number(syncProgressRing.getAttribute("r") ?? 40);
+
+syncProgressRing.setAttribute("stroke-dasharray", `${syncProgressCircumference}`);
+syncProgressRing.setAttribute("stroke-dashoffset", `${syncProgressCircumference}`);
+syncProgressDialog.addEventListener("cancel", (event) => event.preventDefault());
+
+let syncProgressOpen = false;
+let syncProgressActive = false;
+let syncProgressValue = 0;
+
+function paintSyncProgress(stage: SyncProgressStage, done = 1, total = 1) {
+  const computed = syncProgressPercent(stage, done, total);
+  // Nested stages (join runs a final sync loop) can report an earlier band;
+  // keep the ring monotonic.
+  syncProgressValue = Math.max(syncProgressValue, computed);
+  syncProgressPercentText.textContent = `${syncProgressValue}%`;
+  syncProgressRing.setAttribute(
+    "stroke-dashoffset",
+    `${ringOffset(syncProgressValue, syncProgressCircumference)}`,
+  );
+  syncProgressRingBox.setAttribute("aria-valuenow", `${syncProgressValue}`);
+  syncProgressStageText.textContent = syncProgressLabel(stage, done, total);
+}
+
+function openSyncProgress() {
+  if (syncProgressOpen || syncProgressDialog.open) return;
+  // The Sync pane lives inside the Settings dialog, so Settings being modal
+  // must not block the ring; only some other modal dialog (for example a
+  // confirmation prompt) does. The ring opens above Settings in the top layer.
+  const blocked = Array.from(document.querySelectorAll<HTMLDialogElement>("dialog[open]")).some(
+    (dialog) => dialog !== syncProgressDialog && dialog.id !== "settings-window",
+  );
+  if (blocked) return;
+  syncProgressDialog.showModal();
+  syncProgressOpen = true;
+}
+
+function reportSyncProgress(stage: SyncProgressStage, done = 1, total = 1) {
+  paintSyncProgress(stage, done, total);
+  openSyncProgress();
+}
+
+function closeSyncProgress() {
+  syncProgressOpen = false;
+  if (syncProgressDialog.open) syncProgressDialog.close();
+}
+
+async function finishSyncProgress(completed: boolean) {
+  syncProgressActive = false;
+  if (completed) {
+    paintSyncProgress("done", 1, 1);
+    if (syncProgressOpen) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 250));
+    }
+  }
+  closeSyncProgress();
+}
+
+async function runSyncWithProgress<T>(title: string, work: () => Promise<T>): Promise<T> {
+  syncProgressActive = true;
+  syncProgressValue = 0;
+  syncProgressTitle.textContent = title;
+  paintSyncProgress("connecting", 0, 1);
+  // Show immediately: a cloud-folder sync with no local changes can finish in
+  // a few milliseconds, and waiting for a delay would hide the feedback.
+  openSyncProgress();
+  try {
+    const result = await work();
+    await finishSyncProgress(true);
+    return result;
+  } catch (reason) {
+    await finishSyncProgress(false);
+    throw reason;
+  }
+}
+
+const syncSettings = bindSyncSettings({
+  syncStatus: () => desktop.syncStatus(),
+  syncSetup: (request) => runSyncWithProgress("Setting up sync", () => desktop.syncSetup(request)),
+  syncNow: () => runSyncWithProgress("Syncing", () => desktop.syncNow()),
+  syncDisconnect: () => desktop.syncDisconnect(),
+  pickSyncFolder: () => desktop.pickSyncFolder(),
+  onSyncApplied: () => {
+    void refreshDevices().then(() => credentialVault.refresh());
+  },
+});
+
+// Background sync (or a sync triggered elsewhere) can change the library while
+// the window is open, so refresh the device list, vault and Sync pane when it
+// finishes. `sync-progress` events only move the ring for a foreground run
+// started by runSyncWithProgress; a background poll never opens the ring.
+if (desktop.isDesktop()) {
+  void listen<{ stage: SyncProgressStage; done?: number; total?: number }>("sync-progress", (event) => {
+    if (!syncProgressActive) return;
+    reportSyncProgress(event.payload.stage, event.payload.done ?? 0, event.payload.total ?? 0);
+  }).catch((error) => console.error("sync-progress listener failed", error));
+  void listen("sync-finished", () => {
+    void refreshDevices().then(() => credentialVault.refresh());
+    void syncSettings.refresh();
+  }).catch(() => {});
+}
+
 const settingsHandle = bindSettingsWindow({
   dialog: settingsWindow,
   rail: element("settings-sections"),
@@ -2220,6 +3014,7 @@ const settingsHandle = bindSettingsWindow({
   versionLabel: element("settings-version"),
   version: versionInfo.version,
   onShow: (sectionId) => {
+    refreshAppearanceSettings();
     refreshTerminalSettings();
     if (sectionId === "updates") void checkForUpdates(false);
     else if (sectionId === "connection") prepareDefaultsPane();
@@ -2227,8 +3022,10 @@ const settingsHandle = bindSettingsWindow({
     else if (sectionId === "keywords") keywordEditor.open();
     else if (sectionId === "vault") credentialVault.open();
     else if (sectionId === "known-hosts") knownHosts.open();
+    else if (sectionId === "sync") void syncSettings.refresh();
     else if (sectionId === "diagnostics") void refreshDiagnostics();
     else if (sectionId === "shortcuts") shortcutSettings.refresh();
+    else if (sectionId === "schemes") refreshSchemeSettings();
   },
 });
 
@@ -2531,7 +3328,7 @@ const savedSessions = bindSavedSessions({
     else deviceManager.editProfiles(targets);
   },
   removeProfile: confirmRemoveProfile,
-  exportProfiles: (targets) => saveText("profiles", buildDeviceBackup(targets, true)),
+  exportProfiles: async (targets) => { await deviceExport.open(targets, true); },
   renderDevice,
   error: () => libraryError,
 });
@@ -2542,7 +3339,7 @@ const deviceManager = bindDeviceManager({
     renderDevices();
   },
   connect: connectProfiles,
-  exportDevices: (devices, redact) => desktop.saveText("profiles", buildDeviceBackup(devices, redact)),
+  exportDevices: (devices, redact) => deviceExport.open(devices, redact),
 });
 function scopeSessions(scope: SendScope): Session[] {
   const open = sessions.filter((session) => session.state === "open");

@@ -18,6 +18,11 @@ write("Sungrazer SSH.app.tar.gz.sig", "mac-signature\n");
 write("Sungrazer SSH_0.2.0_amd64.AppImage", "appimage");
 write("Sungrazer SSH_0.2.0_amd64.AppImage.sig", "linux-signature\n");
 write("Sungrazer SSH_0.2.0_amd64.AppImage", "appimage");
+// Version-less aliases ride along in the release for the website's download
+// buttons; they must never be chosen as updater payloads or demand signatures.
+write("Sungrazer.SSH_x64-setup.exe", "alias-windows");
+write("Sungrazer.SSH_universal.dmg", "alias-mac");
+write("Sungrazer.SSH_amd64.AppImage", "alias-linux");
 
 const output = path.join(workspace, "latest.json");
 execFileSync(process.execPath, [script, "v0.2.0-rc.1", artifacts, output], { stdio: "pipe" });
@@ -32,6 +37,11 @@ assert.match(
   /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\/v0\.2\.0-rc\.1\/Sungrazer%20SSH_0\.2\.0_x64-setup\.exe$/,
 );
 assert.equal(manifest.platforms["darwin-x86_64"].url, manifest.platforms["darwin-aarch64"].url);
+assert.match(manifest.platforms["linux-x86_64"].url, /Sungrazer%20SSH_0\.2\.0_amd64\.AppImage$/);
+assert.ok(
+  !Object.values(manifest.platforms).some((entry) => entry.url.includes("Sungrazer.SSH_")),
+  "stable aliases must not be used as updater payloads",
+);
 
 // A missing signature must stop the release instead of publishing an unverifiable update.
 fs.rmSync(path.join(artifacts, "Sungrazer SSH_0.2.0_amd64.AppImage.sig"));

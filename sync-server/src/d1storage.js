@@ -1,0 +1,345 @@
+import { computeEtag } from './util.js';
+
+function mapAccount(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    keyHash: row.key_hash,
+    status: row.status,
+    email: row.email || null
+  };
+}
+
+function mapCheckoutSession(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    accountId: row.account_id,
+    accountKey: row.account_key,
+    claimTokenHash: row.claim_token_hash || null,
+    status: row.status,
+    claimed: row.claimed
+  };
+}
+
+function mapStripeSubscription(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    accountId: row.account_id,
+    customerId: row.customer_id,
+    status: row.status
+  };
+}
+
+export function createD1Storage(db) {
+  return {
+    async findAccountByKeyHash(keyHash) {
+      const row = await db.prepare('SELECT * FROM accounts WHERE key_hash = ?1').bind(keyHash).first();
+      return mapAccount(row);
+    },
+    async findAccountById(id) {
+      const row = await db.prepare('SELECT * FROM accounts WHERE id = ?1').bind(id).first();
+      return mapAccount(row);
+    },
+    async createAccount(account) {
+      await db
+        .prepare('INSERT INTO accounts (id, key_hash, status, email) VALUES (?1, ?2, ?3, ?4)')
+        .bind(account.id, account.keyHash, account.status, account.email || null)
+        .run();
+      return account;
+    },
+    async updateAccount(id, patch) {
+      const existing = await this.findAccountById(id);
+      if (!existing) return null;
+      const columns = [];
+      const values = [];
+      const fieldMap = { keyHash: 'key_hash', status: 'status', email: 'email' };
+      for (const [field, column] of Object.entries(fieldMap)) {
+        if (patch && Object.prototype.hasOwnProperty.call(patch, field)) {
+          columns.push(`${column} = ?${values.length + 1}`);
+          values.push(field === 'email' ? patch.email || null : patch[field]);
+        }
+      }
+      // Only touch columns present in the patch: a Stripe webhook updating
+      // status must never overwrite a concurrent key rotation (or vice versa).
+      if (columns.length) {
+        values.push(id);
+        await db
+          .prepare(`UPDATE accounts SET ${columns.join(', ')} WHERE id = ?${values.length}`)
+          .bind(...values)
+          .run();
+      }
+      const next = Object.assign({}, existing, patch);
+      if (next.email === undefined) next.email = existing.email;
+      return next;
+    },
+    async getDocument(accountId) {
+      const row = await db
+        .prepare('SELECT body, etag FROM documents WHERE account_id = ?1')
+        .bind(accountId)
+        .first();
+      return row ? { body: row.body, etag: row.etag } : null;
+    },
+    async putDocument(accountId, body, condition = null) {
+      const etag = computeEtag(body);
+      if (condition && condition.createOnly) {
+        const result = await db
+          .prepare(
+            'INSERT INTO documents (account_id, body, etag) VALUES (?1, ?2, ?3) ' +
+              'ON CONFLICT(account_id) DO NOTHING'
+          )
+          .bind(accountId, body, etag)
+          .run();
+        const changes = result && result.meta ? result.meta.changes : 0;
+        return changes === 1 ? { body, etag } : null;
+      }
+      if (condition && condition.ifMatch !== undefined) {
+        const result = await db
+          .prepare('UPDATE documents SET body = ?2, etag = ?3 WHERE account_id = ?1 AND etag = ?4')
+          .bind(accountId, body, etag, condition.ifMatch)
+          .run();
+        const changes = result && result.meta ? result.meta.changes : 0;
+        return changes === 1 ? { body, etag } : null;
+      }
+      await db
+        .prepare(
+          'INSERT INTO documents (account_id, body, etag) VALUES (?1, ?2, ?3) ' +
+            'ON CONFLICT(account_id) DO UPDATE SET body = ?2, etag = ?3'
+        )
+        .bind(accountId, body, etag)
+        .run();
+      return { body, etag };
+    },
+    async findCheckoutSession(id) {
+      const row = await db
+        .prepare('SELECT * FROM checkout_sessions WHERE id = ?1')
+        .bind(id)
+        .first();
+      return mapCheckoutSession(row);
+    },
+    async createCheckoutSession(session) {
+      await db
+        .prepare(
+          'INSERT INTO checkout_sessions (id, account_id, account_key, claim_token_hash, status, claimed) VALUES (?1, ?2, ?3, ?4, ?5, ?6)'
+        )
+        .bind(
+          session.id,
+          session.accountId,
+          session.accountKey,
+          session.claimTokenHash || null,
+          session.status || 'pending',
+          session.claimed || 0
+        )
+        .run();
+      return session;
+    },
+    async updateCheckoutSession(id, patch) {
+      const session = await this.findCheckoutSession(id);
+      if (!session) return null;
+      const columns = [];
+      const values = [];
+      const fieldMap = { status: 'status', claimed: 'claimed', accountKey: 'account_key', claimTokenHash: 'claim_token_hash' };
+      for (const [field, column] of Object.entries(fieldMap)) {
+        if (patch && Object.prototype.hasOwnProperty.call(patch, field)) {
+          columns.push(`${column} = ?${values.length + 1}`);
+          values.push(
+            field === 'accountKey'
+              ? patch.accountKey || ''
+              : field === 'claimed'
+                ? patch.claimed ? 1 : 0
+                : field === 'claimTokenHash'
+                  ? patch.claimTokenHash || null
+                  : patch[field]
+          );
+        }
+      }
+      if (columns.length) {
+        values.push(id);
+        await db
+          .prepare(`UPDATE checkout_sessions SET ${columns.join(', ')} WHERE id = ?${values.length}`)
+          .bind(...values)
+          .run();
+      }
+      return Object.assign({}, session, patch);
+    },
+    async consumeCheckoutSession(id, claimTokenHash) {
+      // One statement claims the session and returns its key; the claim token
+      // hash must match so a bare session id can never consume another buyer's
+      // key. A retry after a lost response can still consume a row that was
+      // claimed but not cleared.
+      const expectedHash = claimTokenHash || '';
+      const row = await db
+        .prepare(
+          "UPDATE checkout_sessions SET claimed = 1 " +
+            "WHERE id = ?1 AND claimed = 0 AND status = 'completed' AND claim_token_hash = ?2 " +
+            "RETURNING id, account_id, account_key"
+        )
+        .bind(id, expectedHash)
+        .first();
+      if (!row) {
+        // Recover a claim whose key was left behind by a crash before clearing.
+        // The conditional UPDATE is a compare-and-swap on the exact leftover key:
+        // the first caller clears it and sees one changed row, while concurrent
+        // retries match nothing and must not receive the key again.
+        const pending = await db
+          .prepare(
+            "SELECT id, account_id, account_key FROM checkout_sessions " +
+              "WHERE id = ?1 AND claimed = 1 AND status = 'completed' AND account_key != '' " +
+              "AND claim_token_hash = ?2"
+          )
+          .bind(id, expectedHash)
+          .first();
+        if (!pending) return null;
+        const cleared = await db
+          .prepare(
+            "UPDATE checkout_sessions SET account_key = '' " +
+              "WHERE id = ?1 AND claimed = 1 AND status = 'completed' AND account_key = ?2 " +
+              "AND claim_token_hash = ?3"
+          )
+          .bind(id, pending.account_key, expectedHash)
+          .run();
+        const changes = cleared && cleared.meta ? cleared.meta.changes : 0;
+        if (changes !== 1) return null;
+        return { id: pending.id, accountId: pending.account_id, accountKey: pending.account_key };
+      }
+      await db
+        .prepare("UPDATE checkout_sessions SET account_key = '' WHERE id = ?1 AND account_key = ?2")
+        .bind(id, row.account_key)
+        .run();
+      return { id: row.id, accountId: row.account_id, accountKey: row.account_key };
+    },
+    async findStripeSubscription(id) {
+      const row = await db
+        .prepare('SELECT * FROM stripe_subscriptions WHERE id = ?1')
+        .bind(id)
+        .first();
+      return mapStripeSubscription(row);
+    },
+    async createStripeSubscription(sub) {
+      await db
+        .prepare(
+          'INSERT INTO stripe_subscriptions (id, account_id, customer_id, status) VALUES (?1, ?2, ?3, ?4)'
+        )
+        .bind(sub.id, sub.accountId, sub.customerId || null, sub.status || 'active')
+        .run();
+      return sub;
+    },
+    async updateStripeSubscription(id, patch) {
+      const sub = await this.findStripeSubscription(id);
+      if (!sub) return null;
+      const columns = [];
+      const values = [];
+      const fieldMap = { accountId: 'account_id', customerId: 'customer_id', status: 'status' };
+      for (const [field, column] of Object.entries(fieldMap)) {
+        if (patch && Object.prototype.hasOwnProperty.call(patch, field)) {
+          columns.push(`${column} = ?${values.length + 1}`);
+          values.push(field === 'customerId' ? patch.customerId || null : field === 'status' ? patch.status || 'active' : patch[field]);
+        }
+      }
+      if (columns.length) {
+        values.push(id);
+        await db
+          .prepare(`UPDATE stripe_subscriptions SET ${columns.join(', ')} WHERE id = ?${values.length}`)
+          .bind(...values)
+          .run();
+      }
+      return Object.assign({}, sub, patch);
+    },
+    async findStripeCustomerId(accountId) {
+      const row = await db
+        .prepare(
+          'SELECT customer_id AS customerId FROM stripe_subscriptions WHERE account_id = ?1 AND customer_id IS NOT NULL ORDER BY created_at DESC LIMIT 1'
+        )
+        .bind(accountId)
+        .first();
+      return row ? row.customerId : null;
+    },
+    async findAccountByEmail(email) {
+      const wanted = String(email).trim();
+      if (!wanted) return null;
+      const row = await db
+        .prepare(
+          "SELECT * FROM accounts WHERE email IS NOT NULL AND lower(email) = lower(?1) " +
+            "ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, created_at DESC LIMIT 1"
+        )
+        .bind(wanted)
+        .first();
+      return mapAccount(row);
+    },
+    async createRecoveryToken(token) {
+      await db
+        .prepare(
+          'INSERT INTO recovery_tokens (token_hash, account_id, expires_at, created_at, used) VALUES (?1, ?2, ?3, ?4, 0)'
+        )
+        .bind(token.tokenHash, token.accountId, token.expiresAt, token.createdAt)
+        .run();
+      return token;
+    },
+    async findLatestRecoveryToken(accountId) {
+      const row = await db
+        .prepare(
+          'SELECT token_hash, account_id, expires_at, created_at, used FROM recovery_tokens WHERE account_id = ?1 AND used = 0 ORDER BY created_at DESC, rowid DESC LIMIT 1'
+        )
+        .bind(accountId)
+        .first();
+      return row
+        ? {
+            tokenHash: row.token_hash,
+            accountId: row.account_id,
+            expiresAt: row.expires_at,
+            createdAt: row.created_at,
+            used: row.used,
+          }
+        : null;
+    },
+    async findLatestRecoveryTokenAny(accountId) {
+      const row = await db
+        .prepare(
+          'SELECT token_hash, account_id, expires_at, created_at, used FROM recovery_tokens WHERE account_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 1'
+        )
+        .bind(accountId)
+        .first();
+      return row
+        ? {
+            tokenHash: row.token_hash,
+            accountId: row.account_id,
+            expiresAt: row.expires_at,
+            createdAt: row.created_at,
+            used: row.used,
+          }
+        : null;
+    },
+    async consumeRecoveryToken(tokenHash, now) {
+      const row = await db
+        .prepare(
+          "UPDATE recovery_tokens SET used = 1 WHERE token_hash = ?1 AND used = 0 AND expires_at > ?2 " +
+            "AND EXISTS (SELECT 1 FROM accounts WHERE accounts.id = recovery_tokens.account_id AND accounts.status = 'active') " +
+            'RETURNING account_id'
+        )
+        .bind(tokenHash, now)
+        .first();
+      return row ? row.account_id : null;
+    },
+    async invalidateRecoveryTokens(accountId) {
+      await db
+        .prepare('UPDATE recovery_tokens SET used = 1 WHERE account_id = ?1 AND used = 0')
+        .bind(accountId)
+        .run();
+    },
+    async allowRequest(key, now, windowMs, max) {
+      const cutoff = now - windowMs;
+      const row = await db
+        .prepare(
+          'INSERT INTO rate_limits (key, window_start, count) VALUES (?1, ?2, 1) ' +
+            'ON CONFLICT(key) DO UPDATE SET ' +
+            'count = CASE WHEN rate_limits.window_start <= ?3 THEN 1 ELSE rate_limits.count + 1 END, ' +
+            'window_start = CASE WHEN rate_limits.window_start <= ?3 THEN ?2 ELSE rate_limits.window_start END ' +
+            'RETURNING count'
+        )
+        .bind(key, now, cutoff)
+        .first();
+      return Boolean(row && row.count <= max);
+    }
+  };
+}

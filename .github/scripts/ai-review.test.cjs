@@ -1,6 +1,6 @@
 // Run with: node .github/scripts/ai-review.test.cjs
 const assert = require("node:assert/strict");
-const { alreadyReviewed, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, isTrustedPeer, normalizeVerdict, parseReview } = require("./ai-review.cjs");
+const { alreadyReviewed, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, chunkDiff, isTrustedPeer, mergeReviews, normalizeVerdict, parseReview, reviewRequestBody, splitDiffSections } = require("./ai-review.cjs");
 
 // A clean JSON answer.
 const clean = parseReview(JSON.stringify({
@@ -26,11 +26,49 @@ const prose = parseReview('Verdict follows. {"verdict":"comment","summary":"Mino
 assert.equal(prose.verdict, "comment");
 assert.equal(prose.summary, "Minor.");
 
-// Malformed output degrades to a comment instead of blocking a merge.
-const malformed = parseReview("I could not produce JSON, but the diff looks risky near line 12.");
-assert.equal(malformed.verdict, "comment");
-assert.equal(malformed.blocking.length, 0);
-assert.match(malformed.summary, /risky/);
+// Malformed output fails closed instead of silently passing as a comment.
+assert.throws(() => parseReview("I could not produce JSON, but the diff looks risky near line 12."), /unparseable/);
+
+// Oversized diffs are split into bounded chunks that keep every file and the tail.
+const bigA =
+  "diff --git a/src/a.ts b/src/a.ts\n" +
+  Array.from({ length: 40 }, (_, index) => `+ a line ${index} ${"x".repeat(40)}`).join("\n") +
+  "\n+tail-marker-a\n";
+const bigB =
+  "diff --git a/src/b.ts b/src/b.ts\n" +
+  Array.from({ length: 40 }, (_, index) => `+ b line ${index} ${"y".repeat(40)}`).join("\n") +
+  "\n+tail-marker-b\n";
+const chunks = chunkDiff(`${bigA}${bigB}`, 2000);
+assert.ok(chunks.length > 1, "a >maxChars diff is split");
+assert.ok(chunks.every((chunk) => chunk.length <= 2000), "chunks stay within the limit");
+assert.equal(chunks.join("").includes("tail-marker-a"), true);
+assert.equal(chunks.join("").includes("tail-marker-b"), true);
+assert.ok(chunks.some((chunk) => chunk.startsWith("diff --git a/src/a.ts")));
+assert.ok(chunks.some((chunk) => chunk.startsWith("diff --git a/src/b.ts")));
+
+// A single oversized file is split by line with its header repeated and parts labelled.
+const singleFile =
+  "diff --git a/big.ts b/big.ts\n" +
+  Array.from({ length: 80 }, (_, index) => `+ line ${index} ${"z".repeat(50)}`).join("\n");
+const singleChunks = chunkDiff(singleFile, 2000);
+assert.ok(singleChunks.length > 1);
+assert.ok(singleChunks.every((chunk) => chunk.length <= 2000));
+assert.ok(singleChunks.every((chunk) => chunk.includes("diff --git a/big.ts")));
+assert.match(singleChunks.join("\n"), /# \[part 1 of \d+ of this file's diff\]/);
+assert.equal(chunkDiff("", 60000).length, 0);
+
+// Chunk reviews merge into one verdict: any blocking chunk blocks the PR.
+const merged = mergeReviews([
+  { verdict: "comment", summary: "Frontend looks fine.", blocking: [], notes: ["Add a test."] },
+  { verdict: "request_changes", summary: "Worker leaks the key.", blocking: [{ file: "sync-server/src/index.js", line: 10, title: "Key leak", detail: "Do not log it." }], notes: [] },
+]);
+assert.equal(merged.verdict, "request_changes");
+assert.equal(merged.blocking.length, 1);
+assert.deepEqual(merged.notes, ["Add a test."]);
+assert.match(merged.summary, /Reviewed all 2 diff chunks \(full diff, no truncation\)/);
+assert.match(merged.summary, /Part 1: Frontend looks fine/);
+assert.match(merged.summary, /Part 2: Worker leaks the key/);
+assert.equal(splitDiffSections("diff --git a/x b/x\n+hi\n").length, 1);
 
 // Unknown verdicts are treated as comments.
 assert.equal(normalizeVerdict("REQUEST_CHANGES"), "request_changes");
@@ -77,6 +115,15 @@ assert.match(body, /`src\/ssh\.ts:42`/);
 assert.match(body, /Unbounded retry/);
 assert.match(body, /Add a test for the timeout path/);
 assert.match(body, /truncated diff/);
+
+const chunkedBody = buildReviewBody({
+  review: clean,
+  model: "openrouter/auto",
+  sha: "abc123",
+  truncated: false,
+  chunks: 3,
+});
+assert.match(chunkedBody, /across 3 diff chunks \(full diff\)/);
 
 // Only this workflow and people with write access may reach the model. A public
 // pull request can be commented on by anyone, so strangers are dropped.
@@ -128,5 +175,23 @@ assert.match(withDiscussion[1].content, /answered/);
 assert.match(withDiscussion[0].content, /maintainer answer to an earlier finding is evidence/);
 const withoutDiscussion = buildPrompt({ repository: "o/r", number: "1", title: "t", body: "", diff: "d" });
 assert.equal(withoutDiscussion[1].content.includes("Previous review discussion"), false);
+
+// Maximum reasoning effort is the default review request.
+const savedModel = process.env.OPENROUTER_MODEL;
+const savedEffort = process.env.OPENROUTER_REASONING_EFFORT;
+const savedMaxTokens = process.env.OPENROUTER_MAX_TOKENS;
+delete process.env.OPENROUTER_MODEL;
+delete process.env.OPENROUTER_REASONING_EFFORT;
+delete process.env.OPENROUTER_MAX_TOKENS;
+const defaultRequest = reviewRequestBody([{ role: "user", content: "x" }]);
+assert.deepEqual(defaultRequest.reasoning, { effort: "max" });
+assert.equal(defaultRequest.max_tokens, 64000);
+const fallbackRequest = reviewRequestBody([{ role: "user", content: "x" }], { disableReasoning: true });
+assert.deepEqual(fallbackRequest.reasoning, { enabled: false });
+assert.deepEqual(fallbackRequest.response_format, { type: "json_object" });
+assert.equal(fallbackRequest.max_tokens, 16000);
+if (savedModel === undefined) delete process.env.OPENROUTER_MODEL; else process.env.OPENROUTER_MODEL = savedModel;
+if (savedEffort === undefined) delete process.env.OPENROUTER_REASONING_EFFORT; else process.env.OPENROUTER_REASONING_EFFORT = savedEffort;
+if (savedMaxTokens === undefined) delete process.env.OPENROUTER_MAX_TOKENS; else process.env.OPENROUTER_MAX_TOKENS = savedMaxTokens;
 
 console.log("ai-review tests passed");

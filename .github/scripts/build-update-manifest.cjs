@@ -37,7 +37,13 @@ if (!fs.existsSync(directory)) {
   fail(`artifact directory ${directory} does not exist`);
 }
 
-const files = fs.readdirSync(directory).filter((name) => fs.statSync(path.join(directory, name)).isFile());
+// Version-less copies staged for the website's download buttons. They ride
+// along in the release but are not updater payloads and carry no signature.
+const STABLE_ALIASES = /^Sungrazer\.SSH_(?:x64-setup\.exe|universal\.dmg|amd64\.AppImage)$/;
+
+const files = fs
+  .readdirSync(directory)
+  .filter((name) => fs.statSync(path.join(directory, name)).isFile() && !STABLE_ALIASES.test(name));
 const platforms = {};
 
 for (const artifact of artifacts) {

@@ -65,6 +65,40 @@ describe("device backups", () => {
       logon: { initialCommand: "", sendInitialCarriageReturn: false, expectSend: steps },
     }), "devices.json")).toThrow(/32/);
   });
+
+  it("reads credential bindings and encrypted logins from a version 2 backup", () => {
+    const text = JSON.stringify({
+      version: 2,
+      devices: [
+        { name: "Core", host: "core.example", credentialKey: "backup:login:1" },
+        { name: "Edge", host: "edge.example" },
+      ],
+      credentials: {
+        format: "sungrazer-credentials",
+        version: 1,
+        kdf: "bcrypt-pbkdf",
+        rounds: 16,
+        salt: "00112233445566778899aabbccddeeff",
+        iv: "ffeeddccbbaa99887766554433221100",
+        cipher: "aes-256-cbc",
+        mac: "hmac-sha256",
+        data: "00",
+        tag: "00",
+        exportId: "5c0d1d31-6a51-4a44-9d3f-6f4cf9a1e9a2",
+        count: 1,
+      },
+    });
+    const imported = parseDevices(text, "backup.json");
+    expect(imported.devices.map(({ name }) => name)).toEqual(["Core", "Edge"]);
+    expect(imported.logins).toEqual([]);
+    expect(imported.bindings).toEqual(["backup:login:1", null]);
+    expect(imported.backupCredentials?.count).toBe(1);
+  });
+
+  it("rejects backups from newer formats", () => {
+    expect(() => parseDevices(JSON.stringify({ version: 3, devices: [] }), "backup.json"))
+      .toThrow(/version 1 or 2/);
+  });
 });
 
 describe("terminal preferences", () => {
@@ -75,5 +109,59 @@ describe("terminal preferences", () => {
 
   it("still rejects emulations the terminal cannot render", () => {
     expect(() => readTerminalPreferences({ term: "tn3270" })).toThrow(/terminal type/i);
+  });
+
+  it("accepts bundled, system and custom scheme ids for a device theme", () => {
+    expect(readTerminalPreferences({ theme: "solarized" }).theme).toBe("solarized");
+    expect(readTerminalPreferences({ theme: "system" }).theme).toBe("system");
+    expect(readTerminalPreferences({ theme: "custom-ocean-2" }).theme).toBe("custom-ocean-2");
+    expect(readTerminalPreferences({ theme: "" }).theme).toBeNull();
+    expect(() => readTerminalPreferences({ theme: "Not A Scheme" })).toThrow(/theme/i);
+    expect(() => readTerminalPreferences({ theme: "__proto__" })).toThrow(/theme/i);
+    expect(() => readTerminalPreferences({ theme: 42 })).toThrow(/theme/i);
+  });
+
+  it("reads the full per-device appearance profile", () => {
+    const prefs = readTerminalPreferences({
+      fontFamily: "JetBrains Mono",
+      fontWeight: 500,
+      fontWeightBold: 800,
+      lineHeight: 1.4,
+      letterSpacing: 0.5,
+      padding: 8,
+      cursorBlink: false,
+      cursorWidth: 3,
+      cursorInactive: "outline",
+      minimumContrastRatio: 4.5,
+    });
+    expect(prefs).toMatchObject({
+      fontFamily: "JetBrains Mono",
+      fontWeight: 500,
+      fontWeightBold: 800,
+      lineHeight: 1.4,
+      letterSpacing: 0.5,
+      padding: 8,
+      cursorBlink: false,
+      cursorWidth: 3,
+      cursorInactive: "outline",
+      minimumContrastRatio: 4.5,
+    });
+    expect(readTerminalPreferences({ fontFamily: "", padding: "", cursorBlink: "", cursorInactive: "" }))
+      .toMatchObject({ fontFamily: null, padding: null, cursorBlink: null, cursorInactive: null });
+    expect(readTerminalPreferences({ cursorBlink: "true" }).cursorBlink).toBe(true);
+    expect(readTerminalPreferences({ cursorBlink: "false" }).cursorBlink).toBe(false);
+  });
+
+  it("rejects out-of-range or malformed per-device appearance values", () => {
+    expect(() => readTerminalPreferences({ fontWeight: 50 })).toThrow(/font weight/);
+    expect(() => readTerminalPreferences({ fontWeightBold: 1000 })).toThrow(/bold weight/);
+    expect(() => readTerminalPreferences({ lineHeight: 2.5 })).toThrow(/line height/);
+    expect(() => readTerminalPreferences({ letterSpacing: 9 })).toThrow(/letter spacing/);
+    expect(() => readTerminalPreferences({ padding: 40 })).toThrow(/padding/);
+    expect(() => readTerminalPreferences({ cursorWidth: 0 })).toThrow(/cursor width/);
+    expect(() => readTerminalPreferences({ cursorInactive: "blink" })).toThrow(/inactive cursor/);
+    expect(() => readTerminalPreferences({ minimumContrastRatio: 9 })).toThrow(/contrast ratio/);
+    expect(() => readTerminalPreferences({ cursorBlink: "sometimes" })).toThrow(/cursor blink/);
+    expect(() => readTerminalPreferences({ fontFamily: "bad\nfamily" })).toThrow(/font family/);
   });
 });
