@@ -73,10 +73,19 @@ export class InMemoryStorage {
     return session;
   }
 
-  async consumeCheckoutSession(id) {
-    // Atomic consume: only the first caller receives the one-time account key.
+  async consumeCheckoutSession(id, claimTokenHash) {
+    // Atomic consume: only the first caller with the matching claim token
+    // receives the one-time account key.
     const session = this.checkoutSessions.get(id);
-    if (!session || session.status !== 'completed' || session.claimed) return null;
+    const expectedHash = claimTokenHash || '';
+    if (
+      !session ||
+      session.status !== 'completed' ||
+      session.claimed ||
+      session.claimTokenHash !== expectedHash
+    ) {
+      return null;
+    }
     const accountKey = session.accountKey;
     session.claimed = 1;
     session.accountKey = '';
@@ -131,7 +140,23 @@ export class InMemoryStorage {
   async findLatestRecoveryToken(accountId) {
     let latest = null;
     for (const token of this.recoveryTokens.values()) {
-      if (token.accountId === accountId && (!latest || token.createdAt > latest.createdAt)) {
+      if (
+        token.accountId === accountId &&
+        !token.used &&
+        (!latest || token.createdAt >= latest.createdAt)
+      ) {
+        latest = token;
+      }
+    }
+    return latest;
+  }
+
+  async findLatestRecoveryTokenAny(accountId) {
+    // Newest token regardless of used state; used for cooldown enforcement so
+    // consuming or invalidating a token does not reopen the cooldown window.
+    let latest = null;
+    for (const token of this.recoveryTokens.values()) {
+      if (token.accountId === accountId && (!latest || token.createdAt >= latest.createdAt)) {
         latest = token;
       }
     }
@@ -141,6 +166,8 @@ export class InMemoryStorage {
   async consumeRecoveryToken(tokenHash, now) {
     const token = this.recoveryTokens.get(tokenHash);
     if (!token || token.used || token.expiresAt <= now) return null;
+    const account = this.accounts.get(token.accountId);
+    if (!account || account.status !== 'active') return null;
     token.used = 1;
     return token.accountId;
   }

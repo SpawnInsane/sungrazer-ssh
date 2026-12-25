@@ -163,25 +163,29 @@ export function createD1Storage(db) {
       }
       return Object.assign({}, session, patch);
     },
-    async consumeCheckoutSession(id) {
-      // One statement claims the session and returns its key; a retry after a
-      // lost response can still consume a row that was claimed but not cleared.
+    async consumeCheckoutSession(id, claimTokenHash) {
+      // One statement claims the session and returns its key; the claim token
+      // hash must match so a bare session id can never consume another buyer's
+      // key. A retry after a lost response can still consume a row that was
+      // claimed but not cleared.
+      const expectedHash = claimTokenHash || '';
       const row = await db
         .prepare(
           "UPDATE checkout_sessions SET claimed = 1 " +
-            "WHERE id = ?1 AND claimed = 0 AND status = 'completed' " +
+            "WHERE id = ?1 AND claimed = 0 AND status = 'completed' AND claim_token_hash = ?2 " +
             "RETURNING id, account_id, account_key"
         )
-        .bind(id)
+        .bind(id, expectedHash)
         .first();
       if (!row) {
         // Recover a claim whose key was left behind by a crash before clearing.
         const pending = await db
           .prepare(
             "SELECT id, account_id, account_key FROM checkout_sessions " +
-              "WHERE id = ?1 AND claimed = 1 AND status = 'completed' AND account_key != ''"
+              "WHERE id = ?1 AND claimed = 1 AND status = 'completed' AND account_key != '' " +
+              "AND claim_token_hash = ?2"
           )
-          .bind(id)
+          .bind(id, expectedHash)
           .first();
         if (!pending) return null;
         await db
@@ -266,7 +270,24 @@ export function createD1Storage(db) {
     async findLatestRecoveryToken(accountId) {
       const row = await db
         .prepare(
-          'SELECT token_hash, account_id, expires_at, created_at, used FROM recovery_tokens WHERE account_id = ?1 ORDER BY created_at DESC LIMIT 1'
+          'SELECT token_hash, account_id, expires_at, created_at, used FROM recovery_tokens WHERE account_id = ?1 AND used = 0 ORDER BY created_at DESC, rowid DESC LIMIT 1'
+        )
+        .bind(accountId)
+        .first();
+      return row
+        ? {
+            tokenHash: row.token_hash,
+            accountId: row.account_id,
+            expiresAt: row.expires_at,
+            createdAt: row.created_at,
+            used: row.used,
+          }
+        : null;
+    },
+    async findLatestRecoveryTokenAny(accountId) {
+      const row = await db
+        .prepare(
+          'SELECT token_hash, account_id, expires_at, created_at, used FROM recovery_tokens WHERE account_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 1'
         )
         .bind(accountId)
         .first();
@@ -283,7 +304,9 @@ export function createD1Storage(db) {
     async consumeRecoveryToken(tokenHash, now) {
       const row = await db
         .prepare(
-          'UPDATE recovery_tokens SET used = 1 WHERE token_hash = ?1 AND used = 0 AND expires_at > ?2 RETURNING account_id'
+          "UPDATE recovery_tokens SET used = 1 WHERE token_hash = ?1 AND used = 0 AND expires_at > ?2 " +
+            "AND EXISTS (SELECT 1 FROM accounts WHERE accounts.id = recovery_tokens.account_id AND accounts.status = 'active') " +
+            'RETURNING account_id'
         )
         .bind(tokenHash, now)
         .first();

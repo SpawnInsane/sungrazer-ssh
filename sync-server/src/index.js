@@ -877,7 +877,6 @@ export function createWorker(config = {}) {
     if (session.status !== 'completed') {
       return jsonResponse(404, { error: 'session not completed' });
     }
-    if (session.claimed) return jsonResponse(404, { error: 'already claimed' });
     // Activation and key hashes belong to the Stripe webhook; claiming only
     // hands the buyer the key the webhook already associated with the account.
     const account = await storage.findAccountById(session.accountId);
@@ -887,8 +886,17 @@ export function createWorker(config = {}) {
     if (account.status !== 'active') {
       return jsonResponse(404, { error: 'account is not active' });
     }
-    const consumed = await storage.consumeCheckoutSession(sessionId);
+    // If the key stored on the session no longer matches the active account
+    // (for example after a key reset), reject before consuming the one-time
+    // session so the buyer does not lose the claim link.
+    if (session.accountKey && sha256hex(session.accountKey) !== account.keyHash) {
+      return jsonResponse(404, { error: 'claim link is invalid' });
+    }
+    const consumed = await storage.consumeCheckoutSession(sessionId, sha256hex(claimToken));
     if (!consumed) return jsonResponse(404, { error: 'already claimed' });
+    if (sha256hex(consumed.accountKey) !== account.keyHash) {
+      return jsonResponse(404, { error: 'claim link is invalid' });
+    }
     return jsonResponse(200, { accountKey: consumed.accountKey });
   }
 
@@ -924,7 +932,9 @@ export function createWorker(config = {}) {
     const cooldownSeconds = Number.isFinite(configuredCooldown) && configuredCooldown > 0
       ? configuredCooldown
       : DEFAULT_RECOVERY_COOLDOWN_SECONDS;
-    const latest = await storage.findLatestRecoveryToken(account.id);
+    // Cooldown is based on the newest token even if it was used or
+    // invalidated, so a completed reset cannot immediately mint another link.
+    const latest = await storage.findLatestRecoveryTokenAny(account.id);
     if (latest && now - latest.createdAt < cooldownSeconds * 1000) {
       return jsonResponse(200, generic);
     }
@@ -983,7 +993,7 @@ export function createWorker(config = {}) {
       return jsonResponse(400, { error: 'This recovery link is invalid or has expired.' });
     }
     const account = await storage.findAccountById(accountId);
-    if (!account || account.status !== 'active') {
+    if (!account) {
       return jsonResponse(400, { error: 'This recovery link is invalid or has expired.' });
     }
     const accountKey = generateAccountKey();

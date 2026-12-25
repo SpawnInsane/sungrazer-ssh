@@ -423,7 +423,13 @@ impl Profiles {
         let _lock = self.lock.lock().map_err(|err| err.to_string())?;
         let mut items = Vec::new();
         for profile in self.read()? {
-            let payload = serde_json::to_vec(&profile)
+            // Device-library sync must never carry a local vault reference:
+            // those ids mean different saved logins on every installation.
+            let synced = Profile {
+                id: profile.id,
+                fields: profile.fields.secret_free(),
+            };
+            let payload = serde_json::to_vec(&synced)
                 .map_err(|_| "Could not prepare a device for sync.".to_string())?;
             items.push((profile.id, payload));
         }
@@ -440,11 +446,14 @@ impl Profiles {
     ) -> Result<(), String> {
         let mut validated = Vec::with_capacity(upserts.len());
         for (expected_id, payload) in upserts {
-            let profile: Profile = serde_json::from_slice(&payload)
+            let mut profile: Profile = serde_json::from_slice(&payload)
                 .map_err(|_| "A synced device could not be read.".to_string())?;
             if profile.id != expected_id {
                 return Err("A synced device does not match its identifier.".into());
             }
+            // A synced payload may come from an older client or another
+            // installation; never let it bind this device to a local secret.
+            profile.fields.endpoint.credential_id = None;
             let name = profile.fields.name.clone();
             let fields = profile
                 .fields
@@ -464,8 +473,13 @@ impl Profiles {
                 changed = true;
             }
         }
-        for profile in validated {
+        for mut profile in validated {
             if let Some(existing) = profiles.iter_mut().find(|item| item.id == profile.id) {
+                // Synced payloads never carry a credential binding, but a device
+                // already on this installation keeps the local vault login it
+                // was using when remote fields change.
+                profile.fields.endpoint.credential_id =
+                    existing.fields.endpoint.credential_id;
                 if existing.fields != profile.fields {
                     existing.fields = profile.fields;
                     changed = true;
@@ -836,6 +850,73 @@ mod tests {
         }))
         .unwrap();
         assert!(store.apply_sync(vec![(id, mismatch)], vec![]).is_err());
+    }
+
+    #[test]
+    fn synced_devices_never_carry_or_apply_a_local_credential_reference() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let id = Uuid::new_v4();
+        let foreign_login = Uuid::new_v4();
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "id": id, "name": "Core", "group": "Lab", "host": "10.0.0.1",
+            "username": "netops", "credentialId": foreign_login
+        }))
+        .unwrap();
+        store.apply_sync(vec![(id, payload)], vec![]).unwrap();
+        let saved = store.read().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert!(
+            saved[0].fields.endpoint.credential_id.is_none(),
+            "a synced device payload must not bind to a local vault id"
+        );
+
+        // A local reference is also stripped from the outgoing sync snapshot.
+        let mut with_login = saved[0].clone();
+        with_login.fields.endpoint.credential_id = Some(foreign_login);
+        store.write(&[with_login]).unwrap();
+        let snapshot = store.sync_snapshot().unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&snapshot[0].1).unwrap();
+        assert!(value.get("credentialId").is_none());
+        assert_eq!(
+            store.read().unwrap()[0].fields.endpoint.credential_id,
+            Some(foreign_login),
+            "the stored device keeps its local reference untouched"
+        );
+    }
+
+    #[test]
+    fn remote_updates_keep_an_existing_local_credential_binding() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let id = Uuid::new_v4();
+        let local_login = Uuid::new_v4();
+        let initial = serde_json::to_vec(&serde_json::json!({
+            "id": id, "name": "Core", "group": "Lab", "host": "10.0.0.1",
+            "username": "netops"
+        }))
+        .unwrap();
+        store.apply_sync(vec![(id, initial)], vec![]).unwrap();
+        let mut saved = store.read().unwrap();
+        saved[0].fields.endpoint.credential_id = Some(local_login);
+        store.write(&saved).unwrap();
+
+        let remote = serde_json::to_vec(&serde_json::json!({
+            "id": id, "name": "Core renamed", "group": "Lab", "host": "10.0.0.2",
+            "username": "netops", "credentialId": null
+        }))
+        .unwrap();
+        store.apply_sync(vec![(id, remote)], vec![]).unwrap();
+
+        let saved = store.read().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].fields.name, "Core renamed");
+        assert_eq!(saved[0].fields.endpoint.host, "10.0.0.2");
+        assert_eq!(
+            saved[0].fields.endpoint.credential_id,
+            Some(local_login),
+            "a remote update must not wipe the local credential binding"
+        );
     }
 
     #[test]

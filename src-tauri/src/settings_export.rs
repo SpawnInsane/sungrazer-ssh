@@ -251,7 +251,7 @@ pub async fn import_settings_logins(
                     imported += 1;
                     ids.push(Some(id));
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into_message()),
             }
         }
         Ok(LoginImport {

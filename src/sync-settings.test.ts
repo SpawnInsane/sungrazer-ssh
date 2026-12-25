@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   assembleSyncSetup,
+  bindSyncSettings,
   syncProviderFieldIds,
   syncProviderLabel,
   syncProviderTag,
@@ -9,6 +10,7 @@ import {
   validatePassphrase,
   validateSyncForm,
   type SyncFormValues,
+  type SyncSettingsDeps,
 } from "./sync-settings";
 import type { SyncStatus } from "./desktop";
 
@@ -208,5 +210,262 @@ describe("sync settings helpers", () => {
     expect(
       syncRunSummary({ status: configured, pulled: 2, pushed: 1, conflicts: 1 }),
     ).toBe("Pulled 2 · Pushed 1 · Conflicts 1");
+  });
+});
+
+const syncElementIds = [
+  "sync-status-area",
+  "sync-status-summary",
+  "sync-setup-form",
+  "sync-setup-error",
+  "sync-provider",
+  "sync-action-create",
+  "sync-action-join",
+  "sync-folder",
+  "sync-webdav-url",
+  "sync-webdav-username",
+  "sync-webdav-secret",
+  "sync-relay-url",
+  "sync-relay-key",
+  "sync-device-name",
+  "sync-passphrase",
+  "sync-passphrase-confirm",
+  "sync-join-passphrase",
+  "sync-join-passphrase-label",
+  "sync-use-recovery-code",
+  "sync-include-credentials",
+  "sync-browse-folder",
+  "sync-now",
+  "sync-disconnect",
+  "sync-disconnect-dialog",
+  "sync-disconnect-confirm",
+  "sync-disconnect-cancel",
+  "sync-recovery-code-dialog",
+  "sync-recovery-code-warning",
+  "sync-recovery-code-value",
+  "sync-copy-recovery-code",
+  "sync-recovery-code-done",
+  "sync-field-folder",
+  "sync-field-webdav-url",
+  "sync-field-webdav-username",
+  "sync-field-webdav-secret",
+  "sync-field-relay-url",
+  "sync-field-relay-key",
+  "sync-field-passphrase",
+  "sync-field-passphrase-confirm",
+  "sync-create-only",
+  "sync-field-join-passphrase",
+  "sync-join-only-note",
+];
+
+class FakeElement {
+  hidden = false;
+  textContent = "";
+  value = "";
+  checked = false;
+  open = false;
+  listeners = new Map<string, Array<(event: unknown) => unknown>>();
+
+  constructor(readonly id: string) {}
+
+  addEventListener(type: string, listener: (event: unknown) => unknown): void {
+    const handlers = this.listeners.get(type) ?? [];
+    handlers.push(listener);
+    this.listeners.set(type, handlers);
+  }
+
+  async dispatch(type: string, event: unknown = {}): Promise<void> {
+    for (const handler of this.listeners.get(type) ?? []) {
+      await handler(event);
+    }
+  }
+
+  showModal(): void {
+    this.open = true;
+  }
+
+  close(): void {
+    this.open = false;
+  }
+}
+
+function installSyncDom(omitId?: string): Map<string, FakeElement> {
+  const elements = new Map<string, FakeElement>();
+  for (const id of syncElementIds) {
+    if (id === omitId) continue;
+    elements.set(id, new FakeElement(id));
+  }
+  elements.get("sync-provider")!.value = "folder";
+  elements.get("sync-action-create")!.checked = true;
+  (globalThis as unknown as { document: unknown }).document = {
+    getElementById: (id: string) => elements.get(id) ?? null,
+  };
+  return elements;
+}
+
+function status(configured: boolean): SyncStatus {
+  return {
+    configured,
+    provider: configured ? "folder" : null,
+    target: configured ? "/home/me/Sync" : "",
+    username: null,
+    deviceName: configured ? "Laptop" : "",
+    includeCredentials: false,
+    lastSyncAt: null,
+    lastResult: null,
+  };
+}
+
+function testDeps(overrides: Partial<SyncSettingsDeps> = {}): SyncSettingsDeps {
+  return {
+    syncStatus: async () => status(false),
+    syncSetup: async () => ({
+      status: status(true),
+      pulled: 0,
+      pushed: 0,
+      conflicts: 0,
+      recoveryCode: null,
+    }),
+    syncNow: async () => ({ status: status(true), pulled: 0, pushed: 0, conflicts: 0 }),
+    syncDisconnect: async () => status(false),
+    ...overrides,
+  };
+}
+
+function fillCreateForm(elements: Map<string, FakeElement>): void {
+  elements.get("sync-folder")!.value = "/home/me/Sync";
+  elements.get("sync-passphrase")!.value = "correct horse battery";
+  elements.get("sync-passphrase-confirm")!.value = "correct horse battery";
+}
+
+function submitForm(elements: Map<string, FakeElement>): Promise<void> {
+  return elements.get("sync-setup-form")!.dispatch("submit", { preventDefault() {} });
+}
+
+describe("sync settings binding", () => {
+  it("names the missing element instead of attaching listeners to null", () => {
+    const elements = installSyncDom("sync-now");
+    expect(() => bindSyncSettings(testDeps())).toThrow(/#sync-now/);
+    expect(elements.get("sync-setup-form")!.listeners.size).toBe(0);
+    expect(elements.get("sync-provider")!.listeners.size).toBe(0);
+  });
+
+  it("refreshes status before showing the recovery code", async () => {
+    const elements = installSyncDom();
+    const dialog = elements.get("sync-recovery-code-dialog")!;
+    let dialogOpenDuringStatusRead: boolean | null = null;
+    const deps = testDeps({
+      syncStatus: async () => {
+        dialogOpenDuringStatusRead = dialog.open;
+        return status(true);
+      },
+      syncSetup: async () => ({
+        status: status(true),
+        pulled: 0,
+        pushed: 0,
+        conflicts: 0,
+        recoveryCode: "ABCD-1234",
+      }),
+    });
+    bindSyncSettings(deps);
+    fillCreateForm(elements);
+    await submitForm(elements);
+
+    expect(dialogOpenDuringStatusRead).toBe(false);
+    expect(dialog.open).toBe(true);
+    expect(elements.get("sync-recovery-code-value")!.value).toBe("ABCD-1234");
+    expect(elements.get("sync-status-area")!.hidden).toBe(false);
+    expect(elements.get("sync-setup-error")!.hidden).toBe(true);
+    expect(elements.get("sync-recovery-code-warning")!.hidden).toBe(true);
+  });
+
+  it("still shows the recovery code with a warning when status cannot be read back", async () => {
+    const elements = installSyncDom();
+    const dialog = elements.get("sync-recovery-code-dialog")!;
+    let dialogOpenDuringStatusRead: boolean | null = null;
+    const deps = testDeps({
+      syncStatus: async () => {
+        dialogOpenDuringStatusRead = dialog.open;
+        throw new Error("Could not read sync status.");
+      },
+      syncSetup: async () => ({
+        status: status(true),
+        pulled: 0,
+        pushed: 0,
+        conflicts: 0,
+        recoveryCode: "ABCD-1234",
+      }),
+    });
+    bindSyncSettings(deps);
+    fillCreateForm(elements);
+    await submitForm(elements);
+
+    const warning = elements.get("sync-recovery-code-warning")!;
+    const error = elements.get("sync-setup-error")!;
+    expect(dialogOpenDuringStatusRead).toBe(false);
+    expect(dialog.open).toBe(true);
+    expect(elements.get("sync-recovery-code-value")!.value).toBe("ABCD-1234");
+    expect(warning.hidden).toBe(false);
+    expect(warning.textContent).toContain("Setup succeeded");
+    expect(warning.textContent).toContain("Could not read sync status.");
+    expect(warning.textContent).toContain("Save this one-time recovery code now");
+    expect(error.hidden).toBe(false);
+    expect(error.textContent).toBe("Could not read sync status.");
+  });
+
+  it("still shows the recovery code with a warning when status does not report configured", async () => {
+    const elements = installSyncDom();
+    const dialog = elements.get("sync-recovery-code-dialog")!;
+    let dialogOpenDuringStatusRead: boolean | null = null;
+    const deps = testDeps({
+      syncStatus: async () => {
+        dialogOpenDuringStatusRead = dialog.open;
+        return status(false);
+      },
+      syncSetup: async () => ({
+        status: status(false),
+        pulled: 0,
+        pushed: 0,
+        conflicts: 0,
+        recoveryCode: "ABCD-1234",
+      }),
+    });
+    bindSyncSettings(deps);
+    fillCreateForm(elements);
+    await submitForm(elements);
+
+    const warning = elements.get("sync-recovery-code-warning")!;
+    expect(dialogOpenDuringStatusRead).toBe(false);
+    expect(dialog.open).toBe(true);
+    expect(elements.get("sync-recovery-code-value")!.value).toBe("ABCD-1234");
+    expect(warning.hidden).toBe(false);
+    expect(warning.textContent).toContain("Setup succeeded");
+    expect(warning.textContent).toContain("not configured");
+    expect(warning.textContent).toContain("Save this one-time recovery code now");
+    expect(elements.get("sync-setup-form")!.hidden).toBe(false);
+  });
+
+  it("clears a previous recovery warning when status reads back configured", async () => {
+    const elements = installSyncDom();
+    const warning = elements.get("sync-recovery-code-warning")!;
+    warning.hidden = false;
+    warning.textContent = "Stale warning";
+    const deps = testDeps({
+      syncStatus: async () => status(true),
+      syncSetup: async () => ({
+        status: status(true),
+        pulled: 0,
+        pushed: 0,
+        conflicts: 0,
+        recoveryCode: "ABCD-1234",
+      }),
+    });
+    bindSyncSettings(deps);
+    fillCreateForm(elements);
+    await submitForm(elements);
+
+    expect(elements.get("sync-recovery-code-dialog")!.open).toBe(true);
+    expect(warning.hidden).toBe(true);
+    expect(warning.textContent).toBe("");
   });
 });
