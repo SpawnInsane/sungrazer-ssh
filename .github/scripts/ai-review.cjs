@@ -362,13 +362,29 @@ async function openRouterReview(messages) {
       "HTTP-Referer": `https://github.com/${process.env.GITHUB_REPOSITORY}`,
       "X-Title": "Sungrazer SSH review",
     },
-    body: JSON.stringify({ model, messages, max_tokens: 1600, temperature: 0.2 }),
+    body: JSON.stringify({ model, messages, max_tokens: 4000, temperature: 0.2 }),
   });
   const text = await response.text();
   if (!response.ok) throw new Error(`OpenRouter returned ${response.status}: ${text.slice(0, 400)}`);
-  const content = JSON.parse(text).choices?.[0]?.message?.content;
-  if (typeof content !== "string" || !content.trim()) throw new Error("OpenRouter returned an empty review.");
-  return { content, model };
+  let payload;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    throw new Error(`OpenRouter returned invalid JSON (${response.status}): ${text.slice(0, 300)}`);
+  }
+  const choice = payload.choices?.[0];
+  const content = choice?.message?.content;
+  if (typeof content !== "string" || !content.trim()) {
+    const details = [
+      `model=${payload.model || model}`,
+      `finish=${choice?.finish_reason || "none"}`,
+      `usage=${JSON.stringify(payload.usage || {})}`,
+    ];
+    if (payload.error?.message) details.push(`error=${payload.error.message}`);
+    if (choice?.error?.message) details.push(`choice_error=${choice.error.message}`);
+    throw new Error(`OpenRouter returned an empty review (${details.join(", ")}).`);
+  }
+  return { content, model: payload.model || model };
 }
 
 async function reviewChunk(messages) {
