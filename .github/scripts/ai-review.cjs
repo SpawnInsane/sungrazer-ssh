@@ -9,17 +9,27 @@
 // A second run for the same head commit is skipped, so pushing new commits
 // re-reviews automatically while reopen/edited events do not duplicate work.
 //
+// A commit that follows an already-reviewed ancestor commit is reviewed
+// incrementally: only the diff since that ancestor is sent, and blocking
+// findings whose files the new commits did not touch carry over. The first
+// review of a pull request (or one whose ancestor cannot be diffed) reviews
+// the full diff. Chunks are reviewed concurrently, bounded by
+// AI_REVIEW_CONCURRENCY.
+//
 // Environment:
 //   OPENROUTER_API_KEY   required to run a review (otherwise the job skips)
 //   OPENROUTER_MODEL     optional, defaults to openrouter/auto
 //   OPENROUTER_MAX_DIFF  optional, maximum characters per diff chunk (defaults
 //                        to 60000); the full diff is split into chunks and every
 //                        chunk is reviewed, never truncated
+//   AI_REVIEW_CONCURRENCY optional, how many diff chunks are reviewed at once
+//                        (defaults to 3, clamped to 1..6)
 //   OPENROUTER_DRY_RUN   "1" prints the review instead of submitting it
 //   AI_REVIEW_ENFORCE    "0" keeps the job green even when changes are requested
 //   GITHUB_TOKEN, GITHUB_REPOSITORY, PR_NUMBER, PR_TITLE, PR_BODY,
 //   PR_HEAD_SHA, PR_BASE_SHA, PR_DIFF_FILE
 
+const { execFileSync } = require("node:child_process");
 const { readFileSync } = require("node:fs");
 
 const MARKER = "<!-- sungrazer-ssh-ai-review -->";
@@ -130,6 +140,13 @@ function parseReview(raw) {
     verdict: normalizeVerdict(parsed.verdict),
     summary: typeof parsed.summary === "string" ? parsed.summary.trim() : "",
     blocking: entries(parsed.blocking),
+    // Numbers of prior blocking findings the model says this delta fixed or a
+    // maintainer answered; null when the model did not send the field at all.
+    resolvedPrior: Array.isArray(parsed.resolved_prior)
+      ? parsed.resolved_prior
+          .map((value) => Number(value))
+          .filter((value) => Number.isInteger(value) && value > 0)
+      : null,
     notes: (Array.isArray(parsed.notes) ? parsed.notes : []).filter((note) => typeof note === "string").map((note) => note.trim()).filter(Boolean),
   };
 }
@@ -210,7 +227,7 @@ function chunkDiff(diff, maxChars = 60000) {
   return chunks;
 }
 
-function mergeReviews(reviews) {
+function mergeReviews(reviews, { label = "full diff, no truncation" } = {}) {
   if (!reviews.length) throw new Error("No diff chunks were reviewed.");
   if (reviews.length === 1) return reviews[0];
   const blocking = reviews.flatMap((review) => review.blocking || []);
@@ -221,10 +238,16 @@ function mergeReviews(reviews) {
   const summaries = reviews
     .map((review, index) => (review.summary ? `Part ${index + 1}: ${review.summary.slice(0, 400)}` : ""))
     .filter(Boolean);
-  const summary = `Reviewed all ${reviews.length} diff chunks (full diff, no truncation).${
+  const summary = `Reviewed all ${reviews.length} diff chunks (${label}).${
     summaries.length ? `\n\n${summaries.join("\n\n")}` : ""
   }`;
-  return { verdict, summary, blocking, notes };
+  // Confirmations are trusted only when every chunk reported them; each chunk
+  // judged the full prior list, so the union is the set of findings resolved.
+  const resolvedLists = reviews.map((review) => review.resolvedPrior);
+  const resolvedPrior = resolvedLists.every((list) => Array.isArray(list))
+    ? [...new Set(resolvedLists.flat())].sort((left, right) => left - right)
+    : null;
+  return { verdict, summary, blocking, notes, resolvedPrior };
 }
 
 /** The bot review recorded for this commit, if it can be trusted to decide. */
@@ -260,6 +283,228 @@ function cachedReviewExitCode(review, enforce = ENFORCE) {
   return review.state === "CHANGES_REQUESTED" && enforce ? 1 : 0;
 }
 
+/** The commit a bot review was written for, read from its `<!-- sha: -->` marker. */
+function reviewSha(review) {
+  if (!review || typeof review.body !== "string" || !review.body.includes(MARKER)) return null;
+  const match = /<!-- sha: ([0-9a-f]{4,40}) -->/.exec(review.body);
+  return match ? match[1] : null;
+}
+
+/**
+ * The newest earlier bot review whose commit is an ancestor of `headSha` (and
+ * not `headSha` itself). Its commit becomes the incremental diff base.
+ * `isAncestor` is injected so the selection can be tested without a repo.
+ */
+function findPreviousReview(reviews, headSha, login = "github-actions[bot]", isAncestor = () => false) {
+  const candidates = [];
+  for (const review of reviews || []) {
+    if (!review || !review.user || review.user.login !== login) continue;
+    if (!["APPROVED", "COMMENTED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state)) continue;
+    const sha = reviewSha(review);
+    if (!sha || sha === headSha) continue;
+    if (!isAncestor(sha, headSha)) continue;
+    candidates.push({ review, sha });
+  }
+  candidates.sort((a, b) => String(b.review.submitted_at || "").localeCompare(String(a.review.submitted_at || "")));
+  return candidates[0] || null;
+}
+
+/**
+ * File path of a `diff --git` header line, tolerating quoted paths. For a
+ * rename this is the new (b/) path, so a finding recorded against the old path
+ * never matches a hunk and is carried over — conservative by design.
+ */
+function diffPath(line) {
+  const match = /^diff --git (?:"a\/(.*?)"|a\/(.*?)) (?:"b\/(.*?)"|b\/(.*?))$/.exec(line);
+  if (!match) return null;
+  return (match[3] ?? match[4] ?? match[1] ?? match[2] ?? "").trim();
+}
+
+/** File paths named by a unified diff's `diff --git` headers. */
+function touchedFiles(diff) {
+  const files = new Set();
+  for (const line of String(diff || "").split("\n")) {
+    if (!line.startsWith("diff --git ")) continue;
+    const path = diffPath(line);
+    if (path) files.add(path);
+    const raw = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+    if (raw) {
+      files.add(raw[1].trim());
+      files.add(raw[2].trim());
+    }
+  }
+  return files;
+}
+
+/** New-file line ranges each diff file's `@@` hunks touch. */
+function hunkRanges(diff) {
+  const ranges = new Map();
+  let current = null;
+  for (const line of String(diff || "").split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      current = diffPath(line);
+      continue;
+    }
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (hunk && current) {
+      const start = Number(hunk[1]);
+      // A zero-count hunk (pure deletion, or a pure insertion's empty old side)
+      // still gets a one-line span at its start so that boundary is re-judged.
+      const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
+      if (!ranges.has(current)) ranges.set(current, []);
+      ranges.get(current).push([start, start + Math.max(count, 1) - 1]);
+    }
+  }
+  return ranges;
+}
+
+const FINDINGS_MARKER = "<!-- findings:";
+
+/**
+ * Blocking findings are embedded in the review body as base64 JSON (inside an
+ * HTML comment, hidden from readers and stripped from the model's discussion
+ * input) so a later incremental run can carry them forward exactly.
+ */
+function encodeFindings(review) {
+  const findings = (review.blocking || []).map((finding) => ({
+    file: finding.file || "",
+    line: Number.isInteger(finding.line) ? finding.line : null,
+    title: finding.title || "",
+    detail: finding.detail || "",
+  }));
+  return `${FINDINGS_MARKER} ${Buffer.from(JSON.stringify(findings), "utf8").toString("base64")} -->`;
+}
+
+/** Decode the findings marker; null when the review predates it or is corrupt. */
+function decodeFindings(body) {
+  const match = /<!-- findings: ([A-Za-z0-9+/=]+) -->/.exec(String(body || ""));
+  if (!match) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(match[1], "base64").toString("utf8"));
+    if (!Array.isArray(parsed)) return null;
+    return parsed
+      .filter((entry) => entry && typeof entry === "object")
+      .map((entry) => ({
+        file: typeof entry.file === "string" ? entry.file.trim() : "",
+        line: Number.isInteger(entry.line) ? entry.line : null,
+        title: typeof entry.title === "string" ? entry.title.trim() : "",
+        detail: typeof entry.detail === "string" ? entry.detail.trim() : "",
+      }))
+      .filter((entry) => entry.title || entry.detail);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 1-based numbers of prior findings a maintainer has explicitly answered since
+ * the previous review. A trusted human review or comment posted after the
+ * prior review's submitted_at counts only when it references the finding
+ * specifically: by its prompt number (`P2`), by the finding's file and line
+ * (`ai-review.yml:86`, `ai-review.yml line 86`), or by its full title. A bare
+ * mention of the file or a stale reply is not an answer. The workflow's own
+ * reviews and entries without a timestamp never count.
+ */
+function answeredFindings({ findings, priorReview, reviews = [], comments = [], login = "github-actions[bot]" }) {
+  const since = String((priorReview && priorReview.submitted_at) || "");
+  const replies = [];
+  for (const entry of [...(reviews || []), ...(comments || [])]) {
+    if (!isTrustedPeer(entry, login)) continue;
+    if (entry.user && entry.user.login === login) continue;
+    const at = String(entry.submitted_at || entry.created_at || "");
+    if (!at) continue;
+    if (since && at <= since) continue;
+    if (typeof entry.body === "string" && entry.body.trim()) replies.push(entry.body.toLowerCase());
+  }
+  const answered = new Set();
+  if (!replies.length) return answered;
+  const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  (findings || []).forEach((finding, index) => {
+    const number = index + 1;
+    const file = String(finding.file || "").toLowerCase();
+    const base = file.split("/").pop() || file;
+    const title = String(finding.title || "").toLowerCase().trim();
+    const line = Number.isInteger(finding.line) ? finding.line : null;
+    const byNumber = new RegExp(`\\bP${number}\\b`, "i");
+    const byFileLine =
+      file && line !== null
+        ? new RegExp(`(?:${escape(file)}|${escape(base)})\\D{0,16}?(?::|line\\s+)${line}\\b`, "i")
+        : null;
+    const referenced = replies.some(
+      (text) =>
+        byNumber.test(text) ||
+        (byFileLine !== null && byFileLine.test(text)) ||
+        (title.length > 12 && text.includes(title)),
+    );
+    if (referenced) answered.add(number);
+  });
+  return answered;
+}
+
+/**
+ * Carry forward blocking findings from the previous review unless the model
+ * explicitly confirmed them fixed or answered. `resolvedPrior` is the list of
+ * 1-based finding numbers the model marked resolved after seeing the delta and
+ * the maintainer discussion. When the model did not report the field at all,
+ * fall back to a conservative rule: a finding is only treated as re-judged when
+ * this delta changes the lines it points at; everything else stays open.
+ * Returns null when the previous review blocked but its findings cannot be
+ * recovered — the caller must then review the full diff rather than risk
+ * silently clearing a block.
+ */
+function carryOverFindings({ review, priorReview, delta, resolvedPrior = null, answeredPrior = null }) {
+  if (priorReview.state === "DISMISSED") return { review, carried: [] };
+  const previous = decodeFindings(priorReview.body);
+  if (previous === null) {
+    return priorReview.state === "CHANGES_REQUESTED" ? null : { review, carried: [] };
+  }
+  const answered = answeredPrior instanceof Set ? answeredPrior : new Set(answeredPrior || []);
+  const resolved =
+    Array.isArray(resolvedPrior) || answered.size
+      ? new Set([...(Array.isArray(resolvedPrior) ? resolvedPrior : []), ...answered])
+      : null;
+  const ranges = resolved ? null : hunkRanges(delta);
+  const stillOpen = (finding, index) => {
+    if (resolved) return !resolved.has(index + 1);
+    if (!finding.file || finding.line == null) return true;
+    const spans = (ranges && ranges.get(finding.file)) || [];
+    return !spans.some(([from, to]) => finding.line >= from - 5 && finding.line <= to + 5);
+  };
+  const carried = previous.filter((finding, index) => stillOpen(finding, index));
+  if (!carried.length) return { review, carried: [] };
+  const key = (finding) => `${finding.file}|${finding.title || String(finding.detail).split("\n")[0]}`;
+  const seen = new Set((review.blocking || []).map(key));
+  const extra = carried.filter((finding) => !seen.has(key(finding)));
+  if (!extra.length) return { review, carried: [] };
+  const summary = `${review.summary ? `${review.summary}\n\n` : ""}${extra.length} blocking finding(s) from the previous review carry over: this pass did not resolve them.`;
+  return {
+    review: {
+      ...review,
+      verdict: "request_changes",
+      summary,
+      blocking: [...(review.blocking || []), ...extra],
+    },
+    carried: extra,
+  };
+}
+
+/** Run `worker` over `items` with at most `concurrency` in flight; order is kept. */
+async function mapPool(items, concurrency, worker) {
+  const results = new Array(items.length);
+  let next = 0;
+  const size = Math.max(1, Math.min(Math.floor(Number(concurrency)) || 1, items.length));
+  const runners = Array.from({ length: size }, async () => {
+    for (;;) {
+      const index = next;
+      next += 1;
+      if (index >= items.length) return;
+      results[index] = await worker(items[index], index);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
 function formatFinding(finding, index) {
   const location = finding.file ? `\`${finding.file}${finding.line ? `:${finding.line}` : ""}\`` : "diff";
   const title = finding.title || finding.detail.split("\n")[0];
@@ -267,15 +512,18 @@ function formatFinding(finding, index) {
   return `${index}. ${location} — ${title}${detail}`;
 }
 
-function buildReviewBody({ review, model, sha, truncated, chunks }) {
+function buildReviewBody({ review, model, sha, truncated, chunks, incremental = null }) {
   const scope = truncated
     ? " on a truncated diff"
-    : chunks > 1
-      ? ` across ${chunks} diff chunks (full diff)`
-      : "";
+    : incremental
+      ? ` of the changes since \`${incremental.since}\`${incremental.files ? ` (${incremental.files} file${incremental.files === 1 ? "" : "s"})` : ""}`
+      : chunks > 1
+        ? ` across ${chunks} diff chunks (full diff)`
+        : "";
   const lines = [
     MARKER,
     `${SHA_MARKER} ${sha} -->`,
+    encodeFindings(review),
     `### AI review — ${review.verdict === "request_changes" ? "changes requested" : "commentary"}`,
     "",
     review.summary || "_No summary was returned._",
@@ -319,7 +567,14 @@ async function github(path, init = {}) {
   return response.status === 204 ? null : response.json();
 }
 
-function buildPrompt({ repository, number, title, body, diff, discussion, part }) {
+function buildPrompt({ repository, number, title, body, diff, discussion, part, priorFindings = [] }) {
+  const prior = (Array.isArray(priorFindings) ? priorFindings : [])
+    .map((finding, index) => {
+      const location = finding.file ? `${finding.file}${finding.line ? `:${finding.line}` : ""}` : "(no file)";
+      const detail = finding.detail ? `\n   ${String(finding.detail).replace(/\n/g, "\n   ")}` : "";
+      return `P${index + 1}. ${location} — ${finding.title || "(untitled)"}${detail}`;
+    })
+    .join("\n");
   return [
     {
       role: "system",
@@ -329,8 +584,13 @@ function buildPrompt({ repository, number, title, body, diff, discussion, part }
         "Review the diff for real defects: incorrect logic, unhandled errors, security or trust-boundary mistakes, data loss, broken state, missing tests for changed behaviour, and workflow or release risks.",
         "Do not report style preferences, naming, or speculation about code you cannot see.",
         'When previous discussion is included, a maintainer answer to an earlier finding is evidence. Do not raise that finding again unless the answer is demonstrably wrong, and say exactly what it gets wrong if you do. Findings that were already fixed in a later commit are not findings.',
+        prior
+          ? 'This review covers only a delta. Previous blocking findings are listed with P numbers: decide each one against this delta and the discussion. A finding is resolved only when this delta changes the lines it points at, or a maintainer answered it; put the numbers of resolved findings in "resolved_prior". Every prior finding must appear in exactly one place: under "blocking" with the same file, line, title and detail if unresolved, or as a number in "resolved_prior" if resolved. Never omit one.'
+          : "",
         "Answer with a single JSON object and nothing else:",
-        '{"verdict":"request_changes"|"comment","summary":"one paragraph","blocking":[{"file":"path","line":42,"title":"short imperative title","detail":"why it matters and how to fix"}],"notes":["optional nit or test suggestion"]}',
+        prior
+          ? '{"verdict":"request_changes"|"comment","summary":"one paragraph","blocking":[{"file":"path","line":42,"title":"short imperative title","detail":"why it matters and how to fix"}],"resolved_prior":[1],"notes":["optional nit or test suggestion"]}'
+          : '{"verdict":"request_changes"|"comment","summary":"one paragraph","blocking":[{"file":"path","line":42,"title":"short imperative title","detail":"why it matters and how to fix"}],"notes":["optional nit or test suggestion"]}',
         'Use verdict "request_changes" only for problems that must be fixed before merging; otherwise "comment". Keep the answer under 400 words.',
       ].join(" "),
     },
@@ -341,6 +601,7 @@ function buildPrompt({ repository, number, title, body, diff, discussion, part }
         `Pull request #${number}: ${title}`,
         body.trim() ? `Description:\n${body.trim().slice(0, 4000)}` : "Description: (empty)",
         discussion ? `\nPrevious review discussion (newest last):\n${discussion}` : "",
+        prior ? `\nPrevious blocking findings (confirm each against this delta):\n${prior}` : "",
         "",
         part ? `Diff (part ${part}; review this chunk for defects, and do not assume this fragment is the whole change):` : "Diff:",
         "```diff",
@@ -441,6 +702,62 @@ async function dismissPreviousReviews(reviews, login, currentSha) {
   }
 }
 
+function defaultGit() {
+  const cwd = process.cwd();
+  return {
+    isAncestor(ancestor, descendant) {
+      try {
+        execFileSync("git", ["merge-base", "--is-ancestor", ancestor, descendant], { cwd, stdio: "ignore" });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    diff(from, to) {
+      return execFileSync(
+        "git",
+        ["diff", "--no-ext-diff", "--no-color", "--unified=3", `${from}...${to}`],
+        { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
+      );
+    },
+  };
+}
+
+/**
+ * Pick the diff to review: the delta since the last reviewed ancestor commit
+ * when there is one, otherwise the full pull-request diff. Falls back to the
+ * full diff whenever the delta cannot be trusted (no ancestor, empty delta,
+ * git failure, or a blocking review whose findings cannot be recovered).
+ */
+function chooseReviewDiff({ reviews, headSha, login = "github-actions[bot]", raw, git = defaultGit(), log = () => {} }) {
+  const fallback = { diff: raw, incremental: null, previous: null };
+  try {
+    const candidate = findPreviousReview(reviews, headSha, login, git.isAncestor);
+    if (!candidate) return fallback;
+    if (decodeFindings(candidate.review.body) === null && candidate.review.state === "CHANGES_REQUESTED") {
+      log("Previous review blocked but its findings cannot be recovered; reviewing the full diff.");
+      return fallback;
+    }
+    const delta = git.diff(candidate.sha, headSha);
+    if (!delta.trim()) {
+      log(`No committed diff since ${candidate.sha.slice(0, 7)}; reviewing the full diff.`);
+      return fallback;
+    }
+    const files = touchedFiles(delta).size;
+    log(`Incremental review: ${delta.length} of ${raw.length} characters changed since ${candidate.sha.slice(0, 7)} (${files} file(s)).`);
+    return {
+      diff: delta,
+      incremental: { since: candidate.sha.slice(0, 7), files },
+      // A maintainer-dismissed review is still a valid diff base, but its
+      // findings are not carried into the new review.
+      previous: candidate.review.state === "DISMISSED" ? null : candidate.review,
+    };
+  } catch (error) {
+    log(`Falling back to the full diff: ${error.message}`);
+    return fallback;
+  }
+}
+
 async function main() {
   const apiKey = process.env.OPENROUTER_API_KEY?.trim();
   if (!apiKey) {
@@ -476,9 +793,17 @@ async function main() {
   }
 
   const raw = readFileSync(process.env.PR_DIFF_FILE, "utf8");
+  const { diff, incremental, previous } = chooseReviewDiff({
+    reviews,
+    headSha,
+    login,
+    raw,
+    log: (message) => console.log(message),
+  });
+  const priorFindings = incremental && previous ? decodeFindings(previous.body) || [] : [];
   const maxChunkChars = Number(process.env.OPENROUTER_MAX_DIFF || 60000);
-  const chunks = raw.trim() ? chunkDiff(raw, maxChunkChars) : [];
-  if (raw.trim() && chunks.length === 0) {
+  const chunks = diff.trim() ? chunkDiff(diff, maxChunkChars) : [];
+  if (diff.trim() && chunks.length === 0) {
     throw new Error("Could not split the pull request diff into review chunks.");
   }
 
@@ -509,9 +834,14 @@ async function main() {
     review = result.review;
     model = result.model;
   } else {
-    const chunkReviews = [];
-    console.log(`Reviewing full diff in ${chunks.length} chunk(s), up to ${maxChunkChars} characters each.`);
-    for (const [index, chunk] of chunks.entries()) {
+    const concurrency = Math.max(
+      1,
+      Math.min(6, Math.floor(Number(process.env.AI_REVIEW_CONCURRENCY || 3)) || 3),
+    );
+    console.log(
+      `Reviewing ${incremental ? "incremental" : "full"} diff in ${chunks.length} chunk(s), up to ${maxChunkChars} characters each, ${concurrency} at a time.`,
+    );
+    const chunkResults = await mapPool(chunks, concurrency, async (chunk, index) => {
       console.log(`Reviewing diff chunk ${index + 1}/${chunks.length} (${chunk.length} characters)…`);
       const result = await reviewChunk(
         buildPrompt({
@@ -522,14 +852,42 @@ async function main() {
           diff: chunk,
           discussion,
           part: `${index + 1} of ${chunks.length}`,
+          priorFindings,
         }),
       );
-      chunkReviews.push(result.review);
-      model = result.model;
-    }
-    review = mergeReviews(chunkReviews);
+      console.log(`Finished diff chunk ${index + 1}/${chunks.length}.`);
+      return result;
+    });
+    model = chunkResults[chunkResults.length - 1].model;
+    review = mergeReviews(
+      chunkResults.map((entry) => entry.review),
+      incremental ? { label: `incremental since ${incremental.since}` } : {},
+    );
   }
-  const body = buildReviewBody({ review, model, sha: headSha, truncated: false, chunks: chunks.length });
+
+  if (incremental && previous) {
+    const answeredPrior = answeredFindings({
+      findings: priorFindings,
+      priorReview: previous,
+      reviews,
+      comments,
+      login,
+    });
+    const carried = carryOverFindings({
+      review,
+      priorReview: previous,
+      delta: diff,
+      resolvedPrior: review.resolvedPrior ?? null,
+      answeredPrior,
+    });
+    if (carried) {
+      review = carried.review;
+      if (carried.carried.length) {
+        console.log(`Carried over ${carried.carried.length} blocking finding(s) from the previous review.`);
+      }
+    }
+  }
+  const body = buildReviewBody({ review, model, sha: headSha, truncated: false, chunks: chunks.length, incremental });
 
   if (process.env.OPENROUTER_DRY_RUN === "1") {
     process.stdout.write(`${body}\n`);
@@ -561,4 +919,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { alreadyReviewed, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, chunkDiff, cleanComment, isTrustedPeer, mergeReviews, normalizeVerdict, parseReview, reviewRequestBody, splitDiffSections, stripHtmlComments };
+module.exports = { alreadyReviewed, answeredFindings, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, carryOverFindings, chunkDiff, chooseReviewDiff, cleanComment, decodeFindings, encodeFindings, findPreviousReview, isTrustedPeer, mapPool, mergeReviews, normalizeVerdict, parseReview, reviewRequestBody, reviewSha, splitDiffSections, stripHtmlComments, touchedFiles };

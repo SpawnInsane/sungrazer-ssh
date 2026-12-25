@@ -1,6 +1,6 @@
 // Run with: node .github/scripts/ai-review.test.cjs
 const assert = require("node:assert/strict");
-const { alreadyReviewed, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, chunkDiff, isTrustedPeer, mergeReviews, normalizeVerdict, parseReview, reviewRequestBody, splitDiffSections } = require("./ai-review.cjs");
+const { alreadyReviewed, answeredFindings, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, carryOverFindings, chunkDiff, chooseReviewDiff, decodeFindings, encodeFindings, findPreviousReview, isTrustedPeer, mapPool, mergeReviews, normalizeVerdict, parseReview, reviewRequestBody, reviewSha, splitDiffSections, touchedFiles } = require("./ai-review.cjs");
 
 // A clean JSON answer.
 const clean = parseReview(JSON.stringify({
@@ -68,6 +68,25 @@ assert.deepEqual(merged.notes, ["Add a test."]);
 assert.match(merged.summary, /Reviewed all 2 diff chunks \(full diff, no truncation\)/);
 assert.match(merged.summary, /Part 1: Frontend looks fine/);
 assert.match(merged.summary, /Part 2: Worker leaks the key/);
+assert.equal(merged.resolvedPrior, null, "no confirmations reported -> overlap fallback");
+
+// Confirmations merge as a union when every chunk reported them, and fall back
+// to null when any chunk omitted the field.
+const mergedConfirm = mergeReviews([
+  { verdict: "comment", summary: "a", blocking: [], notes: [], resolvedPrior: [1, 2] },
+  { verdict: "comment", summary: "b", blocking: [], notes: [], resolvedPrior: [2, 3] },
+]);
+assert.deepEqual(mergedConfirm.resolvedPrior, [1, 2, 3]);
+const mergedOmitted = mergeReviews([
+  { verdict: "comment", summary: "a", blocking: [], notes: [], resolvedPrior: [1] },
+  { verdict: "comment", summary: "b", blocking: [], notes: [], resolvedPrior: null },
+]);
+assert.equal(mergedOmitted.resolvedPrior, null);
+const mergedUnsorted = mergeReviews([
+  { verdict: "comment", summary: "a", blocking: [], notes: [], resolvedPrior: [10, 2] },
+  { verdict: "comment", summary: "b", blocking: [], notes: [], resolvedPrior: [3] },
+]);
+assert.deepEqual(mergedUnsorted.resolvedPrior, [2, 3, 10], "merged confirmations sort numerically");
 assert.equal(splitDiffSections("diff --git a/x b/x\n+hi\n").length, 1);
 
 // Unknown verdicts are treated as comments.
@@ -194,4 +213,209 @@ if (savedModel === undefined) delete process.env.OPENROUTER_MODEL; else process.
 if (savedEffort === undefined) delete process.env.OPENROUTER_REASONING_EFFORT; else process.env.OPENROUTER_REASONING_EFFORT = savedEffort;
 if (savedMaxTokens === undefined) delete process.env.OPENROUTER_MAX_TOKENS; else process.env.OPENROUTER_MAX_TOKENS = savedMaxTokens;
 
-console.log("ai-review tests passed");
+// Incremental review: findings round-trip through the hidden marker.
+const blockingReview = {
+  verdict: "request_changes",
+  summary: "x",
+  blocking: [{ file: "src/a.ts", line: 10, title: "Bug", detail: "Detail" }],
+  notes: [],
+};
+const encoded = encodeFindings(blockingReview);
+assert.match(encoded, /^<!-- findings: [A-Za-z0-9+/=]+ -->$/);
+assert.deepEqual(decodeFindings(`body\n${encoded}\nmore`), blockingReview.blocking);
+assert.equal(decodeFindings("legacy body without any marker"), null);
+assert.equal(decodeFindings("<!-- findings: %%% -->"), null, "corrupt marker fails closed");
+
+const reviewWithFindings = (sha, date, extra = {}) => ({
+  id: sha,
+  state: "CHANGES_REQUESTED",
+  submitted_at: date,
+  user: { login: "github-actions[bot]" },
+  body: `<!-- sungrazer-ssh-ai-review -->\n<!-- sha: ${sha} -->\n${extra.body || encodeFindings(blockingReview)}`,
+});
+
+assert.equal(reviewSha(reviewWithFindings("abc123", "2026-12-24T01:00:00Z")), "abc123");
+assert.equal(reviewSha({ body: "no marker" }), null);
+
+// The newest ancestor review is the incremental base; the head itself and
+// non-ancestors are ignored.
+const history = [
+  reviewWithFindings("aaa111", "2026-12-24T01:00:00Z"),
+  reviewWithFindings("bbb222", "2026-12-24T02:00:00Z"),
+  { ...reviewWithFindings("ccc333", "2026-12-24T03:00:00Z"), state: "COMMENTED" },
+  reviewWithFindings("head999", "2026-12-24T04:00:00Z"),
+];
+const isAnc = (a, b) => b === "head999" && a !== "ddd000";
+const prevReview = findPreviousReview(history, "head999", "github-actions[bot]", isAnc);
+assert.equal(prevReview.sha, "ccc333", "newest ancestor review wins");
+assert.equal(findPreviousReview([reviewWithFindings("head999", "2026-12-24T04:00:00Z")], "head999", "github-actions[bot]", isAnc), null, "same-commit review is not a base");
+assert.equal(findPreviousReview(history, "head999", "github-actions[bot]", () => false), null, "no ancestor -> full review");
+
+// touchedFiles reads diff --git headers.
+const delta = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/src/b.ts b/src/b.ts\n";
+assert.deepEqual([...touchedFiles(delta)].sort(), ["src/a.ts", "src/b.ts"]);
+
+// Incremental carry-over: prior findings stay open unless the model confirms
+// them resolved ("resolved_prior"), or — when it did not report that field —
+// the delta changes the lines the finding points at.
+const priorBlocking = {
+  verdict: "request_changes",
+  summary: "old",
+  blocking: [
+    { file: "src/a.ts", line: 1, title: "Touched finding", detail: "d" },
+    { file: "src/c.ts", line: 2, title: "Untouched finding", detail: "d" },
+    { file: "src/d.ts", line: 80, title: "Same-file other-line finding", detail: "d" },
+  ],
+  notes: [],
+};
+const priorWithMarker = reviewWithFindings("bbb222", "2026-12-24T02:00:00Z", { body: encodeFindings(priorBlocking) });
+const cleanDeltaReview = { verdict: "comment", summary: "Delta looks fine.", blocking: [], notes: [] };
+const deltaWithHunk =
+  "diff --git a/src/a.ts b/src/a.ts\n@@ -1,1 +1,1 @@\n-x\n+y\n" +
+  "diff --git a/src/d.ts b/src/d.ts\n@@ -50,1 +50,1 @@\n-x\n+y\n";
+const carried = carryOverFindings({ review: cleanDeltaReview, priorReview: priorWithMarker, delta: deltaWithHunk });
+assert.ok(carried, "recoverable");
+assert.equal(carried.review.verdict, "request_changes", "a carried finding keeps the block");
+assert.deepEqual(
+  carried.carried.map((finding) => finding.file).sort(),
+  ["src/c.ts", "src/d.ts"],
+  "only findings whose lines the delta touches are re-judged",
+);
+assert.match(carried.review.summary, /carry over/);
+
+// Model confirmations are authoritative: listed numbers are resolved, the
+// rest stay open even when their lines were not touched.
+const confirmedSome = carryOverFindings({ review: cleanDeltaReview, priorReview: priorWithMarker, delta: deltaWithHunk, resolvedPrior: [1, 3] });
+assert.deepEqual(confirmedSome.carried.map((finding) => finding.file), ["src/c.ts"]);
+const confirmedAll = carryOverFindings({ review: cleanDeltaReview, priorReview: priorWithMarker, delta: deltaWithHunk, resolvedPrior: [1, 2, 3] });
+assert.equal(confirmedAll.review.verdict, "comment");
+assert.equal(confirmedAll.carried.length, 0);
+
+// A delta with no hunks clears nothing.
+const noHunks = carryOverFindings({ review: cleanDeltaReview, priorReview: priorWithMarker, delta: "diff --git a/src/a.ts b/src/a.ts\n" });
+assert.equal(noHunks.carried.length, 3);
+
+// A dismissed review is a valid diff base but its findings are not carried.
+const dismissed = carryOverFindings({ review: cleanDeltaReview, priorReview: { ...priorWithMarker, state: "DISMISSED" }, delta: deltaWithHunk });
+assert.equal(dismissed.carried.length, 0);
+
+// The prompt lists prior findings with P numbers and asks for resolved_prior.
+const priorPrompt = buildPrompt({ repository: "o/r", number: "1", title: "t", body: "", diff: "d", discussion: "", priorFindings: priorBlocking.blocking });
+assert.match(priorPrompt[1].content, /P1\. src\/a\.ts:1 — Touched finding/);
+assert.match(priorPrompt[0].content, /resolved_prior/);
+const noPriorPrompt = buildPrompt({ repository: "o/r", number: "1", title: "t", body: "", diff: "d", discussion: "" });
+assert.equal(noPriorPrompt[1].content.includes("Previous blocking findings"), false);
+
+// resolved_prior parses when present; absent is null.
+const withResolved = parseReview(JSON.stringify({ verdict: "comment", summary: "s", blocking: [], resolved_prior: ["2", 3, "x"] }));
+assert.deepEqual(withResolved.resolvedPrior, [2, 3]);
+assert.equal(parseReview(JSON.stringify({ verdict: "comment", summary: "s", blocking: [] })).resolvedPrior, null);
+
+// A maintainer reply after the prior review answers a finding only when it
+// references that finding specifically: its prompt number, its file and line,
+// or its full title. Bare file mentions, bot reviews, stale replies,
+// untrusted authors and entries without a timestamp never clear a finding.
+const priorAt = { state: "CHANGES_REQUESTED", submitted_at: "2026-12-25T20:49:29Z", body: "" };
+const findingsForAnswer = [
+  { file: ".github/workflows/ai-review.yml", line: 86, title: "Fetch the PR head and history for incremental review", detail: "" },
+  { file: "src/foo.ts", line: 1, title: "Other", detail: "" },
+];
+const answerWith = (body) => [
+  ...answeredFindings({
+    findings: findingsForAnswer,
+    priorReview: priorAt,
+    comments: [{ user: { login: "SpawnInsane" }, author_association: "OWNER", created_at: "2026-12-25T20:52:00Z", body }],
+  }),
+];
+assert.deepEqual(answerWith("ai-review.yml is unchanged in this pass"), [], "a bare file mention is not an answer");
+assert.deepEqual(answerWith("see .github/workflows/ai-review.yml line 86"), [1], "file and line addresses finding 1");
+assert.deepEqual(answerWith("ai-review.yml:86 is already covered"), [1], "path:line addresses finding 1");
+assert.deepEqual(answerWith("P2 is answered in the discussion"), [2], "prompt number addresses finding 2");
+assert.deepEqual(answerWith("Fetch the PR head and history for incremental review — answered"), [1], "full title addresses finding 1");
+assert.equal(
+  answeredFindings({
+    findings: findingsForAnswer,
+    priorReview: priorAt,
+    reviews: [{ user: { login: "github-actions[bot]" }, author_association: "OWNER", submitted_at: "2026-12-25T20:55:00Z", body: "P1 ai-review.yml:86" }],
+  }).size,
+  0,
+  "the workflow's own reviews do not count as answers",
+);
+assert.equal(
+  answeredFindings({
+    findings: findingsForAnswer,
+    priorReview: priorAt,
+    comments: [{ user: { login: "SpawnInsane" }, author_association: "OWNER", created_at: "2026-12-25T20:00:00Z", body: "P1 ai-review.yml:86" }],
+  }).size,
+  0,
+  "replies before the prior review do not count",
+);
+assert.equal(
+  answeredFindings({
+    findings: findingsForAnswer,
+    priorReview: priorAt,
+    comments: [{ user: { login: "random" }, author_association: "NONE", created_at: "2026-12-25T21:00:00Z", body: "P1 ai-review.yml:86" }],
+  }).size,
+  0,
+  "untrusted authors do not count",
+);
+assert.equal(
+  answeredFindings({
+    findings: findingsForAnswer,
+    priorReview: priorAt,
+    comments: [{ user: { login: "SpawnInsane" }, author_association: "OWNER", body: "P1 ai-review.yml:86" }],
+  }).size,
+  0,
+  "an entry without a timestamp does not count",
+);
+const answeredCarry = carryOverFindings({
+  review: cleanDeltaReview,
+  priorReview: priorWithMarker,
+  delta: deltaWithHunk,
+  resolvedPrior: [1],
+  answeredPrior: new Set([2]),
+});
+assert.deepEqual(answeredCarry.carried.map((finding) => finding.file), ["src/d.ts"]);
+
+// A blocking review without a findings marker cannot be carried: the caller
+// must fall back to the full diff instead of silently dropping the block.
+const legacyBlocking = { id: 9, state: "CHANGES_REQUESTED", submitted_at: "2026-12-24T02:00:00Z", user: { login: "github-actions[bot]" }, body: "<!-- sungrazer-ssh-ai-review -->\n<!-- sha: bbb222 -->\nold finding" };
+assert.equal(carryOverFindings({ review: cleanDeltaReview, priorReview: legacyBlocking, delta }), null);
+
+// chooseReviewDiff: delta when an ancestor review exists, full otherwise.
+const git = { isAncestor: (a, b) => (a === "bbb222" || a === "aaa111") && b === "head999", diff: () => delta };
+const picked = chooseReviewDiff({ reviews: [reviewWithFindings("bbb222", "2026-12-24T02:00:00Z")], headSha: "head999", raw: "FULLDIFF", git });
+assert.equal(picked.diff, delta);
+assert.deepEqual(picked.incremental, { since: "bbb222", files: 2 });
+const fullOnly = chooseReviewDiff({ reviews: [], headSha: "head999", raw: "FULLDIFF", git });
+assert.equal(fullOnly.diff, "FULLDIFF");
+assert.equal(fullOnly.incremental, null);
+const brokenGit = { isAncestor: () => true, diff: () => { throw new Error("no such commit"); } };
+assert.equal(chooseReviewDiff({ reviews: [reviewWithFindings("bbb222", "2026-12-24T02:00:00Z")], headSha: "head999", raw: "FULLDIFF", git: brokenGit }).diff, "FULLDIFF");
+const legacyPick = chooseReviewDiff({ reviews: [legacyBlocking], headSha: "head999", raw: "FULLDIFF", git });
+assert.equal(legacyPick.diff, "FULLDIFF");
+
+// The review body embeds the findings marker and the incremental scope.
+const incBody = buildReviewBody({ review: clean, model: "m", sha: "head999", truncated: false, chunks: 1, incremental: { since: "bbb222", files: 2 } });
+assert.match(incBody, /<!-- findings: [A-Za-z0-9+/=]+ -->/);
+assert.match(incBody, /of the changes since `bbb222` \(2 files\)/);
+
+// mapPool keeps order and bounds concurrency.
+(async () => {
+  let active = 0;
+  let peak = 0;
+  const out = await mapPool([1, 2, 3, 4, 5, 6, 7], 3, async (item) => {
+    active += 1;
+    peak = Math.max(peak, active);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    active -= 1;
+    return item * 10;
+  });
+  assert.deepEqual(out, [10, 20, 30, 40, 50, 60, 70], "results keep item order");
+  assert.equal(peak, 3, "never more than the limit in flight");
+  assert.deepEqual(await mapPool([], 3, async (x) => x), []);
+  console.log("ai-review tests passed");
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
