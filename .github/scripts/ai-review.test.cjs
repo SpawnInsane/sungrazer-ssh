@@ -311,31 +311,32 @@ const withResolved = parseReview(JSON.stringify({ verdict: "comment", summary: "
 assert.deepEqual(withResolved.resolvedPrior, [2, 3]);
 assert.equal(parseReview(JSON.stringify({ verdict: "comment", summary: "s", blocking: [] })).resolvedPrior, null);
 
-// A maintainer reply after the prior review answers findings whose file or
-// title it names; bot reviews, earlier replies and untrusted authors do not.
+// A maintainer reply after the prior review answers a finding only when it
+// references that finding specifically: its prompt number, its file and line,
+// or its full title. Bare file mentions, bot reviews, stale replies,
+// untrusted authors and entries without a timestamp never clear a finding.
 const priorAt = { state: "CHANGES_REQUESTED", submitted_at: "2026-12-25T20:49:29Z", body: "" };
 const findingsForAnswer = [
   { file: ".github/workflows/ai-review.yml", line: 86, title: "Fetch the PR head and history for incremental review", detail: "" },
   { file: "src/foo.ts", line: 1, title: "Other", detail: "" },
 ];
-const answered = answeredFindings({
-  findings: findingsForAnswer,
-  priorReview: priorAt,
-  comments: [
-    {
-      user: { login: "SpawnInsane" },
-      author_association: "OWNER",
-      created_at: "2026-12-25T20:52:00Z",
-      body: "Point 2 (workflow fetch): ai-review.yml line 76 already fetches refs/pull/N/head.",
-    },
-  ],
-});
-assert.deepEqual([...answered], [1]);
+const answerWith = (body) => [
+  ...answeredFindings({
+    findings: findingsForAnswer,
+    priorReview: priorAt,
+    comments: [{ user: { login: "SpawnInsane" }, author_association: "OWNER", created_at: "2026-12-25T20:52:00Z", body }],
+  }),
+];
+assert.deepEqual(answerWith("ai-review.yml is unchanged in this pass"), [], "a bare file mention is not an answer");
+assert.deepEqual(answerWith("see .github/workflows/ai-review.yml line 86"), [1], "file and line addresses finding 1");
+assert.deepEqual(answerWith("ai-review.yml:86 is already covered"), [1], "path:line addresses finding 1");
+assert.deepEqual(answerWith("P2 is answered in the discussion"), [2], "prompt number addresses finding 2");
+assert.deepEqual(answerWith("Fetch the PR head and history for incremental review — answered"), [1], "full title addresses finding 1");
 assert.equal(
   answeredFindings({
     findings: findingsForAnswer,
     priorReview: priorAt,
-    reviews: [{ user: { login: "github-actions[bot]" }, author_association: "OWNER", submitted_at: "2026-12-25T20:55:00Z", body: "ai-review.yml" }],
+    reviews: [{ user: { login: "github-actions[bot]" }, author_association: "OWNER", submitted_at: "2026-12-25T20:55:00Z", body: "P1 ai-review.yml:86" }],
   }).size,
   0,
   "the workflow's own reviews do not count as answers",
@@ -344,7 +345,7 @@ assert.equal(
   answeredFindings({
     findings: findingsForAnswer,
     priorReview: priorAt,
-    comments: [{ user: { login: "SpawnInsane" }, author_association: "OWNER", created_at: "2026-12-25T20:00:00Z", body: "ai-review.yml" }],
+    comments: [{ user: { login: "SpawnInsane" }, author_association: "OWNER", created_at: "2026-12-25T20:00:00Z", body: "P1 ai-review.yml:86" }],
   }).size,
   0,
   "replies before the prior review do not count",
@@ -353,10 +354,19 @@ assert.equal(
   answeredFindings({
     findings: findingsForAnswer,
     priorReview: priorAt,
-    comments: [{ user: { login: "random" }, author_association: "NONE", created_at: "2026-12-25T21:00:00Z", body: "ai-review.yml" }],
+    comments: [{ user: { login: "random" }, author_association: "NONE", created_at: "2026-12-25T21:00:00Z", body: "P1 ai-review.yml:86" }],
   }).size,
   0,
   "untrusted authors do not count",
+);
+assert.equal(
+  answeredFindings({
+    findings: findingsForAnswer,
+    priorReview: priorAt,
+    comments: [{ user: { login: "SpawnInsane" }, author_association: "OWNER", body: "P1 ai-review.yml:86" }],
+  }).size,
+  0,
+  "an entry without a timestamp does not count",
 );
 const answeredCarry = carryOverFindings({
   review: cleanDeltaReview,
