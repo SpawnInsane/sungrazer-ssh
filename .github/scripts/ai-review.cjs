@@ -351,9 +351,31 @@ function buildPrompt({ repository, number, title, body, diff, discussion, part }
   ];
 }
 
-async function openRouterReview(messages) {
+function reviewRequestBody(messages, { disableReasoning = false } = {}) {
+  const model = (process.env.OPENROUTER_MODEL || "openrouter/auto").trim();
+  const effort = (process.env.OPENROUTER_REASONING_EFFORT || "max").trim();
+  const body = {
+    model,
+    messages,
+    max_tokens: disableReasoning ? 16000 : Number(process.env.OPENROUTER_MAX_TOKENS || 48000),
+    temperature: 0.2,
+  };
+  if (disableReasoning) {
+    // Fallback only: if the maximum-effort pass returns no content
+    // (finish_reason=length), ask for a direct JSON answer instead.
+    body.reasoning = { enabled: false };
+  } else {
+    // Review at maximum reasoning effort by default; enough output tokens are
+    // reserved so the JSON verdict still fits after the thinking budget.
+    body.reasoning = { effort };
+  }
+  return body;
+}
+
+async function openRouterReview(messages, options = {}) {
   const apiKey = process.env.OPENROUTER_API_KEY.trim();
   const model = (process.env.OPENROUTER_MODEL || "openrouter/auto").trim();
+  const body = reviewRequestBody(messages, options);
   const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -362,16 +384,7 @@ async function openRouterReview(messages) {
       "HTTP-Referer": `https://github.com/${process.env.GITHUB_REPOSITORY}`,
       "X-Title": "Sungrazer SSH review",
     },
-    body: JSON.stringify({
-      model,
-      messages,
-      max_tokens: 6000,
-      temperature: 0.2,
-      // Reasoning models (e.g. deepseek-v4.1-flash) count thinking tokens
-      // against max_tokens and can otherwise return finish_reason=length with
-      // empty content. Bound thinking so there is always room for the JSON.
-      reasoning: { max_tokens: Number(process.env.OPENROUTER_REASONING_TOKENS || 1000) },
-    }),
+    body: JSON.stringify(body),
   });
   const text = await response.text();
   if (!response.ok) throw new Error(`OpenRouter returned ${response.status}: ${text.slice(0, 400)}`);
@@ -400,11 +413,13 @@ async function reviewChunk(messages) {
   let lastError;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
-      const { content, model } = await openRouterReview(messages);
+      const { content, model } = await openRouterReview(messages, { disableReasoning: attempt > 1 });
       return { review: parseReview(content), model };
     } catch (error) {
       lastError = error;
-      if (attempt < 2) console.log(`Retrying diff chunk after error: ${error.message}`);
+      if (attempt < 2) {
+        console.log(`Retrying diff chunk without reasoning after error: ${error.message}`);
+      }
     }
   }
   throw lastError;
@@ -545,4 +560,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { alreadyReviewed, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, chunkDiff, cleanComment, isTrustedPeer, mergeReviews, normalizeVerdict, parseReview, splitDiffSections, stripHtmlComments };
+module.exports = { alreadyReviewed, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, chunkDiff, cleanComment, isTrustedPeer, mergeReviews, normalizeVerdict, parseReview, reviewRequestBody, splitDiffSections, stripHtmlComments };
