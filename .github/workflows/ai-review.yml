@@ -82,6 +82,7 @@ jobs:
           OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openrouter/auto' }}
           OPENROUTER_REASONING_EFFORT: ${{ vars.OPENROUTER_REASONING_EFFORT || 'max' }}
           OPENROUTER_MAX_TOKENS: ${{ vars.OPENROUTER_MAX_TOKENS || '48000' }}
+          OPENROUTER_MAX_DIFF: ${{ vars.OPENROUTER_MAX_DIFF || '180000' }}
           AI_REVIEW_ENFORCE: ${{ vars.AI_REVIEW_ENFORCE || '1' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
