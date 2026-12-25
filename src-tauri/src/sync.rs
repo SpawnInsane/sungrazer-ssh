@@ -885,8 +885,14 @@ fn run_sync_loop_with_backend(
         if let Err(error) = apply_local_changes(profiles, vault, local_changes) {
             // A partial apply (profiles written, vault rejected a login) must
             // not leave the library ahead of the saved sync state: put the
-            // pre-apply snapshot back so the next sync starts from it.
-            let _ = restore_local_library(manager, backup.as_deref());
+            // pre-apply snapshot back so the next sync starts from it. If the
+            // restore fails too, say so instead of hiding a half-applied
+            // library behind the apply error.
+            if let Err(restore) = restore_local_library(manager, backup.as_deref()) {
+                return Err(format!(
+                    "{error} The local library could not be restored: {restore}"
+                ));
+            }
             return Err(error);
         }
         working_state.records = state_records;
@@ -940,6 +946,34 @@ fn create_sync_with_backend(
         backend,
         &OsDocumentTransport,
     )
+}
+
+enum UploadConfirmation {
+    Landed,
+    NotLanded,
+    Unknown,
+}
+
+/// After an upload error, ask the transport whether our exact document is
+/// there. A fetch error is not evidence that the upload failed — likely the
+/// same outage lost both responses — so retry it and report `Unknown` when it
+/// still cannot answer, rather than discarding the recovery code.
+fn confirm_upload(
+    transport: &impl DocumentTransport,
+    provider: &ProviderConfig,
+    secret: Option<&str>,
+    bytes: &[u8],
+) -> UploadConfirmation {
+    for _ in 0..3 {
+        match transport.fetch(provider, secret) {
+            Ok(Fetched::Present { bytes: fetched, .. }) if fetched == bytes => {
+                return UploadConfirmation::Landed
+            }
+            Ok(_) => return UploadConfirmation::NotLanded,
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(250)),
+        }
+    }
+    UploadConfirmation::Unknown
 }
 
 fn create_sync_with_backend_and_transport(
@@ -1026,13 +1060,31 @@ fn create_sync_with_backend_and_transport(
             // was lost). Check before restoring the old secrets and dropping
             // the one-time recovery code; if our document is there, continue
             // as a success so the code is returned and the config is saved.
-            let landed = matches!(
-                transport.fetch(&config.provider, secret_str(&secret)),
-                Ok(Fetched::Present { bytes: fetched, .. }) if fetched == bytes
-            );
-            if !landed {
-                restore_secrets(backend, &snapshot);
-                return Err(error.message());
+            match confirm_upload(transport, &config.provider, secret_str(&secret), &bytes) {
+                UploadConfirmation::Landed => {}
+                UploadConfirmation::NotLanded => {
+                    restore_secrets(backend, &snapshot);
+                    return Err(error.message());
+                }
+                UploadConfirmation::Unknown => {
+                    // The upload may or may not have landed and the transport
+                    // cannot tell. Return the one-time recovery code instead
+                    // of dropping it: the operator can claim the document if
+                    // it exists, or set up sync again if it does not.
+                    let _ = fs::remove_file(manager.directory.join(CONFIG_FILE));
+                    let _ = fs::remove_file(manager.directory.join(STATE_FILE));
+                    clear_sync_secrets(backend);
+                    report_progress(progress, "done", 1, 1);
+                    return Ok(SyncSetupResult {
+                        run: SyncRunResult {
+                            status: unconfigured_status(),
+                            pulled: 0,
+                            pushed: 0,
+                            conflicts: 0,
+                        },
+                        recovery_code: Some(recovery_code),
+                    });
+                }
             }
         }
     }
@@ -2337,6 +2389,67 @@ mod tests {
             "the config is saved once the upload is confirmed"
         );
         assert!(backend.0.borrow().contains_key(KEY_DATA_KEY));
+    }
+
+    struct UnknownUploadTransport {
+        stored: std::cell::RefCell<Option<Vec<u8>>>,
+    }
+
+    impl DocumentTransport for UnknownUploadTransport {
+        fn fetch(
+            &self,
+            _provider: &ProviderConfig,
+            _secret: Option<&str>,
+        ) -> Result<Fetched, String> {
+            // Nothing exists before the upload attempt; confirmation fetches
+            // after it fail the same way the store response was lost.
+            if self.stored.borrow().is_some() {
+                Err("network unreachable".into())
+            } else {
+                Ok(Fetched::Missing)
+            }
+        }
+
+        fn store(
+            &self,
+            _provider: &ProviderConfig,
+            _secret: Option<&str>,
+            bytes: &[u8],
+            _precondition: Option<&str>,
+        ) -> Result<(), TransportError> {
+            *self.stored.borrow_mut() = Some(bytes.to_vec());
+            Err(TransportError::Message("timeout".into()))
+        }
+    }
+
+    #[test]
+    fn create_keeps_recovery_code_when_upload_status_is_unknown() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base);
+        let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let transport = UnknownUploadTransport {
+            stored: std::cell::RefCell::new(None),
+        };
+        let mut create = request("webdav");
+        create.action = "create".into();
+        create.webdav_url = Some("https://cloud.example/dav".into());
+        create.username = Some("alice".into());
+        create.secret = Some("new-password".into());
+        let result = create_sync_with_backend_and_transport(
+            &manager, &profiles, &vault, &create, None, &backend, &transport,
+        )
+        .unwrap();
+        assert!(
+            result.recovery_code.is_some(),
+            "an unknown upload outcome must not drop the recovery code"
+        );
+        assert!(!result.run.status.configured);
+        assert!(load_config(&manager).unwrap().is_none());
+        assert!(!backend.0.borrow().contains_key(KEY_DATA_KEY));
     }
 
     #[test]
