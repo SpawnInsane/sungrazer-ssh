@@ -42,7 +42,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -69,7 +69,8 @@ jobs:
           # GitHub's 20,000-line diff limit, which release promotions routinely
           # do. Fetch the pull-request ref as objects only — never check out or
           # execute head-branch code — and generate the diff locally instead;
-          # the review helper truncates oversized diffs before sending them.
+          # the review helper splits oversized diffs into chunks before
+          # sending them.
           HDR="Auth""orization"
           AUTH_HEADER="$HDR: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git -c "http.https://github.com/.extraheader=$AUTH_HEADER" fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"

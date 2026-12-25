@@ -281,3 +281,63 @@ export function resolveSchemeWithCustom(custom: readonly CustomScheme[], id: str
 export function isKnownScheme(id: string, custom: readonly CustomScheme[]): boolean {
   return id === SYSTEM_SCHEME || id in colourSchemes || custom.some((scheme) => scheme.id === id);
 }
+
+function sameScheme(left: CustomScheme, right: CustomScheme): boolean {
+  return left.name === right.name && JSON.stringify(left.theme) === JSON.stringify(right.theme);
+}
+
+export interface CustomSchemeMergeResult {
+  schemes: CustomScheme[];
+  /** Old imported id -> new local id when an id collided with a different scheme. */
+  remappedIds: Record<string, string>;
+  added: number;
+  skipped: number;
+}
+
+/**
+ * Merge schemes carried by an imported backup into the local library instead
+ * of replacing it. Existing schemes stay untouched; identical duplicates are
+ * skipped; a colliding id with different colours gets a fresh id and is
+ * recorded in `remappedIds`; anything over `max` is counted as skipped.
+ */
+export function mergeCustomSchemes(
+  existing: readonly CustomScheme[],
+  incoming: readonly CustomScheme[],
+  max = MAX_CUSTOM_SCHEMES,
+): CustomSchemeMergeResult {
+  const limit = Math.max(0, Math.floor(max));
+  const schemes: CustomScheme[] = existing.map((scheme) => ({
+    id: scheme.id,
+    name: scheme.name,
+    theme: { ...scheme.theme },
+  }));
+  const ids = new Set(schemes.map((scheme) => scheme.id));
+  const remappedIds: Record<string, string> = {};
+  let added = 0;
+  let skipped = 0;
+  for (const scheme of incoming) {
+    const current = schemes.find((item) => item.id === scheme.id);
+    if (current) {
+      if (sameScheme(current, scheme)) {
+        skipped += 1;
+      } else if (schemes.length >= limit) {
+        skipped += 1;
+      } else {
+        const id = schemeIdFor(scheme.name, [...ids]);
+        schemes.push({ id, name: scheme.name, theme: { ...scheme.theme } });
+        ids.add(id);
+        remappedIds[scheme.id] = id;
+        added += 1;
+      }
+      continue;
+    }
+    if (schemes.length >= limit) {
+      skipped += 1;
+      continue;
+    }
+    schemes.push({ id: scheme.id, name: scheme.name, theme: { ...scheme.theme } });
+    ids.add(scheme.id);
+    added += 1;
+  }
+  return { schemes, remappedIds, added, skipped };
+}

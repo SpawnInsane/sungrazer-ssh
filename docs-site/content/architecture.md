@@ -7,7 +7,7 @@ section: Reference
 
 ## High-level data flow
 
-Sungrazer SSH is a Tauri 2 desktop app that delegates **SSH, SFTP, Telnet, and raw TCP** sessions to the system OpenSSH binary. Its frontend runs in an xterm.js webview (`http://127.0.0.1:1420`); the backend is Rust with Tauri IPC channels. Credentials live in the operating system's native credential store (Keychain / Credential Manager / Secret Service), while device backups are AES‑256‑CBC encrypted with bcrypt‑pbkdf passphrase derivation. Post‑quantum hybrid key exchange (`mlkem768x25519-sha256`, `sntrup761x25519-sha512`) is negotiated per device via `KexAlgorithms`.
+Sungrazer SSH is a Tauri 2 desktop app that delegates **SSH and SFTP** sessions to the system OpenSSH binary; Telnet, raw TCP, and serial are unencrypted backend implementations built into the app and bypass OpenSSH entirely (see the transport table below). Its frontend runs in an xterm.js webview (`http://127.0.0.1:1420`); the backend is Rust with Tauri IPC channels. Credentials live in the operating system's native credential store (Keychain / Credential Manager / Secret Service), while device backups are plain JSON by default and a version-2 backup encrypts its saved-login credentials block (AES-256-CBC with bcrypt-pbkdf passphrase derivation and HMAC-SHA256). Post‑quantum hybrid key exchange (`mlkem768x25519-sha256`, `sntrup761x25519-sha512`) is negotiated per device via `KexAlgorithms`.
 
 ```
 [Web UI] (src/main.ts / src/desktop.ts)
@@ -151,7 +151,7 @@ The following functions are registered via `invoke_handler!` in `src-tauri/src/m
 | `ssh::start_session` | Start a session (PTY + child process) |
 | `ssh::start_network_session` | Start network-only session (Telnet/TCP/raw) |
 | `ssh::list_serial_ports` | List available serial ports |
-| `ssh::start_serial_session` | Start a local shell session |
+| `ssh::start_serial_session` | Start a serial console session |
 | `ssh::write_session` | Write input bytes to session writer |
 | `ssh::resize_session` | Resize PTY window |
 | `ssh::close_session` | Close session and clean up |

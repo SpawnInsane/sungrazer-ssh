@@ -219,7 +219,7 @@ function mergeReviews(reviews) {
     ? "request_changes"
     : "comment";
   const summaries = reviews
-    .map((review, index) => (review.summary ? `Part ${index + 1}: ${review.summary}` : ""))
+    .map((review, index) => (review.summary ? `Part ${index + 1}: ${review.summary.slice(0, 400)}` : ""))
     .filter(Boolean);
   const summary = `Reviewed all ${reviews.length} diff chunks (full diff, no truncation).${
     summaries.length ? `\n\n${summaries.join("\n\n")}` : ""
@@ -362,7 +362,16 @@ async function openRouterReview(messages) {
       "HTTP-Referer": `https://github.com/${process.env.GITHUB_REPOSITORY}`,
       "X-Title": "Sungrazer SSH review",
     },
-    body: JSON.stringify({ model, messages, max_tokens: 4000, temperature: 0.2 }),
+    body: JSON.stringify({
+      model,
+      messages,
+      max_tokens: 6000,
+      temperature: 0.2,
+      // Reasoning models (e.g. deepseek-v4.1-flash) count thinking tokens
+      // against max_tokens and can otherwise return finish_reason=length with
+      // empty content. Bound thinking so there is always room for the JSON.
+      reasoning: { max_tokens: Number(process.env.OPENROUTER_REASONING_TOKENS || 1000) },
+    }),
   });
   const text = await response.text();
   if (!response.ok) throw new Error(`OpenRouter returned ${response.status}: ${text.slice(0, 400)}`);

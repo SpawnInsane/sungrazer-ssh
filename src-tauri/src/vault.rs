@@ -417,25 +417,36 @@ impl Vault {
         let _lock = self.transaction()?;
         let mut entries = self.read()?;
         let mut changed_index = false;
-        for id in deletes {
-            if let Some(index) = entries.iter().position(|entry| entry.id == id) {
+        let delete_set: HashSet<Uuid> = deletes.into_iter().collect();
+        let upsert_ids: HashSet<Uuid> = upserts.iter().map(|entry| entry.id).collect();
+
+        // Remove deleted labels from the index, but leave their OS secrets in
+        // place until the new index has been written so a later failure cannot
+        // leave an index pointing at a password that is already gone.
+        for id in &delete_set {
+            if upsert_ids.contains(id) {
+                continue;
+            }
+            if let Some(index) = entries.iter().position(|entry| entry.id == *id) {
                 entries.remove(index);
                 changed_index = true;
             }
-            let secret = key(id)?;
-            delete_password(&secret)?;
-            delete_legacy(id);
         }
         for entry in &upserts {
             let name = entry.name.trim().to_owned();
             let username = entry.username.trim().to_owned();
+            let (import_source, import_key) = entries
+                .iter()
+                .find(|item| item.id == entry.id)
+                .map(|item| (item.import_source.clone(), item.import_key.clone()))
+                .unwrap_or((None, None));
             let stored = Credential {
                 id: entry.id,
                 name,
                 username,
                 scope: entry.scope,
-                import_source: None,
-                import_key: None,
+                import_source,
+                import_key,
             };
             match entries.iter_mut().find(|item| item.id == entry.id) {
                 Some(existing) => {
@@ -450,17 +461,48 @@ impl Vault {
                 }
             }
         }
+
+        // Write the new passwords first, keeping the previous values so they
+        // can be restored if a later write or the index save fails.
+        let mut applied: Vec<(Uuid, Option<Zeroizing<String>>)> = Vec::new();
         for entry in &upserts {
-            if let Some(password) = &entry.password {
-                let secret = key(entry.id)?;
-                secret
-                    .set_password(password.as_str())
-                    .map_err(keyring_error)?;
-                forget_legacy_if_current_readable(entry.id);
+            let Some(password) = &entry.password else {
+                continue;
+            };
+            let secret = key(entry.id)?;
+            let previous = match secret.get_password() {
+                Ok(previous) => Some(Zeroizing::new(previous)),
+                Err(keyring::Error::NoEntry) => None,
+                Err(error) => return Err(keyring_error(error)),
+            };
+            if let Err(error) = secret.set_password(password.as_str()) {
+                for (id, previous) in applied.iter().rev() {
+                    restore_password(*id, previous.as_ref().map(|value| value.as_str()));
+                }
+                return Err(keyring_error(error));
             }
+            applied.push((entry.id, previous));
         }
         if changed_index {
-            self.write(&entries)?;
+            if let Err(error) = self.write(&entries) {
+                for (id, previous) in applied.iter().rev() {
+                    restore_password(*id, previous.as_ref().map(|value| value.as_str()));
+                }
+                return Err(error);
+            }
+        }
+        for (id, _) in &applied {
+            forget_legacy_if_current_readable(*id);
+        }
+        // The index no longer references these logins, so removing their OS
+        // secrets is now safe.
+        for id in delete_set {
+            if upsert_ids.contains(&id) {
+                continue;
+            }
+            let secret = key(id)?;
+            delete_password(&secret)?;
+            delete_legacy(id);
         }
         Ok(())
     }
@@ -619,6 +661,21 @@ fn delete_password(entry: &keyring::Entry) -> Result<(), String> {
     }
 }
 
+/// Best-effort restore of a password written during a failed sync apply.
+fn restore_password(id: Uuid, previous: Option<&str>) {
+    let Ok(entry) = key(id) else {
+        return;
+    };
+    match previous {
+        Some(previous) => {
+            let _ = entry.set_password(previous);
+        }
+        None => {
+            let _ = delete_password(&entry);
+        }
+    }
+}
+
 fn keyring_error(error: keyring::Error) -> String {
     // Platform errors can carry raw input bytes. Return only controlled messages.
     match error {
@@ -716,6 +773,43 @@ mod tests {
             vec![],
         );
         assert!(bad.is_err());
+    }
+
+    #[test]
+    fn sync_apply_preserves_import_metadata() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Vault::new(directory.path().to_path_buf());
+        let id = Uuid::new_v4();
+        vault
+            .write(&[Credential {
+                id,
+                name: "Imported login".into(),
+                username: "netops".into(),
+                scope: CredentialScope::Shared,
+                import_source: Some("export-a".into()),
+                import_key: Some("credential:site login".into()),
+            }])
+            .unwrap();
+        vault
+            .apply_sync(
+                vec![SyncVaultEntry {
+                    id,
+                    name: "Renamed by sync".into(),
+                    username: "netops".into(),
+                    scope: CredentialScope::Shared,
+                    password: None,
+                }],
+                vec![],
+            )
+            .unwrap();
+        let entries = vault.read().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "Renamed by sync");
+        assert_eq!(entries[0].import_source.as_deref(), Some("export-a"));
+        assert_eq!(
+            entries[0].import_key.as_deref(),
+            Some("credential:site login")
+        );
     }
 
     #[test]

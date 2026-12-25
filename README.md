@@ -410,10 +410,8 @@ in the terminal.
   programming ligatures (off by default; needs a font with ligatures and can
   affect column alignment), selects Unicode 11 character widths, turns on the
   WebGL renderer (off by default; falls back to the DOM renderer if the
-  context is lost), and can stop the
-  app from confirming a multiline paste. Device and Express connect terminal
-  the padding around the terminal, toggles bright bold text, and can stop the
-  app from confirming a multiline paste. Background opacity (20–100%), blur
+  context is lost), and can stop the app from confirming a multiline paste.
+  Background opacity (20–100%), blur
   radius, and an optional PNG, JPEG, WebP, or GIF image (up to 1.5 MB) with
   cover, contain, stretch, or tile fit and a dim level soften the terminal;
   while either is active the app automatically enforces at least WCAG AA text
@@ -587,8 +585,9 @@ Lost the Sungrazer Sync account key? Enter the email used at checkout at `https:
 
 Each device and login is a separate encrypted record. A change made on one
 computer is pushed and pulled on the next sync; when the same record changed on
-two computers, the newer edit wins and the losing edit is kept encrypted under
-`sync/conflicts/` in the app data folder. Deleting a device or login removes it
+two computers, the edit already in the sync file wins and the local losing edit
+is kept encrypted under `sync/conflicts/` in the app data folder. Deleting a
+device or login removes it
 from the other computers. Before remote changes are applied, copies of
 `profiles.json` and `credentials.json` are saved under `sync/backups/`.
 
@@ -693,8 +692,8 @@ terminal to see output.
 ## Security and license
 
 Report vulnerabilities privately using the [security policy](SECURITY.md).
-Sungrazer SSH is released under the [Mozilla Public License 2.0](LICENSE.md).
+Sungrazer SSH is released under the [MPL-2.0](https://github.com/SpawnInsane/sungrazer-ssh/blob/main/LICENSE.md).
 You can use it at work, modify it, and ship it inside a commercial or closed
 product; the condition is that changes you make to Sungrazer SSH's own files
 have to be published under the same license, so a fork cannot be closed off.
-The name and logo are covered separately by the [trademark policy](TRADEMARK.md).
+The name and logo are covered separately by the [trademark policy](https://github.com/SpawnInsane/sungrazer-ssh/blob/main/TRADEMARK.md).

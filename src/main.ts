@@ -65,7 +65,7 @@ import {
 } from "./terminal-background";
 import { DEFAULT_BRIGHT_BOLD, DEFAULT_MINIMUM_CONTRAST_RATIO, colourSchemes } from "./terminal-schemes";
 import {
-  createCustomScheme, EDITABLE_SLOTS, importScheme, isKnownScheme, MAX_CUSTOM_SCHEMES, parseCustomSchemes,
+  createCustomScheme, EDITABLE_SLOTS, importScheme, isKnownScheme, MAX_CUSTOM_SCHEMES, mergeCustomSchemes, parseCustomSchemes,
   resetSchemeSlot, resolveSchemeWithCustom, schemeShareJson, setSchemeSlot, type CustomScheme, type EditableSlot,
 } from "./custom-schemes";
 
@@ -2144,12 +2144,17 @@ importFile.addEventListener("change", async () => {
     const suffix = totalLogins
       ? ` and ${importedLogins} ${importedLogins === 1 ? "login" : "logins"}${skippedLogins ? ` (${skippedLogins} password${skippedLogins === 1 ? "" : "s"} left out)` : ""}.`
       : ".";
+    let schemeNote = "";
     if (appearance) {
       if (appearance.customSchemes) {
-        customSchemes = appearance.customSchemes;
+        const merged = mergeCustomSchemes(customSchemes, appearance.customSchemes);
+        customSchemes = merged.schemes;
         localStorage.setItem(keys.customSchemes, JSON.stringify(customSchemes));
         populateSchemeSelect();
         refreshSchemeSettings();
+        if (merged.added || merged.skipped) {
+          schemeNote = ` ${merged.added} custom colour ${merged.added === 1 ? "scheme" : "schemes"} merged${merged.skipped ? `, ${merged.skipped} skipped` : ""}.`;
+        }
       }
       appThemeId = appearance.theme;
       accentColor = appearance.accent;
@@ -2161,7 +2166,7 @@ importFile.addEventListener("change", async () => {
       applyUiAppearance();
       refreshAppearanceSettings();
     }
-    message(`Imported ${added} ${added === 1 ? "device" : "devices"}${suffix}${appearance ? " Appearance settings were applied." : ""}`);
+    message(`Imported ${added} ${added === 1 ? "device" : "devices"}${suffix}${appearance ? ` Appearance settings were applied.${schemeNote}` : ""}`);
     paintImportProgress("devices", 1, 1, "Import complete");
     // Let the full ring read as finished before the window goes away.
     if (importProgressOpen) await new Promise((resolve) => window.setTimeout(resolve, 260));

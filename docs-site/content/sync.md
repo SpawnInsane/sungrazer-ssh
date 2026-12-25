@@ -49,8 +49,8 @@ Select **Sync now** in **Settings → Sync** to exchange changes at once; a ring
 Each record (one device or one login) is compared against the last synced copy on this computer and against the remote file:
 
 - **Changed on one side only:** the change is applied or uploaded.
-- **Changed on both sides:** the edit with the newer hybrid-logical-clock timestamp wins; an exact tie breaks on the device id, so every computer reaches the same result. The losing edit is kept encrypted under the sync key in `sync/conflicts/` (the newest 50 are kept) instead of being discarded.
-- **Deleted on one side:** the device or login is removed everywhere. Deletions leave tombstones so a deleted device cannot reappear from an older computer; a device edited on another computer after the deletion is newer than the tombstone and wins.
+- **Changed on both sides:** the edit already in the sync file (the remote record) wins and the local losing edit is kept encrypted under the sync key in `sync/conflicts/` (the newest 50 are kept) instead of being discarded. Per-record local edit times are not tracked, so syncing never lets an offline local copy overwrite a remote change on the strength of sync-time alone.
+- **Deleted on one side:** the device or login is removed everywhere. Deletions leave empty but cryptographically sealed tombstones, so whoever controls the storage cannot forge a deletion; if both sides changed, the remote record (including a deletion) wins and the local losing edit is archived.
 
 If another computer saves the file while this one is uploading, the save is rejected and the merge runs again against the newer file (up to three attempts). Before remote changes are applied, `profiles.json` and `credentials.json` are copied to `sync/backups/` (the newest ten backups are kept).
 

@@ -39,8 +39,15 @@ export class InMemoryStorage {
     return this.documents.get(accountId) || null;
   }
 
-  async putDocument(accountId, body) {
-    // store or replace the document for this account, computing a new etag
+  async putDocument(accountId, body, condition = null) {
+    // Optional compare-and-swap precondition: { ifMatch: etag } updates only
+    // when the stored etag still matches; { createOnly: true } inserts only
+    // when no document exists. Returns null when the condition fails.
+    const existing = this.documents.get(accountId);
+    if (condition && condition.createOnly && existing) return null;
+    if (condition && condition.ifMatch !== undefined) {
+      if (!existing || existing.etag !== condition.ifMatch) return null;
+    }
     const etag = computeEtag(body);
     this.documents.set(accountId, { body, etag });
     return { body, etag };

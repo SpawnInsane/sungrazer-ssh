@@ -7,7 +7,7 @@ section: Overview
 
 **Sungrazer SSH** is a desktop workspace for routers, switches, firewalls, and other hosts. It keeps a whole network reachable from one window: a device library organised in folders, SSH, SFTP, Telnet, raw TCP and serial consoles, many sessions at once in tabs, columns or rows, broadcast commands, logon automation, and a live security badge that names how each session is protected.
 
-It is built with [Tauri 2](https://v2.tauri.app/), a Rust backend, and an [xterm.js](https://xtermjs.org/) terminal front end. SSH and SFTP use the system OpenSSH client; Telnet, raw TCP, and serial are implemented in the backend. The project is free software under the [Mozilla Public License 2.0](https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/LICENSE.md).
+It is built with [Tauri 2](https://v2.tauri.app/), a Rust backend, and an [xterm.js](https://xtermjs.org/) terminal front end. SSH and SFTP use the system OpenSSH client; Telnet, raw TCP, and serial are implemented in the backend. The project is free software under the [Mozilla Public License 2.0](https://github.com/SpawnInsane/sungrazer-ssh/blob/main/LICENSE.md). [TRADEMARK.md](https://github.com/SpawnInsane/sungrazer-ssh/blob/main/TRADEMARK.md) for the name and logo.
 
 ## Start here
 
@@ -55,7 +55,7 @@ It is built with [Tauri 2](https://v2.tauri.app/), a Rust backend, and an [xterm
 | Backups | JSON, redacted by default; optional passphrase-encrypted saved logins |
 | Updates | Signed in-place updates verified against a key built into the app |
 | Stack | Tauri 2, Rust, TypeScript, xterm.js, OpenSSH client |
-| License | MPL-2.0 — see [TRADEMARK.md](https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/TRADEMARK.md) for the name and logo |
+| License | MPL-2.0 — see [TRADEMARK.md](https://github.com/SpawnInsane/sungrazer-ssh/blob/main/TRADEMARK.md) for the name and logo |
 
 ## How these docs stay true
 
