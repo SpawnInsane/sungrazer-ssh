@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::ssh::{Endpoint, SessionKind};
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileFields {
     name: String,
@@ -63,6 +63,13 @@ impl ProfileFields {
         fields.endpoint.credential_id = None;
         fields
     }
+}
+
+/// One saved device prepared for a GUI backup, with its vault reference kept
+/// apart so the caller can replace it with an export-local credential key.
+pub(crate) struct BackupDevice {
+    pub credential_id: Option<Uuid>,
+    pub fields: serde_json::Value,
 }
 
 /// Name/folder filters for batch export, mirroring the include/exclude filters of a terminal client.
@@ -119,7 +126,7 @@ pub fn glob(pattern: &str, value: &str) -> bool {
     p == pattern.len()
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Profile {
     id: Uuid,
     #[serde(flatten)]
@@ -307,6 +314,60 @@ impl Profiles {
         Ok((profiles, added))
     }
 
+    /// Devices the GUI export includes, without ids or local vault references.
+    /// Selected ids must all still exist; a redacted export drops usernames
+    /// and host-specific login paths just like the device manager's copy.
+    pub(crate) fn export_devices(
+        &self,
+        ids: Option<&HashSet<Uuid>>,
+        redact: bool,
+    ) -> Result<Vec<BackupDevice>, String> {
+        let _lock = self.lock.lock().map_err(|err| err.to_string())?;
+        let all = self.read()?;
+        let profiles = match ids {
+            Some(ids) => {
+                if ids.is_empty() {
+                    return Err("Select at least one device to export.".into());
+                }
+                if all.iter().filter(|profile| ids.contains(&profile.id)).count() != ids.len() {
+                    return Err(
+                        "One or more selected devices no longer exist. Refresh the device list and try again."
+                            .into(),
+                    );
+                }
+                all.into_iter()
+                    .filter(|profile| ids.contains(&profile.id))
+                    .collect()
+            }
+            None => all,
+        };
+        profiles
+            .into_iter()
+            .map(|profile| {
+                let credential_id = profile.fields.endpoint.credential_id;
+                let mut fields = serde_json::to_value(profile.fields.secret_free())
+                    .map_err(|err| format!("Could not prepare the export: {err}"))?;
+                if redact {
+                    if let Some(object) = fields.as_object_mut() {
+                        object.remove("username");
+                        if let Some(options) = object
+                            .get_mut("options")
+                            .and_then(serde_json::Value::as_object_mut)
+                        {
+                            options.remove("identityFile");
+                            options.remove("certificateFile");
+                            options.remove("jumpHost");
+                        }
+                    }
+                }
+                Ok(BackupDevice {
+                    credential_id,
+                    fields,
+                })
+            })
+            .collect()
+    }
+
     /// Write selected devices to a version-1 backup without any local secrets.
     pub fn export_backup(&self, path: &Path, filter: &SessionFilter) -> Result<usize, String> {
         let _lock = self.lock.lock().map_err(|err| err.to_string())?;
@@ -335,17 +396,103 @@ impl Profiles {
         Ok(count)
     }
 
-    /// Import a version-1 backup. Returns `(added, skipped)`.
+    /// Import the devices of a version-1 backup. Version-2 backups carry
+    /// encrypted saved logins that only the desktop app can decrypt, so the CLI
+    /// rejects them instead of silently dropping the credentials.
+    /// Returns `(added, skipped)`.
     pub fn import_backup(&self, path: &Path) -> Result<(usize, usize), String> {
         let bytes = fs::read(path).map_err(|err| format!("Could not read the backup: {err}"))?;
         let backup: Backup = serde_json::from_slice(&bytes)
-            .map_err(|_| "Choose a Sungrazer SSH device backup with version 1.".to_string())?;
+            .map_err(|_| "Choose a Sungrazer SSH device backup.".to_string())?;
+        if backup.version == 2 {
+            return Err(
+                "This backup includes saved logins. Import it in the Sungrazer SSH desktop app so it can ask for the backup passphrase."
+                    .into(),
+            );
+        }
         if backup.version != 1 {
             return Err("Choose a Sungrazer SSH device backup with version 1.".into());
         }
         let total = backup.devices.len();
         let (_, added) = self.import_entries(backup.devices, &HashSet::new())?;
         Ok((added, total - added))
+    }
+
+    /// Serialized devices for the sync engine: `(id, canonical JSON payload)`.
+    pub(crate) fn sync_snapshot(&self) -> Result<Vec<(Uuid, Vec<u8>)>, String> {
+        let _lock = self.lock.lock().map_err(|err| err.to_string())?;
+        let mut items = Vec::new();
+        for profile in self.read()? {
+            // Device-library sync must never carry a local vault reference:
+            // those ids mean different saved logins on every installation.
+            let synced = Profile {
+                id: profile.id,
+                fields: profile.fields.secret_free(),
+            };
+            let payload = serde_json::to_vec(&synced)
+                .map_err(|_| "Could not prepare a device for sync.".to_string())?;
+            items.push((profile.id, payload));
+        }
+        Ok(items)
+    }
+
+    /// Apply synced devices by id: payloads replace or add, deletes remove.
+    /// Every payload is validated before anything is written, and devices the
+    /// sync did not mention stay untouched.
+    pub(crate) fn apply_sync(
+        &self,
+        upserts: Vec<(Uuid, Vec<u8>)>,
+        deletes: Vec<Uuid>,
+    ) -> Result<(), String> {
+        let mut validated = Vec::with_capacity(upserts.len());
+        for (expected_id, payload) in upserts {
+            let mut profile: Profile = serde_json::from_slice(&payload)
+                .map_err(|_| "A synced device could not be read.".to_string())?;
+            if profile.id != expected_id {
+                return Err("A synced device does not match its identifier.".into());
+            }
+            // A synced payload may come from an older client or another
+            // installation; never let it bind this device to a local secret.
+            profile.fields.endpoint.credential_id = None;
+            let name = profile.fields.name.clone();
+            let fields = profile
+                .fields
+                .validated()
+                .map_err(|err| format!("{name}: {err}"))?;
+            validated.push(Profile {
+                id: profile.id,
+                fields,
+            });
+        }
+        let _lock = self.lock.lock().map_err(|err| err.to_string())?;
+        let mut profiles = self.read()?;
+        let mut changed = false;
+        for id in deletes {
+            if let Some(index) = profiles.iter().position(|profile| profile.id == id) {
+                profiles.remove(index);
+                changed = true;
+            }
+        }
+        for mut profile in validated {
+            if let Some(existing) = profiles.iter_mut().find(|item| item.id == profile.id) {
+                // Synced payloads never carry a credential binding, but a device
+                // already on this installation keeps the local vault login it
+                // was using when remote fields change.
+                profile.fields.endpoint.credential_id =
+                    existing.fields.endpoint.credential_id;
+                if existing.fields != profile.fields {
+                    existing.fields = profile.fields;
+                    changed = true;
+                }
+            } else {
+                profiles.push(profile);
+                changed = true;
+            }
+        }
+        if changed {
+            self.write(&profiles)?;
+        }
+        Ok(())
     }
 
     /// One line per device: `folder/name`, transport and host, sorted by name.
@@ -662,6 +809,117 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sync_snapshot_and_apply_round_trip_devices_by_id() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let id = Uuid::new_v4();
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "id": id, "name": "Core", "group": "Lab", "host": "10.0.0.1", "username": "netops"
+        }))
+        .unwrap();
+        store.apply_sync(vec![(id, payload)], vec![]).unwrap();
+        let snapshot = store.sync_snapshot().unwrap();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].0, id);
+        let value: serde_json::Value = serde_json::from_slice(&snapshot[0].1).unwrap();
+        assert_eq!(value["host"], "10.0.0.1");
+
+        let updated = serde_json::to_vec(&serde_json::json!({
+            "id": id, "name": "Core", "group": "Lab", "host": "10.0.0.2", "username": "netops"
+        }))
+        .unwrap();
+        store.apply_sync(vec![(id, updated)], vec![]).unwrap();
+        let snapshot = store.sync_snapshot().unwrap();
+        assert_eq!(snapshot.len(), 1);
+        let value: serde_json::Value = serde_json::from_slice(&snapshot[0].1).unwrap();
+        assert_eq!(value["host"], "10.0.0.2");
+
+        let other = Uuid::new_v4();
+        let other_payload = serde_json::to_vec(&serde_json::json!({
+            "id": other, "name": "Edge", "group": "", "host": "10.0.0.9", "username": "netops"
+        }))
+        .unwrap();
+        store.apply_sync(vec![(other, other_payload)], vec![]).unwrap();
+        store.apply_sync(vec![], vec![id]).unwrap();
+        let snapshot = store.sync_snapshot().unwrap();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].0, other);
+
+        let mismatch = serde_json::to_vec(&serde_json::json!({
+            "id": Uuid::new_v4(), "name": "Bad", "group": "", "host": "10.0.0.3", "username": "netops"
+        }))
+        .unwrap();
+        assert!(store.apply_sync(vec![(id, mismatch)], vec![]).is_err());
+    }
+
+    #[test]
+    fn synced_devices_never_carry_or_apply_a_local_credential_reference() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let id = Uuid::new_v4();
+        let foreign_login = Uuid::new_v4();
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "id": id, "name": "Core", "group": "Lab", "host": "10.0.0.1",
+            "username": "netops", "credentialId": foreign_login
+        }))
+        .unwrap();
+        store.apply_sync(vec![(id, payload)], vec![]).unwrap();
+        let saved = store.read().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert!(
+            saved[0].fields.endpoint.credential_id.is_none(),
+            "a synced device payload must not bind to a local vault id"
+        );
+
+        // A local reference is also stripped from the outgoing sync snapshot.
+        let mut with_login = saved[0].clone();
+        with_login.fields.endpoint.credential_id = Some(foreign_login);
+        store.write(&[with_login]).unwrap();
+        let snapshot = store.sync_snapshot().unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&snapshot[0].1).unwrap();
+        assert!(value.get("credentialId").is_none());
+        assert_eq!(
+            store.read().unwrap()[0].fields.endpoint.credential_id,
+            Some(foreign_login),
+            "the stored device keeps its local reference untouched"
+        );
+    }
+
+    #[test]
+    fn remote_updates_keep_an_existing_local_credential_binding() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let id = Uuid::new_v4();
+        let local_login = Uuid::new_v4();
+        let initial = serde_json::to_vec(&serde_json::json!({
+            "id": id, "name": "Core", "group": "Lab", "host": "10.0.0.1",
+            "username": "netops"
+        }))
+        .unwrap();
+        store.apply_sync(vec![(id, initial)], vec![]).unwrap();
+        let mut saved = store.read().unwrap();
+        saved[0].fields.endpoint.credential_id = Some(local_login);
+        store.write(&saved).unwrap();
+
+        let remote = serde_json::to_vec(&serde_json::json!({
+            "id": id, "name": "Core renamed", "group": "Lab", "host": "10.0.0.2",
+            "username": "netops", "credentialId": null
+        }))
+        .unwrap();
+        store.apply_sync(vec![(id, remote)], vec![]).unwrap();
+
+        let saved = store.read().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].fields.name, "Core renamed");
+        assert_eq!(saved[0].fields.endpoint.host, "10.0.0.2");
+        assert_eq!(
+            saved[0].fields.endpoint.credential_id,
+            Some(local_login),
+            "a remote update must not wipe the local credential binding"
+        );
+    }
+
+    #[test]
     fn imported_devices_keep_logon_automation_disabled() {
         let directory = tempfile::tempdir().unwrap();
         let store = Profiles::new(directory.path().to_owned());
@@ -888,5 +1146,51 @@ mod tests {
         assert_eq!(devices[0].fields.name, "Core switch");
         reopened.write(&[]).unwrap();
         assert!(store.read().unwrap().is_empty());
+    }
+
+    #[test]
+    fn backup_export_separates_vault_references_and_honours_redaction() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let id = Uuid::new_v4();
+        let login = Uuid::new_v4();
+        let profile: Profile = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "name": "Core switch",
+            "group": "Lab",
+            "host": "core.example",
+            "username": "admin",
+            "port": 2222,
+            "credentialId": login,
+            "options": {
+                "identityFile": "/keys/id_ed25519",
+                "certificateFile": "/keys/id_ed25519.pub",
+                "jumpHost": "bastion.example",
+                "compression": true
+            }
+        }))
+        .unwrap();
+        store.write(&[profile]).unwrap();
+
+        let full = store.export_devices(None, false).unwrap();
+        assert_eq!(full.len(), 1);
+        assert_eq!(full[0].credential_id, Some(login));
+        assert_eq!(full[0].fields["username"], "admin");
+        assert!(full[0].fields.get("credentialId").is_none());
+
+        let redacted = store.export_devices(None, true).unwrap();
+        assert!(redacted[0].fields.get("username").is_none());
+        assert!(redacted[0].fields["options"].get("identityFile").is_none());
+        assert!(redacted[0].fields["options"].get("certificateFile").is_none());
+        assert!(redacted[0].fields["options"].get("jumpHost").is_none());
+        assert_eq!(redacted[0].fields["options"]["compression"], true);
+
+        assert!(store.export_devices(Some(&HashSet::from([id])), false).is_ok());
+        assert!(store.export_devices(Some(&HashSet::new()), false).is_err());
+        assert!(
+            store
+                .export_devices(Some(&HashSet::from([Uuid::new_v4()])), false)
+                .is_err()
+        );
     }
 }

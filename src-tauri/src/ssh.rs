@@ -25,7 +25,7 @@ use std::{
 use tauri::{Manager, ipc::Channel};
 use uuid::Uuid;
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 pub struct Endpoint {
     pub(crate) host: String,
     pub(crate) username: String,
@@ -118,7 +118,7 @@ impl LogonActions {
     }
 }
 
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 struct TerminalPreferences {
     theme: Option<TerminalTheme>,
@@ -128,6 +128,26 @@ struct TerminalPreferences {
     rows: Option<u16>,
     cursor: Option<CursorShape>,
     term: Option<TerminalType>,
+    font_family: Option<String>,
+    font_weight: Option<u16>,
+    font_weight_bold: Option<u16>,
+    line_height: Option<f64>,
+    letter_spacing: Option<f64>,
+    padding: Option<u8>,
+    cursor_blink: Option<bool>,
+    cursor_width: Option<u8>,
+    cursor_inactive: Option<CursorInactiveStyle>,
+    minimum_contrast_ratio: Option<f64>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum CursorInactiveStyle {
+    Outline,
+    Block,
+    Bar,
+    Underline,
+    None,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -195,6 +215,47 @@ impl TerminalPreferences {
                 .is_some_and(|lines| !(100..=128000).contains(&lines))
         {
             return Err("Use a font size of 10–32 and a scrollback of 100–128,000 lines.".into());
+        }
+        if self
+            .font_weight
+            .is_some_and(|weight| !(100..=900).contains(&weight))
+            || self
+                .font_weight_bold
+                .is_some_and(|weight| !(100..=900).contains(&weight))
+        {
+            return Err("Use font weights of 100–900.".into());
+        }
+        if self
+            .line_height
+            .is_some_and(|height| !(0.8..=2.0).contains(&height))
+        {
+            return Err("Use a line height of 0.8–2.0.".into());
+        }
+        if self
+            .letter_spacing
+            .is_some_and(|spacing| !(-1.0..=5.0).contains(&spacing))
+        {
+            return Err("Use letter spacing of -1 to 5.".into());
+        }
+        if self.padding.is_some_and(|padding| padding > 24) {
+            return Err("Use terminal padding of 0–24 pixels.".into());
+        }
+        if self
+            .cursor_width
+            .is_some_and(|width| !(1..=10).contains(&width))
+        {
+            return Err("Use a cursor width of 1–10.".into());
+        }
+        if self
+            .minimum_contrast_ratio
+            .is_some_and(|ratio| !(0.0..=7.0).contains(&ratio))
+        {
+            return Err("Use a minimum contrast ratio between 0 and 7, or 0 to disable it.".into());
+        }
+        if self.font_family.as_ref().is_some_and(|family| {
+            family.chars().count() > 120 || family.chars().any(char::is_control)
+        }) {
+            return Err("Use a font family of at most 120 characters without control characters.".into());
         }
         terminal_size(self.columns.unwrap_or(80), self.rows.unwrap_or(24))?;
         Ok(())
@@ -1751,7 +1812,10 @@ mod tests {
         );
         endpoint.terminal = serde_json::from_value(serde_json::json!({
             "theme": "light", "fontSize": 18, "scrollback": 128000, "columns": 132, "rows": 32,
-            "cursor": "block", "term": "vt100"
+            "cursor": "block", "term": "vt100", "fontFamily": "JetBrains Mono", "fontWeight": 500,
+            "fontWeightBold": 800, "lineHeight": 1.4, "letterSpacing": 0.5, "padding": 8,
+            "cursorBlink": false, "cursorWidth": 3, "cursorInactive": "outline",
+            "minimumContrastRatio": 4.5
         }))
         .unwrap();
         assert!(endpoint.clone().validated().is_ok());
@@ -1765,6 +1829,26 @@ mod tests {
         );
         endpoint.terminal.columns = Some(1001);
         assert!(endpoint.validated().is_err());
+        let mut weights = serde_json::from_value::<TerminalPreferences>(serde_json::json!({
+            "fontWeight": 50
+        }))
+        .unwrap();
+        assert!(weights.validate().is_err());
+        weights = serde_json::from_value(serde_json::json!({
+            "lineHeight": 2.5
+        }))
+        .unwrap();
+        assert!(weights.validate().is_err());
+        let mut font = serde_json::from_value::<TerminalPreferences>(serde_json::json!({
+            "fontFamily": "bad\nfamily"
+        }))
+        .unwrap();
+        assert!(font.validate().is_err());
+        font = serde_json::from_value(serde_json::json!({
+            "minimumContrastRatio": 9.0
+        }))
+        .unwrap();
+        assert!(font.validate().is_err());
     }
 
     #[test]

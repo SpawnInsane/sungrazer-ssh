@@ -1,0 +1,156 @@
+---
+title: Sessions & Tabs
+description: Managing multiple terminal sessions — tabs, columns/rows layouts, active sessions dialog, snapshots, command windows, logging, keyword highlighting, known hosts, logon automation, and terminal emulations.
+order: 30
+section: Guide
+---
+
+Sungrazer SSH can run many terminals at once. Each **session** is a separate terminal where you connect to a host or run commands; each **tab** is a view of one session's output. Right-clicking a tab lets you clone, disconnect, reconnect, rename, save, or edit the session, close it, move other tabs around, or delete all tabs. The layout picker switches between **tabs**, **columns**, and **rows**. Workspace snapshots save the full session definitions plus the current tab/tile layout so they can be restored on startup.
+
+## Layouts
+
+Switch between:
+
+| Layout | What it shows |
+| --- | --- |
+| **Tabs** | One tab per open session. |
+| **Columns** | Multiple sessions side by side in a single column. |
+| **Rows** | A vertical list of sessions stacked above each other. |
+
+Enter a new name to save, rename, or duplicate a snapshot. **Replace from current** captures the current sessions and layout under the selected snapshot name. **Open on startup** makes that snapshot take precedence over reopening the last saved device tabs.
+
+## Active sessions dialog
+
+The active sessions dialog lists every open session with actions: **Disconnect**, **Reconnect**, **Clone**, **Rename**, **Save**, **Edit**, etc. You can right-click a tab to perform any of these, or use keyboard shortcuts (Alt+Z to close, Alt+Shift+C to clone, Ctrl+Tab for next tab).
+
+- **Close tab**: `Ctrl+F4`
+- **Next tab**: `Ctrl+Tab`
+- **Previous tab**: `Ctrl+Shift+Tab`
+- **Select tab N**: `Alt+1` … `Alt+9`; `Alt+0` for tab 10
+- **Active sessions filter**: filters, disconnects, reconnects, closes in bulk, clones or reorders selected sessions.
+
+Disconnecting keeps the output visible; reconnecting or cloning starts a fresh terminal. An "Open on startup" snapshot takes precedence over reopening the last saved device tabs.
+
+## Terminal settings and reopening tabs
+
+**Settings → Appearance** picks a named window theme (Midnight, Graphite, Paper, or High contrast), follows the system, or matches the active terminal colour scheme (tinting panels and borders from the scheme with computed readable text and an accent from the scheme's cursor), and sets an accent colour from presets or a custom colour, warning when a custom accent has too little contrast against the background; the same pane sets the UI font size (12–18 px), line height, and Comfortable or Compact density, where compact tightens rows, dialogs, and toolbars across the window, and the native window title bar and background follow the active theme. The choice applies immediately. **Settings → Terminal** reopens saved SSH and SFTP device tabs at startup. This is off by default. The same pane chooses the colour scheme (including following the system), sets a minimum contrast ratio so low-contrast text is adjusted to stay readable (off, WCAG AA 4.5:1, or WCAG AAA 7:1), picks the font family, weight, bold weight, line height, and letter spacing, sets the cursor style, blink, width, and inactive look, adjusts the padding around the terminal, toggles drawing bold text in the bright ANSI colours, chooses whether a bundled JetBrains Mono face (OFL) leads the font stack, enables programming ligatures, selects Unicode 11 character widths, turns on the WebGL renderer (with automatic DOM fallback), and stops the app from confirming multiline paste. Background opacity (20–100%), blur radius, and an optional PNG, JPEG, WebP, or GIF image with fit modes and a dim level soften the terminal, while any translucency or image automatically enforces at least WCAG AA text contrast; on Windows the window becomes transparent while a translucent background is active, and other platforms keep the opaque shell. Device and Express connect terminal preferences can override the colour scheme, font family, weights, line height, letter spacing, padding, cursor style, blink, width and inactive look, contrast floor, scrollback, terminal size, and the `TERM` value; a blank field inherits the app default. **Settings → Colour schemes** imports palettes from `.itermcolors` files, Windows Terminal or plain ANSI-slot JSON, and copied schemes; custom schemes can be edited per colour (with a reset per slot), duplicated from a built-in scheme, copied as JSON to share, or deleted, and appear in the terminal scheme list.
+
+## Multiline paste confirmation
+
+Pasting text containing line breaks opens **Confirm multi-line paste**, which shows the destination, the clipboard contents, how many lines the paste would run, and a **"Do not show this dialog again"** choice. To send the clipboard one line at a time without bracketed framing, check **Override line send delay** (`pasteSkipConfirm`). Pressing any key during the paced paste stops the remaining lines. The dialog appears for every multiline paste, including into applications that enable bracketed paste; there the clipboard is sent as one block unless line delay is set, which sends it line by line.
+
+## Command window and button bar
+
+The **Command window** sends typed text or a saved command to the active session, the visible sessions, or every open session, and keeps a local history of what was sent. The **Button bar** holds reusable buttons that send text to a chosen scope (e.g., send to the active session, visible sessions, or all sessions). Buttons can be added, edited, or removed via the button bar editor.
+
+## Command library
+
+**Settings → Command library** organizes reusable commands into folders and supports JSON backup and import. Right-click a saved command to review, edit, duplicate, or remove it. The composer shows the target terminal before sending, and multiline clipboard pastes also open a review dialog.
+
+## Logging and transcripts
+
+- **Tools → Start session log** records terminal output on demand. Select **Log file** in the status bar to see its path. Logs may contain commands or sensitive values echoed by the remote terminal.
+- **Tools → Print transcript** opens the active transcript as a printable page in your default viewer. The page is written to a private file in the app's cache folder, removed about ten minutes after it opens, and any earlier print pages are cleared the next time you print.
+- **Settings → Diagnostics** shows the application log and can reveal startup, connection attempts and errors, update checks, and crashes. Credential-shaped values (`password=`, `passphrase:`, `secret=`, `token=`) are replaced with `[redacted]` before writing. The log lives in `logs/sungrazer.log` inside the app data directory and rolls older records aside.
+
+## Keyword highlighting and known hosts
+
+- **Settings → Keyword highlighting** keeps named keyword sets. Enabled sets colour matched text in every open terminal. Each rule can set a colour, bold, reverse video, underline, blink, case sensitivity, and whether it is a regular expression. Import `.ini` files read a keyword list with colours, styles, and regex.
+- **Settings → Known hosts** lists `~/.ssh/known_hosts` with key type and SHA-256 fingerprint, and can remove an entry. Removal leaves an audit comment instead of silently dropping the line.
+
+## Logon automation
+
+Each saved device can carry logon actions and logging settings:
+
+- **Initial command** is sent after the session connects. Enable **Send a carriage return after connecting** when the device needs an extra Enter first.
+- **Expect / send steps** run in order against incoming output.  Write one step per line as `expect => send`, optionally followed by `:: milliseconds` for the step timeout (allowed range 100–60000; default 30 seconds). `\r` and `\n` are accepted in responses.
+- **Logging** selects raw bytes or screen text, an optional file-name template (`%h` = host; date tokens such as `%Y%m%d` work), timestamping, midnight rollover, unique names, and append mode. File names cannot contain folders or control characters; logs are written to the app log directory with owner-only permissions where the platform supports it. Logging starts automatically when **Start logging on connect** is enabled.
+
+## Terminal emulation
+
+Devices and express connections can select an emulation: xterm with 256 colours (default), plain xterm, VT100, VT102, VT220, VT320, ANSI, SCO ANSI, Linux console, and a dumb terminal. The selection sets the `TERM` value for SSH and the negotiated terminal type for Telnet. TN3270, Wyse, and TVI emulations are not implemented; use a client that supports them for those devices.
+
+## Keyboard shortcuts
+
+Key bindings cover sessions, tabs, terminal, view, command window, and Settings. The defaults below are the starting point; you can add or replace bindings via **Settings → Keyboard shortcuts**.
+
+### Sessions
+
+| Action | Default keys |
+| --- | --- |
+| New device (add and connect) | Alt+C |
+| Express connect | Alt+Q |
+| Local shell | Alt+Shift+L |
+| SFTP session for the active tab | Alt+P |
+| Reconnect active tab | Alt+Shift+R |
+| Reconnect all ended tabs | Alt+A |
+| Disconnect active tab | Alt+D |
+| Disconnect all tabs | Alt+Shift+D |
+| Clone active tab | Alt+Shift+C |
+| Active sessions | Alt+Z |
+
+### Tabs
+
+| Action | Default keys |
+| --- | --- |
+| Next tab | Ctrl+Tab |
+| Previous tab | Ctrl+Shift+Tab |
+| Close tab | Ctrl+F4 |
+| Select tab 1 to 9 | Alt+1 to Alt+9 |
+| Select tab 10 | Alt+0 |
+
+### Terminal
+
+| Action | Default keys |
+| --- | --- |
+| Copy selection | Ctrl+Shift+C, Ctrl+Insert |
+| Paste | Ctrl+Shift+V, Shift+Insert |
+| Select all output | Ctrl+Shift+A |
+| Find in terminal | Ctrl+F |
+| Clear screen | Ctrl+Shift+K |
+| Reset terminal | Not assigned |
+
+### View
+
+| Action | Default keys |
+| --- | --- |
+| Zoom in | Ctrl+= |
+| Zoom out | Ctrl+- |
+| Zoom reset | Ctrl+0 |
+| Full screen | Alt+Enter |
+| Toggle Device Manager | Alt+M |
+| Command window | Alt+G |
+
+### Command window
+
+| Action | Default keys |
+| --- | --- |
+| Send to active session | Ctrl+Shift+T |
+| Send to visible sessions | Ctrl+Shift+B |
+| Send to all sessions | Ctrl+Shift+S |
+
+### Application
+
+| Action | Default keys |
+| --- | --- |
+| Settings | Ctrl+, |
+
+To change a binding, open **Settings → Keyboard shortcuts**, click the capsule, then press the replacement chord. **Backspace** clears the binding, **Esc** cancels, and **+** adds another binding to the same action. A chord that another action already uses moves to the action you are editing, so two commands never fire together. **Reset** restores one action and **Reset all** restores every default.
+
+## SFTP, Telnet, raw TCP, serial
+
+- **SFTP** session for the active tab: `Alt+P`.
+- **Telnet** negotiates terminal type and window size, so resizing the window reaches the device.
+- **Raw TCP** and **serial** consoles are built into the main window; the serial console needs operating-system access to the selected port (available via **Tools**).
+- Ten terminal emulations are supported across devices and express connections.
+
+## Updates
+
+The status bar shows the installed version in the bottom-right corner. Select it, or go to **Settings → Updates** and choose **Check now** to ask GitHub for the newest published release. **New version available** appears under the version when a newer release exists.
+
+- Check contacts `https://api.github.com/repos/SpawnInsane/sungrazer-ssh/releases` only for metadata; nothing else is fetched.
+- **Check for updates when Sungrazer SSH starts** is on by default. Turn it off to check only on demand.
+- Include pre-release and release-candidate versions opts into `vX.Y.Z-rc.N` builds. Leave off to follow stable releases only.
+- Install update downloads the signed installer for your platform, verifies it against the update key built into the app, installs it in place, and restarts Sungrazer SSH. It only runs after you confirm the download; nothing is downloaded or executed beforehand.
+- Release page opens the GitHub release for a manual download instead. Older releases published before in-place updates existed have no manifest, offering only the release page.
+- Each release publishes a signed `latest.json` next to the installers. Releases published before in-place updates had no manifest.

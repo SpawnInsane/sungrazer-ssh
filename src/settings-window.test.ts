@@ -74,7 +74,7 @@ describe("Settings registry integrity", () => {
   });
 
   it("registry covers the expected section ids", () => {
-    const expectedIds = ["terminal", "connection", "commands", "keywords", "vault", "known-hosts", "transfer", "updates", "diagnostics"];
+    const expectedIds = ["appearance", "schemes", "terminal", "connection", "commands", "keywords", "vault", "known-hosts", "transfer", "updates", "diagnostics"];
     for (const id of expectedIds) {
       expect(settingsSections.some(s => s.id === id)).toBe(true);
     }
@@ -82,7 +82,10 @@ describe("Settings registry integrity", () => {
 
   it("registry anchors the controls the settings panes own", () => {
     const settingsIds = [
-      "terminal-theme","terminal-font-size","terminal-scrollback","reopen-devices",
+      "appearance-theme","appearance-accent-preset","appearance-accent-custom","ui-font-size","ui-line-height","ui-density",
+      "scheme-import-text","scheme-import","scheme-import-file","scheme-import-name","custom-scheme-select","scheme-duplicate","scheme-copy","scheme-delete",
+      "terminal-theme","terminal-font-family","terminal-line-height","terminal-font-weight","terminal-font-weight-bold","terminal-letter-spacing","terminal-font-size","terminal-scrollback","terminal-padding","terminal-cursor-style","terminal-cursor-inactive","terminal-cursor-width","terminal-cursor-blink","terminal-contrast-floor","terminal-bright-bold","terminal-bundled-font","terminal-ligatures","terminal-unicode11","terminal-webgl","reopen-devices",
+      "terminal-theme","terminal-font-family","terminal-line-height","terminal-font-weight","terminal-font-weight-bold","terminal-letter-spacing","terminal-font-size","terminal-scrollback","terminal-padding","terminal-cursor-style","terminal-cursor-inactive","terminal-cursor-width","terminal-cursor-blink","terminal-contrast-floor","terminal-bright-bold","terminal-bg-opacity","terminal-bg-blur","terminal-bg-dim","terminal-bg-fit","terminal-bg-image","terminal-bg-image-clear","reopen-devices",
       "connection-options","device-terminal-options","dialog-submit","reset-connection-defaults",
       "saved-commands","command-filter","new-command","keyword-sets","vault-entries","known-hosts-list",
       "import-devices","export-devices","update-check","update-auto","update-prereleases",
@@ -156,8 +159,12 @@ describe("filterSettings", () => {
 
   it("query matching passphrase works", () => {
     const passphraseResult = filterSettings("passphrase");
-    expect(passphraseResult).toHaveLength(1);
-    expect(passphraseResult[0].section.id).toBe("transfer");
+    expect(passphraseResult.map((entry) => entry.section.id)).toEqual(["sync", "transfer"]);
+  });
+
+  it("query matching sync finds the sync section", () => {
+    const syncResult = filterSettings("sync");
+    expect(syncResult.some((entry) => entry.section.id === "sync")).toBe(true);
   });
 
   it("unmatchable query returns empty array", () => {

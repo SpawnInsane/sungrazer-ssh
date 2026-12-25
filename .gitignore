@@ -5,3 +5,6 @@
 .DS_Store
 
 /src-tauri/gen/schemas/
+/docs-site/node_modules/
+/docs-site/dist/
+.wrangler/

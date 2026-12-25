@@ -96,7 +96,7 @@
               </select>
             </label>
             <button class="button secondary" id="manage-sessions" type="button">Active sessions</button>
-            <button type="button" class="icon-button" id="terminal-find" title="Find in terminal (Ctrl+Shift+F)" aria-label="Find in terminal" data-icon="search"></button>
+            <button type="button" class="icon-button" id="terminal-find" title="Find in terminal (Ctrl+F)" aria-label="Find in terminal" data-icon="search"></button>
             <details id="tools-menu" class="tools-menu">
               <summary class="button secondary">Tools</summary>
               <div class="tools-popover">
@@ -225,6 +225,39 @@
         </div></footer>
       </form>
     </dialog>
+    <dialog id="backup-passphrase" aria-labelledby="backup-passphrase-title">
+      <form id="backup-passphrase-form">
+        <header class="dialog-header"><h2 id="backup-passphrase-title">Saved login passphrase</h2></header>
+        <div class="dialog-fields">
+          <p id="backup-passphrase-hint"></p>
+          <label>Passphrase<input id="backup-passphrase-value" type="password" autocomplete="off" required></label>
+          <p class="form-error" id="backup-passphrase-error" role="alert" hidden></p>
+        </div>
+        <footer class="dialog-footer"><div class="dialog-actions">
+          <button type="button" class="button secondary" id="skip-backup-passphrase">Skip logins</button>
+          <button type="submit" class="button primary" id="unlock-backup-passphrase">Unlock</button>
+        </div></footer>
+      </form>
+    </dialog>
+    <dialog id="device-export-dialog" aria-labelledby="device-export-title">
+      <form id="device-export-form">
+        <header class="dialog-header"><h2 id="device-export-title">Export devices</h2></header>
+        <div class="dialog-fields">
+          <p id="device-export-summary"></p>
+          <label class="checkbox-line"><input type="checkbox" id="device-export-credentials"> Include passwords and saved logins</label>
+          <p class="hint">Adds the saved logins used by the exported devices and every login in the vault, including usernames and passwords. The backup is encrypted with the passphrase you enter here.</p>
+          <div id="device-export-passphrase-fields" class="field-row" hidden>
+            <label>Passphrase<input id="device-export-passphrase" type="password" autocomplete="new-password" minlength="8" maxlength="1024"></label>
+            <label>Confirm passphrase<input id="device-export-passphrase-confirm" type="password" autocomplete="new-password" minlength="8" maxlength="1024"></label>
+          </div>
+          <p class="form-error" id="device-export-error" role="alert" hidden></p>
+        </div>
+        <footer class="dialog-footer"><div class="dialog-actions">
+          <button type="button" class="button secondary" id="cancel-device-export">Cancel</button>
+          <button type="submit" class="button primary" id="confirm-device-export">Export</button>
+        </div></footer>
+      </form>
+    </dialog>
     <dialog id="import-progress-dialog" class="import-progress-dialog" aria-labelledby="import-progress-title">
       <h2 class="sr-only" id="import-progress-title">Importing devices</h2>
       <div class="import-progress-body">
@@ -237,6 +270,20 @@
           <span class="import-percent" id="import-percent" aria-hidden="true">0%</span>
         </div>
         <p class="import-stage" id="import-stage" role="status" aria-live="polite">Reading the file…</p>
+      </div>
+    </dialog>
+    <dialog id="sync-progress-dialog" class="import-progress-dialog" aria-labelledby="sync-progress-title">
+      <h2 class="sr-only" id="sync-progress-title">Setting up sync</h2>
+      <div class="import-progress-body">
+        <div class="import-ring" id="sync-progress-ring" role="progressbar" aria-labelledby="sync-progress-title"
+             aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <svg viewBox="0 0 96 96" aria-hidden="true">
+            <circle class="import-ring-track" cx="48" cy="48" r="40"></circle>
+            <circle class="import-ring-value" id="sync-progress-ring-value" cx="48" cy="48" r="40"></circle>
+          </svg>
+          <span class="import-percent" id="sync-progress-percent" aria-hidden="true">0%</span>
+        </div>
+        <p class="import-stage" id="sync-progress-stage" role="status" aria-live="polite">Checking the sync location…</p>
       </div>
     </dialog>
     <dialog id="context-menu" class="context-menu">
@@ -349,6 +396,76 @@
             <p class="settings-no-results" id="settings-no-results" role="status" hidden>No settings match that search.</p>
           </aside>
           <div id="settings-panes" class="settings-panes">
+            <section class="settings-pane" id="settings-pane-appearance" data-settings-pane="appearance" aria-labelledby="settings-pane-appearance-title">
+              <header class="settings-pane-header">
+                <h3 id="settings-pane-appearance-title">Appearance</h3>
+                <p class="settings-pane-hint">Pick a named window theme, an accent colour, or follow the system. The terminal colour scheme is separate, under Terminal.</p>
+              </header>
+              <div class="settings-pane-body">
+                <label class="settings-field">App theme
+                  <select id="appearance-theme">
+                    <option value="midnight">Midnight</option>
+                    <option value="graphite">Graphite</option>
+                    <option value="paper">Paper</option>
+                    <option value="high-contrast">High contrast</option>
+                    <option value="system">Follow system</option>
+                    <option value="terminal">Match terminal colour scheme</option>
+                  </select>
+                </label>
+                <div class="settings-field-row">
+                  <label class="settings-field">Accent colour
+                    <select id="appearance-accent-preset">
+                      <option value="">Theme default</option>
+                      <option value="#6be6b7">Mint</option>
+                      <option value="#7aa2f7">Blue</option>
+                      <option value="#c8a2ff">Violet</option>
+                      <option value="#f7a072">Amber</option>
+                      <option value="#f471b5">Pink</option>
+                      <option value="custom">Custom…</option>
+                    </select>
+                  </label>
+                  <label class="settings-field">Custom accent
+                    <input id="appearance-accent-custom" type="color" value="#6be6b7" disabled>
+                  </label>
+                </div>
+                <p class="settings-note" id="appearance-accent-warning" role="status" hidden></p>
+                <div class="settings-field-row">
+                  <label class="settings-field">UI font size<input id="ui-font-size" type="number" min="12" max="18" step="1" required></label>
+                  <label class="settings-field">UI line height<input id="ui-line-height" type="number" min="1.2" max="1.8" step="0.05" required></label>
+                  <label class="settings-field">Density<select id="ui-density"><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></label>
+                </div>
+                <p class="settings-note">Changes apply immediately.</p>
+              </div>
+            </section>
+            <section class="settings-pane" id="settings-pane-schemes" data-settings-pane="schemes" aria-labelledby="settings-pane-schemes-title">
+              <header class="settings-pane-header">
+                <h3 id="settings-pane-schemes-title">Colour schemes</h3>
+                <p class="settings-pane-hint">Import a scheme from iTerm2, Windows Terminal, or plain JSON, edit your own per colour, and copy it as JSON to share.</p>
+              </header>
+              <div class="settings-pane-body">
+                <label class="settings-field">Import from text or paste
+                  <textarea id="scheme-import-text" rows="4" placeholder="Paste .itermcolors XML, Windows Terminal scheme JSON, ANSI-slot JSON, or a copied scheme" spellcheck="false"></textarea>
+                </label>
+                <div class="inline-controls">
+                  <button type="button" class="button small secondary" id="scheme-import">Import scheme</button>
+                  <button type="button" class="button small secondary" id="scheme-import-file">Choose file…</button>
+                  <input type="file" id="scheme-file-input" accept=".itermcolors,.json,application/json,application/xml,text/xml" hidden>
+                </div>
+                <label class="settings-field">Scheme name<input id="scheme-import-name" maxlength="80" placeholder="From file or pasted JSON"></label>
+                <p class="settings-note" id="scheme-import-status" role="status"></p>
+                <label class="settings-field">Custom scheme<select id="custom-scheme-select"></select></label>
+                <div id="custom-scheme-editor" class="scheme-editor" aria-label="Custom scheme colours"></div>
+                <div class="inline-controls">
+                  <label class="settings-field">Duplicate a built-in<select id="scheme-duplicate-source"></select></label>
+                  <button type="button" class="button small secondary" id="scheme-duplicate">Duplicate built-in</button>
+                </div>
+                <div class="inline-controls">
+                  <button type="button" class="button small secondary" id="scheme-copy">Copy JSON</button>
+                  <button type="button" class="button small secondary" id="scheme-delete">Delete scheme</button>
+                </div>
+                <p class="settings-note">Custom schemes are saved locally, appear in the terminal colour scheme list, and travel in device backups.</p>
+              </div>
+            </section>
             <section class="settings-pane" id="settings-pane-terminal" data-settings-pane="terminal" aria-labelledby="settings-pane-terminal-title">
               <header class="settings-pane-header">
                 <h3 id="settings-pane-terminal-title">Terminal</h3>
@@ -359,9 +476,46 @@
                   <select id="terminal-theme"><option value="dark">Sungrazer SSH dark</option><option value="light">Light</option><option value="solarized">Solarized dark</option><option value="system">Follow system</option></select>
                 </label>
                 <div class="settings-field-row">
+                  <label class="settings-field">Font family<input id="terminal-font-family" type="text" list="terminal-font-families" placeholder="Bundled stack" autocomplete="off" spellcheck="false"></label>
+                  <label class="settings-field">Line height<input id="terminal-line-height" type="number" min="0.8" max="2" step="0.05" required></label>
+                  <datalist id="terminal-font-families"></datalist>
+                </div>
+                <div class="settings-field-row">
+                  <label class="settings-field">Font weight<input id="terminal-font-weight" type="number" min="100" max="900" step="100" required></label>
+                  <label class="settings-field">Bold weight<input id="terminal-font-weight-bold" type="number" min="100" max="900" step="100" required></label>
+                  <label class="settings-field">Letter spacing<input id="terminal-letter-spacing" type="number" min="-1" max="5" step="0.1" required></label>
+                </div>
+                <div class="settings-field-row">
                   <label class="settings-field">Font size<input id="terminal-font-size" type="number" min="10" max="32" required></label>
                   <label class="settings-field">Scrollback lines<input id="terminal-scrollback" type="number" min="100" max="128000" required></label>
+                  <label class="settings-field">Padding (px)<input id="terminal-padding" type="number" min="0" max="24" step="1" required></label>
                 </div>
+                <div class="settings-field-row">
+                  <label class="settings-field">Cursor style<select id="terminal-cursor-style"><option value="bar">Bar</option><option value="block">Block</option><option value="underline">Underline</option></select></label>
+                  <label class="settings-field">Inactive cursor<select id="terminal-cursor-inactive"><option value="outline">Outline</option><option value="block">Block</option><option value="bar">Bar</option><option value="underline">Underline</option><option value="none">Hidden</option></select></label>
+                  <label class="settings-field">Cursor width<input id="terminal-cursor-width" type="number" min="1" max="10" step="1" required></label>
+                </div>
+                <label class="settings-check"><input type="checkbox" id="terminal-cursor-blink" checked> Blink the cursor</label>
+                <label class="settings-field">Minimum contrast ratio
+                  <select id="terminal-contrast-floor"><option value="0">Off</option><option value="4.5">AA (4.5:1)</option><option value="7">AAA (7:1)</option></select>
+                </label>
+                <label class="settings-check"><input type="checkbox" id="terminal-bright-bold" checked> Draw bold text in the bright ANSI colours</label>
+                <label class="settings-check"><input type="checkbox" id="terminal-bundled-font" checked> Use the bundled monospace font (JetBrains Mono, OFL)</label>
+                <label class="settings-check"><input type="checkbox" id="terminal-ligatures"> Programming ligatures — requires a font with ligatures and can affect column alignment</label>
+                <label class="settings-check"><input type="checkbox" id="terminal-unicode11" checked> Unicode 11 character widths</label>
+                <label class="settings-check"><input type="checkbox" id="terminal-webgl"> WebGL renderer — falls back to the DOM renderer automatically</label>
+                <label class="settings-field">Background opacity<input type="number" id="terminal-bg-opacity" min="0.2" max="1" step="0.05" value="1"></label>
+                <label class="settings-field">Background blur (px)<input type="number" id="terminal-bg-blur" min="0" max="40" step="1" value="0"></label>
+                <label class="settings-field">Image dim<input type="number" id="terminal-bg-dim" min="0" max="0.9" step="0.05" value="0.35"></label>
+                <label class="settings-field">Image fit
+                  <select id="terminal-bg-fit"><option value="cover">Cover</option><option value="contain">Contain</option><option value="stretch">Stretch</option><option value="tile">Tile</option></select>
+                </label>
+                <div class="inline-controls">
+                  <button type="button" class="button small secondary" id="terminal-bg-image">Choose image…</button>
+                  <input type="file" id="terminal-bg-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+                  <button type="button" class="button small secondary" id="terminal-bg-image-clear">Remove image</button>
+                </div>
+                <p class="settings-note" id="terminal-bg-status" role="status">With translucency or an image set, at least WCAG AA text contrast is kept automatically and text never sits on an image at full brightness. Images are stored locally as PNG, JPEG, WebP, or GIF data (up to 1.5 MB).</p>
                 <label class="settings-check"><input type="checkbox" id="reopen-devices"> Reconnect to open saved device tabs on startup</label>
                 <label class="settings-check"><input type="checkbox" id="confirm-multiline-paste" checked> Confirm before a paste runs more than one line</label>
                 <p class="settings-note">Changes apply immediately. A saved device can override these values with its own terminal preferences.</p>
@@ -470,6 +624,24 @@
                       <div class="field-row">
                         <label>Font size<input name="terminalFontSize" type="number" min="10" max="32" placeholder="App default"></label>
                         <label>Scrollback lines<input name="terminalScrollback" type="number" min="100" max="128000" placeholder="App default"></label>
+                      </div>
+                      <div class="field-row">
+                        <label>Font family<input name="terminalFontFamily" maxlength="120" placeholder="App default" spellcheck="false"></label>
+                        <label>Line height<input name="terminalLineHeight" type="number" min="0.8" max="2" step="0.05" placeholder="App default"></label>
+                      </div>
+                      <div class="field-row">
+                        <label>Font weight<input name="terminalFontWeight" type="number" min="100" max="900" step="100" placeholder="App default"></label>
+                        <label>Bold weight<input name="terminalFontWeightBold" type="number" min="100" max="900" step="100" placeholder="App default"></label>
+                        <label>Letter spacing<input name="terminalLetterSpacing" type="number" min="-1" max="5" step="0.1" placeholder="App default"></label>
+                      </div>
+                      <div class="field-row">
+                        <label>Padding (px)<input name="terminalPadding" type="number" min="0" max="24" step="1" placeholder="App default"></label>
+                        <label>Cursor width<input name="terminalCursorWidth" type="number" min="1" max="10" step="1" placeholder="App default"></label>
+                        <label>Inactive cursor<select name="terminalCursorInactive"><option value="">App default</option><option value="outline">Outline</option><option value="block">Block</option><option value="bar">Bar</option><option value="underline">Underline</option><option value="none">Hidden</option></select></label>
+                      </div>
+                      <div class="field-row">
+                        <label>Cursor blink<select name="terminalCursorBlink"><option value="">App default</option><option value="true">Blink</option><option value="false">Steady</option></select></label>
+                        <label>Minimum contrast floor<select name="terminalContrastFloor"><option value="">App default</option><option value="0">Off</option><option value="4.5">AA (4.5:1)</option><option value="7">AAA (7:1)</option></select></label>
                       </div>
                       <div class="field-row">
                         <label>Columns<input name="terminalColumns" type="number" min="2" max="1000" placeholder="Fit window"></label>
@@ -599,6 +771,105 @@
                 <p class="settings-note">Entries come from <code>~/.ssh/known_hosts</code>. Removing one leaves a comment so the change stays auditable.</p>
               </div>
             </section>
+            <section class="settings-pane" id="settings-pane-sync" data-settings-pane="sync" aria-labelledby="settings-pane-sync-title">
+              <header class="settings-pane-header">
+                <h3 id="settings-pane-sync-title">Sync</h3>
+                <p class="settings-pane-hint">Keep your devices and saved logins in step across computers, end-to-end encrypted.</p>
+              </header>
+              <div class="settings-pane-body">
+                <p id="sync-setup-error" class="form-error" role="alert" hidden></p>
+
+                <div id="sync-status-area" hidden>
+                  <p id="sync-status-summary" class="sync-status-summary" role="status"></p>
+                  <div class="inline-controls">
+                    <button type="button" class="button primary" id="sync-now">Sync now</button>
+                    <button type="button" class="button secondary" id="sync-disconnect">Disconnect</button>
+                  </div>
+                  <p class="settings-note">Devices and saved logins stay on this computer after disconnecting; only syncing stops. The encrypted file at the sync location is left alone.</p>
+                </div>
+
+                <form id="sync-setup-form" class="dialog-fields sync-form">
+                  <label class="settings-field" id="sync-provider-field">Sync with
+                    <select id="sync-provider">
+                      <option value="folder">Sync file in a cloud folder — free</option>
+                      <option value="webdav">WebDAV server — free</option>
+                      <option value="relay">Sungrazer Sync subscription — $5/month</option>
+                    </select>
+                  </label>
+
+                  <div id="sync-field-folder" class="settings-field">
+                    <label for="sync-folder">Cloud folder</label>
+                    <div class="inline-controls">
+                      <input id="sync-folder" type="text" autocomplete="off" spellcheck="false" placeholder="Choose a folder your cloud drive already syncs">
+                      <button type="button" class="button small secondary" id="sync-browse-folder">Browse…</button>
+                    </div>
+                    <p class="settings-note">Sungrazer SSH writes one encrypted file, <code>sungrazer-sync.json</code>, into this folder. Your existing cloud client copies it to your other computers.</p>
+                  </div>
+                  <div id="sync-field-webdav-url" class="settings-field">
+                    <label for="sync-webdav-url">WebDAV folder URL</label>
+                    <input id="sync-webdav-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://cloud.example/remote.php/dav/files/you/Sungrazer/">
+                  </div>
+                  <div id="sync-field-webdav-username" class="settings-field">
+                    <label for="sync-webdav-username">WebDAV username</label>
+                    <input id="sync-webdav-username" autocomplete="username" spellcheck="false">
+                  </div>
+                  <div id="sync-field-webdav-secret" class="settings-field">
+                    <label for="sync-webdav-secret">WebDAV password</label>
+                    <input id="sync-webdav-secret" type="password" autocomplete="off">
+                    <p class="settings-note">Kept in the operating system credential store and sent only to the WebDAV server over HTTPS.</p>
+                  </div>
+                  <div id="sync-field-relay-url" class="settings-field">
+                    <label for="sync-relay-url">Sungrazer Sync server</label>
+                    <input id="sync-relay-url" type="url" value="https://sync.sungrazer.dev" autocomplete="off" spellcheck="false">
+                  </div>
+                  <div id="sync-field-relay-key" class="settings-field">
+                    <label for="sync-relay-key">Account key</label>
+                    <input id="sync-relay-key" type="password" autocomplete="off" spellcheck="false">
+                    <p class="settings-note">The $5/month subscription only covers the cost of running the Sungrazer Sync relay; the cloud-folder and WebDAV options are free. The server stores only the encrypted file and your subscription status.</p>
+                    <p class="settings-note" id="sync-recovery-hint">Lost the account key? Enter your checkout email at <code>https://sync.sungrazer.dev/recover.html</code> to have a one-time link emailed from noreply@sungrazer.dev and issue a new key; the old key stops working.</p>
+                    <p class="settings-note" id="sync-billing-hint">Manage or cancel the subscription, update the card, or view invoices at <code>https://billing.sungrazer.dev/billing.html</code> with your account key, or sign in with your checkout email at <code>https://billing.stripe.com/p/login/eVqdR9gGU7g1gVn0sH1Jm00</code>.</p>
+                  </div>
+
+                  <fieldset class="sync-action-group">
+                    <legend>This computer</legend>
+                    <label class="settings-check"><input type="radio" name="sync-action" id="sync-action-create" value="create" checked> Create a new sync</label>
+                    <label class="settings-check"><input type="radio" name="sync-action" id="sync-action-join" value="join"> Join an existing sync</label>
+                  </fieldset>
+
+                  <label class="settings-field" for="sync-device-name">Device name
+                    <input id="sync-device-name" maxlength="60" autocomplete="off" placeholder="This device">
+                  </label>
+
+                  <div id="sync-create-only" class="sync-field-group">
+                    <div id="sync-field-passphrase" class="settings-field">
+                      <label for="sync-passphrase">Sync passphrase</label>
+                      <input id="sync-passphrase" type="password" minlength="10" maxlength="256" autocomplete="new-password">
+                      <p class="settings-note">At least 10 characters. It encrypts the sync file and never leaves this computer.</p>
+                    </div>
+                    <div id="sync-field-passphrase-confirm" class="settings-field">
+                      <label for="sync-passphrase-confirm">Confirm passphrase</label>
+                      <input id="sync-passphrase-confirm" type="password" minlength="10" maxlength="256" autocomplete="new-password">
+                    </div>
+                    <label class="settings-check"><input type="checkbox" id="sync-include-credentials"> Sync saved logins and passwords</label>
+                    <p class="settings-note">Passwords are end-to-end encrypted inside the sync file and written to each computer's operating system credential store. Set this when you create the sync; every computer that joins follows it.</p>
+                  </div>
+
+                  <div id="sync-join-only-note" class="sync-field-group" hidden>
+                    <div id="sync-field-join-passphrase" class="settings-field">
+                      <label for="sync-join-passphrase" id="sync-join-passphrase-label">Sync passphrase</label>
+                      <input id="sync-join-passphrase" type="password" autocomplete="off">
+                    </div>
+                    <label class="settings-check"><input type="checkbox" id="sync-use-recovery-code"> Use the recovery code instead</label>
+                    <p class="settings-note">Joining adopts the synced library; devices that exist only on this computer are added to it, and a backup of the local library is saved first. Saved-login syncing follows the existing sync.</p>
+                  </div>
+
+                  <div class="inline-controls">
+                    <button type="submit" class="button primary" id="sync-setup-submit">Set up sync</button>
+                  </div>
+                  <p class="settings-note">The cloud-folder and WebDAV options are free and do the same encrypted sync. Sungrazer Sync costs $5/month only to cover the cost of running the relay server.</p>
+                </form>
+              </div>
+            </section>
             <section class="settings-pane" id="settings-pane-transfer" data-settings-pane="transfer" aria-labelledby="settings-pane-transfer-title">
               <header class="settings-pane-header">
                 <h3 id="settings-pane-transfer-title">Import and export</h3>
@@ -612,7 +883,7 @@
                 </button>
                 <button type="button" class="settings-launch" id="export-devices">
                   <span class="settings-launch-label">Export devices</span>
-                  <span class="settings-launch-hint">Write a JSON backup, optionally protected by a passphrase. Passwords are never included.</span>
+                  <span class="settings-launch-hint">Write a JSON backup, with optional saved passwords protected by a passphrase.</span>
                   <span class="settings-launch-open" aria-hidden="true">Open</span>
                 </button>
               </div>
@@ -631,7 +902,7 @@
                 <div id="update-result" hidden>
                   <h4 class="update-version" id="update-version"></h4>
                   <p class="update-current" id="update-published"></p>
-                  <pre class="update-notes" id="update-notes"></pre>
+                  <div class="update-notes" id="update-notes"></div>
                 </div>
                 <label class="settings-check"><input type="checkbox" id="update-auto"> Check for updates when Sungrazer SSH starts</label>
                 <label class="settings-check"><input type="checkbox" id="update-prereleases"> Include pre-release and release-candidate versions</label>
@@ -848,6 +1119,30 @@
           <button type="button" class="button danger" id="remove-confirm">Remove device</button>
         </div>
       </div>
+    </dialog>
+    <dialog id="sync-disconnect-dialog" aria-labelledby="sync-disconnect-title">
+      <header class="dialog-header"><h2 id="sync-disconnect-title">Disconnect sync?</h2></header>
+      <div class="dialog-fields">
+        <p>This computer stops syncing and its sync key is removed. Devices and saved logins stay on this computer, and the encrypted file at the sync location is left alone.</p>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" id="sync-disconnect-cancel">Cancel</button>
+        <button type="button" class="button danger" id="sync-disconnect-confirm">Disconnect</button>
+      </div></footer>
+    </dialog>
+    <dialog id="sync-recovery-code-dialog" aria-labelledby="sync-recovery-code-title">
+      <header class="dialog-header"><h2 id="sync-recovery-code-title">Save your recovery code</h2></header>
+      <div class="dialog-fields">
+        <p>If you forget the sync passphrase, this one-time recovery code is the only way to join another computer. It is not stored anywhere — put it in a password manager or print it now.</p>
+        <p id="sync-recovery-code-warning" class="form-error" role="alert" hidden></p>
+        <label>Recovery code
+          <input id="sync-recovery-code-value" type="text" readonly spellcheck="false">
+        </label>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" id="sync-copy-recovery-code">Copy code</button>
+        <button type="button" class="button primary" id="sync-recovery-code-done">Done</button>
+      </div></footer>
     </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>

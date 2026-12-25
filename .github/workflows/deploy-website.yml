@@ -1,0 +1,71 @@
+name: Deploy website
+
+# Publishes the marketing site and the documentation site to Cloudflare Pages
+# when a change that touches them reaches main, so a merge is all a deploy needs.
+# The Pages projects (sungrazer-site, sungrazer-docs) are plain static uploads;
+# no Pages Git integration is involved.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "site/**"
+      - "docs-site/**"
+      - ".github/workflows/deploy-website.yml"
+  release:
+    types:
+      - published
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  deployments: write
+
+concurrency:
+  group: deploy-website
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to Cloudflare Pages
+    # Redeploy on every stable release so the docs changelog (built from the
+    # release feed) and the published docs/site always match the latest stable.
+    if: github.event_name != 'release' || github.event.release.prerelease == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: docs-site/package-lock.json
+
+      - name: Build the documentation site
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npm ci --prefix docs-site
+          npm run build --prefix docs-site
+
+      - name: Check the website and docs output
+        run: node .github/scripts/check-website.mjs
+
+      - name: Deploy sungrazer.dev
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4.177.0 pages deploy site --project-name sungrazer-site --branch main
+
+      - name: Deploy docs.sungrazer.dev
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4.177.0 pages deploy docs-site/dist --project-name sungrazer-docs --branch main

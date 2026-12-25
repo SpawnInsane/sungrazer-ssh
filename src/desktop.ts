@@ -1,4 +1,5 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import type { ExportedAppearance } from "./appearance-export";
 import type { UpdateInfo } from "./updates";
 
 export { isTauri as isDesktop };
@@ -35,6 +36,12 @@ export function installUpdate(includePrereleases: boolean, onProgress: (progress
 export function restartApp(): Promise<void> {
   if (!isTauri()) throw new Error("Open the desktop app to restart.");
   return invoke("restart_app");
+}
+
+/** Match the native window theme and background to the resolved app appearance. */
+export function setWindowAppearance(theme: "dark" | "light", background: string, translucent = false): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  return invoke("set_window_appearance", { theme, background, translucent });
 }
 
 export interface ExpectSend {
@@ -144,18 +151,102 @@ export function importSettingsLogins(passphrase: string, logins: ExportedLogin[]
   return Promise.resolve({ ids: logins.map(() => null), imported: 0, locked: 0, skipped: 0 });
 }
 
+/** The encrypted saved-login block a version-2 device backup carries. */
+export interface EncryptedBackupCredentials {
+  format: string;
+  version: number;
+  kdf: string;
+  rounds: number;
+  salt: string;
+  iv: string;
+  cipher: string;
+  mac: string;
+  data: string;
+  tag: string;
+  exportId: string;
+  /** Number of saved logins in the encrypted payload. */
+  count: number;
+}
+
+export interface DeviceExportRequest {
+  /** Device ids to export, or null for the whole library. */
+  ids: string[] | null;
+  redact: boolean;
+  includeCredentials: boolean;
+  passphrase: string;
+  /** Appearance settings carried in the backup, or null. */
+  appearance?: ExportedAppearance | null;
+}
+
+export interface DeviceBackupExport {
+  saved: boolean;
+  devices: number;
+  credentials: number;
+}
+
+export function exportDeviceBackup(request: DeviceExportRequest): Promise<DeviceBackupExport> {
+  if (!isTauri()) throw new Error("Open the desktop app to export devices.");
+  return invoke("export_device_backup", {
+    ids: request.ids,
+    redact: request.redact,
+    includeCredentials: request.includeCredentials,
+    passphrase: request.passphrase,
+    appearance: request.appearance ?? null,
+  });
+}
+
+export interface BackupCredentialImport {
+  /** Export-local credential key to the vault id it was stored as. */
+  ids: Record<string, string>;
+  imported: number;
+  skipped: number;
+}
+
+/** The passphrase did not open a backup's encrypted saved logins. */
+export class BackupPassphraseError extends Error {
+  constructor() {
+    super("That passphrase did not unlock the saved logins.");
+    this.name = "BackupPassphraseError";
+  }
+}
+
+export async function importBackupCredentials(
+  passphrase: string,
+  credentials: EncryptedBackupCredentials,
+): Promise<BackupCredentialImport> {
+  if (!isTauri()) throw new Error("Open the desktop app to import saved logins.");
+  try {
+    return await invoke("import_backup_credentials", { passphrase, credentials });
+  } catch (error) {
+    if (error === "wrong-passphrase") throw new BackupPassphraseError();
+    throw error;
+  }
+}
+
 export type TerminalTheme = "dark" | "light" | "solarized" | "system";
 export type TerminalCursor = "bar" | "block" | "underline";
+export type TerminalCursorInactive = "outline" | "block" | "bar" | "underline" | "none";
 export type TerminalType = "xterm-256color" | "xterm" | "vt100" | "vt102" | "vt220" | "vt320" | "ansi" | "scoansi" | "linux" | "dumb";
 
 export interface DeviceTerminalPreferences {
-  theme?: TerminalTheme | null;
+  /** A bundled scheme id, `system`, or a custom scheme id; unknown ids fall back to dark. */
+  theme?: string | null;
   fontSize?: number | null;
   scrollback?: number | null;
   columns?: number | null;
   rows?: number | null;
   cursor?: TerminalCursor | null;
   term?: TerminalType | null;
+  fontFamily?: string | null;
+  fontWeight?: number | null;
+  fontWeightBold?: number | null;
+  lineHeight?: number | null;
+  letterSpacing?: number | null;
+  padding?: number | null;
+  cursorBlink?: boolean | null;
+  cursorWidth?: number | null;
+  cursorInactive?: TerminalCursorInactive | null;
+  minimumContrastRatio?: number | null;
 }
 
 /** How a device chooses its key exchange methods. */
@@ -484,4 +575,67 @@ export async function saveText(kind: keyof typeof exportNames, text: string): Pr
   download.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   return true;
+}
+
+export type SyncProvider = 'folder' | 'webdav' | 'relay';
+
+export interface SyncStatus {
+  configured: boolean;
+  provider: SyncProvider | null;
+  target: string;
+  username: string | null;
+  deviceName: string;
+  includeCredentials: boolean;
+  lastSyncAt: string | null;
+  lastResult: string | null;
+}
+
+export interface SyncSetup {
+  action: 'create' | 'join';
+  provider: SyncProvider;
+  folder?: string | null;
+  webdavUrl?: string | null;
+  username?: string | null;
+  secret?: string | null;
+  relayUrl?: string | null;
+  passphrase: string;
+  useRecoveryCode: boolean;
+  includeCredentials: boolean;
+  deviceName?: string | null;
+}
+
+export interface SyncRunResult {
+  status: SyncStatus;
+  pulled: number;
+  pushed: number;
+  conflicts: number;
+}
+
+export interface SyncSetupResult extends SyncRunResult {
+  recoveryCode: string | null;
+}
+
+export function syncStatus(): Promise<SyncStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to query sync status.");
+  return invoke("sync_status");
+}
+
+export function syncSetup(request: SyncSetup): Promise<SyncSetupResult> {
+  if (!isTauri()) throw new Error("Open the desktop app to set up sync.");
+  return invoke("sync_setup", { request });
+}
+
+export function syncNow(): Promise<SyncRunResult> {
+  if (!isTauri()) throw new Error("Open the desktop app to run sync.");
+  return invoke("sync_now");
+}
+
+export function syncDisconnect(): Promise<SyncStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to disconnect from sync.");
+  return invoke("sync_disconnect");
+}
+
+export function pickSyncFolder(): Promise<string | null> {
+  if (!isTauri()) throw new Error("Open the desktop app to choose a sync folder.");
+  return invoke<string | null>("sync_pick_folder");
 }
