@@ -530,6 +530,8 @@ fn apply_local_changes(
         }
     }
     profiles.apply_sync(device_upserts, device_deletes)?;
+    let referenced = profiles.referenced_credentials()?;
+    login_deletes.retain(|id| !referenced.contains(id));
     vault.apply_sync(login_upserts, login_deletes)?;
     Ok(())
 }
@@ -678,7 +680,7 @@ fn run_sync_loop_with_progress(
                         .to_string(),
                 )
             }
-            Fetched::Present { bytes, etag } => (sync_model::decode_document(&bytes)?, Some(etag)),
+            Fetched::Present { bytes, etag } => (sync_model::decode_document(&bytes)?, etag),
         };
         config.include_credentials = document.include_credentials;
         let local = local_records(profiles, vault, config.include_credentials)?;
@@ -717,7 +719,7 @@ fn run_sync_loop_with_progress(
                 &config.provider,
                 secret_str(&secret),
                 &bytes,
-                etag.as_deref(),
+                etag.as_deref().or(Some("*")),
             )) {
                 Ok(()) => {}
                 Err(TransportError::Conflict) => continue,
@@ -811,7 +813,6 @@ fn create_sync(
     // unrecoverable on a later apply failure.
     archive_conflicts(manager, &key, &conflicts)?;
     report_progress(progress, "uploading", 0, 1);
-    store_secrets(&config, &key, &secret)?;
     match tauri::async_runtime::block_on(sync_transport::store(
         &config.provider,
         secret_str(&secret),
@@ -828,13 +829,24 @@ fn create_sync(
         Err(error) => return Err(error.message()),
     }
     report_progress(progress, "uploading", 1, 1);
+    // Persist the key only after the document exists remotely.
+    store_secrets(&config, &key, &secret)?;
     report_progress(progress, "finishing", 0, 1);
-    apply_local_changes(profiles, vault, local_changes)?;
-    state.records = state_records;
-    state.last_sync_at = Some(timestamp());
-    state.last_result = Some(summary_line(pulled, pushed, conflict_count));
-    save_state(manager, &state)?;
-    save_config(manager, &config)?;
+    let finish = (|| -> Result<(), String> {
+        apply_local_changes(profiles, vault, local_changes)?;
+        state.records = state_records;
+        state.last_sync_at = Some(timestamp());
+        state.last_result = Some(summary_line(pulled, pushed, conflict_count));
+        save_state(manager, &state)?;
+        save_config(manager, &config)?;
+        Ok(())
+    })();
+    if let Err(error) = finish {
+        let _ = fs::remove_file(manager.directory.join(CONFIG_FILE));
+        let _ = fs::remove_file(manager.directory.join(STATE_FILE));
+        let _ = keychain_delete(KEY_DATA_KEY);
+        return Err(error);
+    }
     report_progress(progress, "finishing", 1, 1);
     report_progress(progress, "done", 1, 1);
     Ok(SyncSetupResult {
@@ -934,16 +946,29 @@ fn join_sync(
     }
     state.records = state_records;
     report_progress(progress, "finishing", 0, 1);
-    backup_local_library(manager)?;
-    apply_local_changes(profiles, vault, changes)?;
-    save_state(manager, &state)?;
-    save_config(manager, &config)?;
-    if let Err(error) = store_secrets(&config, &key, &secret) {
-        // Nothing should be left configured if its credential-store entries
-        // could not be written.
+    store_secrets(&config, &key, &secret)?;
+    let finish = (|| -> Result<(), String> {
+        backup_local_library(manager)?;
+        apply_local_changes(profiles, vault, changes)?;
+        save_state(manager, &state)?;
+        save_config(manager, &config)?;
+        Ok(())
+    })();
+    if let Err(error) = finish {
+        // Roll back the key material and config so a failed join leaves
+        // nothing configured on this device.
         let _ = fs::remove_file(manager.directory.join(CONFIG_FILE));
         let _ = fs::remove_file(manager.directory.join(STATE_FILE));
         let _ = keychain_delete(KEY_DATA_KEY);
+        match config.provider.provider.as_str() {
+            "webdav" => {
+                let _ = keychain_delete(KEY_WEBDAV_PASSWORD);
+            }
+            "relay" => {
+                let _ = keychain_delete(KEY_RELAY_TOKEN);
+            }
+            _ => {}
+        }
         return Err(error);
     }
     let run = run_sync_loop_with_progress(manager, profiles, vault, config, state, &key, None)?;
@@ -1612,7 +1637,7 @@ mod tests {
             &config.provider,
             None,
             &bytes,
-            Some(&etag),
+            etag.as_deref(),
         ))
         .unwrap();
 

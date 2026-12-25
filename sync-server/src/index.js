@@ -78,6 +78,48 @@ function recoveryEmailText(link, ttlMinutes) {
   );
 }
 
+function claimEmailText(link) {
+  return (
+    'Sungrazer Sync — Your account key is ready\n\n' +
+    'Your Sungrazer Sync subscription is active. Open this one-time link to reveal and save your account key:\n' +
+    link + '\n\n' +
+    'The link works once. Keep the key safe; you can recover a new key later at https://sync.sungrazer.dev/recover.html.\n\n' +
+    'Sungrazer Sync is $5/month and only covers the relay\'s operating costs; cloud-folder and WebDAV sync in Sungrazer SSH are free.\n' +
+    '— Sungrazer · https://sungrazer.dev\n'
+  );
+}
+
+function claimEmailHtml(link) {
+  return `<!doctype html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Your Sungrazer Sync account key is ready</title></head>
+<body style="margin:0;padding:0;background-color:#070c14;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#070c14;padding:32px 16px;">
+    <tr><td align="center">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;background-color:#0e1723;border:1px solid #223044;border-radius:16px;overflow:hidden;">
+        <tr><td style="padding:28px 30px 6px 30px;font-family:Inter,'Segoe UI',Arial,sans-serif;">
+          <span style="font-family:'JetBrains Mono',Consolas,monospace;font-size:11px;letter-spacing:0.18em;text-transform:uppercase;color:#6be6b7;">Sungrazer Sync</span>
+        </td></tr>
+        <tr><td style="padding:0 30px 6px 30px;font-family:Inter,'Segoe UI',Arial,sans-serif;">
+          <h1 style="margin:0 0 14px 0;font-size:26px;line-height:1.2;color:#f2f8ff;font-weight:700;">Your account key is ready</h1>
+          <p style="margin:0 0 16px 0;font-size:15px;line-height:1.65;color:#93a8c0;">Your Sungrazer Sync subscription is active. Use the button below to reveal your one-time account key and save it in Sungrazer SSH.</p>
+        </td></tr>
+        <tr><td style="padding:4px 30px 22px 30px;">
+          <a href="${link}" style="display:inline-block;padding:13px 22px;border-radius:10px;background-color:#6be6b7;color:#06251a;font-family:Inter,'Segoe UI',Arial,sans-serif;font-size:15px;font-weight:700;text-decoration:none;">Reveal my account key</a>
+        </td></tr>
+        <tr><td style="padding:0 30px 24px 30px;font-family:Inter,'Segoe UI',Arial,sans-serif;">
+          <p style="margin:0 0 8px 0;font-size:13px;line-height:1.6;color:#6f839b;">This link works once. If the button doesn't work, paste this address into your browser:</p>
+          <p style="margin:0 0 16px 0;font-size:12px;line-height:1.5;word-break:break-all;"><a href="${link}" style="color:#6be6b7;text-decoration:underline;">${link}</a></p>
+          <hr style="border:0;border-top:1px solid #223044;margin:20px 0;">
+          <p style="margin:0;font-size:12px;line-height:1.6;color:#6f839b;">Sungrazer Sync is $5/month and only covers the relay's operating costs; cloud-folder and WebDAV sync in Sungrazer SSH are <a href="https://sungrazer.dev/#sync" style="color:#6be6b7;">free</a>.</p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+}
+
 function recoveryEmailHtml(link, ttlMinutes) {
   const font = "Inter,'Segoe UI',Arial,sans-serif";
   const mono = "'JetBrains Mono',Consolas,monospace";
@@ -152,6 +194,10 @@ const CLAIM_HTML = `<!doctype html>
       const key = document.getElementById('key');
       if (!sessionId) {
         status.textContent = 'Missing session_id';
+        return;
+      }
+      if (!claimToken) {
+        status.textContent = 'Open the claim link sent to your checkout email to reveal your account key.';
         return;
       }
       try {
@@ -565,11 +611,10 @@ export function createWorker(config = {}) {
 
     const accountId = crypto.randomUUID();
     const accountKey = generateAccountKey();
-    const claimToken = generateAccountKey();
     const params = {
       mode: 'subscription',
       line_items: [{ price: env.STRIPE_PRICE_ID, quantity: 1 }],
-      success_url: `${env.PUBLIC_URL}/claim.html?session_id={CHECKOUT_SESSION_ID}&token=${claimToken}`,
+      success_url: `${env.PUBLIC_URL}/claim.html?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: env.PUBLIC_URL,
       metadata: { accountId },
       branding_settings: {
@@ -595,7 +640,6 @@ export function createWorker(config = {}) {
       id: session.id,
       accountId,
       accountKey,
-      claimTokenHash: sha256hex(claimToken),
       status: 'pending',
       claimed: 0
     });
@@ -644,7 +688,7 @@ export function createWorker(config = {}) {
     // partially processed session (activation written, completion flag not)
     // still reaches the idempotent updates below.
     if (sessionRec.status === 'completed') return;
-    const existingSubscription = obj.subscription
+    let existingSubscription = obj.subscription
       ? await storage.findStripeSubscription(obj.subscription)
       : null;
     // A canceled subscription is terminal: a late or replayed checkout event
@@ -656,6 +700,35 @@ export function createWorker(config = {}) {
     const customerEmail =
       normalizeEmail(obj.customer_details && obj.customer_details.email) ||
       normalizeEmail(obj.customer_email);
+
+    // Create or update the subscription record before activating the account,
+    // then re-read it so a concurrent cancellation can never leave the account
+    // active.
+    if (obj.subscription) {
+      if (!existingSubscription) {
+        try {
+          await storage.createStripeSubscription({
+            id: obj.subscription,
+            accountId: sessionRec.accountId,
+            customerId: obj.customer || null,
+            status: 'active'
+          });
+        } catch {
+          // A concurrent deletion may have written the terminal record first.
+        }
+      } else if (existingSubscription.status !== 'canceled') {
+        await storage.updateStripeSubscription(obj.subscription, {
+          accountId: sessionRec.accountId,
+          customerId: obj.customer || null,
+          status: 'active'
+        });
+      }
+      existingSubscription = await storage.findStripeSubscription(obj.subscription);
+      if (existingSubscription && existingSubscription.status === 'canceled') {
+        await storage.updateCheckoutSession(sessionRec.id, { status: 'completed' });
+        return;
+      }
+    }
 
     let account = await storage.findAccountById(sessionRec.accountId);
     if (!account) {
@@ -674,24 +747,28 @@ export function createWorker(config = {}) {
       });
     }
 
-    if (obj.subscription) {
-      if (!existingSubscription) {
-        await storage.createStripeSubscription({
-          id: obj.subscription,
-          accountId: sessionRec.accountId,
-          customerId: obj.customer || null,
-          status: 'active'
+    // The claim link is delivered by email; it never appears in Stripe's
+    // success URL or dashboard. Only its hash is stored server-side.
+    const claimToken = generateAccountKey();
+    await storage.updateCheckoutSession(sessionRec.id, {
+      status: 'completed',
+      claimTokenHash: sha256hex(claimToken)
+    });
+    const recipient = account.email || customerEmail || null;
+    if (recipient) {
+      const base = (env.PUBLIC_URL || 'https://sync.sungrazer.dev').replace(/\/+$/, '');
+      const claimUrl = `${base}/claim.html?session_id=${encodeURIComponent(sessionRec.id)}&token=${encodeURIComponent(claimToken)}`;
+      try {
+        await email.send({
+          to: recipient,
+          subject: 'Your Sungrazer Sync account key is ready',
+          text: claimEmailText(claimUrl),
+          html: claimEmailHtml(claimUrl)
         });
-      } else if (existingSubscription.status !== 'canceled') {
-        await storage.updateStripeSubscription(obj.subscription, {
-          accountId: sessionRec.accountId,
-          customerId: obj.customer || null,
-          status: 'active'
-        });
+      } catch {
+        console.error('claim email could not be sent');
       }
     }
-
-    await storage.updateCheckoutSession(sessionRec.id, { status: 'completed' });
   }
 
   async function handleSubscriptionUpdated(event) {
@@ -718,7 +795,31 @@ export function createWorker(config = {}) {
     const obj = event.data && event.data.object;
     if (!obj || !obj.id) return;
     const subRec = await storage.findStripeSubscription(obj.id);
-    if (!subRec) return;
+    if (!subRec) {
+      // Record a terminal tombstone even if deletion arrives before the
+      // checkout event, so a later checkout completion cannot activate it.
+      const metadataAccount = obj.metadata && typeof obj.metadata.accountId === 'string'
+        ? obj.metadata.accountId
+        : '';
+      try {
+        await storage.createStripeSubscription({
+          id: obj.id,
+          accountId: metadataAccount,
+          customerId: obj.customer || null,
+          status: 'canceled'
+        });
+      } catch {
+        // Another event created the record; fall through and cancel it below.
+      }
+      const created = await storage.findStripeSubscription(obj.id);
+      if (!created) return;
+      if (created.accountId) {
+        const account = await storage.findAccountById(created.accountId);
+        if (account) await storage.updateAccount(account.id, { status: 'inactive' });
+      }
+      await storage.updateStripeSubscription(obj.id, { status: 'canceled' });
+      return;
+    }
     const account = await storage.findAccountById(subRec.accountId);
     if (account) {
       await storage.updateAccount(account.id, { status: 'inactive' });
@@ -820,6 +921,7 @@ export function createWorker(config = {}) {
     }
     const account = await storage.findAccountByEmail(emailAddress);
     if (!account) return jsonResponse(200, generic);
+    if (account.status !== 'active') return jsonResponse(200, generic);
     const configuredCooldown = Number(env.RECOVERY_COOLDOWN_SECONDS);
     const cooldownSeconds = Number.isFinite(configuredCooldown) && configuredCooldown > 0
       ? configuredCooldown
@@ -883,7 +985,7 @@ export function createWorker(config = {}) {
       return jsonResponse(400, { error: 'This recovery link is invalid or has expired.' });
     }
     const account = await storage.findAccountById(accountId);
-    if (!account) {
+    if (!account || account.status !== 'active') {
       return jsonResponse(400, { error: 'This recovery link is invalid or has expired.' });
     }
     const accountKey = generateAccountKey();
