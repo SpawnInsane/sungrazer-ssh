@@ -364,6 +364,7 @@ function reviewRequestBody(messages, { disableReasoning = false } = {}) {
     // Fallback only: if the maximum-effort pass returns no content
     // (finish_reason=length), ask for a direct JSON answer instead.
     body.reasoning = { enabled: false };
+    body.response_format = { type: "json_object" };
   } else {
     // Review at maximum reasoning effort by default; enough output tokens are
     // reserved so the JSON verdict still fits after the thinking budget.
@@ -411,13 +412,13 @@ async function openRouterReview(messages, options = {}) {
 
 async function reviewChunk(messages) {
   let lastError;
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
       const { content, model } = await openRouterReview(messages, { disableReasoning: attempt > 1 });
       return { review: parseReview(content), model };
     } catch (error) {
       lastError = error;
-      if (attempt < 2) {
+      if (attempt < 3) {
         console.log(`Retrying diff chunk without reasoning after error: ${error.message}`);
       }
     }
