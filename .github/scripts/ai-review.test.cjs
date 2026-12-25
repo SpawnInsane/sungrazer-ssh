@@ -1,6 +1,6 @@
 // Run with: node .github/scripts/ai-review.test.cjs
 const assert = require("node:assert/strict");
-const { alreadyReviewed, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, carryOverFindings, chunkDiff, chooseReviewDiff, decodeFindings, encodeFindings, findPreviousReview, isTrustedPeer, mapPool, mergeReviews, normalizeVerdict, parseReview, reviewRequestBody, reviewSha, splitDiffSections, touchedFiles } = require("./ai-review.cjs");
+const { alreadyReviewed, answeredFindings, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, carryOverFindings, chunkDiff, chooseReviewDiff, decodeFindings, encodeFindings, findPreviousReview, isTrustedPeer, mapPool, mergeReviews, normalizeVerdict, parseReview, reviewRequestBody, reviewSha, splitDiffSections, touchedFiles } = require("./ai-review.cjs");
 
 // A clean JSON answer.
 const clean = parseReview(JSON.stringify({
@@ -82,6 +82,11 @@ const mergedOmitted = mergeReviews([
   { verdict: "comment", summary: "b", blocking: [], notes: [], resolvedPrior: null },
 ]);
 assert.equal(mergedOmitted.resolvedPrior, null);
+const mergedUnsorted = mergeReviews([
+  { verdict: "comment", summary: "a", blocking: [], notes: [], resolvedPrior: [10, 2] },
+  { verdict: "comment", summary: "b", blocking: [], notes: [], resolvedPrior: [3] },
+]);
+assert.deepEqual(mergedUnsorted.resolvedPrior, [2, 3, 10], "merged confirmations sort numerically");
 assert.equal(splitDiffSections("diff --git a/x b/x\n+hi\n").length, 1);
 
 // Unknown verdicts are treated as comments.
@@ -305,6 +310,62 @@ assert.equal(noPriorPrompt[1].content.includes("Previous blocking findings"), fa
 const withResolved = parseReview(JSON.stringify({ verdict: "comment", summary: "s", blocking: [], resolved_prior: ["2", 3, "x"] }));
 assert.deepEqual(withResolved.resolvedPrior, [2, 3]);
 assert.equal(parseReview(JSON.stringify({ verdict: "comment", summary: "s", blocking: [] })).resolvedPrior, null);
+
+// A maintainer reply after the prior review answers findings whose file or
+// title it names; bot reviews, earlier replies and untrusted authors do not.
+const priorAt = { state: "CHANGES_REQUESTED", submitted_at: "2026-12-25T20:49:29Z", body: "" };
+const findingsForAnswer = [
+  { file: ".github/workflows/ai-review.yml", line: 86, title: "Fetch the PR head and history for incremental review", detail: "" },
+  { file: "src/foo.ts", line: 1, title: "Other", detail: "" },
+];
+const answered = answeredFindings({
+  findings: findingsForAnswer,
+  priorReview: priorAt,
+  comments: [
+    {
+      user: { login: "SpawnInsane" },
+      author_association: "OWNER",
+      created_at: "2026-12-25T20:52:00Z",
+      body: "Point 2 (workflow fetch): ai-review.yml line 76 already fetches refs/pull/N/head.",
+    },
+  ],
+});
+assert.deepEqual([...answered], [1]);
+assert.equal(
+  answeredFindings({
+    findings: findingsForAnswer,
+    priorReview: priorAt,
+    reviews: [{ user: { login: "github-actions[bot]" }, author_association: "OWNER", submitted_at: "2026-12-25T20:55:00Z", body: "ai-review.yml" }],
+  }).size,
+  0,
+  "the workflow's own reviews do not count as answers",
+);
+assert.equal(
+  answeredFindings({
+    findings: findingsForAnswer,
+    priorReview: priorAt,
+    comments: [{ user: { login: "SpawnInsane" }, author_association: "OWNER", created_at: "2026-12-25T20:00:00Z", body: "ai-review.yml" }],
+  }).size,
+  0,
+  "replies before the prior review do not count",
+);
+assert.equal(
+  answeredFindings({
+    findings: findingsForAnswer,
+    priorReview: priorAt,
+    comments: [{ user: { login: "random" }, author_association: "NONE", created_at: "2026-12-25T21:00:00Z", body: "ai-review.yml" }],
+  }).size,
+  0,
+  "untrusted authors do not count",
+);
+const answeredCarry = carryOverFindings({
+  review: cleanDeltaReview,
+  priorReview: priorWithMarker,
+  delta: deltaWithHunk,
+  resolvedPrior: [1],
+  answeredPrior: new Set([2]),
+});
+assert.deepEqual(answeredCarry.carried.map((finding) => finding.file), ["src/d.ts"]);
 
 // A blocking review without a findings marker cannot be carried: the caller
 // must fall back to the full diff instead of silently dropping the block.
