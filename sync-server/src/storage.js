@@ -7,6 +7,7 @@ export class InMemoryStorage {
     this.checkoutSessions = new Map(); // id -> session
     this.stripeSubscriptions = new Map(); // id -> subscription
     this.recoveryTokens = new Map(); // tokenHash -> token
+    this.rateLimits = new Map(); // key -> { windowStart, count }
   }
 
   async findAccountByKeyHash(keyHash) {
@@ -70,6 +71,16 @@ export class InMemoryStorage {
     if (!session) return null;
     Object.assign(session, patch);
     return session;
+  }
+
+  async consumeCheckoutSession(id) {
+    // Atomic consume: only the first caller receives the one-time account key.
+    const session = this.checkoutSessions.get(id);
+    if (!session || session.status !== 'completed' || session.claimed) return null;
+    const accountKey = session.accountKey;
+    session.claimed = 1;
+    session.accountKey = '';
+    return { id: session.id, accountId: session.accountId, accountKey };
   }
 
   async findStripeSubscription(id) {
@@ -138,5 +149,16 @@ export class InMemoryStorage {
     for (const token of this.recoveryTokens.values()) {
       if (token.accountId === accountId) token.used = 1;
     }
+  }
+
+  async allowRequest(key, now, windowMs, max) {
+    const entry = this.rateLimits.get(key);
+    if (!entry || now - entry.windowStart >= windowMs) {
+      this.rateLimits.set(key, { windowStart: now, count: 1 });
+      return true;
+    }
+    if (entry.count >= max) return false;
+    entry.count += 1;
+    return true;
   }
 }

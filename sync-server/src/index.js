@@ -7,6 +7,15 @@ import { createEmailClient } from './email.js';
 const MAX_BODY_SIZE = 1024 * 1024; // 1 MiB
 const DEFAULT_RECOVERY_TTL_MINUTES = 30;
 const DEFAULT_RECOVERY_COOLDOWN_SECONDS = 60;
+const DEFAULT_RECOVERY_IP_WINDOW_SECONDS = 15 * 60;
+const DEFAULT_RECOVERY_IP_LIMIT = 5;
+const DEFAULT_RECOVERY_ACCOUNT_WINDOW_SECONDS = 60 * 60;
+const DEFAULT_RECOVERY_ACCOUNT_LIMIT = 5;
+
+function positiveSetting(value, fallback) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
 const BILLING_LOGIN_URL = 'https://billing.stripe.com/p/login/eVqdR9gGU7g1gVn0sH1Jm00';
 
 const PAGE_STYLE = `
@@ -759,32 +768,18 @@ export function createWorker(config = {}) {
       return jsonResponse(404, { error: 'session not completed' });
     }
     if (session.claimed) return jsonResponse(404, { error: 'already claimed' });
-
-    const accountKey = session.accountKey;
-    let account = await storage.findAccountById(session.accountId);
+    // Activation and key hashes belong to the Stripe webhook; claiming only
+    // hands the buyer the key the webhook already associated with the account.
+    const account = await storage.findAccountById(session.accountId);
     if (!account) {
-      const keyHash = sha256hex(accountKey);
-      account = {
-        id: session.accountId,
-        keyHash,
-        status: 'active',
-        email: null
-      };
-      await storage.createAccount(account);
-    } else {
-      if (!account.keyHash) {
-        await storage.updateAccount(account.id, {
-          keyHash: sha256hex(accountKey)
-        });
-      }
-      if (account.status !== 'active') {
-        await storage.updateAccount(account.id, { status: 'active' });
-      }
+      return jsonResponse(409, { error: 'account not ready, try again shortly' });
     }
-
-    // Clear the one-time key now that the buyer has seen it.
-    await storage.updateCheckoutSession(sessionId, { claimed: 1, accountKey: '' });
-    return jsonResponse(200, { accountKey });
+    if (account.status !== 'active') {
+      return jsonResponse(404, { error: 'account is not active' });
+    }
+    const consumed = await storage.consumeCheckoutSession(sessionId);
+    if (!consumed) return jsonResponse(404, { error: 'already claimed' });
+    return jsonResponse(200, { accountKey: consumed.accountKey });
   }
 
   async function handleRecover(request) {
@@ -804,15 +799,35 @@ export function createWorker(config = {}) {
       ok: true,
       message: 'If an account exists for that email, a recovery link has been sent.'
     };
+    const now = Date.now();
+    const ip = (request.headers.get('CF-Connecting-IP') ||
+      (request.headers.get('X-Forwarded-For') || '').split(',')[0].trim() ||
+      'unknown');
+    const ipWindowMs =
+      positiveSetting(env.RECOVERY_IP_WINDOW_SECONDS, DEFAULT_RECOVERY_IP_WINDOW_SECONDS) * 1000;
+    const ipLimit = Math.floor(positiveSetting(env.RECOVERY_IP_LIMIT, DEFAULT_RECOVERY_IP_LIMIT));
+    if (!(await storage.allowRequest(`recovery:ip:${ip}`, now, ipWindowMs, ipLimit))) {
+      return jsonResponse(200, generic);
+    }
     const account = await storage.findAccountByEmail(emailAddress);
     if (!account) return jsonResponse(200, generic);
-    const now = Date.now();
     const configuredCooldown = Number(env.RECOVERY_COOLDOWN_SECONDS);
     const cooldownSeconds = Number.isFinite(configuredCooldown) && configuredCooldown > 0
       ? configuredCooldown
       : DEFAULT_RECOVERY_COOLDOWN_SECONDS;
     const latest = await storage.findLatestRecoveryToken(account.id);
+    if (latest && !latest.used && latest.expiresAt > now) {
+      // One live link at a time: requesting again only resends the same email
+      // once it is valid again, rather than minting tokens on every request.
+      return jsonResponse(200, generic);
+    }
     if (latest && now - latest.createdAt < cooldownSeconds * 1000) {
+      return jsonResponse(200, generic);
+    }
+    const accountWindowMs =
+      positiveSetting(env.RECOVERY_ACCOUNT_WINDOW_SECONDS, DEFAULT_RECOVERY_ACCOUNT_WINDOW_SECONDS) * 1000;
+    const accountLimit = Math.floor(positiveSetting(env.RECOVERY_ACCOUNT_LIMIT, DEFAULT_RECOVERY_ACCOUNT_LIMIT));
+    if (!(await storage.allowRequest(`recovery:account:${account.id}`, now, accountWindowMs, accountLimit))) {
       return jsonResponse(200, generic);
     }
     const configuredTtl = Number(env.RECOVERY_TOKEN_TTL_MINUTES);

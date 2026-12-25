@@ -40,5 +40,11 @@ CREATE TABLE IF NOT EXISTS recovery_tokens (
   used INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS rate_limits (
+  key TEXT PRIMARY KEY,
+  window_start INTEGER NOT NULL,
+  count INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_recovery_tokens_account ON recovery_tokens(account_id);
 CREATE INDEX IF NOT EXISTS idx_accounts_email ON accounts(email);

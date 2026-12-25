@@ -290,6 +290,8 @@ export interface CustomSchemeMergeResult {
   schemes: CustomScheme[];
   /** Old imported id -> new local id when an id collided with a different scheme. */
   remappedIds: Record<string, string>;
+  /** Incoming scheme ids that could not be imported because the library is full. */
+  dropped: string[];
   added: number;
   skipped: number;
 }
@@ -313,6 +315,7 @@ export function mergeCustomSchemes(
   }));
   const ids = new Set(schemes.map((scheme) => scheme.id));
   const remappedIds: Record<string, string> = {};
+  const dropped: string[] = [];
   let added = 0;
   let skipped = 0;
   for (const scheme of incoming) {
@@ -322,6 +325,7 @@ export function mergeCustomSchemes(
         skipped += 1;
       } else if (schemes.length >= limit) {
         skipped += 1;
+        dropped.push(scheme.id);
       } else {
         const id = schemeIdFor(scheme.name, [...ids]);
         schemes.push({ id, name: scheme.name, theme: { ...scheme.theme } });
@@ -333,11 +337,12 @@ export function mergeCustomSchemes(
     }
     if (schemes.length >= limit) {
       skipped += 1;
+      dropped.push(scheme.id);
       continue;
     }
     schemes.push({ id: scheme.id, name: scheme.name, theme: { ...scheme.theme } });
     ids.add(scheme.id);
     added += 1;
   }
-  return { schemes, remappedIds, added, skipped };
+  return { schemes, remappedIds, dropped, added, skipped };
 }
