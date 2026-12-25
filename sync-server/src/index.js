@@ -667,8 +667,11 @@ export function createWorker(config = {}) {
     const ts = parseInt(timestamp, 10);
     if (Number.isNaN(ts)) return { error: 'invalid timestamp', status: 400 };
     const now = Math.floor(Date.now() / 1000);
-    if (now - ts > 5 * 60) {
-      return { error: 'timestamp too old', status: 400 };
+    // Reject timestamps too far in either direction: a future-dated timestamp
+    // would otherwise stay "fresh" for as long as an attacker wants and allow
+    // replaying a captured signed payload.
+    if (Math.abs(now - ts) > 5 * 60) {
+      return { error: 'timestamp outside tolerance', status: 400 };
     }
 
     const rawBody = new TextDecoder().decode(await request.arrayBuffer());

@@ -179,6 +179,9 @@ export function createD1Storage(db) {
         .first();
       if (!row) {
         // Recover a claim whose key was left behind by a crash before clearing.
+        // The conditional UPDATE is a compare-and-swap on the exact leftover key:
+        // the first caller clears it and sees one changed row, while concurrent
+        // retries match nothing and must not receive the key again.
         const pending = await db
           .prepare(
             "SELECT id, account_id, account_key FROM checkout_sessions " +
@@ -188,10 +191,16 @@ export function createD1Storage(db) {
           .bind(id, expectedHash)
           .first();
         if (!pending) return null;
-        await db
-          .prepare("UPDATE checkout_sessions SET account_key = '' WHERE id = ?1 AND account_key = ?2")
-          .bind(id, pending.account_key)
+        const cleared = await db
+          .prepare(
+            "UPDATE checkout_sessions SET account_key = '' " +
+              "WHERE id = ?1 AND claimed = 1 AND status = 'completed' AND account_key = ?2 " +
+              "AND claim_token_hash = ?3"
+          )
+          .bind(id, pending.account_key, expectedHash)
           .run();
+        const changes = cleared && cleared.meta ? cleared.meta.changes : 0;
+        if (changes !== 1) return null;
         return { id: pending.id, accountId: pending.account_id, accountKey: pending.account_key };
       }
       await db

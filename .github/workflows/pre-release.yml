@@ -244,16 +244,20 @@ jobs:
           # reading the versioned artifacts and their signatures.
           stage_alias() {
             local pattern="$1" alias="$2" match
-            match="$(find installers -maxdepth 1 -type f -name "$pattern" ! -name '*.sig' | sort | head -n 1)"
+            # Artifact bundles name files with a space ("Sungrazer SSH_..."),
+            # while the flat staging copy above rewrites spaces to dots. Match
+            # either spelling so the alias is staged from whichever is present.
+            local dot_pattern="${pattern// /.}"
+            match="$(find installers -maxdepth 1 -type f \( -name "$pattern" -o -name "$dot_pattern" \) ! -name '*.sig' | sort | head -n 1)"
             if [ -n "$match" ]; then
               cp -v "$match" "installers/$alias"
             else
               echo "::warning::No installer matched ${pattern}; stable alias ${alias} was not staged."
             fi
           }
-          stage_alias 'Sungrazer.SSH_*_x64-setup.exe' 'Sungrazer.SSH_x64-setup.exe'
-          stage_alias 'Sungrazer.SSH_*_universal.dmg' 'Sungrazer.SSH_universal.dmg'
-          stage_alias 'Sungrazer.SSH_*_amd64.AppImage' 'Sungrazer.SSH_amd64.AppImage'
+          stage_alias 'Sungrazer SSH_*_x64-setup.exe' 'Sungrazer.SSH_x64-setup.exe'
+          stage_alias 'Sungrazer SSH_*_universal.dmg' 'Sungrazer.SSH_universal.dmg'
+          stage_alias 'Sungrazer SSH_*_amd64.AppImage' 'Sungrazer.SSH_amd64.AppImage'
 
       - name: Compose update manifest
         env:

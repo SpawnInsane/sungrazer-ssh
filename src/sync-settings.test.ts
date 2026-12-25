@@ -468,4 +468,57 @@ describe("sync settings binding", () => {
     expect(warning.hidden).toBe(true);
     expect(warning.textContent).toBe("");
   });
+
+  it("notifies onSyncApplied after a successful disconnect so device data refreshes", async () => {
+    const elements = installSyncDom();
+    const dialog = elements.get("sync-disconnect-dialog")!;
+    let applied = 0;
+    let statusReads = 0;
+    const deps = testDeps({
+      syncStatus: async () => {
+        statusReads += 1;
+        return status(false);
+      },
+      syncDisconnect: async () => status(false),
+      onSyncApplied: () => {
+        applied += 1;
+      },
+    });
+    bindSyncSettings(deps);
+    await elements.get("sync-disconnect")!.dispatch("click");
+    expect(dialog.open).toBe(true);
+    await elements.get("sync-disconnect-confirm")!.dispatch("click");
+
+    expect(dialog.open).toBe(false);
+    expect(applied).toBe(1);
+    expect(statusReads).toBe(1);
+    expect(elements.get("sync-status-area")!.hidden).toBe(true);
+    expect(elements.get("sync-setup-form")!.hidden).toBe(false);
+    expect(elements.get("sync-setup-error")!.hidden).toBe(true);
+  });
+
+  it("shows the manual sync run summary after syncing", async () => {
+    const elements = installSyncDom();
+    let applied = 0;
+    const deps = testDeps({
+      syncStatus: async () => status(true),
+      syncNow: async () => ({
+        status: status(true),
+        pulled: 2,
+        pushed: 1,
+        conflicts: 3,
+      }),
+      onSyncApplied: () => {
+        applied += 1;
+      },
+    });
+    bindSyncSettings(deps);
+    await elements.get("sync-now")!.dispatch("click");
+
+    const summary = elements.get("sync-status-summary")!.textContent;
+    expect(summary).toContain("Pulled 2 · Pushed 1 · Conflicts 3");
+    expect(summary).toContain("Device: Laptop");
+    expect(applied).toBe(1);
+    expect(elements.get("sync-setup-error")!.hidden).toBe(true);
+  });
 });
