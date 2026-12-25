@@ -1075,23 +1075,28 @@ fn create_sync_with_backend_and_transport(
                 }
                 UploadConfirmation::Unknown => {
                     // The upload may or may not have landed and the transport
-                    // cannot tell. Keep the newly stored key material, save
-                    // the config and state, and report the unknown status: a
-                    // Sync run reconciles against whatever is at the location.
+                    // cannot tell. Keep the key material and the recovery
+                    // code, save the state and config so Sync can reconcile
+                    // with whatever is at the location, and say the upload
+                    // was not confirmed (last_sync_at stays untouched).
                     state.records = state_records;
-                    state.last_sync_at = Some(timestamp());
                     state.last_result = Some(
                         "Upload status unknown; run Sync to check the remote copy.".to_string(),
                     );
                     report_progress(progress, "finishing", 0, 1);
                     save_state(manager, &state)?;
                     save_config(manager, &config)?;
+                    report_progress(progress, "finishing", 1, 1);
                     report_progress(progress, "done", 1, 1);
-                    return Err(
-                        "The sync upload could not be confirmed because the connection failed. \
-                         Your sync settings are saved; run Sync to reconcile with the remote copy."
-                            .to_string(),
-                    );
+                    return Ok(SyncSetupResult {
+                        run: SyncRunResult {
+                            status: status_from_parts(&config, Some(&state)),
+                            pulled: 0,
+                            pushed: 0,
+                            conflicts: 0,
+                        },
+                        recovery_code: Some(recovery_code),
+                    });
                 }
             }
         }
@@ -2447,18 +2452,26 @@ mod tests {
         create.webdav_url = Some("https://cloud.example/dav".into());
         create.username = Some("alice".into());
         create.secret = Some("new-password".into());
-        let error = create_sync_with_backend_and_transport(
+        let result = create_sync_with_backend_and_transport(
             &manager, &profiles, &vault, &create, None, &backend, &transport,
         )
-        .unwrap_err();
+        .unwrap();
         assert!(
-            error.contains("could not be confirmed"),
-            "unexpected error: {error}"
+            result.recovery_code.is_some(),
+            "the one-time recovery code is still delivered"
         );
+        assert!(result.run.status.configured, "config is saved so Sync can reconcile");
         assert!(
-            load_config(&manager).unwrap().is_some(),
-            "the saved config lets the operator run Sync to reconcile"
+            result
+                .run
+                .status
+                .last_result
+                .as_deref()
+                .unwrap_or("")
+                .contains("unknown"),
+            "the status says the upload was not confirmed"
         );
+        assert!(load_config(&manager).unwrap().is_some());
         assert!(
             backend.0.borrow().contains_key(KEY_DATA_KEY),
             "the stored key material stays so the saved config can decrypt the document"
@@ -2515,13 +2528,24 @@ mod tests {
         create.webdav_url = Some("https://cloud.example/dav".into());
         create.username = Some("alice".into());
         create.secret = Some("new-password".into());
-        let error = create_sync_with_backend_and_transport(
+        let result = create_sync_with_backend_and_transport(
             &manager, &profiles, &vault, &create, None, &backend, &transport,
         )
-        .unwrap_err();
+        .unwrap();
         assert!(
-            error.contains("could not be confirmed"),
-            "a present-but-different document is not proof the upload failed: {error}"
+            result.recovery_code.is_some(),
+            "a present-but-different document is not proof the upload failed"
+        );
+        assert!(result.run.status.configured, "config is kept for reconciliation");
+        assert!(
+            result
+                .run
+                .status
+                .last_result
+                .as_deref()
+                .unwrap_or("")
+                .contains("unknown"),
+            "the status says the upload was not confirmed"
         );
         assert!(load_config(&manager).unwrap().is_some());
         assert!(backend.0.borrow().contains_key(KEY_DATA_KEY));
