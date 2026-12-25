@@ -806,6 +806,10 @@ fn create_sync(
     )?;
     document.records = records;
     let bytes = sync_model::encode_document(&document)?;
+    let conflict_count = conflicts.len();
+    // Archive losing local payloads before the upload can make them
+    // unrecoverable on a later apply failure.
+    archive_conflicts(manager, &key, &conflicts)?;
     report_progress(progress, "uploading", 0, 1);
     store_secrets(&config, &key, &secret)?;
     match tauri::async_runtime::block_on(sync_transport::store(
@@ -824,10 +828,8 @@ fn create_sync(
         Err(error) => return Err(error.message()),
     }
     report_progress(progress, "uploading", 1, 1);
-    let conflict_count = conflicts.len();
     report_progress(progress, "finishing", 0, 1);
     apply_local_changes(profiles, vault, local_changes)?;
-    archive_conflicts(manager, &key, &conflicts)?;
     state.records = state_records;
     state.last_sync_at = Some(timestamp());
     state.last_result = Some(summary_line(pulled, pushed, conflict_count));
@@ -932,11 +934,18 @@ fn join_sync(
     }
     state.records = state_records;
     report_progress(progress, "finishing", 0, 1);
-    store_secrets(&config, &key, &secret)?;
     backup_local_library(manager)?;
     apply_local_changes(profiles, vault, changes)?;
     save_state(manager, &state)?;
     save_config(manager, &config)?;
+    if let Err(error) = store_secrets(&config, &key, &secret) {
+        // Nothing should be left configured if its credential-store entries
+        // could not be written.
+        let _ = fs::remove_file(manager.directory.join(CONFIG_FILE));
+        let _ = fs::remove_file(manager.directory.join(STATE_FILE));
+        let _ = keychain_delete(KEY_DATA_KEY);
+        return Err(error);
+    }
     let run = run_sync_loop_with_progress(manager, profiles, vault, config, state, &key, None)?;
     report_progress(progress, "finishing", 1, 1);
     report_progress(progress, "done", 1, 1);

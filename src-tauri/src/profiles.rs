@@ -396,15 +396,22 @@ impl Profiles {
         Ok(count)
     }
 
-    /// Import the devices of a version-1 or version-2 backup. Saved logins in a
-    /// version-2 backup stay with the desktop app, which can decrypt them.
+    /// Import the devices of a version-1 backup. Version-2 backups carry
+    /// encrypted saved logins that only the desktop app can decrypt, so the CLI
+    /// rejects them instead of silently dropping the credentials.
     /// Returns `(added, skipped)`.
     pub fn import_backup(&self, path: &Path) -> Result<(usize, usize), String> {
         let bytes = fs::read(path).map_err(|err| format!("Could not read the backup: {err}"))?;
         let backup: Backup = serde_json::from_slice(&bytes)
             .map_err(|_| "Choose a Sungrazer SSH device backup.".to_string())?;
-        if backup.version != 1 && backup.version != 2 {
-            return Err("Choose a Sungrazer SSH device backup with version 1 or 2.".into());
+        if backup.version == 2 {
+            return Err(
+                "This backup includes saved logins. Import it in the Sungrazer SSH desktop app so it can ask for the backup passphrase."
+                    .into(),
+            );
+        }
+        if backup.version != 1 {
+            return Err("Choose a Sungrazer SSH device backup with version 1.".into());
         }
         let total = backup.devices.len();
         let (_, added) = self.import_entries(backup.devices, &HashSet::new())?;

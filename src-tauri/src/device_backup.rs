@@ -26,6 +26,8 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::Write,
     path::Path,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
@@ -618,14 +620,50 @@ pub struct BackupCredentialImport {
     pub skipped: usize,
 }
 
+static IMPORT_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static LAST_IMPORT_START_MS: AtomicU64 = AtomicU64::new(0);
+const IMPORT_COOLDOWN_MS: u64 = 750;
+
+struct ImportSlot;
+
+impl Drop for ImportSlot {
+    fn drop(&mut self) {
+        IMPORT_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
+
+/// Keep passphrase-backed imports single-flight and spaced apart so a
+/// compromised web view cannot call the bcrypt derivation in a tight loop.
+fn acquire_import_slot() -> Result<ImportSlot, String> {
+    if IMPORT_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("A saved login import is already running.".into());
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0);
+    let last = LAST_IMPORT_START_MS.load(Ordering::Acquire);
+    if now.saturating_sub(last) < IMPORT_COOLDOWN_MS {
+        IMPORT_IN_FLIGHT.store(false, Ordering::Release);
+        return Err("Wait a moment before importing saved logins again.".into());
+    }
+    LAST_IMPORT_START_MS.store(now, Ordering::Release);
+    Ok(ImportSlot)
+}
+
 #[tauri::command]
 pub async fn import_backup_credentials(
     app: tauri::AppHandle,
     passphrase: String,
     credentials: EncryptedCredentials,
 ) -> Result<BackupCredentialImport, String> {
+    let slot = acquire_import_slot()?;
     let passphrase = Zeroizing::new(passphrase);
     tauri::async_runtime::spawn_blocking(move || {
+        let _slot = slot;
         let entries = decrypt_credentials(&credentials, &passphrase)?;
         let export_id = Uuid::parse_str(&credentials.export_id).map_err(|_| damaged())?;
         let source = format!("backup:{export_id}");
