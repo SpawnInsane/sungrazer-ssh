@@ -236,28 +236,61 @@ assert.equal(findPreviousReview(history, "head999", "github-actions[bot]", () =>
 const delta = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/src/b.ts b/src/b.ts\n";
 assert.deepEqual([...touchedFiles(delta)].sort(), ["src/a.ts", "src/b.ts"]);
 
-// Findings in untouched files carry over; findings in changed files are re-judged by the model.
+// Incremental carry-over: prior findings stay open unless the model confirms
+// them resolved ("resolved_prior"), or — when it did not report that field —
+// the delta changes the lines the finding points at.
 const priorBlocking = {
   verdict: "request_changes",
   summary: "old",
   blocking: [
     { file: "src/a.ts", line: 1, title: "Touched finding", detail: "d" },
     { file: "src/c.ts", line: 2, title: "Untouched finding", detail: "d" },
+    { file: "src/d.ts", line: 80, title: "Same-file other-line finding", detail: "d" },
   ],
   notes: [],
 };
 const priorWithMarker = reviewWithFindings("bbb222", "2026-12-24T02:00:00Z", { body: encodeFindings(priorBlocking) });
 const cleanDeltaReview = { verdict: "comment", summary: "Delta looks fine.", blocking: [], notes: [] };
-const carried = carryOverFindings({ review: cleanDeltaReview, priorReview: priorWithMarker, delta });
+const deltaWithHunk =
+  "diff --git a/src/a.ts b/src/a.ts\n@@ -1,1 +1,1 @@\n-x\n+y\n" +
+  "diff --git a/src/d.ts b/src/d.ts\n@@ -50,1 +50,1 @@\n-x\n+y\n";
+const carried = carryOverFindings({ review: cleanDeltaReview, priorReview: priorWithMarker, delta: deltaWithHunk });
 assert.ok(carried, "recoverable");
 assert.equal(carried.review.verdict, "request_changes", "a carried finding keeps the block");
-assert.equal(carried.review.blocking.length, 1);
-assert.equal(carried.review.blocking[0].file, "src/c.ts");
+assert.deepEqual(
+  carried.carried.map((finding) => finding.file).sort(),
+  ["src/c.ts", "src/d.ts"],
+  "only findings whose lines the delta touches are re-judged",
+);
 assert.match(carried.review.summary, /carry over/);
 
-const changedAll = carryOverFindings({ review: cleanDeltaReview, priorReview: priorWithMarker, delta: "diff --git a/src/a.ts b/src/a.ts\ndiff --git a/src/c.ts b/src/c.ts\n" });
-assert.equal(changedAll.review.verdict, "comment");
-assert.equal(changedAll.carried.length, 0);
+// Model confirmations are authoritative: listed numbers are resolved, the
+// rest stay open even when their lines were not touched.
+const confirmedSome = carryOverFindings({ review: cleanDeltaReview, priorReview: priorWithMarker, delta: deltaWithHunk, resolvedPrior: [1, 3] });
+assert.deepEqual(confirmedSome.carried.map((finding) => finding.file), ["src/c.ts"]);
+const confirmedAll = carryOverFindings({ review: cleanDeltaReview, priorReview: priorWithMarker, delta: deltaWithHunk, resolvedPrior: [1, 2, 3] });
+assert.equal(confirmedAll.review.verdict, "comment");
+assert.equal(confirmedAll.carried.length, 0);
+
+// A delta with no hunks clears nothing.
+const noHunks = carryOverFindings({ review: cleanDeltaReview, priorReview: priorWithMarker, delta: "diff --git a/src/a.ts b/src/a.ts\n" });
+assert.equal(noHunks.carried.length, 3);
+
+// A dismissed review is a valid diff base but its findings are not carried.
+const dismissed = carryOverFindings({ review: cleanDeltaReview, priorReview: { ...priorWithMarker, state: "DISMISSED" }, delta: deltaWithHunk });
+assert.equal(dismissed.carried.length, 0);
+
+// The prompt lists prior findings with P numbers and asks for resolved_prior.
+const priorPrompt = buildPrompt({ repository: "o/r", number: "1", title: "t", body: "", diff: "d", discussion: "", priorFindings: priorBlocking.blocking });
+assert.match(priorPrompt[1].content, /P1\. src\/a\.ts:1 — Touched finding/);
+assert.match(priorPrompt[0].content, /resolved_prior/);
+const noPriorPrompt = buildPrompt({ repository: "o/r", number: "1", title: "t", body: "", diff: "d", discussion: "" });
+assert.equal(noPriorPrompt[1].content.includes("Previous blocking findings"), false);
+
+// resolved_prior parses when present; absent is null.
+const withResolved = parseReview(JSON.stringify({ verdict: "comment", summary: "s", blocking: [], resolved_prior: ["2", 3, "x"] }));
+assert.deepEqual(withResolved.resolvedPrior, [2, 3]);
+assert.equal(parseReview(JSON.stringify({ verdict: "comment", summary: "s", blocking: [] })).resolvedPrior, null);
 
 // A blocking review without a findings marker cannot be carried: the caller
 // must fall back to the full diff instead of silently dropping the block.
