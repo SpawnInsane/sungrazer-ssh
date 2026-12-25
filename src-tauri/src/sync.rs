@@ -955,22 +955,29 @@ enum UploadConfirmation {
 }
 
 /// After an upload error, ask the transport whether our exact document is
-/// there. A fetch error is not evidence that the upload failed — likely the
-/// same outage lost both responses — so retry it and report `Unknown` when it
-/// still cannot answer, rather than discarding the recovery code.
+/// there. Only a positive `Missing` means the upload did not land; a fetch
+/// error, or a different document (a concurrent writer or a partial object),
+/// leaves the outcome `Unknown` so the caller keeps the recovery material
+/// instead of discarding it.
 fn confirm_upload(
     transport: &impl DocumentTransport,
     provider: &ProviderConfig,
     secret: Option<&str>,
     bytes: &[u8],
 ) -> UploadConfirmation {
-    for _ in 0..3 {
+    let mut delay = std::time::Duration::from_millis(150);
+    for attempt in 0..3 {
         match transport.fetch(provider, secret) {
             Ok(Fetched::Present { bytes: fetched, .. }) if fetched == bytes => {
                 return UploadConfirmation::Landed
             }
-            Ok(_) => return UploadConfirmation::NotLanded,
-            Err(_) => std::thread::sleep(std::time::Duration::from_millis(250)),
+            Ok(Fetched::Present { .. }) => return UploadConfirmation::Unknown,
+            Ok(Fetched::Missing) => return UploadConfirmation::NotLanded,
+            Err(_) if attempt < 2 => {
+                std::thread::sleep(delay);
+                delay *= 2;
+            }
+            Err(_) => break,
         }
     }
     UploadConfirmation::Unknown
@@ -1068,22 +1075,23 @@ fn create_sync_with_backend_and_transport(
                 }
                 UploadConfirmation::Unknown => {
                     // The upload may or may not have landed and the transport
-                    // cannot tell. Return the one-time recovery code instead
-                    // of dropping it: the operator can claim the document if
-                    // it exists, or set up sync again if it does not.
-                    let _ = fs::remove_file(manager.directory.join(CONFIG_FILE));
-                    let _ = fs::remove_file(manager.directory.join(STATE_FILE));
-                    clear_sync_secrets(backend);
+                    // cannot tell. Keep the newly stored key material, save
+                    // the config and state, and report the unknown status: a
+                    // Sync run reconciles against whatever is at the location.
+                    state.records = state_records;
+                    state.last_sync_at = Some(timestamp());
+                    state.last_result = Some(
+                        "Upload status unknown; run Sync to check the remote copy.".to_string(),
+                    );
+                    report_progress(progress, "finishing", 0, 1);
+                    save_state(manager, &state)?;
+                    save_config(manager, &config)?;
                     report_progress(progress, "done", 1, 1);
-                    return Ok(SyncSetupResult {
-                        run: SyncRunResult {
-                            status: unconfigured_status(),
-                            pulled: 0,
-                            pushed: 0,
-                            conflicts: 0,
-                        },
-                        recovery_code: Some(recovery_code),
-                    });
+                    return Err(
+                        "The sync upload could not be confirmed because the connection failed. \
+                         Your sync settings are saved; run Sync to reconcile with the remote copy."
+                            .to_string(),
+                    );
                 }
             }
         }
@@ -2423,7 +2431,7 @@ mod tests {
     }
 
     #[test]
-    fn create_keeps_recovery_code_when_upload_status_is_unknown() {
+    fn create_reports_unknown_upload_status_with_saved_config() {
         let directory = tempfile::tempdir().unwrap();
         let base = directory.path().join("a");
         fs::create_dir_all(&base).unwrap();
@@ -2439,17 +2447,84 @@ mod tests {
         create.webdav_url = Some("https://cloud.example/dav".into());
         create.username = Some("alice".into());
         create.secret = Some("new-password".into());
-        let result = create_sync_with_backend_and_transport(
+        let error = create_sync_with_backend_and_transport(
             &manager, &profiles, &vault, &create, None, &backend, &transport,
         )
-        .unwrap();
+        .unwrap_err();
         assert!(
-            result.recovery_code.is_some(),
-            "an unknown upload outcome must not drop the recovery code"
+            error.contains("could not be confirmed"),
+            "unexpected error: {error}"
         );
-        assert!(!result.run.status.configured);
-        assert!(load_config(&manager).unwrap().is_none());
-        assert!(!backend.0.borrow().contains_key(KEY_DATA_KEY));
+        assert!(
+            load_config(&manager).unwrap().is_some(),
+            "the saved config lets the operator run Sync to reconcile"
+        );
+        assert!(
+            backend.0.borrow().contains_key(KEY_DATA_KEY),
+            "the stored key material stays so the saved config can decrypt the document"
+        );
+    }
+
+    struct MismatchUploadTransport {
+        stored: std::cell::RefCell<bool>,
+    }
+
+    impl DocumentTransport for MismatchUploadTransport {
+        fn fetch(
+            &self,
+            _provider: &ProviderConfig,
+            _secret: Option<&str>,
+        ) -> Result<Fetched, String> {
+            if *self.stored.borrow() {
+                // Something else is at the location: not our document.
+                Ok(Fetched::Present {
+                    bytes: b"another document".to_vec(),
+                    etag: Some("other-etag".into()),
+                })
+            } else {
+                Ok(Fetched::Missing)
+            }
+        }
+
+        fn store(
+            &self,
+            _provider: &ProviderConfig,
+            _secret: Option<&str>,
+            _bytes: &[u8],
+            _precondition: Option<&str>,
+        ) -> Result<(), TransportError> {
+            *self.stored.borrow_mut() = true;
+            Err(TransportError::Message("timeout".into()))
+        }
+    }
+
+    #[test]
+    fn create_treats_a_different_document_as_unknown_status() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base);
+        let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let transport = MismatchUploadTransport {
+            stored: std::cell::RefCell::new(false),
+        };
+        let mut create = request("webdav");
+        create.action = "create".into();
+        create.webdav_url = Some("https://cloud.example/dav".into());
+        create.username = Some("alice".into());
+        create.secret = Some("new-password".into());
+        let error = create_sync_with_backend_and_transport(
+            &manager, &profiles, &vault, &create, None, &backend, &transport,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("could not be confirmed"),
+            "a present-but-different document is not proof the upload failed: {error}"
+        );
+        assert!(load_config(&manager).unwrap().is_some());
+        assert!(backend.0.borrow().contains_key(KEY_DATA_KEY));
     }
 
     #[test]
