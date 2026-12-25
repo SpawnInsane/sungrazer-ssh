@@ -354,20 +354,24 @@ function buildPrompt({ repository, number, title, body, diff, discussion, part }
 async function openRouterReview(messages, { disableReasoning = false } = {}) {
   const apiKey = process.env.OPENROUTER_API_KEY.trim();
   const model = (process.env.OPENROUTER_MODEL || "openrouter/auto").trim();
+  // deepseek-v4.1-flash treats reasoning.max_tokens as advisory and spends the
+  // whole completion budget thinking (finish_reason=length, empty content), so
+  // ask it for a direct JSON answer from the first attempt.
+  const noReasoning = disableReasoning || /^deepseek\//i.test(model);
   const body = {
     model,
     messages,
     max_tokens: disableReasoning ? 16000 : 6000,
     temperature: 0.2,
   };
-  if (disableReasoning) {
+  if (noReasoning) {
     // Fallback when a reasoning model spends the whole first attempt thinking
     // (finish_reason=length with empty content): ask for a direct JSON answer.
     body.reasoning = { enabled: false };
   } else {
-    // Reasoning models (e.g. deepseek-v4.1-flash) count thinking tokens
-    // against max_tokens and can otherwise return finish_reason=length with
-    // empty content. Bound thinking so there is always room for the JSON.
+    // Reasoning models count thinking tokens against max_tokens and can
+    // otherwise return finish_reason=length with empty content. Bound thinking
+    // so there is always room for the JSON.
     body.reasoning = { max_tokens: Number(process.env.OPENROUTER_REASONING_TOKENS || 1000) };
   }
   const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
