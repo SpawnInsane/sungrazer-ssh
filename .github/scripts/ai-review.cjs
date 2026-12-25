@@ -219,7 +219,7 @@ function mergeReviews(reviews) {
     ? "request_changes"
     : "comment";
   const summaries = reviews
-    .map((review, index) => (review.summary ? `Part ${index + 1}: ${review.summary}` : ""))
+    .map((review, index) => (review.summary ? `Part ${index + 1}: ${review.summary.slice(0, 400)}` : ""))
     .filter(Boolean);
   const summary = `Reviewed all ${reviews.length} diff chunks (full diff, no truncation).${
     summaries.length ? `\n\n${summaries.join("\n\n")}` : ""
@@ -351,9 +351,25 @@ function buildPrompt({ repository, number, title, body, diff, discussion, part }
   ];
 }
 
-async function openRouterReview(messages) {
+async function openRouterReview(messages, { disableReasoning = false } = {}) {
   const apiKey = process.env.OPENROUTER_API_KEY.trim();
   const model = (process.env.OPENROUTER_MODEL || "openrouter/auto").trim();
+  const body = {
+    model,
+    messages,
+    max_tokens: disableReasoning ? 16000 : 6000,
+    temperature: 0.2,
+  };
+  if (disableReasoning) {
+    // Fallback when a reasoning model spends the whole first attempt thinking
+    // (finish_reason=length with empty content): ask for a direct JSON answer.
+    body.reasoning = { enabled: false };
+  } else {
+    // Reasoning models (e.g. deepseek-v4.1-flash) count thinking tokens
+    // against max_tokens and can otherwise return finish_reason=length with
+    // empty content. Bound thinking so there is always room for the JSON.
+    body.reasoning = { max_tokens: Number(process.env.OPENROUTER_REASONING_TOKENS || 1000) };
+  }
   const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -362,7 +378,7 @@ async function openRouterReview(messages) {
       "HTTP-Referer": `https://github.com/${process.env.GITHUB_REPOSITORY}`,
       "X-Title": "Sungrazer SSH review",
     },
-    body: JSON.stringify({ model, messages, max_tokens: 4000, temperature: 0.2 }),
+    body: JSON.stringify(body),
   });
   const text = await response.text();
   if (!response.ok) throw new Error(`OpenRouter returned ${response.status}: ${text.slice(0, 400)}`);
@@ -391,11 +407,13 @@ async function reviewChunk(messages) {
   let lastError;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
-      const { content, model } = await openRouterReview(messages);
+      const { content, model } = await openRouterReview(messages, { disableReasoning: attempt > 1 });
       return { review: parseReview(content), model };
     } catch (error) {
       lastError = error;
-      if (attempt < 2) console.log(`Retrying diff chunk after error: ${error.message}`);
+      if (attempt < 2) {
+        console.log(`Retrying diff chunk without reasoning after error: ${error.message}`);
+      }
     }
   }
   throw lastError;
