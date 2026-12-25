@@ -61,7 +61,7 @@ The window is organized as follows:
 - **Device Manager** — the left rail listing saved devices, folders, and terminals.
 - **Workspace header** — shows the selected device, the layout picker, and the **Find**, **Tools**, and gear buttons.
 - **Status bar** — shows the current terminal's negotiated security details (cipher, MAC, key exchange, host key algorithm) and a **PQ Safe** badge for post-quantum key exchange.
-- **Tools / Find / gear** — the **gear** opens Settings (terminal settings, shortcuts, connection defaults, command library, keyword highlighting, credential vault, known hosts, import/export, diagnostics, updates). **Tools** holds local shells, serial consoles, the byte inspector, the input composer, session logs, transcripts, and the scratchpad. **Find** (`Ctrl+Shift+F`) opens the terminal search bar.
+- **Tools / Find / gear** — the **gear** opens Settings (terminal settings, shortcuts, connection defaults, command library, keyword highlighting, credential vault, known hosts, import/export, diagnostics, updates). **Tools** holds local shells, serial consoles, the byte inspector, the input composer, session logs, transcripts, and the scratchpad. **Find** (`Ctrl+F`) opens the terminal search bar.
 - **Save / disconnect** — right-click the tab to save, disconnect, reconnect, or close a session.
 
 ### Device Manager
@@ -70,7 +70,7 @@ The Device Manager lists saved devices in folders. Right-click a folder to add s
 
 ### Header
 
-The header holds the **gear** (Settings) button, the **Tools** menu, and **Find** (`Ctrl+Shift+F`). Settings opens with `Ctrl+,`.
+The header holds the **gear** (Settings) button, the **Tools** menu, and **Find** (`Ctrl+F`). Settings opens with `Ctrl+,`.
 
 ### Status bar
 
@@ -90,7 +90,7 @@ Every command has an editable key. The defaults cover sessions and tabs, the ter
 | Disconnect active tab | Alt+D |
 | Active sessions | Alt+Z |
 | Next tab / Previous tab | Ctrl+Tab / Ctrl+Shift+Tab |
-| Find in terminal | Ctrl+Shift+F |
+| Find in terminal | Ctrl+F |
 | Copy selection | Ctrl+Shift+C, Ctrl+Insert |
 | Paste | Ctrl+Shift+V, Shift+Insert |
 | Toggle the Device Manager | Alt+M |

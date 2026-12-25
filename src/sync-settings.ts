@@ -338,8 +338,11 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
 
   nowButton.addEventListener("click", async () => {
     try {
-      await deps.syncNow();
-      await refresh();
+      const result = await deps.syncNow();
+      const status = await refresh();
+      if (status?.configured) {
+        summary.textContent = `${summary.textContent}\n${syncRunSummary(result)}`;
+      }
       deps.onSyncApplied?.();
     } catch (reason) {
       showError(errorMessage(reason));
@@ -357,6 +360,7 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
     try {
       await deps.syncDisconnect();
       await refresh();
+      deps.onSyncApplied?.();
     } catch (reason) {
       showError(errorMessage(reason));
     }

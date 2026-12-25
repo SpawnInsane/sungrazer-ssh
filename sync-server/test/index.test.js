@@ -565,6 +565,29 @@ test('Stripe webhook with stale timestamp returns 400', async () => {
   assert.equal(res.status, 400, `expected 400 but got ${res.status}`);
 });
 
+test('Stripe webhook with future timestamp beyond tolerance returns 400', async () => {
+  const env = createEnv({
+    PUBLIC_URL: 'https://example.com',
+    STRIPE_WEBHOOK_SECRET: 'whsec_test_123'
+  });
+  const storage = new InMemoryStorage();
+  const worker = createWorker({ env, storage });
+  const payload = { type: 'ping', data: { object: {} } };
+  const futureTimestamp = Math.floor(Date.now() / 1000) + 6 * 60;
+  const body = JSON.stringify(payload);
+  const sig = hmacHex(env.STRIPE_WEBHOOK_SECRET, `${futureTimestamp}.${body}`);
+  const sigHeader = `t=${futureTimestamp},v1=${sig}`;
+  const res = await worker(new Request('https://example.com/v1/stripe/webhook', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Stripe-Signature': sigHeader
+    },
+    body
+  }));
+  assert.equal(res.status, 400, `expected 400 but got ${res.status}`);
+});
+
 test('GET /v1/claim returns accountKey for unclaimed completed session, then 404 on second call', async () => {
   const env = createEnv({ PUBLIC_URL: 'https://example.com' });
   const storage = new InMemoryStorage();
@@ -1553,6 +1576,30 @@ test('D1 consumeCheckoutSession requires the matching claim token hash, includin
   const recovered = await storage.consumeCheckoutSession('cs_d1_crash', tokenHash);
   assert.equal(recovered.accountKey, 'leftover-key');
   assert.equal(await storage.consumeCheckoutSession('cs_d1_crash', tokenHash), null);
+});
+
+test('D1 consumeCheckoutSession recovery returns a leftover key to exactly one concurrent caller', async () => {
+  const storage = createD1Storage(createSqliteD1());
+  const tokenHash = sha256hex('race-recovery-token');
+  await storage.createCheckoutSession({
+    id: 'cs_d1_recovery_race',
+    accountId: 'acct_d1',
+    accountKey: 'leftover-race-key',
+    claimTokenHash: tokenHash,
+    status: 'completed',
+    claimed: 1
+  });
+
+  const results = await Promise.all([
+    storage.consumeCheckoutSession('cs_d1_recovery_race', tokenHash),
+    storage.consumeCheckoutSession('cs_d1_recovery_race', tokenHash),
+    storage.consumeCheckoutSession('cs_d1_recovery_race', tokenHash)
+  ]);
+  const winners = results.filter(Boolean);
+  assert.equal(winners.length, 1, 'exactly one caller receives the recovered key');
+  assert.equal(winners[0].accountKey, 'leftover-race-key');
+  const session = await storage.findCheckoutSession('cs_d1_recovery_race');
+  assert.equal(session.accountKey, '', 'the leftover key is cleared after recovery');
 });
 
 test('InMemory consumeCheckoutSession rejects a mismatched claim token hash', async () => {

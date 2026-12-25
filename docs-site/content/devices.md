@@ -27,7 +27,7 @@ Toolbar buttons expand or collapse every folder at once, switch the list to **co
 
 ## Search
 
-Search matches name, folder, host, username, description, or protocol. End a search with `/` to match folders recursively. Use the terminal search bar (**Find**, `Ctrl+Shift+F`) for live output queries.
+Search matches name, folder, host, username, description, or protocol. End a search with `/` to match folders recursively. Use the terminal search bar (**Find**, `Ctrl+F`) for live output queries.
 
 ## Importing and exporting devices
 

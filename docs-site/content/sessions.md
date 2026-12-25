@@ -29,7 +29,7 @@ The active sessions dialog lists every open session with actions: **Disconnect**
 - **Select tab N**: `Alt+1` … `Alt+9`; `Alt+0` for tab 10
 - **Active sessions filter**: filters, disconnects, reconnects, closes in bulk, clones or reorders selected sessions.
 
-Disconnecting keeps the output visible; reconnecting or cloning starts a fresh terminal. Reopening the last saved device tabs takes precedence when an "Open on startup" snapshot exists.
+Disconnecting keeps the output visible; reconnecting or cloning starts a fresh terminal. An "Open on startup" snapshot takes precedence over reopening the last saved device tabs.
 
 ## Terminal settings and reopening tabs
 
@@ -106,7 +106,7 @@ Key bindings cover sessions, tabs, terminal, view, command window, and Settings.
 | Copy selection | Ctrl+Shift+C, Ctrl+Insert |
 | Paste | Ctrl+Shift+V, Shift+Insert |
 | Select all output | Ctrl+Shift+A |
-| Find in terminal | Ctrl+Shift+F |
+| Find in terminal | Ctrl+F |
 | Clear screen | Ctrl+Shift+K |
 | Reset terminal | Not assigned |
 

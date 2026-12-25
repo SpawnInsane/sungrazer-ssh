@@ -223,6 +223,42 @@ impl SecretBackend for OsSecretBackend {
     }
 }
 
+/// Minimal transport interface so setup failure paths can be exercised
+/// without touching a real folder, WebDAV server or relay.
+trait DocumentTransport {
+    fn fetch(&self, provider: &ProviderConfig, secret: Option<&str>) -> Result<Fetched, String>;
+    fn store(
+        &self,
+        provider: &ProviderConfig,
+        secret: Option<&str>,
+        bytes: &[u8],
+        precondition: Option<&str>,
+    ) -> Result<(), TransportError>;
+}
+
+struct OsDocumentTransport;
+
+impl DocumentTransport for OsDocumentTransport {
+    fn fetch(&self, provider: &ProviderConfig, secret: Option<&str>) -> Result<Fetched, String> {
+        tauri::async_runtime::block_on(sync_transport::fetch(provider, secret))
+    }
+
+    fn store(
+        &self,
+        provider: &ProviderConfig,
+        secret: Option<&str>,
+        bytes: &[u8],
+        precondition: Option<&str>,
+    ) -> Result<(), TransportError> {
+        tauri::async_runtime::block_on(sync_transport::store(
+            provider,
+            secret,
+            bytes,
+            precondition,
+        ))
+    }
+}
+
 const SYNC_SECRET_NAMES: [&str; 3] = [KEY_DATA_KEY, KEY_WEBDAV_PASSWORD, KEY_RELAY_TOKEN];
 
 type SecretSnapshot = Vec<(String, Option<Zeroizing<String>>)>;
@@ -244,6 +280,12 @@ fn restore_secrets(backend: &impl SecretBackend, snapshot: &SecretSnapshot) {
             Some(value) => backend.set(name, value.as_str()),
             None => backend.delete(name),
         };
+    }
+}
+
+fn clear_sync_secrets(backend: &impl SecretBackend) {
+    for name in SYNC_SECRET_NAMES {
+        let _ = backend.delete(name);
     }
 }
 
@@ -462,12 +504,15 @@ fn build_provider(
 }
 
 /// Load the provider secret from the credential store.
-fn provider_secret(config: &SyncConfig) -> Result<Option<Zeroizing<String>>, String> {
+fn provider_secret_with(
+    backend: &impl SecretBackend,
+    config: &SyncConfig,
+) -> Result<Option<Zeroizing<String>>, String> {
     match config.provider.provider.as_str() {
-        "webdav" => keychain_get(KEY_WEBDAV_PASSWORD)?.map(Some).ok_or_else(|| {
+        "webdav" => backend.get(KEY_WEBDAV_PASSWORD)?.map(Some).ok_or_else(|| {
             "The WebDAV password is missing from the credential store. Set up sync again.".to_string()
         }),
-        "relay" => keychain_get(KEY_RELAY_TOKEN)?.map(Some).ok_or_else(|| {
+        "relay" => backend.get(KEY_RELAY_TOKEN)?.map(Some).ok_or_else(|| {
             "The Sungrazer Sync account key is missing from the credential store. Set up sync again."
                 .to_string()
         }),
@@ -502,14 +547,6 @@ fn store_secrets_with(
         }
     }
     backend.set(KEY_DATA_KEY, key.to_base64().as_str())
-}
-
-fn store_secrets(
-    config: &SyncConfig,
-    key: &SyncKey,
-    secret: &Option<Zeroizing<String>>,
-) -> Result<(), String> {
-    store_secrets_with(&OsSecretBackend, config, key, secret)
 }
 
 fn load_data_key() -> Result<SyncKey, String> {
@@ -614,11 +651,11 @@ fn prune_entries(directory: &Path, keep: usize) {
 
 /// Copy the local library stores before remote changes are applied, keeping
 /// the ten most recent snapshots under `sync/backups/`.
-fn backup_local_library(manager: &SyncManager) -> Result<(), String> {
+fn backup_local_library(manager: &SyncManager) -> Result<Option<PathBuf>, String> {
     let profiles = manager.base.join("profiles.json");
     let credentials = manager.base.join("credentials.json");
     if !profiles.exists() && !credentials.exists() {
-        return Ok(());
+        return Ok(None);
     }
     let root = manager.directory.join(BACKUP_DIR);
     fs::create_dir_all(&root).map_err(|_| "Could not create the sync backup folder.".to_string())?;
@@ -637,6 +674,30 @@ fn backup_local_library(manager: &SyncManager) -> Result<(), String> {
         }
     }
     prune_entries(&root, 10);
+    Ok(Some(directory))
+}
+
+/// Put `profiles.json` and `credentials.json` back exactly as they were before
+/// a failed setup attempt, removing files that did not exist yet.
+fn restore_local_library(manager: &SyncManager, backup: Option<&Path>) -> Result<(), String> {
+    for name in ["profiles.json", "credentials.json"] {
+        let target = manager.base.join(name);
+        let source = backup.map(|directory| directory.join(name));
+        match source {
+            Some(source) if source.exists() => {
+                fs::copy(&source, &target)
+                    .map_err(|_| "Could not restore the local library.".to_string())?;
+            }
+            _ => match fs::remove_file(&target) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err("Could not restore the local library.".into()),
+            },
+        }
+    }
+    if let Some(directory) = backup {
+        let _ = fs::remove_dir_all(directory);
+    }
     Ok(())
 }
 
@@ -722,13 +783,35 @@ fn run_sync_loop_with_progress(
     key: &SyncKey,
     progress: Option<ProgressCallback<'_>>,
 ) -> Result<SyncRunResult, String> {
-    let secret = provider_secret(&config)?;
+    run_sync_loop_with_backend(
+        manager,
+        profiles,
+        vault,
+        config,
+        state,
+        key,
+        progress,
+        &OsSecretBackend,
+        &OsDocumentTransport,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_sync_loop_with_backend(
+    manager: &SyncManager,
+    profiles: &Profiles,
+    vault: &Vault,
+    config: SyncConfig,
+    state: SyncState,
+    key: &SyncKey,
+    progress: Option<ProgressCallback<'_>>,
+    backend: &impl SecretBackend,
+    transport: &impl DocumentTransport,
+) -> Result<SyncRunResult, String> {
+    let secret = provider_secret_with(backend, &config)?;
     for _attempt in 0..MAX_ATTEMPTS {
         report_progress(progress, "connecting", 0, 1);
-        let fetched = tauri::async_runtime::block_on(sync_transport::fetch(
-            &config.provider,
-            secret_str(&secret),
-        ))?;
+        let fetched = transport.fetch(&config.provider, secret_str(&secret))?;
         report_progress(progress, "connecting", 1, 1);
         let (mut document, etag) = match fetched {
             Fetched::Missing => {
@@ -780,12 +863,12 @@ fn run_sync_loop_with_progress(
             document.records = records;
             let bytes = sync_model::encode_document(&document)?;
             report_progress(progress, "uploading", 0, 1);
-            match tauri::async_runtime::block_on(sync_transport::store(
+            match transport.store(
                 &config.provider,
                 secret_str(&secret),
                 &bytes,
                 etag.as_deref().or(Some("*")),
-            )) {
+            ) {
                 Ok(()) => {}
                 Err(TransportError::Conflict) => continue,
                 Err(TransportError::Message(message)) => return Err(message),
@@ -795,7 +878,7 @@ fn run_sync_loop_with_progress(
         let conflict_count = conflicts.len();
         report_progress(progress, "finishing", 0, 1);
         if !local_changes.is_empty() {
-            backup_local_library(manager)?;
+            let _ = backup_local_library(manager)?;
         }
         apply_local_changes(profiles, vault, local_changes)?;
         working_state.records = state_records;
@@ -822,14 +905,49 @@ fn create_sync(
     request: &SyncSetupRequest,
     progress: Option<ProgressCallback<'_>>,
 ) -> Result<SyncSetupResult, String> {
+    create_sync_with_backend(
+        manager,
+        profiles,
+        vault,
+        request,
+        progress,
+        &OsSecretBackend,
+    )
+}
+
+fn create_sync_with_backend(
+    manager: &SyncManager,
+    profiles: &Profiles,
+    vault: &Vault,
+    request: &SyncSetupRequest,
+    progress: Option<ProgressCallback<'_>>,
+    backend: &impl SecretBackend,
+) -> Result<SyncSetupResult, String> {
+    create_sync_with_backend_and_transport(
+        manager,
+        profiles,
+        vault,
+        request,
+        progress,
+        backend,
+        &OsDocumentTransport,
+    )
+}
+
+fn create_sync_with_backend_and_transport(
+    manager: &SyncManager,
+    profiles: &Profiles,
+    vault: &Vault,
+    request: &SyncSetupRequest,
+    progress: Option<ProgressCallback<'_>>,
+    backend: &impl SecretBackend,
+    transport: &impl DocumentTransport,
+) -> Result<SyncSetupResult, String> {
     let (provider, secret) = build_provider(request)?;
     let device_name = normalize_device_name(request.device_name.clone())?;
     sync_crypto::validate_new_passphrase(&request.passphrase)?;
     report_progress(progress, "connecting", 0, 1);
-    let fetched = tauri::async_runtime::block_on(sync_transport::fetch(
-        &provider,
-        secret_str(&secret),
-    ))?;
+    let fetched = transport.fetch(&provider, secret_str(&secret))?;
     report_progress(progress, "connecting", 1, 1);
     if matches!(fetched, Fetched::Present { .. }) {
         return Err(
@@ -877,40 +995,65 @@ fn create_sync(
     // Archive losing local payloads before the upload can make them
     // unrecoverable on a later apply failure.
     archive_conflicts(manager, &key, &conflicts)?;
+    // Persist secrets before uploading so a successful remote write can never
+    // be left without its key material. Restore any previous secrets if the
+    // upload itself fails.
+    let snapshot = snapshot_secrets(backend)?;
+    if let Err(error) = store_secrets_with(backend, &config, &key, &secret) {
+        restore_secrets(backend, &snapshot);
+        return Err(error);
+    }
     report_progress(progress, "uploading", 0, 1);
-    match tauri::async_runtime::block_on(sync_transport::store(
-        &config.provider,
-        secret_str(&secret),
-        &bytes,
-        None,
-    )) {
+    match transport.store(&config.provider, secret_str(&secret), &bytes, None) {
         Ok(()) => {}
         Err(TransportError::Conflict) => {
+            restore_secrets(backend, &snapshot);
             return Err(
                 "A sync already exists at this location. Join it instead of creating a new one."
                     .to_string(),
-            )
+            );
         }
-        Err(error) => return Err(error.message()),
+        Err(error) => {
+            restore_secrets(backend, &snapshot);
+            return Err(error.message());
+        }
     }
     report_progress(progress, "uploading", 1, 1);
-    // Persist the key only after the document exists remotely.
-    store_secrets(&config, &key, &secret)?;
+    state.records = state_records;
+    state.last_sync_at = Some(timestamp());
+    state.last_result = Some(summary_line(pulled, pushed, conflict_count));
     report_progress(progress, "finishing", 0, 1);
     let finish = (|| -> Result<(), String> {
-        apply_local_changes(profiles, vault, local_changes)?;
-        state.records = state_records;
-        state.last_sync_at = Some(timestamp());
-        state.last_result = Some(summary_line(pulled, pushed, conflict_count));
-        save_state(manager, &state)?;
-        save_config(manager, &config)?;
-        Ok(())
+        let backup = backup_local_library(manager)?;
+        let result = (|| -> Result<(), String> {
+            save_state(manager, &state)?;
+            save_config(manager, &config)?;
+            apply_local_changes(profiles, vault, local_changes)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = restore_local_library(manager, backup.as_deref());
+        }
+        result
     })();
-    if let Err(error) = finish {
+    if finish.is_err() {
+        // The remote document exists, so return its one-time recovery code
+        // instead of losing it. Clear local setup state and secrets so the
+        // device can retry cleanly; the recovery code still unlocks the sync.
         let _ = fs::remove_file(manager.directory.join(CONFIG_FILE));
         let _ = fs::remove_file(manager.directory.join(STATE_FILE));
-        let _ = keychain_delete(KEY_DATA_KEY);
-        return Err(error);
+        clear_sync_secrets(backend);
+        report_progress(progress, "finishing", 1, 1);
+        report_progress(progress, "done", 1, 1);
+        return Ok(SyncSetupResult {
+            run: SyncRunResult {
+                status: unconfigured_status(),
+                pulled,
+                pushed,
+                conflicts: conflict_count,
+            },
+            recovery_code: Some(recovery_code),
+        });
     }
     report_progress(progress, "finishing", 1, 1);
     report_progress(progress, "done", 1, 1);
@@ -952,6 +1095,26 @@ fn join_sync_with_backend(
     progress: Option<ProgressCallback<'_>>,
     backend: &impl SecretBackend,
 ) -> Result<SyncSetupResult, String> {
+    join_sync_with_backend_and_transport(
+        manager,
+        profiles,
+        vault,
+        request,
+        progress,
+        backend,
+        &OsDocumentTransport,
+    )
+}
+
+fn join_sync_with_backend_and_transport(
+    manager: &SyncManager,
+    profiles: &Profiles,
+    vault: &Vault,
+    request: &SyncSetupRequest,
+    progress: Option<ProgressCallback<'_>>,
+    backend: &impl SecretBackend,
+    transport: &impl DocumentTransport,
+) -> Result<SyncSetupResult, String> {
     let (provider, secret) = build_provider(request)?;
     let device_name = normalize_device_name(request.device_name.clone())?;
     if request.passphrase.is_empty() {
@@ -962,10 +1125,7 @@ fn join_sync_with_backend(
         });
     }
     report_progress(progress, "connecting", 0, 1);
-    let fetched = tauri::async_runtime::block_on(sync_transport::fetch(
-        &provider,
-        secret_str(&secret),
-    ))?;
+    let fetched = transport.fetch(&provider, secret_str(&secret))?;
     report_progress(progress, "connecting", 1, 1);
     let bytes = match fetched {
         Fetched::Missing => {
@@ -1028,28 +1188,57 @@ fn join_sync_with_backend(
         report_progress(progress, "syncing", done, total);
     }
     state.records = state_records;
+    let pulled_count = changes.len();
     report_progress(progress, "finishing", 0, 1);
-    // Snapshot every keychain entry this join may overwrite or delete so a
-    // failed apply/save restores a still-valid existing key instead of
-    // destroying it.
+    // Snapshot every keychain entry and the local library before a join may
+    // overwrite or delete them, so a failed apply/save restores the device
+    // exactly as it was before the attempt.
     let snapshot = snapshot_secrets(backend)?;
+    let backup = backup_local_library(manager)?;
     let finish = (|| -> Result<(), String> {
         store_secrets_with(backend, &config, &key, &secret)?;
-        backup_local_library(manager)?;
-        apply_local_changes(profiles, vault, changes)?;
         save_state(manager, &state)?;
         save_config(manager, &config)?;
+        apply_local_changes(profiles, vault, changes)?;
         Ok(())
     })();
     if let Err(error) = finish {
-        // Roll back the key material and config so a failed join leaves the
-        // device exactly as it was before the attempt.
         restore_secrets(backend, &snapshot);
+        let _ = restore_local_library(manager, backup.as_deref());
         let _ = fs::remove_file(manager.directory.join(CONFIG_FILE));
         let _ = fs::remove_file(manager.directory.join(STATE_FILE));
         return Err(error);
     }
-    let run = run_sync_loop_with_progress(manager, profiles, vault, config, state, &key, None)?;
+    // The join itself is complete at this point. A failure in this follow-up
+    // sync must not turn setup into an error that leaves sync configured but
+    // unreachable on retry; record it as a non-fatal sync error instead.
+    let run = match run_sync_loop_with_backend(
+        manager,
+        profiles,
+        vault,
+        config.clone(),
+        state.clone(),
+        &key,
+        progress,
+        backend,
+        transport,
+    ) {
+        Ok(run) => run,
+        Err(error) => {
+            record_failure(manager, &error);
+            let status_state = load_state(manager).ok().flatten().unwrap_or_else(|| {
+                let mut fallback = state.clone();
+                fallback.last_result = Some(error.clone());
+                fallback
+            });
+            SyncRunResult {
+                status: status_from_parts(&config, Some(&status_state)),
+                pulled: pulled_count,
+                pushed: 0,
+                conflicts: 0,
+            }
+        }
+    };
     report_progress(progress, "finishing", 1, 1);
     report_progress(progress, "done", 1, 1);
     Ok(SyncSetupResult {
@@ -1809,6 +1998,51 @@ mod tests {
         }
     }
 
+    struct FakeTransport {
+        fetch_bytes: Option<Vec<u8>>,
+        store_error: Option<String>,
+        fetch_calls: std::cell::Cell<usize>,
+        store_calls: std::cell::Cell<usize>,
+    }
+
+    impl FakeTransport {
+        fn new(fetch_bytes: Option<Vec<u8>>, store_error: Option<&str>) -> Self {
+            Self {
+                fetch_bytes,
+                store_error: store_error.map(str::to_string),
+                fetch_calls: std::cell::Cell::new(0),
+                store_calls: std::cell::Cell::new(0),
+            }
+        }
+    }
+
+    impl DocumentTransport for FakeTransport {
+        fn fetch(&self, _provider: &ProviderConfig, _secret: Option<&str>) -> Result<Fetched, String> {
+            self.fetch_calls.set(self.fetch_calls.get() + 1);
+            Ok(match &self.fetch_bytes {
+                Some(bytes) => Fetched::Present {
+                    bytes: bytes.clone(),
+                    etag: Some("etag".into()),
+                },
+                None => Fetched::Missing,
+            })
+        }
+
+        fn store(
+            &self,
+            _provider: &ProviderConfig,
+            _secret: Option<&str>,
+            _bytes: &[u8],
+            _precondition: Option<&str>,
+        ) -> Result<(), TransportError> {
+            self.store_calls.set(self.store_calls.get() + 1);
+            match &self.store_error {
+                Some(error) => Err(TransportError::Message(error.clone())),
+                None => Ok(()),
+            }
+        }
+    }
+
     #[test]
     fn sync_loop_rejects_a_mismatched_saved_login_setting() {
         let directory = tempfile::tempdir().unwrap();
@@ -1984,6 +2218,280 @@ mod tests {
             "a failed join must restore the previous provider secret"
         );
         assert!(!stored.contains_key(KEY_RELAY_TOKEN));
+    }
+
+    #[test]
+    fn failed_create_upload_rolls_back_secrets() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base);
+        let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::from([
+            (KEY_DATA_KEY.to_string(), "old-key".to_string()),
+            (KEY_WEBDAV_PASSWORD.to_string(), "old-password".to_string()),
+        ])));
+        let transport = FakeTransport::new(None, Some("upload failed"));
+        let mut create = request("webdav");
+        create.action = "create".into();
+        create.webdav_url = Some("https://cloud.example/dav".into());
+        create.username = Some("alice".into());
+        create.secret = Some("new-password".into());
+        let error = create_sync_with_backend_and_transport(
+            &manager, &profiles, &vault, &create, None, &backend, &transport,
+        )
+        .unwrap_err();
+        assert!(error.contains("upload failed"), "unexpected error: {error}");
+        assert_eq!(transport.store_calls.get(), 1);
+        let stored = backend.0.borrow();
+        assert_eq!(
+            stored.get(KEY_DATA_KEY).map(String::as_str),
+            Some("old-key")
+        );
+        assert_eq!(
+            stored.get(KEY_WEBDAV_PASSWORD).map(String::as_str),
+            Some("old-password")
+        );
+        assert!(!stored.contains_key(KEY_RELAY_TOKEN));
+        assert!(load_config(&manager).unwrap().is_none());
+    }
+
+    #[test]
+    fn failed_create_finish_returns_recovery_code_and_clears_secrets() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        fs::create_dir_all(&manager.directory).unwrap();
+        fs::create_dir_all(manager.directory.join(STATE_FILE)).unwrap();
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base);
+        let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let transport = FakeTransport::new(None, None);
+        let mut create = request("webdav");
+        create.action = "create".into();
+        create.webdav_url = Some("https://cloud.example/dav".into());
+        create.username = Some("alice".into());
+        create.secret = Some("new-password".into());
+        let result = create_sync_with_backend_and_transport(
+            &manager, &profiles, &vault, &create, None, &backend, &transport,
+        )
+        .unwrap();
+        assert!(
+            result.recovery_code.is_some(),
+            "a successful upload must still return its one-time recovery code"
+        );
+        assert!(!result.run.status.configured);
+        assert_eq!(transport.store_calls.get(), 1);
+        assert!(!manager.directory.join(CONFIG_FILE).exists());
+        let stored = backend.0.borrow();
+        assert!(!stored.contains_key(KEY_DATA_KEY));
+        assert!(
+            !stored.contains_key(KEY_WEBDAV_PASSWORD),
+            "finish cleanup must clear the provider secret too"
+        );
+        assert!(!stored.contains_key(KEY_RELAY_TOKEN));
+    }
+
+    #[test]
+    fn failed_join_restores_local_library_and_secrets() {
+        let directory = tempfile::tempdir().unwrap();
+        let cloud = directory.path().join("cloud");
+        fs::create_dir_all(&cloud).unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base.clone());
+        let local_id = Uuid::new_v4();
+        let local_payload = serde_json::to_vec(&serde_json::json!({
+            "id": local_id, "name": "Local switch", "group": "Lab",
+            "host": "10.0.0.1", "username": "netops"
+        }))
+        .unwrap();
+        profiles
+            .apply_sync(vec![(local_id, local_payload)], vec![])
+            .unwrap();
+        let before_profiles = fs::read(base.join("profiles.json")).unwrap();
+
+        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1).unwrap();
+        let remote_device_id = Uuid::new_v4();
+        let remote_device_payload = serde_json::to_vec(&serde_json::json!({
+            "id": remote_device_id, "name": "Remote switch", "group": "Lab",
+            "host": "10.0.0.2", "username": "netops"
+        }))
+        .unwrap();
+        let bad_login_id = Uuid::new_v4();
+        let bad_login_payload = serde_json::to_vec(&serde_json::json!({
+            "id": bad_login_id, "name": "Bad login", "username": "bad user",
+            "scope": "shared"
+        }))
+        .unwrap();
+        let revision = sync_model::Revision {
+            ms: 1_000,
+            counter: 0,
+        };
+        let other_device = Uuid::new_v4().to_string();
+        let mut records = BTreeMap::new();
+        for (kind, id, payload) in [
+            (
+                RecordKind::Device,
+                remote_device_id,
+                remote_device_payload,
+            ),
+            (
+                RecordKind::Credential,
+                bad_login_id,
+                bad_login_payload,
+            ),
+        ] {
+            let aad =
+                sync_model::record_aad(kind, &id.to_string(), revision, &other_device, false);
+            let sealed = sync_crypto::seal(&key, &aad, &payload).unwrap();
+            records.insert(
+                sync_model::record_key(kind, &id.to_string()),
+                sync_model::SyncRecord {
+                    kind,
+                    id: id.to_string(),
+                    updated_at: revision,
+                    device_id: other_device.clone(),
+                    deleted: false,
+                    sealed,
+                },
+            );
+        }
+        let remote = SyncDocument {
+            format: DOCUMENT_FORMAT.to_string(),
+            version: DOCUMENT_VERSION,
+            include_credentials: false,
+            envelope,
+            records,
+        };
+        let bytes = sync_model::encode_document(&remote).unwrap();
+        let transport = FakeTransport::new(Some(bytes), None);
+        let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::from([
+            (KEY_DATA_KEY.to_string(), "old-key".to_string()),
+            (KEY_WEBDAV_PASSWORD.to_string(), "old-password".to_string()),
+        ])));
+        let mut join = request("folder");
+        join.action = "join".into();
+        join.folder = Some(cloud.to_string_lossy().to_string());
+        join.passphrase = "correct horse battery".into();
+        let error = join_sync_with_backend_and_transport(
+            &manager, &profiles, &vault, &join, None, &backend, &transport,
+        )
+        .unwrap_err();
+        assert!(error.contains("invalid username"), "unexpected error: {error}");
+        assert!(load_config(&manager).unwrap().is_none());
+        assert!(load_state(&manager).unwrap().is_none());
+        assert_eq!(
+            fs::read(base.join("profiles.json")).unwrap(),
+            before_profiles,
+            "failed join must restore the profiles file exactly"
+        );
+        assert!(
+            !base.join("credentials.json").exists(),
+            "failed join must not leave a new credentials file"
+        );
+        let stored = backend.0.borrow();
+        assert_eq!(
+            stored.get(KEY_DATA_KEY).map(String::as_str),
+            Some("old-key")
+        );
+        assert_eq!(
+            stored.get(KEY_WEBDAV_PASSWORD).map(String::as_str),
+            Some("old-password")
+        );
+        let snapshot = profiles.sync_snapshot().unwrap();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].0, local_id);
+    }
+
+    #[test]
+    fn join_final_push_failure_is_non_fatal_and_reports_progress() {
+        let directory = tempfile::tempdir().unwrap();
+        let cloud = directory.path().join("cloud");
+        fs::create_dir_all(&cloud).unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base);
+        let local_id = Uuid::new_v4();
+        let local_payload = serde_json::to_vec(&serde_json::json!({
+            "id": local_id, "name": "Local switch", "group": "Lab",
+            "host": "10.0.0.1", "username": "netops"
+        }))
+        .unwrap();
+        profiles
+            .apply_sync(vec![(local_id, local_payload)], vec![])
+            .unwrap();
+
+        let (_key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1).unwrap();
+        let remote = SyncDocument {
+            format: DOCUMENT_FORMAT.to_string(),
+            version: DOCUMENT_VERSION,
+            include_credentials: false,
+            envelope,
+            records: BTreeMap::new(),
+        };
+        let bytes = sync_model::encode_document(&remote).unwrap();
+        let transport = FakeTransport::new(Some(bytes), Some("push failed"));
+        let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let events = std::cell::RefCell::new(Vec::new());
+        let progress = |event: SyncProgress| {
+            events
+                .borrow_mut()
+                .push((event.stage, event.done, event.total));
+        };
+        let mut join = request("folder");
+        join.action = "join".into();
+        join.folder = Some(cloud.to_string_lossy().to_string());
+        join.passphrase = "correct horse battery".into();
+        let result = join_sync_with_backend_and_transport(
+            &manager,
+            &profiles,
+            &vault,
+            &join,
+            Some(&progress),
+            &backend,
+            &transport,
+        )
+        .unwrap();
+        assert!(result.recovery_code.is_none());
+        assert!(result.run.status.configured);
+        assert!(
+            result
+                .run
+                .status
+                .last_result
+                .as_deref()
+                .unwrap_or("")
+                .contains("push failed"),
+            "push failure should be surfaced as a sync error"
+        );
+        assert_eq!(transport.fetch_calls.get(), 2);
+        assert_eq!(transport.store_calls.get(), 1);
+        assert!(
+            load_config(&manager).unwrap().is_some(),
+            "the join must stay configured so the next sync can retry"
+        );
+        let saved_state = load_state(&manager).unwrap().unwrap();
+        assert!(saved_state
+            .last_result
+            .as_deref()
+            .unwrap_or("")
+            .contains("push failed"));
+        let stages: Vec<String> = events
+            .borrow()
+            .iter()
+            .map(|(stage, _, _)| stage.clone())
+            .collect();
+        assert!(
+            stages.iter().any(|stage| stage == "uploading"),
+            "progress callback must reach the follow-up sync: {stages:?}"
+        );
     }
 
     #[test]
