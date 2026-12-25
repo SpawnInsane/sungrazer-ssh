@@ -751,10 +751,13 @@ export function createWorker(config = {}) {
     }
 
     // The claim link is delivered by email; it never appears in Stripe's
-    // success URL or dashboard. Only its hash is stored server-side.
+    // success URL or dashboard. Only its hash is stored server-side. Store the
+    // hash before sending so a retry overwrites it, and mark the session
+    // completed only after the email is accepted: if sending fails, return a
+    // retryable error so Stripe redelivers the event and the buyer still gets
+    // their one-time link.
     const claimToken = generateAccountKey();
     await storage.updateCheckoutSession(sessionRec.id, {
-      status: 'completed',
       claimTokenHash: sha256hex(claimToken)
     });
     const recipient = account.email || customerEmail || null;
@@ -768,10 +771,12 @@ export function createWorker(config = {}) {
           text: claimEmailText(claimUrl),
           html: claimEmailHtml(claimUrl)
         });
-      } catch {
+      } catch (error) {
         console.error('claim email could not be sent');
+        return { error: 'claim email could not be sent', status: 500 };
       }
     }
+    await storage.updateCheckoutSession(sessionRec.id, { status: 'completed' });
   }
 
   async function handleSubscriptionUpdated(event) {
@@ -851,9 +856,13 @@ export function createWorker(config = {}) {
     }
 
     switch (event.type) {
-      case 'checkout.session.completed':
-        await handleCheckoutSessionCompleted(event);
+      case 'checkout.session.completed': {
+        const result = await handleCheckoutSessionCompleted(event);
+        if (result && result.error) {
+          return jsonResponse(result.status || 500, { error: result.error });
+        }
         break;
+      }
       case 'customer.subscription.updated':
         await handleSubscriptionUpdated(event);
         break;

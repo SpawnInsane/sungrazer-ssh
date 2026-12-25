@@ -226,7 +226,7 @@ export function schemeIdFor(name: string, existingIds: readonly string[]): strin
   const base = `${CUSTOM_SCHEME_PREFIX}${slug}`;
   let id = base;
   let suffix = 2;
-  while (existingIds.includes(id) || id === SYSTEM_SCHEME || id in colourSchemes) id = `${base}-${suffix++}`;
+  while (existingIds.includes(id) || id === SYSTEM_SCHEME || Object.hasOwn(colourSchemes, id)) id = `${base}-${suffix++}`;
   return id;
 }
 
@@ -275,11 +275,14 @@ export function resolveSchemeWithCustom(custom: readonly CustomScheme[], id: str
   if (id === SYSTEM_SCHEME) return colourSchemes[prefersDark ? "dark" : "light"];
   const own = custom.find((scheme) => scheme.id === id);
   if (own) return { id: own.id, name: own.name, provenance: "Custom scheme imported or edited by you.", theme: own.theme };
-  return colourSchemes[id as Exclude<keyof typeof colourSchemes, never>] ?? colourSchemes.dark;
+  const bundled = Object.hasOwn(colourSchemes, id)
+    ? colourSchemes[id as Exclude<keyof typeof colourSchemes, never>]
+    : undefined;
+  return bundled ?? colourSchemes.dark;
 }
 
 export function isKnownScheme(id: string, custom: readonly CustomScheme[]): boolean {
-  return id === SYSTEM_SCHEME || id in colourSchemes || custom.some((scheme) => scheme.id === id);
+  return id === SYSTEM_SCHEME || Object.hasOwn(colourSchemes, id) || custom.some((scheme) => scheme.id === id);
 }
 
 function sameScheme(left: CustomScheme, right: CustomScheme): boolean {

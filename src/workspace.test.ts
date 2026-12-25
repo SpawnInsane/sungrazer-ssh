@@ -111,6 +111,16 @@ describe("terminal preferences", () => {
     expect(() => readTerminalPreferences({ term: "tn3270" })).toThrow(/terminal type/i);
   });
 
+  it("accepts bundled, system and custom scheme ids for a device theme", () => {
+    expect(readTerminalPreferences({ theme: "solarized" }).theme).toBe("solarized");
+    expect(readTerminalPreferences({ theme: "system" }).theme).toBe("system");
+    expect(readTerminalPreferences({ theme: "custom-ocean-2" }).theme).toBe("custom-ocean-2");
+    expect(readTerminalPreferences({ theme: "" }).theme).toBeNull();
+    expect(() => readTerminalPreferences({ theme: "Not A Scheme" })).toThrow(/theme/i);
+    expect(() => readTerminalPreferences({ theme: "__proto__" })).toThrow(/theme/i);
+    expect(() => readTerminalPreferences({ theme: 42 })).toThrow(/theme/i);
+  });
+
   it("reads the full per-device appearance profile", () => {
     const prefs = readTerminalPreferences({
       fontFamily: "JetBrains Mono",

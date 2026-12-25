@@ -2928,7 +2928,13 @@ function paintSyncProgress(stage: SyncProgressStage, done = 1, total = 1) {
 
 function openSyncProgress() {
   if (syncProgressOpen || syncProgressDialog.open) return;
-  if (document.querySelector("dialog[open]:not(#settings-window)")) return;
+  // The Sync pane lives inside the Settings dialog, so Settings being modal
+  // must not block the ring; only some other modal dialog (for example a
+  // confirmation prompt) does. The ring opens above Settings in the top layer.
+  const blocked = Array.from(document.querySelectorAll<HTMLDialogElement>("dialog[open]")).some(
+    (dialog) => dialog !== syncProgressDialog && dialog.id !== "settings-window",
+  );
+  if (blocked) return;
   syncProgressDialog.showModal();
   syncProgressOpen = true;
 }
@@ -2984,7 +2990,9 @@ const syncSettings = bindSyncSettings({
 });
 
 // Background sync (or a sync triggered elsewhere) can change the library while
-// the window is open, so refresh the device list, vault and Sync pane.
+// the window is open, so refresh the device list, vault and Sync pane when it
+// finishes. `sync-progress` events only move the ring for a foreground run
+// started by runSyncWithProgress; a background poll never opens the ring.
 if (desktop.isDesktop()) {
   void listen<{ stage: SyncProgressStage; done?: number; total?: number }>("sync-progress", (event) => {
     if (!syncProgressActive) return;
