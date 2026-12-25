@@ -241,10 +241,13 @@ function mergeReviews(reviews, { label = "full diff, no truncation" } = {}) {
   const summary = `Reviewed all ${reviews.length} diff chunks (${label}).${
     summaries.length ? `\n\n${summaries.join("\n\n")}` : ""
   }`;
-  // Only a single chunk saw the whole delta, so only it can safely judge
-  // whether a prior finding was resolved; for several chunks fall back to the
-  // conservative overlap rule in carryOverFindings.
-  return { verdict, summary, blocking, notes, resolvedPrior: null };
+  // Confirmations are trusted only when every chunk reported them; each chunk
+  // judged the full prior list, so the union is the set of findings resolved.
+  const resolvedLists = reviews.map((review) => review.resolvedPrior);
+  const resolvedPrior = resolvedLists.every((list) => Array.isArray(list))
+    ? [...new Set(resolvedLists.flat())].sort((left, right) => left - right)
+    : null;
+  return { verdict, summary, blocking, notes, resolvedPrior };
 }
 
 /** The bot review recorded for this commit, if it can be trusted to decide. */
@@ -306,7 +309,11 @@ function findPreviousReview(reviews, headSha, login = "github-actions[bot]", isA
   return candidates[0] || null;
 }
 
-/** File path of a `diff --git` header line, tolerating quoted paths. */
+/**
+ * File path of a `diff --git` header line, tolerating quoted paths. For a
+ * rename this is the new (b/) path, so a finding recorded against the old path
+ * never matches a hunk and is carried over — conservative by design.
+ */
 function diffPath(line) {
   const match = /^diff --git (?:"a\/(.*?)"|a\/(.*?)) (?:"b\/(.*?)"|b\/(.*?))$/.exec(line);
   if (!match) return null;
@@ -341,6 +348,8 @@ function hunkRanges(diff) {
     const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
     if (hunk && current) {
       const start = Number(hunk[1]);
+      // A zero-count hunk (pure deletion, or a pure insertion's empty old side)
+      // still gets a one-line span at its start so that boundary is re-judged.
       const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
       if (!ranges.has(current)) ranges.set(current, []);
       ranges.get(current).push([start, start + Math.max(count, 1) - 1]);
@@ -527,7 +536,7 @@ function buildPrompt({ repository, number, title, body, diff, discussion, part, 
         "Do not report style preferences, naming, or speculation about code you cannot see.",
         'When previous discussion is included, a maintainer answer to an earlier finding is evidence. Do not raise that finding again unless the answer is demonstrably wrong, and say exactly what it gets wrong if you do. Findings that were already fixed in a later commit are not findings.',
         prior
-          ? 'This review covers only a delta. Previous blocking findings are listed with P numbers: decide each one against this delta and the discussion. A finding is resolved only when this delta changes the lines it points at, or a maintainer answered it; put the numbers of resolved findings in "resolved_prior". Keep every unresolved finding under "blocking" with the same file, line, title and detail.'
+          ? 'This review covers only a delta. Previous blocking findings are listed with P numbers: decide each one against this delta and the discussion. A finding is resolved only when this delta changes the lines it points at, or a maintainer answered it; put the numbers of resolved findings in "resolved_prior". Every prior finding must appear in exactly one place: under "blocking" with the same file, line, title and detail if unresolved, or as a number in "resolved_prior" if resolved. Never omit one.'
           : "",
         "Answer with a single JSON object and nothing else:",
         prior

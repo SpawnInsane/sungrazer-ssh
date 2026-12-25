@@ -68,6 +68,20 @@ assert.deepEqual(merged.notes, ["Add a test."]);
 assert.match(merged.summary, /Reviewed all 2 diff chunks \(full diff, no truncation\)/);
 assert.match(merged.summary, /Part 1: Frontend looks fine/);
 assert.match(merged.summary, /Part 2: Worker leaks the key/);
+assert.equal(merged.resolvedPrior, null, "no confirmations reported -> overlap fallback");
+
+// Confirmations merge as a union when every chunk reported them, and fall back
+// to null when any chunk omitted the field.
+const mergedConfirm = mergeReviews([
+  { verdict: "comment", summary: "a", blocking: [], notes: [], resolvedPrior: [1, 2] },
+  { verdict: "comment", summary: "b", blocking: [], notes: [], resolvedPrior: [2, 3] },
+]);
+assert.deepEqual(mergedConfirm.resolvedPrior, [1, 2, 3]);
+const mergedOmitted = mergeReviews([
+  { verdict: "comment", summary: "a", blocking: [], notes: [], resolvedPrior: [1] },
+  { verdict: "comment", summary: "b", blocking: [], notes: [], resolvedPrior: null },
+]);
+assert.equal(mergedOmitted.resolvedPrior, null);
 assert.equal(splitDiffSections("diff --git a/x b/x\n+hi\n").length, 1);
 
 // Unknown verdicts are treated as comments.
