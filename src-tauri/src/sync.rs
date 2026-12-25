@@ -877,10 +877,18 @@ fn run_sync_loop_with_backend(
         }
         let conflict_count = conflicts.len();
         report_progress(progress, "finishing", 0, 1);
-        if !local_changes.is_empty() {
-            let _ = backup_local_library(manager)?;
+        let backup = if local_changes.is_empty() {
+            None
+        } else {
+            backup_local_library(manager)?
+        };
+        if let Err(error) = apply_local_changes(profiles, vault, local_changes) {
+            // A partial apply (profiles written, vault rejected a login) must
+            // not leave the library ahead of the saved sync state: put the
+            // pre-apply snapshot back so the next sync starts from it.
+            let _ = restore_local_library(manager, backup.as_deref());
+            return Err(error);
         }
-        apply_local_changes(profiles, vault, local_changes)?;
         working_state.records = state_records;
         working_state.last_sync_at = Some(timestamp());
         working_state.last_result = Some(summary_line(pulled, pushed, conflict_count));
@@ -1014,8 +1022,18 @@ fn create_sync_with_backend_and_transport(
             );
         }
         Err(error) => {
-            restore_secrets(backend, &snapshot);
-            return Err(error.message());
+            // A failed upload may still have reached the server (the response
+            // was lost). Check before restoring the old secrets and dropping
+            // the one-time recovery code; if our document is there, continue
+            // as a success so the code is returned and the config is saved.
+            let landed = matches!(
+                transport.fetch(&config.provider, secret_str(&secret)),
+                Ok(Fetched::Present { bytes: fetched, .. }) if fetched == bytes
+            );
+            if !landed {
+                restore_secrets(backend, &snapshot);
+                return Err(error.message());
+            }
         }
     }
     report_progress(progress, "uploading", 1, 1);
@@ -2255,6 +2273,175 @@ mod tests {
         );
         assert!(!stored.contains_key(KEY_RELAY_TOKEN));
         assert!(load_config(&manager).unwrap().is_none());
+    }
+
+    struct LandingFailureTransport {
+        stored: std::cell::RefCell<Option<Vec<u8>>>,
+    }
+
+    impl DocumentTransport for LandingFailureTransport {
+        fn fetch(
+            &self,
+            _provider: &ProviderConfig,
+            _secret: Option<&str>,
+        ) -> Result<Fetched, String> {
+            Ok(match &*self.stored.borrow() {
+                Some(bytes) => Fetched::Present {
+                    bytes: bytes.clone(),
+                    etag: Some("etag".into()),
+                },
+                None => Fetched::Missing,
+            })
+        }
+
+        fn store(
+            &self,
+            _provider: &ProviderConfig,
+            _secret: Option<&str>,
+            bytes: &[u8],
+            _precondition: Option<&str>,
+        ) -> Result<(), TransportError> {
+            // The write reaches the server but the response is lost.
+            *self.stored.borrow_mut() = Some(bytes.to_vec());
+            Err(TransportError::Message("connection reset".into()))
+        }
+    }
+
+    #[test]
+    fn create_recovers_when_upload_lands_but_response_is_lost() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base);
+        let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let transport = LandingFailureTransport {
+            stored: std::cell::RefCell::new(None),
+        };
+        let mut create = request("webdav");
+        create.action = "create".into();
+        create.webdav_url = Some("https://cloud.example/dav".into());
+        create.username = Some("alice".into());
+        create.secret = Some("new-password".into());
+        let result = create_sync_with_backend_and_transport(
+            &manager, &profiles, &vault, &create, None, &backend, &transport,
+        )
+        .unwrap();
+        assert!(
+            result.recovery_code.is_some(),
+            "an upload that landed despite the error must still return its recovery code"
+        );
+        assert!(
+            load_config(&manager).unwrap().is_some(),
+            "the config is saved once the upload is confirmed"
+        );
+        assert!(backend.0.borrow().contains_key(KEY_DATA_KEY));
+    }
+
+    #[test]
+    fn sync_loop_apply_failure_restores_local_library() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base.clone());
+        let local_id = Uuid::new_v4();
+        let local_payload = serde_json::to_vec(&serde_json::json!({
+            "id": local_id, "name": "Local switch", "group": "Lab",
+            "host": "10.0.0.1", "username": "netops"
+        }))
+        .unwrap();
+        profiles
+            .apply_sync(vec![(local_id, local_payload)], vec![])
+            .unwrap();
+        let before_profiles = fs::read(base.join("profiles.json")).unwrap();
+
+        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1).unwrap();
+        let remote_device_id = Uuid::new_v4();
+        let remote_device_payload = serde_json::to_vec(&serde_json::json!({
+            "id": remote_device_id, "name": "Remote switch", "group": "Lab",
+            "host": "10.0.0.2", "username": "netops"
+        }))
+        .unwrap();
+        let bad_login_id = Uuid::new_v4();
+        let bad_login_payload = serde_json::to_vec(&serde_json::json!({
+            "id": bad_login_id, "name": "Bad login", "username": "bad user",
+            "scope": "shared"
+        }))
+        .unwrap();
+        let revision = sync_model::Revision {
+            ms: 1_000,
+            counter: 0,
+        };
+        let other_device = Uuid::new_v4().to_string();
+        let mut records = BTreeMap::new();
+        for (kind, id, payload) in [
+            (
+                RecordKind::Device,
+                remote_device_id,
+                remote_device_payload,
+            ),
+            (RecordKind::Credential, bad_login_id, bad_login_payload),
+        ] {
+            let aad =
+                sync_model::record_aad(kind, &id.to_string(), revision, &other_device, false);
+            let sealed = sync_crypto::seal(&key, &aad, &payload).unwrap();
+            records.insert(
+                sync_model::record_key(kind, &id.to_string()),
+                sync_model::SyncRecord {
+                    kind,
+                    id: id.to_string(),
+                    updated_at: revision,
+                    device_id: other_device.clone(),
+                    deleted: false,
+                    sealed,
+                },
+            );
+        }
+        let remote = SyncDocument {
+            format: DOCUMENT_FORMAT.to_string(),
+            version: DOCUMENT_VERSION,
+            include_credentials: false,
+            envelope,
+            records,
+        };
+        let bytes = sync_model::encode_document(&remote).unwrap();
+        let transport = FakeTransport::new(Some(bytes), None);
+        let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let config = SyncConfig {
+            provider: ProviderConfig {
+                provider: "folder".into(),
+                folder: Some(directory.path().to_string_lossy().to_string()),
+                webdav_url: None,
+                relay_url: None,
+                username: None,
+            },
+            device_name: "A".into(),
+            include_credentials: false,
+        };
+        let error = run_sync_loop_with_backend(
+            &manager,
+            &profiles,
+            &vault,
+            config,
+            SyncState::new(Uuid::new_v4().to_string()),
+            &key,
+            None,
+            &backend,
+            &transport,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("invalid username"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(
+            fs::read(base.join("profiles.json")).unwrap(),
+            before_profiles,
+            "a failed apply restores the local library snapshot taken before it"
+        );
     }
 
     #[test]

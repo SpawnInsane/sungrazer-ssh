@@ -26,3 +26,5 @@
 - Importing a device backup now merges its custom colour schemes with your local schemes instead of replacing them, remaps colliding ids, and reports how many were added or skipped.
 - The docs site now sanitizes release-note HTML and link/image URLs, sends a restrictive Content-Security-Policy, and the sync relay enforces atomic conditional document writes and treats Stripe cancellation as terminal.
 - Sync relay account claims are now single-use and atomic without reactivating accounts; recovery emails are rate-limited per account and per IP, and imported custom-scheme merges report schemes dropped by a full library.
+- Sync no longer leaves a half-applied device library when applying pulled changes fails, keeps the one-time recovery code when a new sync upload reaches its storage but the response is lost, and stores a device's custom colour scheme choice instead of rejecting the profile.
+- The sync relay marks a completed checkout only after its claim email was accepted, so a temporary email outage retries instead of losing the buyer's one-time claim link.

@@ -169,7 +169,10 @@ export const ansiSlots = [
 
 /** Look up a registered scheme by id. `system` is a mode, not a palette. */
 export function findScheme(id: string): ColourScheme | undefined {
-  return id === SYSTEM_SCHEME ? undefined : colourSchemes[id as Exclude<SchemeId, "system">];
+  // Own-property check: `colourSchemes` inherits Object.prototype, so a plain
+  // index lookup would return `toString`, `constructor` and friends.
+  if (id === SYSTEM_SCHEME || !Object.hasOwn(colourSchemes, id)) return undefined;
+  return colourSchemes[id as Exclude<SchemeId, "system">];
 }
 
 /** Look up a complete theme by scheme id. `system` resolves via resolveScheme instead. */
@@ -179,7 +182,7 @@ export function getTheme(id: Exclude<SchemeId, "system">): ITheme {
 
 /** Is this scheme id a registry key the settings may store? */
 export function isKnownSchemeId(id: string): boolean {
-  return id === SYSTEM_SCHEME || id in colourSchemes;
+  return id === SYSTEM_SCHEME || Object.hasOwn(colourSchemes, id);
 }
 
 /**

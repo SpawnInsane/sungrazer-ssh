@@ -70,4 +70,12 @@ describe("colour-scheme registry", () => {
     expect(getTheme("dark")).toBe(colourSchemes.dark.theme);
     expect(isKnownSchemeId("does-not-exist")).toBe(false);
   });
+
+  it("does not treat inherited prototype keys as scheme ids", () => {
+    for (const id of ["toString", "constructor", "hasOwnProperty", "__proto__", "valueOf"]) {
+      expect(isKnownSchemeId(id), id).toBe(false);
+      expect(findScheme(id), id).toBeUndefined();
+      expect(resolveScheme(id, true).id, id).toBe(DEFAULT_SCHEME);
+    }
+  });
 });

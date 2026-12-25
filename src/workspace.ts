@@ -184,8 +184,21 @@ export function readTerminalPreferences(value: unknown): DeviceTerminalPreferenc
     }
     return trimmed || null;
   })();
+  const themeId = (input: unknown): string | null => {
+    if (input == null || input === "") return null;
+    if (typeof input !== "string") throw new Error("Invalid terminal theme.");
+    const id = input.trim();
+    // Bundled scheme ids, `system` and custom `custom-<slug>` ids all fit this
+    // shape; anything else cannot name a scheme. Unknown but well-formed ids
+    // are allowed so a profile or backup from another install keeps its scheme
+    // choice, and resolveSchemeWithCustom falls back to the default theme.
+    if (id.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)) {
+      throw new Error("Invalid terminal theme.");
+    }
+    return id;
+  };
   return {
-    theme: choice("theme", data.theme, ["dark", "light", "solarized", "system"] as const),
+    theme: themeId(data.theme),
     fontSize: integer("font size", data.fontSize, 10, 32),
     scrollback: integer("scrollback", data.scrollback, 100, 128000),
     columns: integer("columns", data.columns, 2, 1000),

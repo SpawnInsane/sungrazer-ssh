@@ -229,7 +229,8 @@ export type TerminalCursorInactive = "outline" | "block" | "bar" | "underline" |
 export type TerminalType = "xterm-256color" | "xterm" | "vt100" | "vt102" | "vt220" | "vt320" | "ansi" | "scoansi" | "linux" | "dumb";
 
 export interface DeviceTerminalPreferences {
-  theme?: TerminalTheme | null;
+  /** A bundled scheme id, `system`, or a custom scheme id; unknown ids fall back to dark. */
+  theme?: string | null;
   fontSize?: number | null;
   scrollback?: number | null;
   columns?: number | null;

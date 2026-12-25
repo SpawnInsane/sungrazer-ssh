@@ -882,7 +882,8 @@ test('webhook replay and out-of-order events cannot reactivate a cancelled subsc
     STRIPE_WEBHOOK_SECRET: 'whsec_test_123'
   });
   const storage = new InMemoryStorage();
-  const worker = createWorker({ env, storage });
+  const email = { async send() {} };
+  const worker = createWorker({ env, storage, email });
   const send = async (payload) => {
     const timestamp = Math.floor(Date.now() / 1000);
     const body = JSON.stringify(payload);
@@ -951,7 +952,8 @@ test('a partially processed checkout completes idempotently', async () => {
     STRIPE_WEBHOOK_SECRET: 'whsec_test_123'
   });
   const storage = new InMemoryStorage();
-  const worker = createWorker({ env, storage });
+  const email = { async send() {} };
+  const worker = createWorker({ env, storage, email });
   await storage.createCheckoutSession({
     id: 'cs_partial',
     accountId: 'acct_partial',
@@ -1784,4 +1786,70 @@ test('claim returns 404 instead of a stale key after a recovery reset rotated ke
   assert.equal(res.status, 404);
   const body = await res.json();
   assert.equal(body.accountKey, undefined, 'stale key is never returned');
+});
+
+test('a failed claim email leaves the checkout retryable instead of losing the claim link', async () => {
+  const env = createEnv({
+    PUBLIC_URL: 'https://example.com',
+    STRIPE_WEBHOOK_SECRET: 'whsec_test_123'
+  });
+  const storage = new InMemoryStorage();
+  const sent = [];
+  let failNext = true;
+  const email = {
+    async send(message) {
+      if (failNext) {
+        failNext = false;
+        throw new Error('Resend responded 503');
+      }
+      sent.push(message);
+    }
+  };
+  const worker = createWorker({ env, storage, email });
+  await storage.createCheckoutSession({
+    id: 'cs_retry_mail',
+    accountId: 'acct_retry_mail',
+    accountKey: 'retry-mail-key',
+    status: 'pending',
+    claimed: 0
+  });
+  const payload = {
+    type: 'checkout.session.completed',
+    data: {
+      object: {
+        id: 'cs_retry_mail',
+        subscription: 'sub_retry_mail',
+        customer: 'cus_retry_mail',
+        customer_details: { email: 'retry@example.com' }
+      }
+    }
+  };
+  const timestamp = Math.floor(Date.now() / 1000);
+  const body = JSON.stringify(payload);
+  const sig = hmacHex(env.STRIPE_WEBHOOK_SECRET, `${timestamp}.${body}`);
+  const deliver = () => worker(new Request('https://example.com/v1/stripe/webhook', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Stripe-Signature': `t=${timestamp},v1=${sig}` },
+    body
+  }));
+
+  // First delivery: the email fails, so the webhook returns a retryable error
+  // and the session is not marked completed.
+  const first = await deliver();
+  assert.equal(first.status, 500);
+  assert.equal((await storage.findCheckoutSession('cs_retry_mail')).status, 'pending');
+  assert.equal(sent.length, 0);
+
+  // Stripe redelivers: a fresh token is emailed and the session completes.
+  const retry = await deliver();
+  assert.equal(retry.status, 200);
+  assert.equal(sent.length, 1);
+  const claimLine = sent[0].text
+    .split('\n')
+    .find((line) => line.startsWith('https://example.com/claim.html?session_id=cs_retry_mail'));
+  assert.ok(claimLine, 'retry sends a fresh claim link');
+  const token = new URL(claimLine).searchParams.get('token');
+  const session = await storage.findCheckoutSession('cs_retry_mail');
+  assert.equal(session.status, 'completed');
+  assert.equal(session.claimTokenHash, sha256hex(token));
 });
