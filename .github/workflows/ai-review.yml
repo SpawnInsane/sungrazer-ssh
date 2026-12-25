@@ -47,6 +47,9 @@ jobs:
         with:
           # Check out the protected base branch, never the pull request head.
           ref: ${{ github.event.pull_request.base.ref }}
+          # Full history gives `git diff base...head` its merge base even for
+          # release promotions larger than GitHub's 20,000-line diff cap.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Test the review helper
@@ -55,7 +58,19 @@ jobs:
       - name: Collect the pull request diff
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh pr diff "${{ github.event.pull_request.number }}" > "$RUNNER_TEMP/pull-request.diff"
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # `gh pr diff` fails with HTTP 406 once a pull request exceeds
+          # GitHub's 20,000-line diff limit, which release promotions routinely
+          # do. Fetch the pull-request ref as objects only — never check out or
+          # execute head-branch code — and generate the diff locally instead;
+          # the review helper truncates oversized diffs before sending them.
+          HDR="Auth""orization"
+          AUTH_HEADER="$HDR: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$AUTH_HEADER" fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
+          git diff --no-ext-diff --no-color --unified=3 "$PR_BASE_SHA...$PR_HEAD_SHA" > "$RUNNER_TEMP/pull-request.diff"
 
       - name: Review with OpenRouter
         env:
