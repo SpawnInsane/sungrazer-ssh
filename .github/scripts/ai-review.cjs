@@ -12,7 +12,9 @@
 // Environment:
 //   OPENROUTER_API_KEY   required to run a review (otherwise the job skips)
 //   OPENROUTER_MODEL     optional, defaults to openrouter/auto
-//   OPENROUTER_MAX_DIFF  optional, defaults to 60000 characters
+//   OPENROUTER_MAX_DIFF  optional, maximum characters per diff chunk (defaults
+//                        to 60000); the full diff is split into chunks and every
+//                        chunk is reviewed, never truncated
 //   OPENROUTER_DRY_RUN   "1" prints the review instead of submitting it
 //   AI_REVIEW_ENFORCE    "0" keeps the job green even when changes are requested
 //   GITHUB_TOKEN, GITHUB_REPOSITORY, PR_NUMBER, PR_TITLE, PR_BODY,
@@ -110,7 +112,7 @@ function parseReview(raw) {
     }
   }
   if (!parsed || typeof parsed !== "object") {
-    return { verdict: "comment", summary: text.slice(0, 2000), blocking: [], notes: [] };
+    throw new Error("OpenRouter returned an unparseable review.");
   }
 
   const entries = (value) =>
@@ -130,6 +132,99 @@ function parseReview(raw) {
     blocking: entries(parsed.blocking),
     notes: (Array.isArray(parsed.notes) ? parsed.notes : []).filter((note) => typeof note === "string").map((note) => note.trim()).filter(Boolean),
   };
+}
+
+/** Split a unified diff into file sections keyed by each `diff --git` header. */
+function splitDiffSections(diff) {
+  const text = String(diff || "");
+  const starts = [];
+  const pattern = /^diff --git /gm;
+  let match;
+  while ((match = pattern.exec(text)) !== null) starts.push(match.index);
+  if (starts.length === 0) return text.trim() ? [{ path: "(diff)", text }] : [];
+  return starts.map((start, index) => {
+    const section = text.slice(start, index + 1 < starts.length ? starts[index + 1] : text.length);
+    const header = section.split(/\r?\n/, 1)[0];
+    const path = /^diff --git a\/(.*?) b\//.exec(header)?.[1] || "(diff)";
+    return { path, text: section };
+  });
+}
+
+function splitLargeSection(section, maxChars) {
+  if (section.text.length <= maxChars) return [section.text];
+  const lines = section.text.split("\n");
+  const header = lines[0] || "";
+  const body = lines.slice(1).join("\n");
+  const budget = Math.max(1000, maxChars - header.length - 80);
+  const parts = [];
+  let buffer = "";
+  const flush = () => {
+    if (buffer) {
+      parts.push(buffer);
+      buffer = "";
+    }
+  };
+  for (const line of body.split("\n")) {
+    const piece = `${line}\n`;
+    if (piece.length > budget) {
+      flush();
+      for (let index = 0; index < piece.length; index += budget) {
+        parts.push(piece.slice(index, index + budget));
+      }
+      continue;
+    }
+    if (buffer && buffer.length + piece.length > budget) flush();
+    buffer += piece;
+  }
+  flush();
+  return parts.map(
+    (part, index) =>
+      `${header}\n# [part ${index + 1} of ${parts.length} of this file's diff]\n${part}`,
+  );
+}
+
+/**
+ * Split a diff into chunks of at most `maxChars` characters that cover every
+ * part of the input. Whole file sections stay together when they fit;
+ * oversized files are split by line. The tail is never dropped.
+ */
+function chunkDiff(diff, maxChars = 60000) {
+  if (!Number.isFinite(maxChars) || maxChars < 2000) {
+    throw new Error("OPENROUTER_MAX_DIFF must be at least 2000 characters.");
+  }
+  const sections = splitDiffSections(diff);
+  if (sections.length === 0) return [];
+  const chunks = [];
+  let current = "";
+  const flush = () => {
+    if (current.trim()) chunks.push(current);
+    current = "";
+  };
+  for (const section of sections) {
+    for (const piece of splitLargeSection(section, maxChars)) {
+      if (current && current.length + piece.length > maxChars) flush();
+      current += piece.endsWith("\n") ? piece : `${piece}\n`;
+    }
+  }
+  flush();
+  return chunks;
+}
+
+function mergeReviews(reviews) {
+  if (!reviews.length) throw new Error("No diff chunks were reviewed.");
+  if (reviews.length === 1) return reviews[0];
+  const blocking = reviews.flatMap((review) => review.blocking || []);
+  const notes = reviews.flatMap((review) => review.notes || []);
+  const verdict = reviews.some((review) => review.verdict === "request_changes")
+    ? "request_changes"
+    : "comment";
+  const summaries = reviews
+    .map((review, index) => (review.summary ? `Part ${index + 1}: ${review.summary}` : ""))
+    .filter(Boolean);
+  const summary = `Reviewed all ${reviews.length} diff chunks (full diff, no truncation).${
+    summaries.length ? `\n\n${summaries.join("\n\n")}` : ""
+  }`;
+  return { verdict, summary, blocking, notes };
 }
 
 /** The bot review recorded for this commit, if it can be trusted to decide. */
@@ -172,7 +267,12 @@ function formatFinding(finding, index) {
   return `${index}. ${location} — ${title}${detail}`;
 }
 
-function buildReviewBody({ review, model, sha, truncated }) {
+function buildReviewBody({ review, model, sha, truncated, chunks }) {
+  const scope = truncated
+    ? " on a truncated diff"
+    : chunks > 1
+      ? ` across ${chunks} diff chunks (full diff)`
+      : "";
   const lines = [
     MARKER,
     `${SHA_MARKER} ${sha} -->`,
@@ -193,7 +293,7 @@ function buildReviewBody({ review, model, sha, truncated }) {
   }
   lines.push(
     "---",
-    `_Automated review from \`${model}\`${truncated ? " on a truncated diff" : ""}. It can be wrong: reply on this pull request if you disagree._`,
+    `_Automated review from \`${model}\`${scope}. It can be wrong: reply on this pull request if you disagree._`,
   );
   return lines.join("\n").slice(0, 60000);
 }
@@ -219,7 +319,7 @@ async function github(path, init = {}) {
   return response.status === 204 ? null : response.json();
 }
 
-function buildPrompt({ repository, number, title, body, diff, discussion }) {
+function buildPrompt({ repository, number, title, body, diff, discussion, part }) {
   return [
     {
       role: "system",
@@ -242,7 +342,7 @@ function buildPrompt({ repository, number, title, body, diff, discussion }) {
         body.trim() ? `Description:\n${body.trim().slice(0, 4000)}` : "Description: (empty)",
         discussion ? `\nPrevious review discussion (newest last):\n${discussion}` : "",
         "",
-        "Diff:",
+        part ? `Diff (part ${part}; review this chunk for defects, and do not assume this fragment is the whole change):` : "Diff:",
         "```diff",
         diff,
         "```",
@@ -269,6 +369,20 @@ async function openRouterReview(messages) {
   const content = JSON.parse(text).choices?.[0]?.message?.content;
   if (typeof content !== "string" || !content.trim()) throw new Error("OpenRouter returned an empty review.");
   return { content, model };
+}
+
+async function reviewChunk(messages) {
+  let lastError;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      const { content, model } = await openRouterReview(messages);
+      return { review: parseReview(content), model };
+    } catch (error) {
+      lastError = error;
+      if (attempt < 2) console.log(`Retrying diff chunk after error: ${error.message}`);
+    }
+  }
+  throw lastError;
 }
 
 async function dismissPreviousReviews(reviews, login, currentSha) {
@@ -321,10 +435,11 @@ async function main() {
   }
 
   const raw = readFileSync(process.env.PR_DIFF_FILE, "utf8");
-  const maxDiff = Number(process.env.OPENROUTER_MAX_DIFF || 60000);
-  const truncated = raw.length > maxDiff;
-  const diff = truncated ? `${raw.slice(0, maxDiff)}\n\n[diff truncated after ${maxDiff} characters]` : raw;
-  const emptyDiff = raw.trim().length === 0;
+  const maxChunkChars = Number(process.env.OPENROUTER_MAX_DIFF || 60000);
+  const chunks = raw.trim() ? chunkDiff(raw, maxChunkChars) : [];
+  if (raw.trim() && chunks.length === 0) {
+    throw new Error("Could not split the pull request diff into review chunks.");
+  }
 
   // Earlier reviews and maintainer replies, so a finding that was answered or
   // fixed is not raised again. Comments are optional: a failure here must not
@@ -337,17 +452,43 @@ async function main() {
   }
   const discussion = buildDiscussion({ reviews, comments, login });
 
-  const messages = buildPrompt({
-    repository,
-    number,
-    title: process.env.PR_TITLE || "",
-    body: process.env.PR_BODY || "",
-    diff: emptyDiff ? "(no diff)" : diff,
-    discussion,
-  });
-  const { content, model } = await openRouterReview(messages);
-  const review = parseReview(content);
-  const body = buildReviewBody({ review, model, sha: headSha, truncated });
+  let review;
+  let model = "";
+  if (chunks.length === 0) {
+    const result = await reviewChunk(
+      buildPrompt({
+        repository,
+        number,
+        title: process.env.PR_TITLE || "",
+        body: process.env.PR_BODY || "",
+        diff: "(no diff)",
+        discussion,
+      }),
+    );
+    review = result.review;
+    model = result.model;
+  } else {
+    const chunkReviews = [];
+    console.log(`Reviewing full diff in ${chunks.length} chunk(s), up to ${maxChunkChars} characters each.`);
+    for (const [index, chunk] of chunks.entries()) {
+      console.log(`Reviewing diff chunk ${index + 1}/${chunks.length} (${chunk.length} characters)…`);
+      const result = await reviewChunk(
+        buildPrompt({
+          repository,
+          number,
+          title: process.env.PR_TITLE || "",
+          body: process.env.PR_BODY || "",
+          diff: chunk,
+          discussion,
+          part: `${index + 1} of ${chunks.length}`,
+        }),
+      );
+      chunkReviews.push(result.review);
+      model = result.model;
+    }
+    review = mergeReviews(chunkReviews);
+  }
+  const body = buildReviewBody({ review, model, sha: headSha, truncated: false, chunks: chunks.length });
 
   if (process.env.OPENROUTER_DRY_RUN === "1") {
     process.stdout.write(`${body}\n`);
@@ -379,4 +520,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { alreadyReviewed, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, cleanComment, isTrustedPeer, normalizeVerdict, parseReview, stripHtmlComments };
+module.exports = { alreadyReviewed, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, chunkDiff, cleanComment, isTrustedPeer, mergeReviews, normalizeVerdict, parseReview, splitDiffSections, stripHtmlComments };
