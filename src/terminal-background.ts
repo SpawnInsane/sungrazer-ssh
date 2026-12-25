@@ -75,8 +75,21 @@ export function validateBackgroundImage(value: unknown): string {
   if (value == null || value === "") return "";
   if (typeof value !== "string") throw new Error("Background images must be a PNG, JPEG, WebP, or GIF data URL.");
   if (value.length > MAX_BACKGROUND_IMAGE_LENGTH) throw new Error("That image is too large to use as a terminal background.");
-  if (!RASTER_DATA_URL.test(value)) {
+  const match = RASTER_DATA_URL.exec(value);
+  if (!match) {
     throw new Error("Background images must be a PNG, JPEG, WebP, or GIF data URL (SVG and remote URLs are not allowed).");
+  }
+  const declared = match[1];
+  const binary = globalThis.atob(value.slice(value.indexOf(",") + 1));
+  const bytes = Array.from(binary.slice(0, 12), (character) => character.charCodeAt(0));
+  const ascii = (start: number, end: number) => String.fromCharCode(...bytes.slice(start, end));
+  const isPng = bytes[0] === 0x89 && ascii(1, 4) === "PNG" && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+  const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  const isGif = (ascii(0, 6) === "GIF87a" || ascii(0, 6) === "GIF89a");
+  const isWebp = ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP";
+  const detected = isPng ? "png" : isJpeg ? "jpeg" : isGif ? "gif" : isWebp ? "webp" : null;
+  if (!detected || detected !== declared) {
+    throw new Error("Background images must be a PNG, JPEG, WebP, or GIF data URL whose bytes match the image type.");
   }
   return value;
 }

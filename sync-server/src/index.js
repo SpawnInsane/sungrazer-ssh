@@ -6,7 +6,7 @@ import { createEmailClient } from './email.js';
 
 const MAX_BODY_SIZE = 1024 * 1024; // 1 MiB
 const DEFAULT_RECOVERY_TTL_MINUTES = 30;
-const DEFAULT_RECOVERY_COOLDOWN_SECONDS = 60;
+const DEFAULT_RECOVERY_COOLDOWN_SECONDS = 300;
 const DEFAULT_RECOVERY_IP_WINDOW_SECONDS = 15 * 60;
 const DEFAULT_RECOVERY_IP_LIMIT = 5;
 const DEFAULT_RECOVERY_ACCOUNT_WINDOW_SECONDS = 60 * 60;
@@ -871,7 +871,7 @@ export function createWorker(config = {}) {
 
     const session = await storage.findCheckoutSession(sessionId);
     if (!session) return jsonResponse(404, { error: 'session not found' });
-    if (!session.claimTokenHash || !claimToken || sha256hex(claimToken) !== session.claimTokenHash) {
+    if (!session.claimTokenHash || !claimToken || !secureEqual(sha256hex(claimToken), session.claimTokenHash)) {
       return jsonResponse(404, { error: 'claim link is invalid' });
     }
     if (session.status !== 'completed') {
@@ -910,9 +910,7 @@ export function createWorker(config = {}) {
       message: 'If an account exists for that email, a recovery link has been sent.'
     };
     const now = Date.now();
-    const ip = (request.headers.get('CF-Connecting-IP') ||
-      (request.headers.get('X-Forwarded-For') || '').split(',')[0].trim() ||
-      'unknown');
+    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
     const ipWindowMs =
       positiveSetting(env.RECOVERY_IP_WINDOW_SECONDS, DEFAULT_RECOVERY_IP_WINDOW_SECONDS) * 1000;
     const ipLimit = Math.floor(positiveSetting(env.RECOVERY_IP_LIMIT, DEFAULT_RECOVERY_IP_LIMIT));

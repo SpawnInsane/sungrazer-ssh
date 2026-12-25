@@ -2685,7 +2685,9 @@ function refreshSchemeSettings(): void {
     input.setAttribute("aria-label", `${slotLabel(slot)} colour`);
     input.addEventListener("change", () => {
       try {
-        const theme = setSchemeSlot(active.theme, slot, input.value);
+        const current = customSchemes.find((scheme) => scheme.id === active.id);
+        if (!current) return;
+        const theme = setSchemeSlot(current.theme, slot, input.value);
         customSchemes = customSchemes.map((scheme) => scheme.id === active.id ? { ...scheme, theme } : scheme);
         persistCustomSchemes();
       } catch (error) {
@@ -2696,7 +2698,9 @@ function refreshSchemeSettings(): void {
     reset.type = "button";
     reset.setAttribute("aria-label", `Reset ${slotLabel(slot)} colour`);
     reset.addEventListener("click", () => {
-      const theme = resetSchemeSlot(active.theme, slot);
+      const current = customSchemes.find((scheme) => scheme.id === active.id);
+      if (!current) return;
+      const theme = resetSchemeSlot(current.theme, slot);
       customSchemes = customSchemes.map((scheme) => scheme.id === active.id ? { ...scheme, theme } : scheme);
       persistCustomSchemes();
     });

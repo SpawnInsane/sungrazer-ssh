@@ -39,6 +39,8 @@ describe("terminal background", () => {
     expect(validateBackgroundImage("")).toBe("");
     expect(() => validateBackgroundImage("data:image/svg+xml;base64,PHN2Zz4=")).toThrow(/SVG/);
     expect(() => validateBackgroundImage("https://example.com/bg.png")).toThrow(/data URL/);
+    expect(() => validateBackgroundImage("data:image/png;base64,PGh0bWw+PC9odG1sPg==")).toThrow(/bytes match/);
+    expect(() => validateBackgroundImage(`data:image/jpeg;base64,${PNG.split(",")[1]}`)).toThrow(/bytes match/);
     expect(() => validateBackgroundImage(`data:image/png;base64,${"A".repeat(2_000_001)}`)).toThrow(/too large/);
     expect(parseBackgroundImage("data:image/svg+xml;base64,PHN2Zz4=")).toBe("");
     expect(parseBackgroundImage(PNG)).toBe(PNG);
