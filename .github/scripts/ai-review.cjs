@@ -351,29 +351,31 @@ function buildPrompt({ repository, number, title, body, diff, discussion, part }
   ];
 }
 
-async function openRouterReview(messages, { disableReasoning = false } = {}) {
-  const apiKey = process.env.OPENROUTER_API_KEY.trim();
+function reviewRequestBody(messages, { disableReasoning = false } = {}) {
   const model = (process.env.OPENROUTER_MODEL || "openrouter/auto").trim();
-  // deepseek-v4.1-flash treats reasoning.max_tokens as advisory and spends the
-  // whole completion budget thinking (finish_reason=length, empty content), so
-  // ask it for a direct JSON answer from the first attempt.
-  const noReasoning = disableReasoning || /^deepseek\//i.test(model);
+  const effort = (process.env.OPENROUTER_REASONING_EFFORT || "max").trim();
   const body = {
     model,
     messages,
-    max_tokens: disableReasoning ? 16000 : 6000,
+    max_tokens: disableReasoning ? 16000 : Number(process.env.OPENROUTER_MAX_TOKENS || 48000),
     temperature: 0.2,
   };
-  if (noReasoning) {
-    // Fallback when a reasoning model spends the whole first attempt thinking
-    // (finish_reason=length with empty content): ask for a direct JSON answer.
+  if (disableReasoning) {
+    // Fallback only: if the maximum-effort pass returns no content
+    // (finish_reason=length), ask for a direct JSON answer instead.
     body.reasoning = { enabled: false };
   } else {
-    // Reasoning models count thinking tokens against max_tokens and can
-    // otherwise return finish_reason=length with empty content. Bound thinking
-    // so there is always room for the JSON.
-    body.reasoning = { max_tokens: Number(process.env.OPENROUTER_REASONING_TOKENS || 1000) };
+    // Review at maximum reasoning effort by default; enough output tokens are
+    // reserved so the JSON verdict still fits after the thinking budget.
+    body.reasoning = { effort };
   }
+  return body;
+}
+
+async function openRouterReview(messages, options = {}) {
+  const apiKey = process.env.OPENROUTER_API_KEY.trim();
+  const model = (process.env.OPENROUTER_MODEL || "openrouter/auto").trim();
+  const body = reviewRequestBody(messages, options);
   const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -558,4 +560,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { alreadyReviewed, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, chunkDiff, cleanComment, isTrustedPeer, mergeReviews, normalizeVerdict, parseReview, splitDiffSections, stripHtmlComments };
+module.exports = { alreadyReviewed, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, chunkDiff, cleanComment, isTrustedPeer, mergeReviews, normalizeVerdict, parseReview, reviewRequestBody, splitDiffSections, stripHtmlComments };

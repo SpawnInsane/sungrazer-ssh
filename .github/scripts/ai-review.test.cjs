@@ -1,6 +1,6 @@
 // Run with: node .github/scripts/ai-review.test.cjs
 const assert = require("node:assert/strict");
-const { alreadyReviewed, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, chunkDiff, isTrustedPeer, mergeReviews, normalizeVerdict, parseReview, splitDiffSections } = require("./ai-review.cjs");
+const { alreadyReviewed, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, chunkDiff, isTrustedPeer, mergeReviews, normalizeVerdict, parseReview, reviewRequestBody, splitDiffSections } = require("./ai-review.cjs");
 
 // A clean JSON answer.
 const clean = parseReview(JSON.stringify({
@@ -175,5 +175,22 @@ assert.match(withDiscussion[1].content, /answered/);
 assert.match(withDiscussion[0].content, /maintainer answer to an earlier finding is evidence/);
 const withoutDiscussion = buildPrompt({ repository: "o/r", number: "1", title: "t", body: "", diff: "d" });
 assert.equal(withoutDiscussion[1].content.includes("Previous review discussion"), false);
+
+// Maximum reasoning effort is the default review request.
+const savedModel = process.env.OPENROUTER_MODEL;
+const savedEffort = process.env.OPENROUTER_REASONING_EFFORT;
+const savedMaxTokens = process.env.OPENROUTER_MAX_TOKENS;
+delete process.env.OPENROUTER_MODEL;
+delete process.env.OPENROUTER_REASONING_EFFORT;
+delete process.env.OPENROUTER_MAX_TOKENS;
+const defaultRequest = reviewRequestBody([{ role: "user", content: "x" }]);
+assert.deepEqual(defaultRequest.reasoning, { effort: "max" });
+assert.equal(defaultRequest.max_tokens, 48000);
+const fallbackRequest = reviewRequestBody([{ role: "user", content: "x" }], { disableReasoning: true });
+assert.deepEqual(fallbackRequest.reasoning, { enabled: false });
+assert.equal(fallbackRequest.max_tokens, 16000);
+if (savedModel === undefined) delete process.env.OPENROUTER_MODEL; else process.env.OPENROUTER_MODEL = savedModel;
+if (savedEffort === undefined) delete process.env.OPENROUTER_REASONING_EFFORT; else process.env.OPENROUTER_REASONING_EFFORT = savedEffort;
+if (savedMaxTokens === undefined) delete process.env.OPENROUTER_MAX_TOKENS; else process.env.OPENROUTER_MAX_TOKENS = savedMaxTokens;
 
 console.log("ai-review tests passed");
