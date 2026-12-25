@@ -397,6 +397,39 @@ function decodeFindings(body) {
 }
 
 /**
+ * 1-based numbers of prior findings a maintainer has answered since the
+ * previous review: a trusted human review or comment posted after the prior
+ * review's submitted_at that names the finding's file (path or basename) or its
+ * title counts as an answer. The workflow's own reviews never count.
+ */
+function answeredFindings({ findings, priorReview, reviews = [], comments = [], login = "github-actions[bot]" }) {
+  const since = String((priorReview && priorReview.submitted_at) || "");
+  const replies = [];
+  for (const entry of [...(reviews || []), ...(comments || [])]) {
+    if (!isTrustedPeer(entry, login)) continue;
+    if (entry.user && entry.user.login === login) continue;
+    const at = String(entry.submitted_at || entry.created_at || "");
+    if (since && at && at <= since) continue;
+    if (typeof entry.body === "string" && entry.body.trim()) replies.push(entry.body.toLowerCase());
+  }
+  const answered = new Set();
+  if (!replies.length) return answered;
+  (findings || []).forEach((finding, index) => {
+    const file = String(finding.file || "").toLowerCase();
+    const base = file.split("/").pop();
+    const title = String(finding.title || "").toLowerCase();
+    const mentioned = replies.some(
+      (text) =>
+        (file && text.includes(file)) ||
+        (base && base.length > 4 && text.includes(base)) ||
+        (title.length > 12 && text.includes(title)),
+    );
+    if (mentioned) answered.add(index + 1);
+  });
+  return answered;
+}
+
+/**
  * Carry forward blocking findings from the previous review unless the model
  * explicitly confirmed them fixed or answered. `resolvedPrior` is the list of
  * 1-based finding numbers the model marked resolved after seeing the delta and
@@ -407,13 +440,17 @@ function decodeFindings(body) {
  * recovered — the caller must then review the full diff rather than risk
  * silently clearing a block.
  */
-function carryOverFindings({ review, priorReview, delta, resolvedPrior = null }) {
+function carryOverFindings({ review, priorReview, delta, resolvedPrior = null, answeredPrior = null }) {
   if (priorReview.state === "DISMISSED") return { review, carried: [] };
   const previous = decodeFindings(priorReview.body);
   if (previous === null) {
     return priorReview.state === "CHANGES_REQUESTED" ? null : { review, carried: [] };
   }
-  const resolved = Array.isArray(resolvedPrior) ? new Set(resolvedPrior) : null;
+  const answered = answeredPrior instanceof Set ? answeredPrior : new Set(answeredPrior || []);
+  const resolved =
+    Array.isArray(resolvedPrior) || answered.size
+      ? new Set([...(Array.isArray(resolvedPrior) ? resolvedPrior : []), ...answered])
+      : null;
   const ranges = resolved ? null : hunkRanges(delta);
   const stillOpen = (finding, index) => {
     if (resolved) return !resolved.has(index + 1);
@@ -817,11 +854,19 @@ async function main() {
   }
 
   if (incremental && previous) {
+    const answeredPrior = answeredFindings({
+      findings: priorFindings,
+      priorReview: previous,
+      reviews,
+      comments,
+      login,
+    });
     const carried = carryOverFindings({
       review,
       priorReview: previous,
       delta: diff,
       resolvedPrior: review.resolvedPrior ?? null,
+      answeredPrior,
     });
     if (carried) {
       review = carried.review;
@@ -862,4 +907,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { alreadyReviewed, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, carryOverFindings, chunkDiff, chooseReviewDiff, cleanComment, decodeFindings, encodeFindings, findPreviousReview, isTrustedPeer, mapPool, mergeReviews, normalizeVerdict, parseReview, reviewRequestBody, reviewSha, splitDiffSections, stripHtmlComments, touchedFiles };
+module.exports = { alreadyReviewed, answeredFindings, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, carryOverFindings, chunkDiff, chooseReviewDiff, cleanComment, decodeFindings, encodeFindings, findPreviousReview, isTrustedPeer, mapPool, mergeReviews, normalizeVerdict, parseReview, reviewRequestBody, reviewSha, splitDiffSections, stripHtmlComments, touchedFiles };
