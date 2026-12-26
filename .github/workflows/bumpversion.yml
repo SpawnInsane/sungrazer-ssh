@@ -214,6 +214,24 @@ jobs:
           gh release download "$RELEASE_TAG" --pattern latest.json --dir "$RUNNER_TEMP/published" --clobber
           node .github/scripts/verify-update-manifest.cjs "$RUNNER_TEMP/published/latest.json" "$RELEASE_TAG"
 
+  redeploy_website:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Dispatch the website and docs deploy
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # The release is created with GITHUB_TOKEN, so its `release:
+          # published` event does not start deploy-website.yml. Dispatch it
+          # explicitly now that the release is on the feed, so the docs
+          # changelog and website always match the newest stable release.
+          gh workflow run deploy-website.yml --repo "$GITHUB_REPOSITORY" --ref main
+
   reset_release_notes:
     needs: release
     runs-on: ubuntu-latest
