@@ -55,7 +55,7 @@ The **Command window** sends typed text or a saved command to the active session
 
 ## Keyword highlighting and known hosts
 
-- **Settings → Keyword highlighting** keeps named keyword sets. Enabled sets colour matched text in every open terminal. Each rule can set a colour, bold, reverse video, underline, blink, case sensitivity, and whether it is a regular expression. Import `.ini` files read a keyword list with colours, styles, and regex.
+- **Settings → Keyword highlighting** keeps named keyword sets. Enabled sets colour matched text in every open terminal. Each rule can set a colour, bold, reverse video, underline, blink, case sensitivity, and whether it is a regular expression. Import `.ini` files read a keyword list with colours, styles, and regex. Regular-expression rules that can backtrack catastrophically (nested unbounded quantifiers such as `(a+)+`, overlapping quantified alternatives such as `(a|aa)+`, or backreferences such as `\1`) are refused by the editor with a line-numbered error and skipped on import so hostile remote output cannot hang the interface.
 - **Settings → Known hosts** lists `~/.ssh/known_hosts` with key type and SHA-256 fingerprint, and can remove an entry. Removal leaves an audit comment instead of silently dropping the line.
 
 ## Logon automation

@@ -32,7 +32,7 @@ Not synced: the folder order and collapsed state of the device rail, the command
 1. Open **Settings → Sync**.
 2. Pick where the encrypted file should live (cloud folder, WebDAV, or Sungrazer Sync) and fill in its fields.
 3. Choose **Create a new sync**.
-4. Enter a sync passphrase of at least 10 characters and confirm it. Decide whether to **Sync saved logins and passwords** — this setting belongs to the sync itself and carries over to every computer that joins.
+4. Enter a sync passphrase of at least 10 characters and confirm it. Decide whether to **Sync saved logins and passwords** — this setting belongs to the sync itself: it is authenticated into the sync key and every computer that joins must confirm the same choice.
 5. Select **Set up sync**. The recovery code is shown once. Store it somewhere safe (a password manager or printout): it is the only way back in if you forget the passphrase, and it is not stored by the app or by any server.
 6. The first sync uploads the current device library (and logins, if chosen).
 
@@ -40,7 +40,8 @@ Not synced: the folder order and collapsed state of the device rail, the command
 
 1. On the new computer, open **Settings → Sync**, pick the same provider and point it at the same location.
 2. Choose **Join an existing sync** and enter the sync passphrase, or tick **Use recovery code instead** and paste the recovery code.
-3. Select **Set up sync**. The new computer adopts the synced library: devices and logins from the sync replace local copies with the same id, and devices that exist only on the new computer are added to the sync. A copy of the local library is saved under `sync/backups/` before anything is replaced.
+3. Tick **Sync saved logins and passwords** if the existing sync shares them, or leave it unticked if it does not. The setting was fixed when the sync was created and the key envelope authenticates it, so the join refuses to continue when your choice does not match — tick or untick the box to match the existing sync. This explicit confirmation also protects computers joining an older version-1 sync file, where the flag was not yet authenticated.
+4. Select **Set up sync**. The new computer adopts the synced library: devices and logins from the sync replace local copies with the same id, and devices that exist only on the new computer are added to the sync. A copy of the local library is saved under `sync/backups/` before anything is replaced.
 
 ## Running a sync
 
@@ -65,7 +66,7 @@ If another computer saves the file while this one is uploading, the save is reje
 
 ## Guarantees
 
-- Device fields and saved passwords are encrypted with XChaCha20-Poly1305 under a random 256-bit sync key. The passphrase unlocks that key through Argon2id (64 MiB, 3 iterations) and the recovery code wraps it separately.
+- Device fields and saved passwords are encrypted with XChaCha20-Poly1305 under a random 256-bit sync key. The passphrase unlocks that key through Argon2id (64 MiB, 3 iterations) and the recovery code wraps it separately. Both key wraps authenticate whether saved logins travel with the sync, so someone who can write to the storage cannot turn saved-login sharing on (or off) behind the owner's back. Version-1 sync files created before this binding remain readable, but a joining computer must explicitly confirm their saved-login setting.
 - The transport — cloud provider, WebDAV server, or sungrazer.dev — sees only opaque record ids, record kinds, timestamps, device ids, and ciphertext. It never sees hostnames, usernames, automation, or passwords.
 - WebDAV requires HTTPS and uses HTTPS Basic authentication; the password is kept in the operating system credential store. Sungrazer Sync uses HTTPS bearer authentication with the account key.
 - A lapsed Sungrazer Sync subscription pauses syncing (the server answers `402`) and never touches your local devices or logins.
