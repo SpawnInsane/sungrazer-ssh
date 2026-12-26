@@ -84,6 +84,10 @@ When a post-quantum hybrid key exchange is negotiated, the status bar badge turn
 
 **What the app controls**: the per-device key exchange policy. **What the app does not control**: the actual cipher or key exchange negotiated — that is decided by the system OpenSSH client based on its own build and the server's offerings.
 
+## Keyword highlighting and regular-expression safety
+
+Keyword rules marked as regular expressions run in the webview UI thread against every printable run of remote terminal output. A pattern with nested quantifiers (for example `(a+)+`) or backreferences (`\1`, `\k<name>`) can take exponential time on crafted remote output. Before compiling a rule, the app runs a conservative static safety check that rejects those shapes: the keyword editor refuses to save them with a line-numbered error, `.ini` import skips and counts them, and the highlighter ignores any such rules already stored in local settings. Patterns are capped at 2048 characters, and `.ini` files at 1 MB and 500 records. The check rejects known dangerous constructs rather than proving a pattern is linear-time, so treat imported keyword files as trusted configuration and import only files you trust.
+
 ## Update signing and verification
 
 Sungrazer SSH uses in-place, signed updates:
