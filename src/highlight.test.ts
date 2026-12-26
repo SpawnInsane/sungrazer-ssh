@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createHighlighter, highlightText, type KeywordRule } from "./highlight";
+import { createHighlighter, highlightText, regexSafetyError, type KeywordRule } from "./highlight";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -61,6 +61,48 @@ describe("highlightText", () => {
   it("skips regular expressions the browser cannot compile", () => {
     const rule: KeywordRule = { pattern: "(", color: "#00ff00", bold: false, caseSensitive: true, regex: true };
     expect(highlightText("plain", [rule])).toBe("plain");
+  });
+
+  it("rejects unsafe regular expressions before compiling them", () => {
+    for (const pattern of ["(a+)+$", "(a*)*", "(a+)*", "(?:a+){1,}", "(\\w+)+", "(a+){2,}", "(a{1,3})+", "(a)\\1", "\\k<name>"]) {
+      expect(regexSafetyError(pattern), pattern).not.toBeNull();
+    }
+    for (const pattern of ["ERR\\d+", "(up|down)", "a{1,3}", "Embedded-Service-Engine\\d\\/\\d", "[A-Z]+", "\\(a\\+\\)\\+", "[+*]", "[a+]", "(a|b)+", "a{1}", "(\\d{1,3}\\.){3}\\d{1,3}", "(a+){2}"]) {
+      expect(regexSafetyError(pattern), pattern).toBeNull();
+    }
+  });
+
+  it("skips catastrophic regular expressions and returns long input unchanged", () => {
+    const crafted = "a".repeat(200) + "!";
+    const rules: KeywordRule[] = [
+      { pattern: "(a+)+$", color: "#ff0000", bold: false, caseSensitive: true, regex: true },
+      { pattern: "(a*)*", color: "#00ff00", bold: false, caseSensitive: true, regex: true },
+      { pattern: "(a+){2,}", color: "#0000ff", bold: false, caseSensitive: true, regex: true },
+      { pattern: "(a)\\1", color: "#ff00ff", bold: false, caseSensitive: true, regex: true },
+    ];
+    const started = performance.now();
+    expect(highlightText(crafted, rules)).toBe(crafted);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it("still highlights with safe regular expressions", () => {
+    const rules: KeywordRule[] = [
+      { pattern: "ERR\\d+", color: "#00ff00", bold: false, caseSensitive: false, regex: true },
+      { pattern: "(up|down)", color: "#0000ff", bold: false, caseSensitive: true, regex: true },
+      { pattern: "a{1,3}", color: "#ff0000", bold: false, caseSensitive: true, regex: true },
+    ];
+    const output = highlightText("ERR42 up down aaa", rules);
+    expect(output).toContain("38;2;0;255;0mERR42");
+    expect(output).toContain("38;2;0;0;255mup");
+    expect(output).toContain("38;2;0;0;255mdown");
+    expect(output).toContain("38;2;255;0;0maaa");
+  });
+
+  it("does not reject nested shapes inside character classes or escaped literals", () => {
+    const classRule: KeywordRule = { pattern: "[+*]", color: "#00ff00", bold: false, caseSensitive: true, regex: true };
+    expect(highlightText("a+b", [classRule])).toContain("38;2;0;255;0m+");
+    const escapedRule: KeywordRule = { pattern: "\\(a\\+\\)\\+", color: "#00ff00", bold: false, caseSensitive: true, regex: true };
+    expect(highlightText("x(a+)+y", [escapedRule])).toContain("38;2;0;255;0m(a+)+");
   });
 });
 

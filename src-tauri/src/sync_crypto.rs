@@ -12,7 +12,7 @@ use base64::{
 };
 use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305, XNonce,
-    aead::{Aead, OsRng, Payload, rand_core::RngCore},
+    aead::{Aead, Generate, Payload},
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -30,8 +30,45 @@ const MAX_MEMORY_KIB: u32 = 512 * 1024;
 const MAX_ITERATIONS: u32 = 10;
 const MAX_PARALLELISM: u32 = 8;
 
-const KEY_AAD: &str = "sungrazer-sync-key-v1";
-const RECOVERY_AAD: &str = "sungrazer-sync-recovery-v1";
+/// Associated data used by version-1 envelopes, before the saved-login flag
+/// was bound into the key wrap. Kept only to read existing syncs.
+const LEGACY_KEY_AAD: &str = "sungrazer-sync-key-v1";
+const LEGACY_RECOVERY_AAD: &str = "sungrazer-sync-recovery-v1";
+
+/// Version-2 envelopes bind whether saved logins travel with the sync into the
+/// key-encryption wrap, so a storage operator cannot flip the document flag.
+fn key_aad(include_credentials: bool) -> String {
+    format!(
+        "sungrazer-sync-key-v2|credentials={}",
+        u8::from(include_credentials)
+    )
+}
+
+fn recovery_aad(include_credentials: bool) -> String {
+    format!(
+        "sungrazer-sync-recovery-v2|credentials={}",
+        u8::from(include_credentials)
+    )
+}
+
+fn wrapping_aad(version: u32, include_credentials: bool, recovery: bool) -> Result<String, String> {
+    match version {
+        // Version 2 must decrypt under the flag-bound AAD only: a tampered
+        // flag fails here, and a version-2 envelope downgraded to version 1
+        // is rejected because version 1 only accepts the legacy AAD.
+        2 => Ok(if recovery {
+            recovery_aad(include_credentials)
+        } else {
+            key_aad(include_credentials)
+        }),
+        1 => Ok(if recovery {
+            LEGACY_RECOVERY_AAD.to_string()
+        } else {
+            LEGACY_KEY_AAD.to_string()
+        }),
+        _ => Err("This is not a supported Sungrazer SSH sync file.".into()),
+    }
+}
 
 /// Parameters of one passphrase-to-key derivation, stored with the envelope.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,7 +141,7 @@ impl Drop for SyncKey {
 
 /// Fill an array from the operating system's random source.
 fn random_bytes<const N: usize>() -> [u8; N] {
-    core::array::from_fn(|_| OsRng.next_u32() as u8)
+    <[u8; N] as Generate>::generate()
 }
 
 /// A new sync passphrase must be long enough to make Argon2id worthwhile.
@@ -173,7 +210,7 @@ pub fn seal(key: &SyncKey, aad: &str, plaintext: &[u8]) -> Result<SealedBytes, S
     let nonce = random_bytes::<NONCE_LEN>();
     let ciphertext = cipher
         .encrypt(
-            XNonce::from_slice(&nonce),
+            &XNonce::from(nonce),
             Payload {
                 msg: plaintext,
                 aad: aad.as_bytes(),
@@ -191,9 +228,8 @@ pub fn open(key: &SyncKey, aad: &str, sealed: &SealedBytes) -> Result<Vec<u8>, S
     let nonce = STANDARD
         .decode(&sealed.nonce)
         .map_err(|_| "The sync data has an invalid nonce.".to_string())?;
-    if nonce.len() != NONCE_LEN {
-        return Err("The sync data has an invalid nonce.".into());
-    }
+    let nonce: XNonce = XNonce::try_from(nonce.as_slice())
+        .map_err(|_| "The sync data has an invalid nonce.".to_string())?;
     let ciphertext = STANDARD
         .decode(&sealed.ciphertext)
         .map_err(|_| "The sync data has invalid ciphertext.".to_string())?;
@@ -201,7 +237,7 @@ pub fn open(key: &SyncKey, aad: &str, sealed: &SealedBytes) -> Result<Vec<u8>, S
         .map_err(|_| "The sync key is invalid.".to_string())?;
     cipher
         .decrypt(
-            XNonce::from_slice(&nonce),
+            &nonce,
             Payload {
                 msg: &ciphertext,
                 aad: aad.as_bytes(),
@@ -236,12 +272,16 @@ fn unwrap_key(
 /// Create a fresh data key and the envelope that carries it, wrapped under
 /// `passphrase` and under a newly generated recovery code. Returns the key,
 /// the envelope and the one-time recovery code.
-pub fn create_envelope(passphrase: &str) -> Result<(SyncKey, SyncEnvelope, String), String> {
+pub fn create_envelope(
+    passphrase: &str,
+    include_credentials: bool,
+) -> Result<(SyncKey, SyncEnvelope, String), String> {
     create_envelope_with(
         passphrase,
         PRODUCTION_MEMORY_KIB,
         PRODUCTION_ITERATIONS,
         PRODUCTION_PARALLELISM,
+        include_credentials,
     )
 }
 
@@ -251,6 +291,7 @@ pub(crate) fn create_envelope_with(
     memory_kib: u32,
     iterations: u32,
     parallelism: u32,
+    include_credentials: bool,
 ) -> Result<(SyncKey, SyncEnvelope, String), String> {
     validate_new_passphrase(passphrase)?;
     let key = SyncKey::from_bytes(random_bytes::<KEY_LEN>());
@@ -262,10 +303,37 @@ pub(crate) fn create_envelope_with(
         memory_kib,
         iterations,
         parallelism,
+        include_credentials,
     )?;
     Ok((key, envelope, recovery_code))
 }
 
+/// Build a version-1 envelope whose key wrap uses the legacy constant AAD.
+/// Used only by tests that need to exercise joining an existing old sync.
+#[cfg(test)]
+pub(crate) fn create_legacy_envelope_with(
+    passphrase: &str,
+    memory_kib: u32,
+    iterations: u32,
+    parallelism: u32,
+) -> Result<(SyncKey, SyncEnvelope, String), String> {
+    validate_new_passphrase(passphrase)?;
+    let key = SyncKey::from_bytes(random_bytes::<KEY_LEN>());
+    let recovery_code = format_recovery_code(&hex_upper(&random_bytes::<RECOVERY_BYTES>()));
+    let envelope = build_envelope_with_aads(
+        &key,
+        passphrase,
+        &recovery_code,
+        memory_kib,
+        iterations,
+        parallelism,
+        LEGACY_KEY_AAD,
+        LEGACY_RECOVERY_AAD,
+    )?;
+    Ok((key, envelope, recovery_code))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_envelope(
     key: &SyncKey,
     passphrase: &str,
@@ -273,13 +341,39 @@ fn build_envelope(
     memory_kib: u32,
     iterations: u32,
     parallelism: u32,
+    include_credentials: bool,
+) -> Result<SyncEnvelope, String> {
+    let key_aad = key_aad(include_credentials);
+    let recovery_aad = recovery_aad(include_credentials);
+    build_envelope_with_aads(
+        key,
+        passphrase,
+        recovery_code,
+        memory_kib,
+        iterations,
+        parallelism,
+        &key_aad,
+        &recovery_aad,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_envelope_with_aads(
+    key: &SyncKey,
+    passphrase: &str,
+    recovery_code: &str,
+    memory_kib: u32,
+    iterations: u32,
+    parallelism: u32,
+    key_aad: &str,
+    recovery_aad: &str,
 ) -> Result<SyncEnvelope, String> {
     let kdf = kdf_settings(memory_kib, iterations, parallelism);
     let kek = derive_kek(passphrase, &kdf)?;
-    let wrapped_key = wrap_key(&kek, key, KEY_AAD)?;
+    let wrapped_key = wrap_key(&kek, key, key_aad)?;
     let recovery_kdf = kdf_settings(memory_kib, iterations, parallelism);
     let recovery_kek = derive_kek(&normalize_recovery_code(recovery_code), &recovery_kdf)?;
-    let recovery_wrapped_key = wrap_key(&recovery_kek, key, RECOVERY_AAD)?;
+    let recovery_wrapped_key = wrap_key(&recovery_kek, key, recovery_aad)?;
     Ok(SyncEnvelope {
         kdf,
         wrapped_key,
@@ -288,33 +382,46 @@ fn build_envelope(
     })
 }
 
-/// Unwrap the data key with the sync passphrase.
-pub fn unlock_envelope(envelope: &SyncEnvelope, passphrase: &str) -> Result<SyncKey, String> {
+/// Unwrap the data key with the sync passphrase. `version` and
+/// `include_credentials` come from the decoded document: version 2 requires
+/// the flag-bound AAD, while version 1 uses the legacy constant AAD.
+pub fn unlock_envelope(
+    envelope: &SyncEnvelope,
+    passphrase: &str,
+    version: u32,
+    include_credentials: bool,
+) -> Result<SyncKey, String> {
     if passphrase.is_empty() {
         return Err("Enter the sync passphrase.".into());
     }
+    let aad = wrapping_aad(version, include_credentials, false)?;
     let kek = derive_kek(passphrase, &envelope.kdf)?;
     unwrap_key(
         &kek,
         &envelope.wrapped_key,
-        KEY_AAD,
+        &aad,
         "That sync passphrase did not unlock the data.",
     )
 }
 
 /// Unwrap the data key with the recovery code shown when the sync was created.
+/// As with the passphrase path, version 2 binds the saved-login flag into the
+/// AAD and version 1 uses the legacy constant AAD.
 pub fn unlock_envelope_with_recovery(
     envelope: &SyncEnvelope,
     recovery_code: &str,
+    version: u32,
+    include_credentials: bool,
 ) -> Result<SyncKey, String> {
     if decode_recovery_code(recovery_code).is_err() {
         return Err("That recovery code is not valid.".into());
     }
+    let aad = wrapping_aad(version, include_credentials, true)?;
     let kek = derive_kek(&normalize_recovery_code(recovery_code), &envelope.recovery_kdf)?;
     unwrap_key(
         &kek,
         &envelope.recovery_wrapped_key,
-        RECOVERY_AAD,
+        &aad,
         "That recovery code did not unlock the data.",
     )
 }
@@ -360,20 +467,20 @@ mod tests {
     use super::*;
 
     fn fast_envelope() -> (SyncKey, SyncEnvelope, String) {
-        create_envelope_with("correct horse battery", 8, 1, 1).unwrap()
+        create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap()
     }
 
     #[test]
     fn envelope_round_trips_with_passphrase_and_recovery_code() {
         let (key, envelope, recovery) = fast_envelope();
-        let unlocked = unlock_envelope(&envelope, "correct horse battery").unwrap();
+        let unlocked = unlock_envelope(&envelope, "correct horse battery", 2, false).unwrap();
         assert_eq!(unlocked.expose(), key.expose());
-        let recovered = unlock_envelope_with_recovery(&envelope, &recovery).unwrap();
+        let recovered = unlock_envelope_with_recovery(&envelope, &recovery, 2, false).unwrap();
         assert_eq!(recovered.expose(), key.expose());
         // Dashes and spaces are optional when typing the code back.
         let compact: String = recovery.chars().filter(|c| *c != '-').collect();
         assert_eq!(
-            unlock_envelope_with_recovery(&envelope, &compact)
+            unlock_envelope_with_recovery(&envelope, &compact, 2, false)
                 .unwrap()
                 .expose(),
             key.expose()
@@ -383,11 +490,11 @@ mod tests {
     #[test]
     fn wrong_passphrase_or_recovery_code_is_rejected() {
         let (_, envelope, recovery) = fast_envelope();
-        assert!(unlock_envelope(&envelope, "wrong passphrase!").is_err());
+        assert!(unlock_envelope(&envelope, "wrong passphrase!", 2, false).is_err());
         let mut broken = recovery.clone();
         let last = broken.pop().unwrap();
         broken.push(if last == 'A' { 'B' } else { 'A' });
-        assert!(unlock_envelope_with_recovery(&envelope, &broken).is_err());
+        assert!(unlock_envelope_with_recovery(&envelope, &broken, 2, false).is_err());
     }
 
     #[test]
@@ -413,6 +520,51 @@ mod tests {
     fn envelope_rejects_excessive_kdf_costs() {
         let (_, mut envelope, _) = fast_envelope();
         envelope.kdf.memory_kib = 10_000_000;
-        assert!(unlock_envelope(&envelope, "correct horse battery").is_err());
+        assert!(unlock_envelope(&envelope, "correct horse battery", 2, false).is_err());
+    }
+
+    #[test]
+    fn version_two_envelope_binds_the_saved_login_flag() {
+        let (key, envelope, recovery) =
+            create_envelope_with("correct horse battery", 8, 1, 1, true).unwrap();
+        assert_eq!(
+            unlock_envelope(&envelope, "correct horse battery", 2, true)
+                .unwrap()
+                .expose(),
+            key.expose()
+        );
+        assert_eq!(
+            unlock_envelope_with_recovery(&envelope, &recovery, 2, true)
+                .unwrap()
+                .expose(),
+            key.expose()
+        );
+        // Flipping the flag after creation must fail for both key wraps.
+        assert!(unlock_envelope(&envelope, "correct horse battery", 2, false).is_err());
+        assert!(unlock_envelope_with_recovery(&envelope, &recovery, 2, false).is_err());
+        // Downgrading the document to version 1 must not unlock either.
+        assert!(unlock_envelope(&envelope, "correct horse battery", 1, true).is_err());
+        assert!(unlock_envelope_with_recovery(&envelope, &recovery, 1, true).is_err());
+    }
+
+    #[test]
+    fn legacy_version_one_envelope_still_unlocks_under_the_legacy_aad() {
+        let (key, envelope, recovery) =
+            create_legacy_envelope_with("correct horse battery", 8, 1, 1).unwrap();
+        assert_eq!(
+            unlock_envelope(&envelope, "correct horse battery", 1, false)
+                .unwrap()
+                .expose(),
+            key.expose()
+        );
+        assert_eq!(
+            unlock_envelope_with_recovery(&envelope, &recovery, 1, true)
+                .unwrap()
+                .expose(),
+            key.expose()
+        );
+        // A legacy envelope cannot masquerade as a version-2 document.
+        assert!(unlock_envelope(&envelope, "correct horse battery", 2, false).is_err());
+        assert!(unlock_envelope_with_recovery(&envelope, &recovery, 2, false).is_err());
     }
 }

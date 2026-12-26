@@ -11,7 +11,7 @@
 //! assigned to a credential marker (`password=`, `passphrase:`, `secret=`,
 //! `token=`) are replaced with `[redacted]` before a record is written.
 
-use chrono::{DateTime, Local};
+use jiff::ZonedDateTime;
 use serde::Serialize;
 use std::{
     fs::{self, File, OpenOptions},
@@ -155,14 +155,14 @@ impl AppLog {
         level: Level,
         target: &str,
         message: &str,
-        at: DateTime<Local>,
+        at: ZonedDateTime,
     ) -> Result<(), String> {
         if self.threshold.is_some_and(|threshold| level < threshold) {
             return Ok(());
         }
         let line = format!(
             "{} {:<5} {}: {}\n",
-            at.format("%Y-%m-%d %H:%M:%S%.3f"),
+            at.strftime("%Y-%m-%d %H:%M:%S%.3f"),
             level.label(),
             sanitize(target),
             sanitize(&redact(message))
@@ -179,7 +179,7 @@ impl AppLog {
     }
 
     /// Close the current file, keep it as an archive, and start an empty one.
-    fn rotate(&mut self, at: DateTime<Local>) -> Result<(), String> {
+    fn rotate(&mut self, at: ZonedDateTime) -> Result<(), String> {
         if let Some(mut file) = self.file.take() {
             let _ = file.flush();
         }
@@ -198,8 +198,8 @@ impl AppLog {
         Ok(())
     }
 
-    fn archive_path(&self, at: DateTime<Local>, attempt: u32) -> PathBuf {
-        let stem = at.format("sungrazer-%Y%m%d-%H%M%S");
+    fn archive_path(&self, at: ZonedDateTime, attempt: u32) -> PathBuf {
+        let stem = at.strftime("sungrazer-%Y%m%d-%H%M%S");
         let name = if attempt == 0 {
             format!("{stem}.log")
         } else {
@@ -391,7 +391,7 @@ pub fn record(level: Level, target: &str, message: impl AsRef<str>) {
     let Some(log) = shared.log.as_mut() else {
         return;
     };
-    let _ = log.write_at(level, target, message.as_ref(), Local::now());
+    let _ = log.write_at(level, target, message.as_ref(), ZonedDateTime::now());
     let path = log.path().to_owned();
     let size = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
     // Keep the reported size honest for a settings dialog that asks.
@@ -461,11 +461,10 @@ pub fn log_ui_error(context: String, message: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
-
-    fn at(hour: u32, minute: u32, second: u32) -> DateTime<Local> {
-        Local
-            .with_ymd_and_hms(2026, 12, 13, hour, minute, second)
+    fn at(hour: u32, minute: u32, second: u32) -> ZonedDateTime {
+        jiff::civil::date(2026, 12, 13)
+            .at(hour as i8, minute as i8, second as i8, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
             .unwrap()
     }
 

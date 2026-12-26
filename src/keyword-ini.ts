@@ -1,4 +1,4 @@
-import type { KeywordRule } from "./highlight";
+import { regexSafetyError, type KeywordRule } from "./highlight";
 
 /**
  * Reads a keyword-list `.ini` profile into a Sungrazer SSH keyword set.
@@ -12,8 +12,9 @@ import type { KeywordRule } from "./highlight";
  * underline, and blink on for that keyword. Older V2 lists omit the mask.
  *
  * Records that this app cannot render (empty, longer than the format's
- * 2048-character limit, or not a valid JavaScript regular expression) are
- * skipped and counted so the caller can report them.
+ * 2048-character limit, not a valid JavaScript regular expression, or a
+ * regular expression that can backtrack catastrophically) are skipped and
+ * counted so the caller can report them.
  */
 
 /** The profile format rejects keywords longer than 0x801 characters. */
@@ -114,6 +115,10 @@ function ruleFromRecord(pattern: string, color: number, flags: number, mask: num
     return null;
   }
   if (regex) {
+    if (regexSafetyError(source)) {
+      skipped.count += 1;
+      return null;
+    }
     try {
       new RegExp(source);
     } catch {

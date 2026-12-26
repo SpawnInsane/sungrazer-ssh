@@ -147,22 +147,24 @@ describe("sync settings helpers", () => {
     });
   });
 
-  it("joins with the join passphrase and ignores create-only options", () => {
-    const request = assembleSyncSetup({
-      ...base,
-      action: "join",
-      passphrase: "create passphrase ignored",
-      passphraseConfirm: "different ignored too",
-      joinPassphrase: "shared passphrase",
-      useRecoveryCode: true,
-      includeCredentials: true,
-    });
-    expect(request).toMatchObject({
-      action: "join",
-      passphrase: "shared passphrase",
-      useRecoveryCode: true,
-      includeCredentials: false,
-    });
+  it("joins with the join passphrase and sends the operator's saved-login choice", () => {
+    for (const includeCredentials of [false, true]) {
+      const request = assembleSyncSetup({
+        ...base,
+        action: "join",
+        passphrase: "create passphrase ignored",
+        passphraseConfirm: "different ignored too",
+        joinPassphrase: "shared passphrase",
+        useRecoveryCode: true,
+        includeCredentials,
+      });
+      expect(request).toMatchObject({
+        action: "join",
+        passphrase: "shared passphrase",
+        useRecoveryCode: true,
+        includeCredentials,
+      });
+    }
   });
 
   it("formats status and run summaries", () => {
@@ -254,6 +256,7 @@ const syncElementIds = [
   "sync-field-passphrase",
   "sync-field-passphrase-confirm",
   "sync-create-only",
+  "sync-field-include-credentials",
   "sync-field-join-passphrase",
   "sync-join-only-note",
 ];
@@ -348,6 +351,33 @@ describe("sync settings binding", () => {
     expect(() => bindSyncSettings(testDeps())).toThrow(/#sync-now/);
     expect(elements.get("sync-setup-form")!.listeners.size).toBe(0);
     expect(elements.get("sync-provider")!.listeners.size).toBe(0);
+  });
+
+  it("shows the saved-login checkbox in join mode and submits its checked value", async () => {
+    const elements = installSyncDom();
+    elements.get("sync-action-create")!.checked = false;
+    elements.get("sync-action-join")!.checked = true;
+    await elements.get("sync-action-join")!.dispatch("change");
+    let submitted: { includeCredentials?: boolean; action?: string } | null = null;
+    const deps = testDeps({
+      syncSetup: async (request) => {
+        submitted = request;
+        return {
+          status: status(true),
+          pulled: 0,
+          pushed: 0,
+          conflicts: 0,
+          recoveryCode: null,
+        };
+      },
+    });
+    bindSyncSettings(deps);
+    expect(elements.get("sync-field-include-credentials")!.hidden).toBe(false);
+    elements.get("sync-folder")!.value = "/home/me/Sync";
+    elements.get("sync-join-passphrase")!.value = "shared passphrase";
+    elements.get("sync-include-credentials")!.checked = true;
+    await submitForm(elements);
+    expect(submitted).toMatchObject({ action: "join", includeCredentials: true });
   });
 
   it("refreshes status before showing the recovery code", async () => {

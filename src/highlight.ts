@@ -47,9 +47,227 @@ function sgr(rule: KeywordRule): string {
   return `\u001b[${prefix}38;2;${(value >> 16) & 0xff};${(value >> 8) & 0xff};${value & 0xff}m`;
 }
 
+/**
+ * Conservatively reject patterns that can backtrack catastrophically
+ * (regular-expression denial of service) before they are compiled or run.
+ *
+ * This is a small static scanner, not a regex engine. It tracks escapes,
+ * character classes, and a stack of groups to reject:
+ * - backreferences (`\1`..`\9`, `\k<name>`) outside character classes;
+ * - an unbounded quantifier (`+`, `*`, `{m,}`, and their lazy variants)
+ *   applied to a group that contains an ambiguous quantifier (`+`, `*`, `?`,
+ *   `{m,}`, or `{m,n}` with n > m), so `(a+)+`, `(a*)*`, `(\w+)+`,
+ *   `(a+){2,}`, and `(a{1,3})+` are rejected; and
+ * - an unbounded quantifier applied to a group with alternation whose literal
+ *   branches overlap by prefix, such as `(a|aa)+` or `(a|)+`.
+ *
+ * Bounded quantifiers with a finite repetition count do not nest unbounded
+ * backtracking, so common patterns such as the IPv4 shape
+ * `(\d{1,3}\.){3}\d{1,3}` and `(a+){2}` stay accepted. Patterns inside
+ * character classes (such as `[+*]`) and escaped literals (such as
+ * `\(a\+\)\+`) are not flagged. The heuristic does not prove a pattern is
+ * linear-time; it rejects the known dangerous shapes while accepting common
+ * safe patterns like `ERR\d+`, `(up|down)`, and `a{1,3}`.
+ * Returns a human-readable reason, or `null` when the pattern is accepted.
+ */
+export function regexSafetyError(pattern: string): string | null {
+  interface Frame {
+    /** The group contains a quantifier whose match length can vary. */
+    hasAmbiguousQuantifier: boolean;
+    hasAlternation: boolean;
+    branches: (string | null)[];
+    literal: string | null;
+  }
+  const makeFrame = (): Frame => ({
+    hasAmbiguousQuantifier: false,
+    hasAlternation: false,
+    branches: [],
+    literal: "",
+  });
+  const stack: Frame[] = [makeFrame()];
+  const current = () => stack[stack.length - 1];
+  let index = 0;
+
+  interface Quantifier {
+    end: number;
+    /** The quantifier has no finite upper repetition bound (`+`, `*`, `{m,}`). */
+    unbounded: boolean;
+    /** The quantifier can match a variable number of repetitions. */
+    ambiguous: boolean;
+    /** `{1}` matches exactly one repetition and changes nothing. */
+    any: boolean;
+  }
+
+  const readQuantifier = (at: number): Quantifier | null => {
+    const character = pattern[at];
+    if (character === "*" || character === "+") {
+      let end = at + 1;
+      if (pattern[end] === "?") end += 1;
+      return { end, unbounded: true, ambiguous: true, any: true };
+    }
+    if (character === "?") {
+      let end = at + 1;
+      if (pattern[end] === "?") end += 1;
+      return { end, unbounded: false, ambiguous: true, any: true };
+    }
+    if (character === "{") {
+      const match = /^\{(\d+)(,(\d*)?)?\}/.exec(pattern.slice(at));
+      if (!match) return null;
+      const min = Number.parseInt(match[1], 10);
+      const hasComma = match[2] !== undefined;
+      const hasMax = hasComma && match[3] !== undefined && match[3] !== "";
+      const max = hasMax ? Number.parseInt(match[3], 10) : undefined;
+      let end = at + match[0].length;
+      if (pattern[end] === "?") end += 1;
+      // `{1}` is a no-op, not a quantifier.
+      const any = !(!hasComma && min === 1);
+      const unbounded = hasComma && !hasMax;
+      const ambiguous = hasComma ? !hasMax || max! > min : false;
+      return { end, unbounded, ambiguous, any };
+    }
+    return null;
+  };
+
+  const prefixOverlap = (branches: (string | null)[]) => {
+    const literals = branches.filter((value): value is string => value !== null);
+    for (let a = 0; a < literals.length; a += 1) {
+      for (let b = 0; b < literals.length; b += 1) {
+        if (a !== b && literals[b].startsWith(literals[a])) return true;
+      }
+    }
+    return false;
+  };
+
+  /** Consume an optional quantifier following an atom and check nesting. */
+  const finishAtom = (group: Frame | null): string | null => {
+    const quantifier = readQuantifier(index);
+    if (!quantifier) return null;
+    const frame = current();
+    if (quantifier.ambiguous) frame.hasAmbiguousQuantifier = true;
+    if (group && quantifier.unbounded) {
+      if (group.hasAmbiguousQuantifier) {
+        return "Nested quantifiers can cause catastrophic backtracking.";
+      }
+      if (group.hasAlternation && prefixOverlap(group.branches)) {
+        return "A quantified alternation with overlapping alternatives can cause catastrophic backtracking.";
+      }
+    }
+    frame.literal = null;
+    index = quantifier.end;
+    return null;
+  };
+
+  while (index < pattern.length) {
+    const character = pattern[index];
+    if (character === "\\") {
+      const next = pattern[index + 1];
+      if (next === undefined) {
+        index += 1;
+        continue;
+      }
+      if ((next >= "1" && next <= "9") || next === "k") {
+        return "Backreferences are not allowed in keyword regular expressions.";
+      }
+      current().literal = null;
+      index += 2;
+      const error = finishAtom(null);
+      if (error) return error;
+      continue;
+    }
+    if (character === "[") {
+      let end = index + 1;
+      if (pattern[end] === "^") end += 1;
+      while (end < pattern.length) {
+        if (pattern[end] === "\\" && end + 1 < pattern.length) {
+          end += 2;
+          continue;
+        }
+        if (pattern[end] === "]") {
+          end += 1;
+          break;
+        }
+        end += 1;
+      }
+      current().literal = null;
+      index = end;
+      const error = finishAtom(null);
+      if (error) return error;
+      continue;
+    }
+    if (character === "(") {
+      index += 1;
+      if (pattern[index] === "?") {
+        index += 1;
+        const next = pattern[index];
+        if (next === ":" || next === "=" || next === "!") {
+          index += 1;
+        } else if (next === "<") {
+          const after = pattern[index + 1];
+          if (after === "=" || after === "!") {
+            index += 2;
+          } else {
+            const close = pattern.indexOf(">", index + 1);
+            index = close >= 0 ? close + 1 : index + 1;
+          }
+        } else if (next !== undefined) {
+          // Inline flag groups such as `(?i:...)`.
+          while (index < pattern.length && pattern[index] !== ":" && pattern[index] !== ")") index += 1;
+          if (pattern[index] === ":") index += 1;
+        }
+      }
+      current().literal = null;
+      stack.push(makeFrame());
+      continue;
+    }
+    if (character === ")") {
+      index += 1;
+      if (stack.length > 1) {
+        const group = stack.pop()!;
+        group.branches.push(group.literal);
+        const parent = current();
+        if (group.hasAmbiguousQuantifier) parent.hasAmbiguousQuantifier = true;
+        parent.literal = null;
+        const error = finishAtom(group);
+        if (error) return error;
+      }
+      continue;
+    }
+    if (character === "|") {
+      const frame = current();
+      frame.branches.push(frame.literal);
+      frame.hasAlternation = true;
+      frame.literal = "";
+      index += 1;
+      continue;
+    }
+    if (character === "*" || character === "+" || character === "?") {
+      // A quantifier without a preceding atom is invalid; let RegExp reject it.
+      current().literal = null;
+      index += 1;
+      continue;
+    }
+    if (character === "{") {
+      const quantifier = readQuantifier(index);
+      if (quantifier) {
+        if (quantifier.ambiguous) current().hasAmbiguousQuantifier = true;
+        current().literal = null;
+        index = quantifier.end;
+        continue;
+      }
+    }
+    const frame = current();
+    if (frame.literal !== null) frame.literal += character;
+    index += 1;
+    const error = finishAtom(null);
+    if (error) return error;
+  }
+  return null;
+}
+
 const regexCache = new Map<string, RegExp>();
 
 function compileRegex(rule: KeywordRule) {
+  if (regexSafetyError(rule.pattern)) throw new Error("Unsafe keyword regular expression.");
   const key = `${rule.caseSensitive ? "c" : "i"}\u0000${rule.pattern}`;
   let compiled = regexCache.get(key);
   if (!compiled) {
@@ -61,7 +279,11 @@ function compileRegex(rule: KeywordRule) {
 }
 
 export function highlightText(input: string, rules: KeywordRule[]): string {
-  const usable = rules.filter((rule) => rule.pattern.length > 0 && rule.pattern.length <= PATTERN_LIMIT);
+  const usable = rules.filter((rule) =>
+    rule.pattern.length > 0
+    && rule.pattern.length <= PATTERN_LIMIT
+    && !(rule.regex && regexSafetyError(rule.pattern)),
+  );
   if (!usable.length) return input;
   const lower = input.toLowerCase();
   let index = 0;

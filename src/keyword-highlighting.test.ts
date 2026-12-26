@@ -34,4 +34,19 @@ describe("keyword set editor", () => {
     expect(parseRules("plain").rules[0].color).toMatch(/^#[0-9a-f]{6}$/);
     expect(parseRules("x".repeat(2049)).error).toMatch(/2048/);
   });
+
+  it("rejects regular expressions that can backtrack catastrophically", () => {
+    const nested = parseRules("ERR\\d+ | regex\n(a+)+$ | regex");
+    expect(nested.error).toBe("Line 2 uses a regular expression that can backtrack catastrophically.");
+    const backref = parseRules("(a)\\1 | regex");
+    expect(backref.error).toBe("Line 1 uses a regular expression that can backtrack catastrophically.");
+    expect(backref.rules).toHaveLength(0);
+  });
+
+  it("accepts safe regular expressions", () => {
+    const { rules, error } = parseRules("ERR\\d+ | regex\n(up|down) | regex\n(a+)+");
+    expect(error).toBeNull();
+    expect(rules).toHaveLength(3);
+    expect(rules[2]).toMatchObject({ pattern: "(a+)+", regex: false });
+  });
 });
