@@ -36,6 +36,7 @@ for (const path of [
   ".github/pull_request_template.md",
   ".github/ISSUE_TEMPLATE/bug_report.yml",
   ".github/dependabot.yml",
+  "src/version.json",
   ".vscode/settings.json",
   ".gitattributes",
   ".gitignore",
@@ -50,7 +51,6 @@ for (const path of [
   "src/main.ts",
   "src/style.css",
   "src/updates.test.ts",
-  "src/version.json",
   "src-tauri/Cargo.toml",
   "src-tauri/Cargo.lock",
   "src-tauri/src/main.rs",
@@ -109,6 +109,13 @@ assert.equal(skipped.status, 0, skipped.output);
 assert.equal(skipped.githubOutput, "program_changed=false\n");
 assert.match(skipped.output, /no installer build needed/);
 assert.equal(JSON.parse(skipped.output.trim().split("\n").pop()).programChanged, false);
+
+// A release version bump alone must not cut a candidate: the version metadata
+// under src/ is bookkeeping.
+const versionOnly = run("src/version.json\n");
+assert.equal(versionOnly.status, 0, versionOnly.output);
+assert.equal(versionOnly.githubOutput, "program_changed=false\n");
+assert.equal(JSON.parse(versionOnly.output.trim().split("\n").pop()).programChanged, false);
 
 const built = run("docs/setup.md\nsrc/main.ts\n");
 assert.equal(built.status, 0, built.output);
