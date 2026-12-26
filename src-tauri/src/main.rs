@@ -68,6 +68,12 @@ fn main() {
                     std::thread::sleep(std::time::Duration::from_secs(120));
                 }
             });
+            // Probe the installed OpenSSH client in the background so the
+            // first connection dialog has its key-exchange hint ready without
+            // waiting on the probe.
+            std::thread::spawn(|| {
+                let _ = post_quantum::capabilities();
+            });
             diagnostics::info_message("app", "Device library and credential vault are ready");
             Ok(())
         })
