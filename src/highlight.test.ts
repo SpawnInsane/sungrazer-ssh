@@ -64,10 +64,10 @@ describe("highlightText", () => {
   });
 
   it("rejects unsafe regular expressions before compiling them", () => {
-    for (const pattern of ["(a+)+$", "(a*)*", "(a+)*", "(?:a+){1,}", "(\\w+)+", "(a+){2,}", "(a)\\1", "\\k<name>"]) {
+    for (const pattern of ["(a+)+$", "(a*)*", "(a+)*", "(?:a+){1,}", "(\\w+)+", "(a+){2,}", "(a{1,3})+", "(a)\\1", "\\k<name>"]) {
       expect(regexSafetyError(pattern), pattern).not.toBeNull();
     }
-    for (const pattern of ["ERR\\d+", "(up|down)", "a{1,3}", "Embedded-Service-Engine\\d\\/\\d", "[A-Z]+", "\\(a\\+\\)\\+", "[+*]", "[a+]", "(a|b)+", "a{1}"]) {
+    for (const pattern of ["ERR\\d+", "(up|down)", "a{1,3}", "Embedded-Service-Engine\\d\\/\\d", "[A-Z]+", "\\(a\\+\\)\\+", "[+*]", "[a+]", "(a|b)+", "a{1}", "(\\d{1,3}\\.){3}\\d{1,3}", "(a+){2}"]) {
       expect(regexSafetyError(pattern), pattern).toBeNull();
     }
   });

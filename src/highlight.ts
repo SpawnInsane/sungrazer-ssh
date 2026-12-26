@@ -54,27 +54,32 @@ function sgr(rule: KeywordRule): string {
  * This is a small static scanner, not a regex engine. It tracks escapes,
  * character classes, and a stack of groups to reject:
  * - backreferences (`\1`..`\9`, `\k<name>`) outside character classes;
- * - a repeating quantifier (`+`, `*`, `{m}`, `{m,}`, `{m,n}`, and their
- *   lazy variants) applied to a group that itself contains a quantifier, so
- *   `(a+)+`, `(a*)*`, `(\w+)+`, and `(a+){2,}` are rejected; and
- * - a repeating quantifier applied to a group with alternation whose literal
+ * - an unbounded quantifier (`+`, `*`, `{m,}`, and their lazy variants)
+ *   applied to a group that contains an ambiguous quantifier (`+`, `*`, `?`,
+ *   `{m,}`, or `{m,n}` with n > m), so `(a+)+`, `(a*)*`, `(\w+)+`,
+ *   `(a+){2,}`, and `(a{1,3})+` are rejected; and
+ * - an unbounded quantifier applied to a group with alternation whose literal
  *   branches overlap by prefix, such as `(a|aa)+` or `(a|)+`.
  *
- * Patterns inside character classes (such as `[+*]`) and escaped literals
- * (such as `\(a\+\)\+`) are not flagged. The heuristic does not prove a
- * pattern is linear-time; it rejects the known dangerous shapes while
- * accepting common safe patterns like `ERR\d+`, `(up|down)`, and `a{1,3}`.
+ * Bounded quantifiers with a finite repetition count do not nest unbounded
+ * backtracking, so common patterns such as the IPv4 shape
+ * `(\d{1,3}\.){3}\d{1,3}` and `(a+){2}` stay accepted. Patterns inside
+ * character classes (such as `[+*]`) and escaped literals (such as
+ * `\(a\+\)\+`) are not flagged. The heuristic does not prove a pattern is
+ * linear-time; it rejects the known dangerous shapes while accepting common
+ * safe patterns like `ERR\d+`, `(up|down)`, and `a{1,3}`.
  * Returns a human-readable reason, or `null` when the pattern is accepted.
  */
 export function regexSafetyError(pattern: string): string | null {
   interface Frame {
-    hasQuantifier: boolean;
+    /** The group contains a quantifier whose match length can vary. */
+    hasAmbiguousQuantifier: boolean;
     hasAlternation: boolean;
     branches: (string | null)[];
     literal: string | null;
   }
   const makeFrame = (): Frame => ({
-    hasQuantifier: false,
+    hasAmbiguousQuantifier: false,
     hasAlternation: false,
     branches: [],
     literal: "",
@@ -83,17 +88,27 @@ export function regexSafetyError(pattern: string): string | null {
   const current = () => stack[stack.length - 1];
   let index = 0;
 
-  const readQuantifier = (at: number): { end: number; repeats: boolean; any: boolean } | null => {
+  interface Quantifier {
+    end: number;
+    /** The quantifier has no finite upper repetition bound (`+`, `*`, `{m,}`). */
+    unbounded: boolean;
+    /** The quantifier can match a variable number of repetitions. */
+    ambiguous: boolean;
+    /** `{1}` matches exactly one repetition and changes nothing. */
+    any: boolean;
+  }
+
+  const readQuantifier = (at: number): Quantifier | null => {
     const character = pattern[at];
     if (character === "*" || character === "+") {
       let end = at + 1;
       if (pattern[end] === "?") end += 1;
-      return { end, repeats: true, any: true };
+      return { end, unbounded: true, ambiguous: true, any: true };
     }
     if (character === "?") {
       let end = at + 1;
       if (pattern[end] === "?") end += 1;
-      return { end, repeats: false, any: true };
+      return { end, unbounded: false, ambiguous: true, any: true };
     }
     if (character === "{") {
       const match = /^\{(\d+)(,(\d*)?)?\}/.exec(pattern.slice(at));
@@ -106,8 +121,9 @@ export function regexSafetyError(pattern: string): string | null {
       if (pattern[end] === "?") end += 1;
       // `{1}` is a no-op, not a quantifier.
       const any = !(!hasComma && min === 1);
-      const repeats = hasComma ? (max === undefined ? true : max > 1) : min > 1;
-      return { end, repeats, any };
+      const unbounded = hasComma && !hasMax;
+      const ambiguous = hasComma ? !hasMax || max! > min : false;
+      return { end, unbounded, ambiguous, any };
     }
     return null;
   };
@@ -127,9 +143,9 @@ export function regexSafetyError(pattern: string): string | null {
     const quantifier = readQuantifier(index);
     if (!quantifier) return null;
     const frame = current();
-    if (quantifier.any) frame.hasQuantifier = true;
-    if (group && quantifier.repeats) {
-      if (group.hasQuantifier) {
+    if (quantifier.ambiguous) frame.hasAmbiguousQuantifier = true;
+    if (group && quantifier.unbounded) {
+      if (group.hasAmbiguousQuantifier) {
         return "Nested quantifiers can cause catastrophic backtracking.";
       }
       if (group.hasAlternation && prefixOverlap(group.branches)) {
@@ -209,7 +225,7 @@ export function regexSafetyError(pattern: string): string | null {
         const group = stack.pop()!;
         group.branches.push(group.literal);
         const parent = current();
-        if (group.hasQuantifier) parent.hasQuantifier = true;
+        if (group.hasAmbiguousQuantifier) parent.hasAmbiguousQuantifier = true;
         parent.literal = null;
         const error = finishAtom(group);
         if (error) return error;
@@ -233,7 +249,7 @@ export function regexSafetyError(pattern: string): string | null {
     if (character === "{") {
       const quantifier = readQuantifier(index);
       if (quantifier) {
-        current().hasQuantifier = true;
+        if (quantifier.ambiguous) current().hasAmbiguousQuantifier = true;
         current().literal = null;
         index = quantifier.end;
         continue;
