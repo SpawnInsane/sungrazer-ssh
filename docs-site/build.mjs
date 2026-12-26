@@ -80,7 +80,6 @@ function slugify(value) {
   return String(value)
     .toLowerCase()
     .trim()
-    .replace(/<[^>]+>/g, "")
     .replace(/[`*_~]/g, "")
     .replace(/&[a-z]+;/g, " ")
     .replace(/[^a-z0-9\s-]/g, "")
@@ -117,16 +116,23 @@ function plainText(markdown) {
     .trim();
 }
 
+const HTML_ENTITIES = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  "#39": "'",
+  nbsp: " ",
+};
+
 function htmlToText(html) {
   return html
-    .replace(/<script[\s\S]*?<\/script>/g, " ")
+    .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
     .replace(/<[^>]+>/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&quot;/g, '"')
-    .replace(/&nbsp;/g, " ")
+    // Decode the supported entities in a single pass so an escaped entity
+    // (`&amp;lt;`) stays text instead of being decoded twice.
+    .replace(/&(amp|lt|gt|quot|apos|nbsp|#39);/g, (_, name) => HTML_ENTITIES[name])
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -703,7 +709,7 @@ async function build() {
   for (const page of pages) console.log(`  ${page.url.padEnd(24)} ${page.title}`);
 }
 
-export { assetUrl, renderChangelog, renderReleaseBody, safeUrl };
+export { assetUrl, htmlToText, renderChangelog, renderReleaseBody, safeUrl, slugify };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await build();
