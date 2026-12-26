@@ -6,3 +6,4 @@
 - Sync now binds the saved-login sharing setting into the sync key so someone who can write to the sync storage cannot turn it on or off; joining an existing sync asks you to confirm the same setting, and older sync files remain readable.
 - Keyword highlighting now refuses regular expressions that can backtrack catastrophically (nested unbounded quantifiers and backreferences): the editor will not save them, imported `.ini` lists skip and count them, and previously stored rules are ignored, so hostile output cannot freeze the window.
 - Log timestamps and sync timestamps now come from a maintained date-time library, keeping the same log filenames, timestamp formats, and sync behavior.
+- Sync now drops a device's local saved-login binding when another computer changes its connection destination (host, port, protocol, username, jump host, or identity/certificate file), so a synced edit cannot redirect a stored password to a different host.
