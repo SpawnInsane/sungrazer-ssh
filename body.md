@@ -7,4 +7,5 @@
 - Keyword highlighting now refuses regular expressions that can backtrack catastrophically (nested unbounded quantifiers and backreferences): the editor will not save them, imported `.ini` lists skip and count them, and previously stored rules are ignored, so hostile output cannot freeze the window.
 - Log timestamps and sync timestamps now come from a maintained date-time library, keeping the same log filenames, timestamp formats, and sync behavior.
 - Sync now drops a device's local saved-login binding when another computer changes its connection destination (host, port, protocol, username, jump host, or identity/certificate file), so a synced edit cannot redirect a stored password to a different host.
+- Sync no longer lets another computer's device record arm logon automation: new or changed logon actions, or actions for a changed destination, arrive disabled until you review and enable them on that computer, and the enabled switch stays local to each computer.
 - The README now states that `--import` accepts version-1 backups and rejects version-2 (encrypted) backups with a message to use the desktop app, matching the CLI's actual behavior.

@@ -81,6 +81,14 @@ pub struct ExpectSend {
 const MAX_LOGON_STEPS: usize = 32;
 
 impl LogonActions {
+    /// Whether two automation scripts perform the same actions, ignoring the
+    /// local enabled state.
+    pub(crate) fn same_actions(&self, other: &Self) -> bool {
+        self.initial_command == other.initial_command
+            && self.send_initial_carriage_return == other.send_initial_carriage_return
+            && self.expect_send == other.expect_send
+    }
+
     fn validate(&self) -> Result<(), String> {
         if self.initial_command.chars().count() > 4000
             || self
@@ -341,6 +349,11 @@ impl Endpoint {
     /// Imported automation is stored inert until the operator reviews it.
     pub(crate) fn disable_logon_automation(&mut self) {
         self.logon.enabled = false;
+    }
+
+    /// Record this computer's own review decision for logon automation.
+    pub(crate) fn set_logon_automation_enabled(&mut self, enabled: bool) {
+        self.logon.enabled = enabled;
     }
 
     pub(crate) fn logon_automation_enabled(&self) -> bool {
