@@ -12,7 +12,7 @@ use base64::{
 };
 use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305, XNonce,
-    aead::{Aead, OsRng, Payload, rand_core::RngCore},
+    aead::{Aead, Generate, Payload},
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -104,7 +104,7 @@ impl Drop for SyncKey {
 
 /// Fill an array from the operating system's random source.
 fn random_bytes<const N: usize>() -> [u8; N] {
-    core::array::from_fn(|_| OsRng.next_u32() as u8)
+    <[u8; N] as Generate>::generate()
 }
 
 /// A new sync passphrase must be long enough to make Argon2id worthwhile.
@@ -173,7 +173,7 @@ pub fn seal(key: &SyncKey, aad: &str, plaintext: &[u8]) -> Result<SealedBytes, S
     let nonce = random_bytes::<NONCE_LEN>();
     let ciphertext = cipher
         .encrypt(
-            XNonce::from_slice(&nonce),
+            &XNonce::from(nonce),
             Payload {
                 msg: plaintext,
                 aad: aad.as_bytes(),
@@ -191,9 +191,8 @@ pub fn open(key: &SyncKey, aad: &str, sealed: &SealedBytes) -> Result<Vec<u8>, S
     let nonce = STANDARD
         .decode(&sealed.nonce)
         .map_err(|_| "The sync data has an invalid nonce.".to_string())?;
-    if nonce.len() != NONCE_LEN {
-        return Err("The sync data has an invalid nonce.".into());
-    }
+    let nonce: XNonce = XNonce::try_from(nonce.as_slice())
+        .map_err(|_| "The sync data has an invalid nonce.".to_string())?;
     let ciphertext = STANDARD
         .decode(&sealed.ciphertext)
         .map_err(|_| "The sync data has invalid ciphertext.".to_string())?;
@@ -201,7 +200,7 @@ pub fn open(key: &SyncKey, aad: &str, sealed: &SealedBytes) -> Result<Vec<u8>, S
         .map_err(|_| "The sync key is invalid.".to_string())?;
     cipher
         .decrypt(
-            XNonce::from_slice(&nonce),
+            &nonce,
             Payload {
                 msg: &ciphertext,
                 aad: aad.as_bytes(),
