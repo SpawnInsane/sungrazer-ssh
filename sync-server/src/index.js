@@ -1,4 +1,4 @@
-import { sha256hex, secureEqual, hmacHex } from './util.js';
+import { sha256hex, secureEqual, hmacHex, publicBaseUrl } from './util.js';
 import { InMemoryStorage } from './storage.js';
 import { createStripeClient } from './stripe.js';
 import { createD1Storage } from './d1storage.js';
@@ -762,7 +762,7 @@ export function createWorker(config = {}) {
     });
     const recipient = account.email || customerEmail || null;
     if (recipient) {
-      const base = (env.PUBLIC_URL || 'https://sync.sungrazer.dev').replace(/\/+$/, '');
+      const base = publicBaseUrl(env.PUBLIC_URL);
       const claimUrl = `${base}/claim.html?session_id=${encodeURIComponent(sessionRec.id)}&token=${encodeURIComponent(claimToken)}`;
       try {
         await email.send({
@@ -970,7 +970,7 @@ export function createWorker(config = {}) {
       expiresAt: now + ttlMinutes * 60 * 1000,
       createdAt: now
     });
-    const base = (env.PUBLIC_URL || 'https://sync.sungrazer.dev').replace(/\/+$/, '');
+    const base = publicBaseUrl(env.PUBLIC_URL);
     const link = base + '/reset.html?token=' + encodeURIComponent(token);
     try {
       await email.send({
