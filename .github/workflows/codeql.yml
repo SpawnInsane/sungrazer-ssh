@@ -3,21 +3,25 @@ name: CodeQL
 # Advanced setup for code scanning. GitHub's default setup scans every push to
 # main, develop and pre-release plus every pull request against them, which is
 # four full scan sets per promotion for a codebase whose findings are already
-# triaged. This workflow keeps only the two that carry information: the
-# promotion pull request (does the release introduce anything) and the push to
-# main after it merges (keeps the Security tab's default-branch alert list and
-# fixed-detection current).
+# triaged. This workflow keeps the scans that carry information: the promotion
+# pull request into pre-release and the push to pre-release, so a finding is
+# caught and can be fixed on pre-release before it reaches a stable release,
+# plus the push to main after the stable promotion merges (keeps the Security
+# tab's default-branch alert list and fixed-detection current).
 #
-# Pull requests into develop and pre-release are not scanned, so a finding
-# introduced early surfaces at promotion rather than at review — add those
-# branches to the list below if that changes.
+# Pull requests into develop are not scanned, so a finding introduced early
+# surfaces at promotion rather than at review — add that branch to the list
+# below if that changes. Pull requests into main are not scanned either: the
+# candidate was already analysed on pre-release and the push to main re-runs
+# the scan after the merge.
 
 on:
   pull_request:
     branches:
-      - main
+      - pre-release
   push:
     branches:
+      - pre-release
       - main
 
 permissions:

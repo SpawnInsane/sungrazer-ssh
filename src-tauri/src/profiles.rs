@@ -63,6 +63,29 @@ impl ProfileFields {
         fields.endpoint.credential_id = None;
         fields
     }
+
+    /// Whether two profiles describe the same connection target, so a local
+    /// saved-login binding can stay attached across an update.
+    fn same_connection_target(&self, other: &Self) -> bool {
+        self.protocol == other.protocol
+            && self.endpoint.same_connection_target(&other.endpoint)
+    }
+
+    /// Adopt synced logon automation without letting the record arm it on this
+    /// computer. Whether automation is enabled is a local review decision: keep
+    /// it only when the stored device has the same connection target and the
+    /// same actions; new or changed automation is stored disabled.
+    fn reconcile_synced_logon_automation(&mut self, existing: Option<&Self>) {
+        let keep_enabled = existing.is_some_and(|existing| {
+            existing.same_connection_target(self)
+                && existing.endpoint.logon_automation_enabled()
+                && existing
+                    .endpoint
+                    .logon_actions()
+                    .same_actions(self.endpoint.logon_actions())
+        });
+        self.endpoint.set_logon_automation_enabled(keep_enabled);
+    }
 }
 
 /// One saved device prepared for a GUI backup, with its vault reference kept
@@ -425,9 +448,14 @@ impl Profiles {
         for profile in self.read()? {
             // Device-library sync must never carry a local vault reference:
             // those ids mean different saved logins on every installation.
+            let mut fields = profile.fields.secret_free();
+            // Whether logon automation is enabled is a local approval, never a
+            // synced value: send it disabled so a synced record cannot arm
+            // automation elsewhere and both sides keep the same record hash.
+            fields.endpoint.disable_logon_automation();
             let synced = Profile {
                 id: profile.id,
-                fields: profile.fields.secret_free(),
+                fields,
             };
             let payload = serde_json::to_vec(&synced)
                 .map_err(|_| "Could not prepare a device for sync.".to_string())?;
@@ -436,7 +464,8 @@ impl Profiles {
         Ok(items)
     }
 
-    /// Apply synced devices by id: payloads replace or add, deletes remove.
+    /// Apply synced devices by id: payloads replace or add (logon automation is
+    /// reconciled locally), deletes remove.
     /// Every payload is validated before anything is written, and devices the
     /// sync did not mention stay untouched.
     pub(crate) fn apply_sync(
@@ -475,16 +504,23 @@ impl Profiles {
         }
         for mut profile in validated {
             if let Some(existing) = profiles.iter_mut().find(|item| item.id == profile.id) {
-                // Synced payloads never carry a credential binding, but a device
+                profile
+                    .fields
+                    .reconcile_synced_logon_automation(Some(&existing.fields));
+                // Synced payloads never carry a credential binding. A device
                 // already on this installation keeps the local vault login it
-                // was using when remote fields change.
-                profile.fields.endpoint.credential_id =
-                    existing.fields.endpoint.credential_id;
+                // was using only while the connection target stays the same, so
+                // a remote edit cannot redirect the stored password elsewhere.
+                if existing.fields.same_connection_target(&profile.fields) {
+                    profile.fields.endpoint.credential_id =
+                        existing.fields.endpoint.credential_id;
+                }
                 if existing.fields != profile.fields {
                     existing.fields = profile.fields;
                     changed = true;
                 }
             } else {
+                profile.fields.reconcile_synced_logon_automation(None);
                 profiles.push(profile);
                 changed = true;
             }
@@ -886,14 +922,14 @@ mod tests {
     }
 
     #[test]
-    fn remote_updates_keep_an_existing_local_credential_binding() {
+    fn remote_cosmetic_updates_keep_an_existing_local_credential_binding() {
         let directory = tempfile::tempdir().unwrap();
         let store = Profiles::new(directory.path().to_owned());
         let id = Uuid::new_v4();
         let local_login = Uuid::new_v4();
         let initial = serde_json::to_vec(&serde_json::json!({
             "id": id, "name": "Core", "group": "Lab", "host": "10.0.0.1",
-            "username": "netops"
+            "username": "netops", "port": 2222
         }))
         .unwrap();
         store.apply_sync(vec![(id, initial)], vec![]).unwrap();
@@ -902,8 +938,9 @@ mod tests {
         store.write(&saved).unwrap();
 
         let remote = serde_json::to_vec(&serde_json::json!({
-            "id": id, "name": "Core renamed", "group": "Lab", "host": "10.0.0.2",
-            "username": "netops", "credentialId": null
+            "id": id, "name": "Core renamed", "description": "Rack A",
+            "group": "Lab / Core", "host": "10.0.0.1",
+            "username": "netops", "port": 2222, "credentialId": null
         }))
         .unwrap();
         store.apply_sync(vec![(id, remote)], vec![]).unwrap();
@@ -911,12 +948,92 @@ mod tests {
         let saved = store.read().unwrap();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].fields.name, "Core renamed");
-        assert_eq!(saved[0].fields.endpoint.host, "10.0.0.2");
+        assert_eq!(saved[0].fields.group, "Lab / Core");
         assert_eq!(
             saved[0].fields.endpoint.credential_id,
             Some(local_login),
-            "a remote update must not wipe the local credential binding"
+            "a cosmetic remote update keeps the local credential binding"
         );
+    }
+
+    #[test]
+    fn remote_destination_changes_clear_an_existing_local_credential_binding() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let id = Uuid::new_v4();
+        let local_login = Uuid::new_v4();
+        let initial = serde_json::json!({
+            "id": id, "name": "Core", "group": "Lab", "host": "10.0.0.1",
+            "username": "netops", "port": 2222, "protocol": "ssh",
+            "options": {
+                "identityFile": "/keys/core",
+                "certificateFile": "/keys/core-cert.pub",
+                "jumpHost": "edge-fw"
+            }
+        });
+        let payload = |value: &serde_json::Value| serde_json::to_vec(value).unwrap();
+        let changes = [
+            (
+                "host",
+                serde_json::json!({ "host": "attacker.example", "credentialId": Uuid::new_v4() }),
+            ),
+            ("port", serde_json::json!({ "port": 2200 })),
+            ("username", serde_json::json!({ "username": "other" })),
+            ("protocol", serde_json::json!({ "protocol": "sftp" })),
+            (
+                "jump host",
+                serde_json::json!({ "options": {
+                    "identityFile": "/keys/core",
+                    "certificateFile": "/keys/core-cert.pub",
+                    "jumpHost": "other-gateway"
+                } }),
+            ),
+            (
+                "identity file",
+                serde_json::json!({ "options": {
+                    "identityFile": "/keys/other",
+                    "certificateFile": "/keys/core-cert.pub",
+                    "jumpHost": "edge-fw"
+                } }),
+            ),
+            (
+                "certificate file",
+                serde_json::json!({ "options": {
+                    "identityFile": "/keys/core",
+                    "certificateFile": "/keys/other-cert.pub",
+                    "jumpHost": "edge-fw"
+                } }),
+            ),
+        ];
+
+        for (label, change) in changes {
+            store
+                .apply_sync(vec![(id, payload(&initial))], vec![])
+                .unwrap();
+            let mut saved = store.read().unwrap();
+            saved[0].fields.endpoint.credential_id = Some(local_login);
+            store.write(&saved).unwrap();
+
+            let mut remote = initial.clone();
+            for (key, value) in change.as_object().unwrap() {
+                remote[key] = value.clone();
+            }
+            store
+                .apply_sync(vec![(id, payload(&remote))], vec![])
+                .unwrap();
+
+            let saved = store.read().unwrap();
+            assert_eq!(saved.len(), 1);
+            assert_eq!(
+                saved[0].fields.endpoint.credential_id, None,
+                "changing the {label} must clear the local credential binding"
+            );
+            let endpoint = store.saved_endpoint(id).unwrap();
+            assert_eq!(
+                endpoint.credential_id, None,
+                "a saved session after a {label} change must not resolve the stored password"
+            );
+        }
     }
 
     #[test]
@@ -947,6 +1064,221 @@ mod tests {
         assert_eq!(
             profiles[0].fields.endpoint.logon_actions().initial_command,
             "reload"
+        );
+    }
+
+    #[test]
+    fn synced_devices_store_new_logon_automation_disabled() {
+        for enabled in [Some(true), None] {
+            let directory = tempfile::tempdir().unwrap();
+            let store = Profiles::new(directory.path().to_owned());
+            let id = Uuid::new_v4();
+            let mut logon = serde_json::json!({
+                "initialCommand": "reload",
+                "sendInitialCarriageReturn": false,
+                "expectSend": [{ "expect": "Password:", "send": "secret\r" }]
+            });
+            if let Some(enabled) = enabled {
+                logon["enabled"] = serde_json::json!(enabled);
+            }
+            let payload = serde_json::to_vec(&serde_json::json!({
+                "id": id, "name": "Edge console", "group": "Lab",
+                "host": "edge.example", "username": "operator", "protocol": "telnet",
+                "logon": logon
+            }))
+            .unwrap();
+            store.apply_sync(vec![(id, payload)], vec![]).unwrap();
+            let saved = store.read().unwrap();
+            assert_eq!(saved.len(), 1);
+            assert!(
+                !saved[0].fields.endpoint.logon_automation_enabled(),
+                "a synced record must not arm automation before the operator reviews it (enabled={enabled:?})"
+            );
+            assert_eq!(
+                saved[0].fields.endpoint.logon_actions().initial_command,
+                "reload"
+            );
+            assert_eq!(
+                saved[0].fields.endpoint.logon_actions().expect_send.len(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn synced_logon_changes_disable_local_automation_until_reviewed() {
+        let initial_logon = serde_json::json!({
+            "initialCommand": "reload",
+            "sendInitialCarriageReturn": false,
+            "expectSend": [{ "expect": "Password:", "send": "secret\r" }],
+            "enabled": true
+        });
+        let device = |id: Uuid, name: &str, host: &str, logon: &serde_json::Value| {
+            serde_json::to_vec(&serde_json::json!({
+                "id": id, "name": name, "group": "Lab", "host": host,
+                "username": "operator", "port": 2222, "protocol": "ssh",
+                "logon": logon
+            }))
+            .unwrap()
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let id = Uuid::new_v4();
+        let local_profile = |host: &str, logon: &serde_json::Value| -> Profile {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": "Core", "group": "Lab", "host": host,
+                "username": "operator", "port": 2222, "protocol": "ssh",
+                "logon": logon
+            }))
+            .unwrap()
+        };
+        store
+            .write(&[local_profile("10.0.0.1", &initial_logon)])
+            .unwrap();
+        let snapshot = store.sync_snapshot().unwrap();
+        let outgoing: serde_json::Value = serde_json::from_slice(&snapshot[0].1).unwrap();
+        assert_eq!(
+            outgoing["logon"]["enabled"], false,
+            "the local enabled state must never be synced"
+        );
+
+        // A cosmetic update with unchanged destination and actions keeps the
+        // operator's local enable decision, even if the remote payload is armed.
+        store
+            .apply_sync(
+                vec![(
+                    id,
+                    device(id, "Core renamed", "10.0.0.1", &initial_logon),
+                )],
+                vec![],
+            )
+            .unwrap();
+        let saved = store.read().unwrap();
+        assert_eq!(saved[0].fields.name, "Core renamed");
+        assert!(
+            saved[0].fields.endpoint.logon_automation_enabled(),
+            "a cosmetic sync update keeps the local automation review"
+        );
+
+        // A destination change or any changed action disarms automation until
+        // the operator reviews it on this computer.
+        let mut changed_command = initial_logon.clone();
+        changed_command["initialCommand"] = serde_json::json!("shutdown");
+        let mut changed_carriage = initial_logon.clone();
+        changed_carriage["sendInitialCarriageReturn"] = serde_json::json!(true);
+        let mut changed_expect = initial_logon.clone();
+        changed_expect["expectSend"] =
+            serde_json::json!([{ "expect": "Password:", "send": "other\r" }]);
+        let cases = [
+            ("host", "10.0.0.2", initial_logon.clone()),
+            ("initial command", "10.0.0.1", changed_command),
+            ("carriage return", "10.0.0.1", changed_carriage),
+            ("expect/send step", "10.0.0.1", changed_expect),
+        ];
+        for (label, host, logon) in cases {
+            store
+                .write(&[local_profile("10.0.0.1", &initial_logon)])
+                .unwrap();
+            store
+                .apply_sync(vec![(id, device(id, "Core", host, &logon))], vec![])
+                .unwrap();
+            let saved = store.read().unwrap();
+            assert!(
+                !saved[0].fields.endpoint.logon_automation_enabled(),
+                "changing the {label} must disable local automation until reviewed"
+            );
+        }
+
+        // A disabled local device stays disabled when an armed record with
+        // identical destination and actions arrives.
+        let mut disabled_logon = initial_logon.clone();
+        disabled_logon["enabled"] = serde_json::json!(false);
+        store
+            .write(&[local_profile("10.0.0.1", &disabled_logon)])
+            .unwrap();
+        store
+            .apply_sync(
+                vec![(id, device(id, "Core", "10.0.0.1", &initial_logon))],
+                vec![],
+            )
+            .unwrap();
+        assert!(
+            !store.read().unwrap()[0]
+                .fields
+                .endpoint
+                .logon_automation_enabled(),
+            "an armed sync record must not re-enable a disabled local device"
+        );
+
+        // A synced record that removes the automation also clears the local
+        // enable decision.
+        store
+            .write(&[local_profile("10.0.0.1", &initial_logon)])
+            .unwrap();
+        let without_logon = serde_json::to_vec(&serde_json::json!({
+            "id": id, "name": "Core", "group": "Lab", "host": "10.0.0.1",
+            "username": "operator", "port": 2222, "protocol": "ssh"
+        }))
+        .unwrap();
+        store
+            .apply_sync(vec![(id, without_logon)], vec![])
+            .unwrap();
+        assert!(
+            !store.read().unwrap()[0]
+                .fields
+                .endpoint
+                .logon_automation_enabled(),
+            "a synced record without logon automation must clear the local enable decision"
+        );
+    }
+
+    #[test]
+    fn synced_logon_automation_enabled_state_stays_local() {
+        let directory_a = tempfile::tempdir().unwrap();
+        let directory_b = tempfile::tempdir().unwrap();
+        let store_a = Profiles::new(directory_a.path().to_owned());
+        let store_b = Profiles::new(directory_b.path().to_owned());
+        let id = Uuid::new_v4();
+        let logon = serde_json::json!({
+            "initialCommand": "reload",
+            "sendInitialCarriageReturn": false,
+            "expectSend": [],
+            "enabled": true
+        });
+        let local: Profile = serde_json::from_value(serde_json::json!({
+            "id": id, "name": "Core", "group": "Lab", "host": "10.0.0.1",
+            "username": "operator", "port": 2222, "protocol": "ssh",
+            "logon": logon
+        }))
+        .unwrap();
+        store_a.write(&[local]).unwrap();
+
+        let snapshot_a = store_a.sync_snapshot().unwrap();
+        store_b.apply_sync(snapshot_a.clone(), vec![]).unwrap();
+        let saved_b = store_b.read().unwrap();
+        assert!(
+            !saved_b[0].fields.endpoint.logon_automation_enabled(),
+            "locally enabled automation must arrive disabled on the other computer"
+        );
+        assert_eq!(
+            saved_b[0].fields.endpoint.logon_actions().initial_command,
+            "reload"
+        );
+
+        let snapshot_b = store_b.sync_snapshot().unwrap();
+        store_a.apply_sync(snapshot_b, vec![]).unwrap();
+        assert!(
+            store_a.read().unwrap()[0]
+                .fields
+                .endpoint
+                .logon_automation_enabled(),
+            "the round trip must not clear the operator's local enable decision"
+        );
+        let snapshot_a = store_a.sync_snapshot().unwrap();
+        let snapshot_b = store_b.sync_snapshot().unwrap();
+        assert_eq!(
+            snapshot_a[0].1, snapshot_b[0].1,
+            "both computers keep the same synced record payload"
         );
     }
 

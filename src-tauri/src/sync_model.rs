@@ -17,7 +17,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const DOCUMENT_FORMAT: &str = "sungrazer-sync";
-pub const DOCUMENT_VERSION: u32 = 1;
+/// Version 2 binds `includeCredentials` into the data-key wrap AAD.
+pub const DOCUMENT_VERSION: u32 = 2;
+/// Version 1 documents are still readable; their saved-login flag is
+/// unauthenticated and must be confirmed explicitly by the joining operator.
+pub const LEGACY_DOCUMENT_VERSION: u32 = 1;
 pub const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
 pub const MAX_RECORDS: usize = 5000;
 pub const MAX_RECORD_CIPHERTEXT_BYTES: usize = 64 * 1024;
@@ -634,7 +638,9 @@ fn sealed_shape_ok(sealed: &SealedBytes, max_ciphertext: usize, min_ciphertext: 
 }
 
 pub fn validate_document(document: &SyncDocument) -> Result<(), String> {
-    if document.format != DOCUMENT_FORMAT || document.version != DOCUMENT_VERSION {
+    if document.format != DOCUMENT_FORMAT
+        || !(LEGACY_DOCUMENT_VERSION..=DOCUMENT_VERSION).contains(&document.version)
+    {
         return Err("This is not a supported Sungrazer SSH sync file.".into());
     }
     if document.records.len() > MAX_RECORDS {
@@ -665,7 +671,7 @@ mod tests {
     use crate::sync_crypto::create_envelope_with;
 
     fn crypto() -> (SyncKey, SyncEnvelope) {
-        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1).unwrap();
+        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
         (key, envelope)
     }
 
@@ -1030,5 +1036,17 @@ mod tests {
 
         assert!(decode_document(b"not json").is_err());
         assert!(decode_document(&vec![b' '; MAX_DOCUMENT_BYTES + 1]).is_err());
+
+        // Version 1 documents remain readable, while unsupported versions
+        // (including a version-2 document downgraded to 1 is rejected by the
+        // key unwrap, not by parsing) are still refused.
+        let mut legacy = document.clone();
+        legacy.version = LEGACY_DOCUMENT_VERSION;
+        let legacy_bytes = encode_document(&legacy).unwrap();
+        assert_eq!(decode_document(&legacy_bytes).unwrap().version, 1);
+        let mut future = document.clone();
+        future.version = DOCUMENT_VERSION + 1;
+        assert!(encode_document(&future).is_err());
+        assert!(decode_document(&serde_json::to_vec(&future).unwrap()).is_err());
     }
 }

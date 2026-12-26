@@ -81,6 +81,14 @@ pub struct ExpectSend {
 const MAX_LOGON_STEPS: usize = 32;
 
 impl LogonActions {
+    /// Whether two automation scripts perform the same actions, ignoring the
+    /// local enabled state.
+    pub(crate) fn same_actions(&self, other: &Self) -> bool {
+        self.initial_command == other.initial_command
+            && self.send_initial_carriage_return == other.send_initial_carriage_return
+            && self.expect_send == other.expect_send
+    }
+
     fn validate(&self) -> Result<(), String> {
         if self.initial_command.chars().count() > 4000
             || self
@@ -343,12 +351,30 @@ impl Endpoint {
         self.logon.enabled = false;
     }
 
+    /// Record this computer's own review decision for logon automation.
+    pub(crate) fn set_logon_automation_enabled(&mut self, enabled: bool) {
+        self.logon.enabled = enabled;
+    }
+
     pub(crate) fn logon_automation_enabled(&self) -> bool {
         self.logon.enabled
     }
 
     pub(crate) fn logon_actions(&self) -> &LogonActions {
         &self.logon
+    }
+
+    /// Whether two endpoints connect to the same destination with the same
+    /// login identity. A local saved-login binding may stay attached only
+    /// while these fields match, so an update cannot redirect the stored
+    /// password to another host.
+    pub(crate) fn same_connection_target(&self, other: &Self) -> bool {
+        self.host == other.host
+            && self.username == other.username
+            && self.port == other.port
+            && self.options.jump_host == other.options.jump_host
+            && self.options.identity_file == other.options.identity_file
+            && self.options.certificate_file == other.options.certificate_file
     }
 
     pub fn validated(mut self) -> Result<Self, String> {
