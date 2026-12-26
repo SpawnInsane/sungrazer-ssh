@@ -65,6 +65,7 @@ Each saved device can carry logon actions and logging settings:
 - **Initial command** is sent after the session connects. Enable **Send a carriage return after connecting** when the device needs an extra Enter first.
 - **Expect / send steps** run in order against incoming output.  Write one step per line as `expect => send`, optionally followed by `:: milliseconds` for the step timeout (allowed range 100–60000; default 30 seconds). `\r` and `\n` are accepted in responses.
 - **Logging** selects raw bytes or screen text, an optional file-name template (`%h` = host; date tokens such as `%Y%m%d` work), timestamping, midnight rollover, unique names, and append mode. File names cannot contain folders or control characters; logs are written to the app log directory with owner-only permissions where the platform supports it. Logging starts automatically when **Start logging on connect** is enabled.
+- Automation carried by an imported device file, or new or changed automation from a synced device record, stays disabled until you review and enable it in the device editor on that computer; a cosmetic sync update with the same destination and actions keeps the local enable switch.
 
 ## Terminal emulation
 

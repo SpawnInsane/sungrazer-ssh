@@ -522,6 +522,11 @@ Each saved device can carry logon actions and logging settings.
   permissions where the platform supports it. Logging starts automatically when
   **Start logging on connect** is enabled.
 
+Automation carried by an imported device file, or new or changed automation from
+a synced device record, stays disabled until you review and enable it in the
+device editor on that computer; a cosmetic sync update with the same destination
+and actions keeps the local enable switch.
+
 ## Terminal emulation
 
 Devices and express connections can select an emulation: xterm with 256 colours
@@ -595,7 +600,8 @@ from the other computers. Before remote changes are applied, copies of
 
 Not synced: the device rail's folder order and collapsed state, the command
 library, keyword sets, shortcuts, connection defaults, terminal appearance,
-snapshots, logs, `known_hosts`, and the diagnostic log. **Disconnect** stops
+snapshots, logs, `known_hosts`, the diagnostic log, and whether logon automation
+is enabled. **Disconnect** stops
 syncing on that computer and removes its sync key while keeping the local
 device library and saved logins. Losing both the passphrase and the recovery
 code is unrecoverable; no key is stored on the server. The
