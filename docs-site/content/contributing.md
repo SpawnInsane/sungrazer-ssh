@@ -96,12 +96,12 @@ Blocking findings arrive as **changes requested**, and every new commit triggers
 | **Branch flow** (`branch-flow.yml`) | Required check allowing only `develop` → `pre-release` → `main`; runs from the default branch against the base commit. |
 | **AI review** (`ai-review.yml`) | OpenRouter review of the `develop` → `pre-release` promotion pull request; required on `pre-release`. |
 | **Pre-release build** (`pre-release.yml`) | On a merged pull request into `pre-release`: computes the release-candidate version, commits version metadata, builds and publishes the candidate with signed installers and `latest.json`. |
-| **Bump version** (`bumpversion.yml`) | On a push to `main`: computes the stable version, verifies `src/version.json`, builds installers, publishes the GitHub release from `body.md`, and resets release notes. |
+| **Bump version** (`bumpversion.yml`) | On a push to `main`: computes the stable version, verifies `src/version.json`, builds installers, publishes the GitHub release from `body.md`, dispatches the website and docs deploy for the new release, and resets release notes. |
 | **Sync release version** (`sync-release-version.yml`) | On a `pre-release` → `main` pull request: commits the calculated stable version into `pre-release` before the merge. |
 | **Build desktop installers** (`build-installers.yml`) | Reusable packaging job for Windows x64, macOS universal, and Linux x64 installers, signed with `TAURI_SIGNING_PRIVATE_KEY` for the updater. |
 | **CodeQL** (`codeql.yml`) | Code scanning of the promotion pull request into `main` and pushes to `main`, for actions, javascript-typescript, and rust. |
 | **Website** (`website.yml`) | Builds `docs-site/` and runs `.github/scripts/check-website.mjs` when `site/`, `docs-site/`, or the checker changes, so broken links or build failures surface on the pull request. |
-| **Deploy website** (`deploy-website.yml`) | On merge to `main` for `site/` or `docs-site/` changes, and on every published stable release, deploys both Cloudflare Pages projects with Wrangler using `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The docs build also regenerates the changelog page from the GitHub Releases feed. |
+| **Deploy website** (`deploy-website.yml`) | On merge to `main` for `site/` or `docs-site/` changes, when the stable release job dispatches it after publishing a release, and on a hand-published stable release, deploys both Cloudflare Pages projects with Wrangler using `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The docs build also regenerates the changelog page from the GitHub Releases feed. |
 
 ## Reporting issues
 
