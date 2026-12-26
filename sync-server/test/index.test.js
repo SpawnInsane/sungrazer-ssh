@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createWorker } from '../src/index.js';
 import { InMemoryStorage } from '../src/storage.js';
 import { createD1Storage } from '../src/d1storage.js';
-import { sha256hex, hmacHex } from '../src/util.js';
+import { sha256hex, hmacHex, publicBaseUrl } from '../src/util.js';
 
 // create a test env – overrides default PUBLIC_URL; tests supply the rest they need
 function createEnv(overrides = {}) {
@@ -1852,4 +1852,57 @@ test('a failed claim email leaves the checkout retryable instead of losing the c
   const session = await storage.findCheckoutSession('cs_retry_mail');
   assert.equal(session.status, 'completed');
   assert.equal(session.claimTokenHash, sha256hex(token));
+});
+
+test('publicBaseUrl trims trailing slashes in linear time', () => {
+  assert.equal(publicBaseUrl('https://example.com'), 'https://example.com');
+  assert.equal(publicBaseUrl('https://example.com/'), 'https://example.com');
+  assert.equal(publicBaseUrl('https://example.com///'), 'https://example.com');
+  assert.equal(publicBaseUrl(''), 'https://sync.sungrazer.dev');
+  assert.equal(publicBaseUrl(undefined), 'https://sync.sungrazer.dev');
+  assert.equal(publicBaseUrl('/'.repeat(60000)), '');
+  assert.equal(publicBaseUrl('https://example.com' + '/'.repeat(60000)), 'https://example.com');
+
+  // A long run of slashes followed by a non-slash is the quadratic case for
+  // the old /\/+$/ regular expression. There are no trailing slashes to
+  // remove, so the input must come back unchanged, and quickly.
+  const worstCase = '/'.repeat(60000) + 'x';
+  const started = performance.now();
+  assert.equal(publicBaseUrl(worstCase), worstCase);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 500, `trimming took ${elapsed.toFixed(1)}ms, expected linear time`);
+});
+
+test('recover link trims many trailing slashes from PUBLIC_URL', { timeout: 1000 }, async () => {
+  const env = createEnv({
+    PUBLIC_URL: 'https://example.com' + '/'.repeat(60000),
+    RECOVERY_TOKEN_TTL_MINUTES: '10'
+  });
+  const storage = new InMemoryStorage();
+  const sent = [];
+  const email = {
+    async send(message) {
+      sent.push(message);
+    }
+  };
+  const worker = createWorker({ env, storage, email });
+  await storage.createAccount({
+    id: 'acct_slash',
+    keyHash: sha256hex('account-key'),
+    status: 'active',
+    email: 'buyer@example.com'
+  });
+
+  const recover = await worker(new Request('https://example.com/v1/account/recover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'buyer@example.com' })
+  }));
+  assert.equal(recover.status, 200);
+  assert.equal(sent.length, 1);
+  const linkLine = sent[0].text
+    .split('\n')
+    .find((line) => line.startsWith('https://example.com/reset.html?token='));
+  assert.ok(linkLine, 'reset link should not repeat trailing slashes');
+  assert.equal(linkLine.includes('///'), false);
 });
