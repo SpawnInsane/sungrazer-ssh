@@ -128,7 +128,7 @@ const HTML_ENTITIES = {
 
 function htmlToText(html) {
   return html
-    .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script[^>]*>/gi, " ")
     .replace(/<[^>]+>/g, " ")
     // Decode the supported entities in a single pass so an escaped entity
     // (`&amp;lt;`) stays text instead of being decoded twice.

@@ -70,6 +70,12 @@ assert.equal(htmlToText("&copy; &mdash;"), "&copy; &mdash;", "unsupported entiti
 assert.equal(htmlToText("<SCRIPT>x</SCRIPT>y"), "y", "uppercase script blocks must be removed");
 assert.equal(htmlToText("<ScRiPt>alert(1)</ScRiPt>after"), "after", "mixed-case script blocks must be removed");
 assert.equal(/x/.test(htmlToText("<SCRIPT>x</SCRIPT>y")), false, "script text must not survive");
+// Closing tags with whitespace or trailing attributes still close the block, so
+// the script body cannot leak through the remaining tag strip.
+assert.equal(htmlToText('<script src="x">x</script >y'), "y", "end tag with whitespace must close the script block");
+assert.equal(/x/.test(htmlToText('<script src="x">x</script foo="bar">y')), false, "end tag with attributes must close the script block");
+assert.equal(/x/.test(htmlToText('<script src="x">x</script\t\n bar>y')), false, "end tag with tab and newline must close the script block");
+assert.equal(htmlToText("<script>x</script>y"), "y", "plain script blocks still close");
 
 // Slugify strips markup through its allowlist rather than a one-pass tag regex,
 // so crafted nesting cannot leave a tag fragment behind.
