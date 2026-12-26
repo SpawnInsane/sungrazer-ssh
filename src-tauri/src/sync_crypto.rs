@@ -104,9 +104,7 @@ impl Drop for SyncKey {
 
 /// Fill an array from the operating system's random source.
 fn random_bytes<const N: usize>() -> [u8; N] {
-    let mut bytes = [0u8; N];
-    OsRng.fill_bytes(&mut bytes);
-    bytes
+    core::array::from_fn(|_| OsRng.next_u32() as u8)
 }
 
 /// A new sync passphrase must be long enough to make Argon2id worthwhile.
