@@ -686,10 +686,11 @@ sungrazer-ssh --import devices.json
 Filters match a device name, folder, or `folder/name` and support `*` and `?`.
 The command-line `--export` never includes passwords or local vault references;
 use the desktop export dialog to include saved logins protected by a passphrase.
-`--import` reads the devices from a version-1 or version-2 backup and does not
-import saved logins. Set `SUNGRAZER_SSH_CONFIG_DIR` to point the headless
-switches at another device library. On Windows, run the executable from a
-terminal to see output.
+`--import` reads the devices from a version-1 backup and does not import saved
+logins. Version-2 (encrypted) backups are rejected with a message to use the
+desktop app. Set `SUNGRAZER_SSH_CONFIG_DIR` to point the headless switches at
+another device library. On Windows, run the executable from a terminal to see
+output.
 
 ## Security and license
 
