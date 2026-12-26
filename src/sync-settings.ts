@@ -101,7 +101,7 @@ export function assembleSyncSetup(values: SyncFormValues): SyncSetup {
     relayUrl: values.provider === "relay" ? values.relayUrl.trim() || null : null,
     passphrase: join ? values.joinPassphrase : values.passphrase,
     useRecoveryCode: join ? values.useRecoveryCode : false,
-    includeCredentials: join ? false : values.includeCredentials,
+    includeCredentials: values.includeCredentials,
     deviceName: values.deviceName.trim() || null,
   };
 }
@@ -213,6 +213,9 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
     for (const id of ["sync-field-join-passphrase", "sync-join-only-note"]) {
       get(id).hidden = create;
     }
+    // Saved-login sharing belongs to the sync itself, so the checkbox is shown
+    // in both modes: on join the operator must confirm the existing setting.
+    get("sync-field-include-credentials").hidden = false;
     joinPassphraseLabel.textContent = useRecoveryCheckbox.checked ? "Recovery code" : "Sync passphrase";
   }
 

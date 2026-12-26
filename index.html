@@ -850,8 +850,11 @@
                       <label for="sync-passphrase-confirm">Confirm passphrase</label>
                       <input id="sync-passphrase-confirm" type="password" minlength="10" maxlength="256" autocomplete="new-password">
                     </div>
+                  </div>
+
+                  <div id="sync-field-include-credentials" class="settings-field">
                     <label class="settings-check"><input type="checkbox" id="sync-include-credentials"> Sync saved logins and passwords</label>
-                    <p class="settings-note">Passwords are end-to-end encrypted inside the sync file and written to each computer's operating system credential store. Set this when you create the sync; every computer that joins follows it.</p>
+                    <p class="settings-note">Passwords are end-to-end encrypted inside the sync file and written to each computer's operating system credential store. When creating a sync this decides whether saved logins travel with it. When joining, tick or untick this box to match the existing sync: that setting was fixed when the sync was created.</p>
                   </div>
 
                   <div id="sync-join-only-note" class="sync-field-group" hidden>
@@ -860,7 +863,7 @@
                       <input id="sync-join-passphrase" type="password" autocomplete="off">
                     </div>
                     <label class="settings-check"><input type="checkbox" id="sync-use-recovery-code"> Use the recovery code instead</label>
-                    <p class="settings-note">Joining adopts the synced library; devices that exist only on this computer are added to it, and a backup of the local library is saved first. Saved-login syncing follows the existing sync.</p>
+                    <p class="settings-note">Joining adopts the synced library; devices that exist only on this computer are added to it, and a backup of the local library is saved first. Saved-login syncing must match the existing sync: tick Sync saved logins and passwords above if it already shares them.</p>
                   </div>
 
                   <div class="inline-controls">

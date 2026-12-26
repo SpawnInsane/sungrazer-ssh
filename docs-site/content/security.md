@@ -42,13 +42,14 @@ Legacy release candidates used a different service name (`com.spawninsane.sungra
 
 ## Sync across computers
 
-The optional sync feature (`Settings → Sync`, off by default) stores the device library and optionally saved logins as one encrypted document (`format: sungrazer-sync`, version 1, limit 1 MiB, 5,000 records) in a cloud-synced folder, a WebDAV folder, or the Sungrazer Sync relay.
+The optional sync feature (`Settings → Sync`, off by default) stores the device library and optionally saved logins as one encrypted document (`format: sungrazer-sync`, version 2, limit 1 MiB, 5,000 records) in a cloud-synced folder, a WebDAV folder, or the Sungrazer Sync relay. Version-1 documents remain readable.
 
 | Layer | Protection |
 | --- | --- |
 | Record payloads | XChaCha20-Poly1305 under a random 256-bit data key; associated data binds each ciphertext to its kind, id, revision, device id, and deletion flag. |
-| Passphrase | Argon2id (64 MiB, 3 iterations, parallelism 1) derives a key-encryption key that wraps the data key. KDF parameters in the document are bounded before use. |
-| Recovery code | A one-time 256-bit hex code wraps the data key a second time; shown once at setup, never stored. |
+| Passphrase | Argon2id (64 MiB, 3 iterations, parallelism 1) derives a key-encryption key that wraps the data key. KDF parameters in the document are bounded before use. Version 2 binds the document's `includeCredentials` flag into the wrap AAD (`sungrazer-sync-key-v2` with a `credentials=0` or `credentials=1` suffix), so a storage writer cannot flip it; version 1 uses the legacy constant AAD, and a downgraded version-2 envelope fails to unlock. |
+| Recovery code | A one-time 256-bit hex code wraps the data key a second time with the saved-login flag also bound into its AAD; shown once at setup, never stored. |
+| Joining | A joining computer must send a saved-login choice matching the document (`includeCredentials`), otherwise join fails with a message to tick or untick the box; the remote flag is never adopted silently. This explicit confirmation is also what protects joins of legacy version-1 documents whose flag is unauthenticated. |
 | Local storage | Data key and the WebDAV password or relay account key live in the OS credential store under `dev.sungrazer.ssh.sync`; `sync-config.json` holds only provider fields and the device name; `sync-state.json` holds per-record hashes and clock values. |
 | WebDAV | HTTPS only (plain http only for loopback), Basic authentication, conditional `PUT` with `If-Match` / `If-None-Match`. |
 | Relay | HTTPS bearer account key; the Worker stores the encrypted document, account email, Stripe ids, and a SHA-256 hash of the account key. A pending paid checkout also stores only the SHA-256 hash of its one-time claim token and keeps the pending account key until the buyer opens the claim link emailed at checkout completion once, then clears it — never plaintext library data or the passphrase. The claim token is never in Stripe's `success_url` (which carries only `session_id`) and the claim page requires the emailed token. Recovery emails go from `noreply@sungrazer.dev` via Resend to the Stripe Checkout address; only a single-use, 30-minute token hash is stored, requests have a default 300-second per-account cooldown plus per-account (5/hour) and per-IP (5/15 minutes) rate limits, responses are generic, and resetting replaces the key hash so the old key stops working. |

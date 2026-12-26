@@ -1005,9 +1005,10 @@ fn create_sync_with_backend_and_transport(
         );
     }
     report_progress(progress, "preparing", 0, 1);
-    let (key, envelope, recovery_code) = sync_crypto::create_envelope(&request.passphrase)?;
-    report_progress(progress, "preparing", 1, 1);
     let include_credentials = request.include_credentials;
+    let (key, envelope, recovery_code) =
+        sync_crypto::create_envelope(&request.passphrase, include_credentials)?;
+    report_progress(progress, "preparing", 1, 1);
     let config = SyncConfig {
         provider,
         device_name,
@@ -1221,12 +1222,35 @@ fn join_sync_with_backend_and_transport(
     let document = sync_model::decode_document(&bytes)?;
     report_progress(progress, "unlocking", 0, 1);
     let key = if request.use_recovery_code {
-        sync_crypto::unlock_envelope_with_recovery(&document.envelope, &request.passphrase)?
+        sync_crypto::unlock_envelope_with_recovery(
+            &document.envelope,
+            &request.passphrase,
+            document.version,
+            document.include_credentials,
+        )?
     } else {
-        sync_crypto::unlock_envelope(&document.envelope, &request.passphrase)?
+        sync_crypto::unlock_envelope(
+            &document.envelope,
+            &request.passphrase,
+            document.version,
+            document.include_credentials,
+        )?
     };
     report_progress(progress, "unlocking", 1, 1);
-    let include_credentials = document.include_credentials;
+    // Never adopt the document's saved-login flag silently. The operator's
+    // explicit choice must match the existing sync; on version-2 documents the
+    // flag is authenticated by the key wrap above, while on legacy version-1
+    // documents this confirmation is the protection against a flipped flag.
+    if request.include_credentials != document.include_credentials {
+        return Err(if document.include_credentials {
+            "The existing sync shares saved logins and passwords, but this computer is set to join without them. Tick \"Sync saved logins and passwords\" to match the existing sync and try again."
+                .into()
+        } else {
+            "The existing sync does not share saved logins and passwords, but this computer is set to join with them. Untick \"Sync saved logins and passwords\" to match the existing sync and try again."
+                .into()
+        });
+    }
+    let include_credentials = request.include_credentials;
     let config = SyncConfig {
         provider,
         device_name,
@@ -1544,7 +1568,7 @@ pub async fn sync_disconnect(app: tauri::AppHandle) -> Result<SyncStatus, String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync_crypto::create_envelope_with;
+    use crate::sync_crypto::{create_envelope_with, create_legacy_envelope_with};
 
     fn request(provider: &str) -> SyncSetupRequest {
         SyncSetupRequest {
@@ -1640,7 +1664,7 @@ mod tests {
     fn conflict_archives_are_encrypted_and_readable_with_the_key() {
         let directory = tempfile::tempdir().unwrap();
         let manager = SyncManager::new(directory.path().to_path_buf());
-        let (key, _envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1).unwrap();
+        let (key, _envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
         let id = Uuid::new_v4().to_string();
         let conflicts = vec![ConflictArchive {
             kind: RecordKind::Device,
@@ -1728,7 +1752,7 @@ mod tests {
             device_name: "B".into(),
             include_credentials: false,
         };
-        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1).unwrap();
+        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
         let empty = SyncDocument {
             format: DOCUMENT_FORMAT.to_string(),
             version: DOCUMENT_VERSION,
@@ -1905,7 +1929,7 @@ mod tests {
             device_name: "A".into(),
             include_credentials: false,
         };
-        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1).unwrap();
+        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
         let empty = SyncDocument {
             format: DOCUMENT_FORMAT.to_string(),
             version: DOCUMENT_VERSION,
@@ -2022,7 +2046,7 @@ mod tests {
             device_name: "A".into(),
             include_credentials: false,
         };
-        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1).unwrap();
+        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
         let empty = SyncDocument {
             format: DOCUMENT_FORMAT.to_string(),
             version: DOCUMENT_VERSION,
@@ -2148,7 +2172,8 @@ mod tests {
             device_name: "A".into(),
             include_credentials: false,
         };
-        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1).unwrap();
+        let (key, envelope, _) =
+            create_envelope_with("correct horse battery", 8, 1, 1, true).unwrap();
         let remote = SyncDocument {
             format: DOCUMENT_FORMAT.to_string(),
             version: DOCUMENT_VERSION,
@@ -2204,6 +2229,292 @@ mod tests {
         assert!(sync_model::decode_document(&bytes).unwrap().include_credentials);
     }
 
+    struct MemoryTransport {
+        stored: std::cell::RefCell<Option<Vec<u8>>>,
+    }
+
+    impl MemoryTransport {
+        fn new() -> Self {
+            Self {
+                stored: std::cell::RefCell::new(None),
+            }
+        }
+    }
+
+    impl DocumentTransport for MemoryTransport {
+        fn fetch(
+            &self,
+            _provider: &ProviderConfig,
+            _secret: Option<&str>,
+        ) -> Result<Fetched, String> {
+            Ok(match &*self.stored.borrow() {
+                Some(bytes) => Fetched::Present {
+                    bytes: bytes.clone(),
+                    etag: Some("etag".into()),
+                },
+                None => Fetched::Missing,
+            })
+        }
+
+        fn store(
+            &self,
+            _provider: &ProviderConfig,
+            _secret: Option<&str>,
+            bytes: &[u8],
+            _precondition: Option<&str>,
+        ) -> Result<(), TransportError> {
+            *self.stored.borrow_mut() = Some(bytes.to_vec());
+            Ok(())
+        }
+    }
+
+    fn join_request(
+        folder: &std::path::Path,
+        passphrase: &str,
+        include_credentials: bool,
+    ) -> SyncSetupRequest {
+        let mut join = request("folder");
+        join.action = "join".into();
+        join.folder = Some(folder.to_string_lossy().to_string());
+        join.passphrase = passphrase.into();
+        join.include_credentials = include_credentials;
+        join
+    }
+
+    #[test]
+    fn join_rejects_a_version_two_document_with_a_flipped_saved_login_flag() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cloud");
+        fs::create_dir_all(&folder).unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base);
+        let (_key, envelope, recovery) =
+            create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
+        // The document claims saved-login sharing even though the key wrap was
+        // bound to false, as a storage operator could flip it after creation.
+        let document = SyncDocument {
+            format: DOCUMENT_FORMAT.to_string(),
+            version: DOCUMENT_VERSION,
+            include_credentials: true,
+            envelope,
+            records: BTreeMap::new(),
+        };
+        let transport = FakeTransport::new(
+            Some(sync_model::encode_document(&document).unwrap()),
+            None,
+        );
+
+        for use_recovery in [false, true] {
+            let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+            let mut join = join_request(&folder, "correct horse battery", false);
+            join.use_recovery_code = use_recovery;
+            if use_recovery {
+                join.passphrase = recovery.clone();
+            }
+            let error = join_sync_with_backend_and_transport(
+                &manager, &profiles, &vault, &join, None, &backend, &transport,
+            )
+            .unwrap_err();
+            let expected = if use_recovery {
+                "recovery code did not unlock"
+            } else {
+                "passphrase did not unlock"
+            };
+            assert!(error.contains(expected), "unexpected error: {error}");
+            assert!(
+                load_config(&manager).unwrap().is_none(),
+                "a tampered version-2 document must not configure sync"
+            );
+        }
+    }
+
+    #[test]
+    fn version_two_join_requires_a_matching_saved_login_choice() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cloud");
+        fs::create_dir_all(&folder).unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base.clone());
+
+        for remote_flag in [false, true] {
+            let (_key, envelope, _) =
+                create_envelope_with("correct horse battery", 8, 1, 1, remote_flag).unwrap();
+            let document = SyncDocument {
+                format: DOCUMENT_FORMAT.to_string(),
+                version: DOCUMENT_VERSION,
+                include_credentials: remote_flag,
+                envelope,
+                records: BTreeMap::new(),
+            };
+            let transport = FakeTransport::new(
+                Some(sync_model::encode_document(&document).unwrap()),
+                None,
+            );
+            let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+
+            let wrong = join_request(&folder, "correct horse battery", !remote_flag);
+            let error = join_sync_with_backend_and_transport(
+                &manager, &profiles, &vault, &wrong, None, &backend, &transport,
+            )
+            .unwrap_err();
+            assert!(
+                error.contains("match the existing sync")
+                    && error.contains(if remote_flag { "Tick" } else { "Untick" }),
+                "unexpected mismatch error: {error}"
+            );
+            assert!(
+                load_config(&manager).unwrap().is_none(),
+                "a mismatched join must not configure sync"
+            );
+
+            let matching = join_request(&folder, "correct horse battery", remote_flag);
+            let result = join_sync_with_backend_and_transport(
+                &manager,
+                &profiles,
+                &vault,
+                &matching,
+                None,
+                &backend,
+                &transport,
+            )
+            .unwrap();
+            assert_eq!(result.run.status.include_credentials, remote_flag);
+            let saved = load_config(&manager).unwrap().unwrap();
+            assert_eq!(saved.include_credentials, remote_flag);
+            fs::remove_file(manager.directory.join(CONFIG_FILE)).unwrap();
+        }
+    }
+
+    #[test]
+    fn legacy_version_one_join_requires_explicit_confirmation_of_saved_logins() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cloud");
+        fs::create_dir_all(&folder).unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base);
+        let (_key, envelope, _) =
+            create_legacy_envelope_with("correct horse battery", 8, 1, 1).unwrap();
+        // A legacy document's flag is unauthenticated, so an attacker can forge
+        // includeCredentials=true; only the operator's explicit confirmation
+        // can adopt it.
+        let document = SyncDocument {
+            format: DOCUMENT_FORMAT.to_string(),
+            version: sync_model::LEGACY_DOCUMENT_VERSION,
+            include_credentials: true,
+            envelope,
+            records: BTreeMap::new(),
+        };
+        let transport = FakeTransport::new(
+            Some(sync_model::encode_document(&document).unwrap()),
+            None,
+        );
+
+        let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let unticked = join_request(&folder, "correct horse battery", false);
+        let error = join_sync_with_backend_and_transport(
+            &manager, &profiles, &vault, &unticked, None, &backend, &transport,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("shares saved logins") && error.contains("Tick"),
+            "unexpected forged-flag error: {error}"
+        );
+        assert!(
+            load_config(&manager).unwrap().is_none(),
+            "a forged legacy flag must not be adopted when the box is unticked"
+        );
+
+        let ticked = join_request(&folder, "correct horse battery", true);
+        let result = join_sync_with_backend_and_transport(
+            &manager, &profiles, &vault, &ticked, None, &backend, &transport,
+        )
+        .unwrap();
+        assert!(result.run.status.include_credentials);
+        assert!(load_config(&manager).unwrap().unwrap().include_credentials);
+    }
+
+    #[test]
+    fn create_and_join_round_trip_keeps_saved_login_setting() {
+        for include_credentials in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let folder = directory.path().join("cloud");
+            fs::create_dir_all(&folder).unwrap();
+            let base_a = directory.path().join("a");
+            let base_b = directory.path().join("b");
+            fs::create_dir_all(&base_a).unwrap();
+            fs::create_dir_all(&base_b).unwrap();
+            let manager_a = SyncManager::new(base_a.clone());
+            let profiles_a = Profiles::new(base_a.clone());
+            let vault_a = Vault::new(base_a);
+            let manager_b = SyncManager::new(base_b.clone());
+            let profiles_b = Profiles::new(base_b.clone());
+            let vault_b = Vault::new(base_b);
+
+            let device_id = Uuid::new_v4();
+            let payload = serde_json::to_vec(&serde_json::json!({
+                "id": device_id, "name": "Core switch", "group": "Lab",
+                "host": "10.0.0.1", "username": "netops"
+            }))
+            .unwrap();
+            profiles_a
+                .apply_sync(vec![(device_id, payload)], vec![])
+                .unwrap();
+
+            let transport = MemoryTransport::new();
+            let backend_a = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+            let mut create = request("folder");
+            create.folder = Some(folder.to_string_lossy().to_string());
+            create.include_credentials = include_credentials;
+            let created = create_sync_with_backend_and_transport(
+                &manager_a,
+                &profiles_a,
+                &vault_a,
+                &create,
+                None,
+                &backend_a,
+                &transport,
+            )
+            .unwrap();
+            assert!(created.recovery_code.is_some());
+
+            let stored = transport.stored.borrow().clone().unwrap();
+            let document = sync_model::decode_document(&stored).unwrap();
+            assert_eq!(document.version, DOCUMENT_VERSION);
+            assert_eq!(document.include_credentials, include_credentials);
+            assert!(!document.records.is_empty());
+
+            let backend_b = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+            let join = join_request(&folder, "correct horse battery", include_credentials);
+            let joined = join_sync_with_backend_and_transport(
+                &manager_b,
+                &profiles_b,
+                &vault_b,
+                &join,
+                None,
+                &backend_b,
+                &transport,
+            )
+            .unwrap();
+            assert_eq!(joined.run.status.include_credentials, include_credentials);
+            assert_eq!(
+                load_config(&manager_b).unwrap().unwrap().include_credentials,
+                include_credentials
+            );
+            let snapshot = profiles_b.sync_snapshot().unwrap();
+            assert_eq!(snapshot.len(), 1);
+            assert_eq!(snapshot[0].0, device_id);
+        }
+    }
+
     #[test]
     fn failed_join_restores_previously_stored_secrets() {
         let directory = tempfile::tempdir().unwrap();
@@ -2221,7 +2532,7 @@ mod tests {
             relay_url: None,
             username: None,
         };
-        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1).unwrap();
+        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
         let device_id = Uuid::new_v4();
         let other_device = Uuid::new_v4().to_string();
         let revision = sync_model::Revision {
@@ -2570,7 +2881,7 @@ mod tests {
             .unwrap();
         let before_profiles = fs::read(base.join("profiles.json")).unwrap();
 
-        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1).unwrap();
+        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
         let remote_device_id = Uuid::new_v4();
         let remote_device_payload = serde_json::to_vec(&serde_json::json!({
             "id": remote_device_id, "name": "Remote switch", "group": "Lab",
@@ -2714,7 +3025,7 @@ mod tests {
             .unwrap();
         let before_profiles = fs::read(base.join("profiles.json")).unwrap();
 
-        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1).unwrap();
+        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
         let remote_device_id = Uuid::new_v4();
         let remote_device_payload = serde_json::to_vec(&serde_json::json!({
             "id": remote_device_id, "name": "Remote switch", "group": "Lab",
@@ -2827,7 +3138,7 @@ mod tests {
             .apply_sync(vec![(local_id, local_payload)], vec![])
             .unwrap();
 
-        let (_key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1).unwrap();
+        let (_key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
         let remote = SyncDocument {
             format: DOCUMENT_FORMAT.to_string(),
             version: DOCUMENT_VERSION,
