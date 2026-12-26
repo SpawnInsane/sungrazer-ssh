@@ -1,4 +1,5 @@
-use chrono::{Local, NaiveDate, NaiveDateTime};
+use jiff::ZonedDateTime;
+use jiff::civil::{Date, DateTime};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
@@ -67,21 +68,19 @@ impl LogSettings {
             );
         }
         let template = self.filename.replace("%h", "host").replace("%s", "session");
-        if chrono::format::StrftimeItems::new(&template)
-            .any(|item| matches!(item, chrono::format::Item::Error))
-        {
+        if jiff::fmt::strtime::format(&template, DateTime::default()).is_err() {
             return Err("The log file name contains an unsupported % token.".into());
         }
         Ok(())
     }
 
-    fn file_name(&self, id: Uuid, host: &str, at: NaiveDateTime, attempt: u32) -> String {
+    fn file_name(&self, id: Uuid, host: &str, at: DateTime, attempt: u32) -> String {
         let template = if self.filename.trim().is_empty() {
             let host = sanitize_host(host);
             if host.is_empty() {
-                format!("sungrazer-ssh-session-{}.log", at.format("%Y%m%d-%H%M%S"))
+                format!("sungrazer-ssh-session-{}.log", at.strftime("%Y%m%d-%H%M%S"))
             } else {
-                format!("sungrazer-ssh-{host}-{}.log", at.format("%Y%m%d-%H%M%S"))
+                format!("sungrazer-ssh-{host}-{}.log", at.strftime("%Y%m%d-%H%M%S"))
             }
         } else {
             let expanded = self
@@ -89,7 +88,7 @@ impl LogSettings {
                 .trim()
                 .replace("%h", &sanitize_host(host))
                 .replace("%s", &id.simple().to_string()[..8]);
-            at.format(&expanded).to_string()
+            at.strftime(&expanded).to_string()
         };
         if attempt == 0 {
             template
@@ -130,7 +129,7 @@ pub struct LogWriter {
     directory: PathBuf,
     file: File,
     path: PathBuf,
-    day: NaiveDate,
+    day: Date,
     pending: String,
     id: Uuid,
     host: String,
@@ -143,7 +142,13 @@ impl LogWriter {
         host: &str,
         settings: &LogSettings,
     ) -> Result<Self, String> {
-        Self::open_at(directory, id, host, settings, Local::now().naive_local())
+        Self::open_at(
+            directory,
+            id,
+            host,
+            settings,
+            ZonedDateTime::now().datetime(),
+        )
     }
 
     pub fn open_at(
@@ -151,7 +156,7 @@ impl LogWriter {
         id: Uuid,
         host: &str,
         settings: &LogSettings,
-        now: NaiveDateTime,
+        now: DateTime,
     ) -> Result<Self, String> {
         settings.validate()?;
         fs::create_dir_all(directory)
@@ -174,10 +179,10 @@ impl LogWriter {
     }
 
     pub fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
-        self.write_at(bytes, Local::now().naive_local())
+        self.write_at(bytes, ZonedDateTime::now().datetime())
     }
 
-    pub fn write_at(&mut self, bytes: &[u8], now: NaiveDateTime) -> Result<(), String> {
+    pub fn write_at(&mut self, bytes: &[u8], now: DateTime) -> Result<(), String> {
         if self.settings.midnight_rollover && now.date() != self.day {
             self.rotate(now)?;
         }
@@ -207,9 +212,9 @@ impl LogWriter {
             .map_err(|err| format!("Session logging stopped: {err}"))
     }
 
-    fn write_timestamped(&mut self, payload: &[u8], now: NaiveDateTime) -> Result<(), String> {
+    fn write_timestamped(&mut self, payload: &[u8], now: DateTime) -> Result<(), String> {
         self.pending.push_str(&String::from_utf8_lossy(payload));
-        let stamp = now.format("%Y-%m-%d %H:%M:%S");
+        let stamp = now.strftime("%Y-%m-%d %H:%M:%S");
         let mut output = String::new();
         while let Some(index) = self.pending.find('\n') {
             let line: String = self.pending.drain(..=index).collect();
@@ -236,7 +241,7 @@ impl LogWriter {
             .map_err(|err| format!("Session logging stopped: {err}"))
     }
 
-    fn rotate(&mut self, now: NaiveDateTime) -> Result<(), String> {
+    fn rotate(&mut self, now: DateTime) -> Result<(), String> {
         self.flush()?;
         let (file, path) = create_file(
             &self.directory,
@@ -257,7 +262,7 @@ fn create_file(
     id: Uuid,
     host: &str,
     settings: &LogSettings,
-    now: NaiveDateTime,
+    now: DateTime,
 ) -> Result<(File, PathBuf), String> {
     let mut attempt = 0;
     loop {
@@ -352,13 +357,9 @@ pub fn strip_ansi(input: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
-
-    fn at(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(year, month, day)
-            .unwrap()
-            .and_hms_opt(hour, minute, 0)
-            .unwrap()
+    fn at(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime {
+        jiff::civil::date(year as i16, month as i8, day as i8)
+            .at(hour as i8, minute as i8, 0, 0)
     }
 
     #[test]
@@ -501,16 +502,16 @@ mod tests {
             filename: "capture-100%.log".into(),
             ..LogSettings::default()
         };
-        assert!(
-            LogWriter::open_at(
-                directory.path(),
-                Uuid::nil(),
-                "router",
-                &bad_token,
-                at(2026, 1, 2, 3, 4)
-            )
-            .is_err()
-        );
+        let error = LogWriter::open_at(
+            directory.path(),
+            Uuid::nil(),
+            "router",
+            &bad_token,
+            at(2026, 1, 2, 3, 4),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error, "The log file name contains an unsupported % token.");
     }
 
     #[test]

@@ -367,7 +367,15 @@ fn status_from_parts(config: &SyncConfig, state: Option<&SyncState>) -> SyncStat
 }
 
 fn timestamp() -> String {
-    chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+    timestamp_at(&jiff::ZonedDateTime::now())
+}
+
+fn timestamp_at(at: &jiff::ZonedDateTime) -> String {
+    at.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string()
+}
+
+fn stamp_at(at: &jiff::ZonedDateTime) -> String {
+    at.strftime("%Y%m%dT%H%M%S%.3f").to_string()
 }
 
 fn summary_line(pulled: usize, pushed: usize, conflicts: usize) -> String {
@@ -659,7 +667,7 @@ fn backup_local_library(manager: &SyncManager) -> Result<Option<PathBuf>, String
     }
     let root = manager.directory.join(BACKUP_DIR);
     fs::create_dir_all(&root).map_err(|_| "Could not create the sync backup folder.".to_string())?;
-    let stamp = chrono::Local::now().format("%Y%m%dT%H%M%S%.3f").to_string();
+    let stamp = stamp_at(&jiff::ZonedDateTime::now());
     let mut directory = root.join(&stamp);
     let mut suffix = 1;
     while directory.exists() {
@@ -721,7 +729,7 @@ fn archive_conflicts(
             conflict.id
         );
         let sealed = sync_crypto::seal(key, &aad, conflict.loser_payload.as_deref().unwrap_or(&[]))?;
-        let stamp = chrono::Local::now().format("%Y%m%dT%H%M%S%.3f");
+        let stamp = stamp_at(&jiff::ZonedDateTime::now());
         let document = serde_json::json!({
             "kind": conflict.kind.as_str(),
             "id": conflict.id,
@@ -1560,6 +1568,21 @@ mod tests {
             include_credentials: false,
             device_name: None,
         }
+    }
+
+    #[test]
+    fn timestamps_and_stamps_keep_their_exact_format() {
+        let local = jiff::civil::date(2026, 12, 26)
+            .at(3, 4, 5, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::posix("MST7").unwrap())
+            .unwrap();
+        assert_eq!(timestamp_at(&local), "2026-12-26T03:04:05-07:00");
+        assert_eq!(stamp_at(&local), "20261226T030405.000");
+        let millis = jiff::civil::date(2026, 12, 26)
+            .at(3, 4, 5, 120_000_000)
+            .to_zoned_datetime(jiff::tz::TimeZone::posix("MST7").unwrap())
+            .unwrap();
+        assert_eq!(stamp_at(&millis), "20261226T030405.120");
     }
 
     #[test]
