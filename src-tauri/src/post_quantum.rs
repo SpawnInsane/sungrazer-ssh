@@ -7,6 +7,7 @@
 //! lists a device policy needs.
 
 use serde::Serialize;
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
@@ -99,10 +100,25 @@ fn run_probe(program: &str, args: &[&str], timeout: Duration) -> Option<Output> 
         command.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = command.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let mut stderr = child.stderr.take()?;
+    // Drain both pipes while the child runs: `ssh -G` writes more than the
+    // Windows anonymous-pipe buffer, so polling the child without reading
+    // would deadlock until the timeout.
+    let stdout_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = stdout.read_to_end(&mut buffer);
+        buffer
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = stderr.read_to_end(&mut buffer);
+        buffer
+    });
     let deadline = Instant::now() + timeout;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(Some(status)) => break status,
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -115,7 +131,14 @@ fn run_probe(program: &str, args: &[&str], timeout: Duration) -> Option<Output> 
                 return None;
             }
         }
-    }
+    };
+    let stdout = stdout_reader.join().ok()?;
+    let stderr = stderr_reader.join().ok()?;
+    Some(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// Every executable a session could run, in PATH order: absolute paths first,
@@ -392,6 +415,19 @@ hostkeyalgorithms ssh-ed25519,rsa-sha2-512
             .expect("the probe command should run");
         assert!(output.status.success());
         assert_eq!(output.stdout, b"hi");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_command_writing_more_than_a_pipe_buffer_completes() {
+        let output = run_probe(
+            "sh",
+            &["-c", "head -c 1048576 /dev/zero"],
+            Duration::from_secs(5),
+        )
+        .expect("a command writing more than a pipe buffer should complete");
+        assert!(output.status.success());
+        assert_eq!(output.stdout.len(), 1_048_576);
     }
 
     #[test]

@@ -226,6 +226,10 @@ export function regexSafetyError(pattern: string): string | null {
         group.branches.push(group.literal);
         const parent = current();
         if (group.hasAmbiguousQuantifier) parent.hasAmbiguousQuantifier = true;
+        if (group.hasAlternation) {
+          parent.hasAlternation = true;
+          parent.branches.push(...group.branches);
+        }
         parent.literal = null;
         const error = finishAtom(group);
         if (error) return error;
