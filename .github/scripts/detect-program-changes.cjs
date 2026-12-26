@@ -51,6 +51,13 @@ const ALWAYS_PROGRAM = new Set([
 ]);
 const ALWAYS_PROGRAM_PREFIXES = [".github/actions/"];
 
+// Release version metadata lives under src/ but is bookkeeping, not program:
+// it changes during release preparation (an rc version on pre-release, a patch
+// bump before a stable release) and must not make a docs-only promotion look
+// like a program change. Checked before PROGRAM_PREFIXES so the src/ tree rule
+// does not swallow it.
+const NON_PROGRAM_PATHS = new Set(["src/version.json"]);
+
 function normalize(candidate) {
   return String(candidate).replace(/\\/g, "/").replace(/^\.\//, "").trim();
 }
@@ -62,6 +69,9 @@ function isProgramPath(candidate) {
   }
   if (ALWAYS_PROGRAM.has(path) || ALWAYS_PROGRAM_PREFIXES.some((prefix) => path.startsWith(prefix))) {
     return true;
+  }
+  if (NON_PROGRAM_PATHS.has(path)) {
+    return false;
   }
   if (PROGRAM_PREFIXES.some((prefix) => path.startsWith(prefix))) {
     return true;

@@ -1,5 +1,18 @@
 import assert from "node:assert/strict";
-import { renderChangelog, renderReleaseBody, safeUrl } from "./build.mjs";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { assetUrl, renderChangelog, renderReleaseBody, safeUrl } from "./build.mjs";
+
+// Asset URLs are content-hashed so the long /assets/* cache lifetime cannot
+// pin an old stylesheet or script.
+const assetsDir = join(dirname(fileURLToPath(import.meta.url)), "assets");
+const contentHash = (file) => createHash("sha256").update(readFileSync(join(assetsDir, file))).digest("hex").slice(0, 10);
+assert.equal(assetUrl("docs.js"), `/assets/docs.js?v=${contentHash("docs.js")}`);
+assert.equal(assetUrl("logo.svg"), `/assets/logo.svg?v=${contentHash("logo.svg")}`);
+assert.match(assetUrl("docs.css"), /^\/assets\/docs\.css\?v=[0-9a-f]{10}$/);
+assert.match(assetUrl("fonts/inter-latin.woff2"), /^\/assets\/fonts\/inter-latin\.woff2\?v=[0-9a-f]{10}$/);
 
 assert.equal(safeUrl("https://example.com/a"), "https://example.com/a");
 assert.equal(safeUrl("http://example.com"), "http://example.com");
