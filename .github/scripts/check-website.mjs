@@ -3,6 +3,7 @@
 // docs-site/dist. Run after `npm --prefix docs-site run build`.
 //   node .github/scripts/check-website.mjs
 
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,7 +45,8 @@ function resolveTarget(candidate) {
 function checkHtmlFile(file, baseDir, { allowAssetsAtRoot = false } = {}) {
   const html = readFileSync(file, "utf8");
   for (const ref of collectLocalRefs(html)) {
-    const [pathPart, hash] = ref.split("#");
+    const [withQuery, hash] = ref.split("#");
+    const [pathPart] = withQuery.split("?");
     let target;
     if (pathPart) {
       const candidate = pathPart.startsWith("/")
@@ -100,6 +102,40 @@ if (!existsSync(DOCS)) {
     if (!existsSync(join(DOCS, "content", raw))) fail(`docs-site/dist/content/${raw} is missing`);
     if (!llms.includes("docs.sungrazer.dev" + entry.url)) fail(`llms.txt does not link ${entry.url}`);
     if (!existsSync(join(DOCS, `${slug}.html`))) fail(`docs-site/dist/${slug}.html is missing for ${entry.url}`);
+  }
+
+  // /assets/* is served with a one-week Cache-Control, so every asset URL in
+  // the generated HTML must carry the content hash of the built file.
+  for (const page of [...docPages, "404.html"]) {
+    const html = readFileSync(join(DOCS, page), "utf8");
+    for (const match of html.matchAll(/\b(?:href|src)="(\/assets\/[^"]*)"/g)) {
+      const ref = match[1];
+      const hashed = /^\/assets\/([^?#]+)\?v=([0-9a-f]{10})$/.exec(ref);
+      if (!hashed) {
+        fail(`docs-site/dist/${page}: asset URL is not content-hashed: ${ref}`);
+        continue;
+      }
+      const assetPath = join(DOCS, "assets", hashed[1]);
+      if (!existsSync(assetPath)) {
+        fail(`docs-site/dist/${page}: missing asset ${ref}`);
+        continue;
+      }
+      const expected = createHash("sha256").update(readFileSync(assetPath)).digest("hex").slice(0, 10);
+      if (hashed[2] !== expected) {
+        fail(`docs-site/dist/${page}: stale asset hash for ${ref} (content hash is ${expected})`);
+      }
+    }
+  }
+  const indexHtml = readFileSync(join(DOCS, "index.html"), "utf8");
+  for (const required of ["docs.css", "docs.js", "logo.svg", "fonts/inter-latin.woff2", "fonts/jetbrains-mono-latin.woff2"]) {
+    const escaped = required.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (!new RegExp(`/assets/${escaped}\\?v=[0-9a-f]{10}`).test(indexHtml)) {
+      fail(`docs-site/dist/index.html does not reference a content-hashed ${required}`);
+    }
+  }
+  const distCss = readFileSync(join(DOCS, "assets", "docs.css"), "utf8");
+  for (const match of distCss.matchAll(/url\((["']?)\/assets\/([^"')?#]+)\1\)/g)) {
+    fail(`docs-site/dist/assets/docs.css: unhashed font reference /assets/${match[2]}`);
   }
 }
 

@@ -11,6 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Marked } from "marked";
@@ -30,6 +31,42 @@ const BRANCH = "develop";
 const REPO_RE = /^https:\/\/github\.com\/SpawnInsane\/sungrazer-ssh\/(?:blob|tree)\/(?:develop|main)\//;
 
 /* ------------------------------------------------------------------ helpers */
+
+// /assets/* is served with a long Cache-Control lifetime, so every asset URL
+// emitted into the HTML carries a content hash (`?v=<sha256 prefix>`). A changed
+// file produces a new URL, which bypasses stale browser and edge caches.
+const assetVersions = new Map();
+
+function hashAsset(data) {
+  return createHash("sha256").update(data).digest("hex").slice(0, 10);
+}
+
+// Stylesheets reference fonts by absolute /assets/* URL; version those too so
+// the preload links in the HTML match the URLs the stylesheet requests.
+function versionFontRefs(css) {
+  return css.replace(/url\((["']?)\/assets\/([^"')?#]+)\1\)/g, (match, quote, rel) => {
+    const version = assetVersion(rel);
+    return version ? `url(${quote}/assets/${rel}?v=${version}${quote})` : match;
+  });
+}
+
+function assetVersion(relativePath) {
+  const clean = relativePath.replace(/^\/+/, "");
+  if (assetVersions.has(clean)) return assetVersions.get(clean);
+  const file = join(ASSETS_DIR, clean);
+  if (!existsSync(file)) return null;
+  let data = readFileSync(file);
+  if (clean.endsWith(".css")) data = Buffer.from(versionFontRefs(data.toString("utf8")), "utf8");
+  const version = hashAsset(data);
+  assetVersions.set(clean, version);
+  return version;
+}
+
+function assetUrl(relativePath) {
+  const clean = relativePath.replace(/^\/+/, "");
+  const version = assetVersion(clean);
+  return version ? `/assets/${clean}?v=${version}` : `/assets/${clean}`;
+}
 
 function escapeHtml(value) {
   return String(value)
@@ -321,16 +358,16 @@ function pageTemplate({ page, pages, html, toc }) {
   <meta name="description" content="${escapeHtml(page.description)}">
   <meta name="theme-color" content="#070c14">
   <link rel="canonical" href="${canonical}">
-  <link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+  <link rel="icon" href="${assetUrl("logo.svg")}" type="image/svg+xml">
   <link rel="alternate" type="text/markdown" title="Markdown source" href="${rawUrl}">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Sungrazer SSH Docs">
   <meta property="og:title" content="${escapeHtml(pageTitle)}">
   <meta property="og:description" content="${escapeHtml(page.description)}">
   <meta property="og:url" content="${canonical}">
-  <link rel="preload" href="/assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="/assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/assets/docs.css">
+  <link rel="preload" href="${assetUrl("fonts/inter-latin.woff2")}" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="${assetUrl("fonts/jetbrains-mono-latin.woff2")}" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="${assetUrl("docs.css")}">
 </head>
 <body>
   <a class="skip-link" href="#content">Skip to content</a>
@@ -338,7 +375,7 @@ function pageTemplate({ page, pages, html, toc }) {
     <div class="topbar-left">
       <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar">${ICONS.menu}</button>
       <a class="docs-brand" href="${MAIN_SITE}/" aria-label="Sungrazer SSH website">
-        <img src="/assets/logo.svg" width="30" height="30" alt="">
+        <img src="${assetUrl("logo.svg")}" width="30" height="30" alt="">
         <span class="docs-brand-word">Sungrazer<span>SSH</span></span>
       </a>
       <span class="docs-divider" aria-hidden="true">/</span>
@@ -407,7 +444,7 @@ function pageTemplate({ page, pages, html, toc }) {
     <p class="search-hint" id="search-hint">Type to search across every page. <span aria-hidden="true">↑↓</span> to move, <span aria-hidden="true">Enter</span> to open.</p>
   </dialog>
 
-  <script src="/assets/docs.js" defer></script>
+  <script src="${assetUrl("docs.js")}" defer></script>
 </body>
 </html>
 `;
@@ -422,12 +459,12 @@ function notFoundTemplate(pages) {
   <title>Page not found · Sungrazer SSH Docs</title>
   <meta name="robots" content="noindex">
   <title>Page not found · Sungrazer SSH Docs</title>
-  <link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/assets/docs.css">
+  <link rel="icon" href="${assetUrl("logo.svg")}" type="image/svg+xml">
+  <link rel="stylesheet" href="${assetUrl("docs.css")}">
 </head>
 <body>
   <main class="notfound">
-    <img src="/assets/logo.svg" width="64" height="64" alt="">
+    <img src="${assetUrl("logo.svg")}" width="64" height="64" alt="">
     <p class="meta-section">404</p>
     <h1>That page drifted off course.</h1>
     <p>The documentation page you asked for does not exist. Start from the overview or try one of these:</p>
@@ -562,9 +599,16 @@ async function build() {
   }
   const releases = await fetchStableReleases();
 
+  assetVersions.clear();
   rmSync(OUT_DIR, { recursive: true, force: true });
   mkdirSync(OUT_DIR, { recursive: true });
   cpSync(ASSETS_DIR, join(OUT_DIR, "assets"), { recursive: true });
+  // The copied stylesheet points at content-hashed font URLs (the same URLs as
+  // the preload links), so its own hash is computed over the rewritten text.
+  writeFileSync(
+    join(OUT_DIR, "assets", "docs.css"),
+    versionFontRefs(readFileSync(join(ASSETS_DIR, "docs.css"), "utf8"))
+  );
   mkdirSync(join(OUT_DIR, "content"), { recursive: true });
 
   const searchIndex = [];
@@ -659,7 +703,7 @@ async function build() {
   for (const page of pages) console.log(`  ${page.url.padEnd(24)} ${page.title}`);
 }
 
-export { renderChangelog, renderReleaseBody, safeUrl };
+export { assetUrl, renderChangelog, renderReleaseBody, safeUrl };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await build();
