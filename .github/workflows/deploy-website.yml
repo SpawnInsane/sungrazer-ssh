@@ -1,9 +1,12 @@
 name: Deploy website
 
 # Publishes the marketing site and the documentation site to Cloudflare Pages
-# when a change that touches them reaches main, so a merge is all a deploy needs.
-# The Pages projects (sungrazer-site, sungrazer-docs) are plain static uploads;
-# no Pages Git integration is involved.
+# when a change that touches them reaches main, and whenever the Bump version
+# release job dispatches it after publishing a stable release (a release created
+# with GITHUB_TOKEN does not trigger the `release` event). The `release:
+# published` trigger still covers a release published by hand. The Pages
+# projects (sungrazer-site, sungrazer-docs) are plain static uploads; no Pages
+# Git integration is involved.
 
 on:
   push:
