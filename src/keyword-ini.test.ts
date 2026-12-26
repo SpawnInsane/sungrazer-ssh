@@ -86,6 +86,17 @@ describe("keyword list .ini files", () => {
     expect(list.skipped).toBe(2);
   });
 
+  it("skips regular expressions that can backtrack catastrophically", () => {
+    const list = parseKeywordIni(keywordFile([
+      `"safe",${red},00000001,00000001`,
+      `"ERR\\d+",${yellow},00000001,00000001`,
+      `"(a+)+$",${red},00000001,00000001`,
+      `"(a)\\1",${red},00000001,00000001`,
+    ]));
+    expect(list.rules.map((rule) => rule.pattern)).toEqual(["safe", "ERR\\d+"]);
+    expect(list.skipped).toBe(2);
+  });
+
   it("rejects files without a keyword list or with too many records", () => {
     expect(() => parseKeywordIni("not a keyword list file")).toThrow(/keyword list/i);
     expect(() => parseKeywordIni(`D:"Match Case"=00000000`)).toThrow(/keyword list/i);

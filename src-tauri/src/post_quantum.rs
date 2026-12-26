@@ -7,8 +7,11 @@
 //! lists a device policy needs.
 
 use serde::Serialize;
-use std::process::Command;
+use std::io::Read;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 /// Report the OpenSSH client's version and algorithm support.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -75,29 +78,95 @@ pub fn capabilities() -> &'static SshCapabilities {
     CAPABILITIES.get_or_init(|| probe(&crate::ssh::executable("ssh")))
 }
 
+/// How long a single probe command (`ssh -V`, `ssh -G`) may run before that
+/// candidate is abandoned. A cold antivirus scan of the OpenSSH binary on
+/// Windows can take a couple of seconds; a wedged client must not hang the
+/// probe forever.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Run one probe command with piped output and a hard timeout, without
+/// opening a console window on Windows.
+fn run_probe(program: &str, args: &[&str], timeout: Duration) -> Option<Output> {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let mut stderr = child.stderr.take()?;
+    // Drain both pipes while the child runs: `ssh -G` writes more than the
+    // Windows anonymous-pipe buffer, so polling the child without reading
+    // would deadlock until the timeout.
+    let stdout_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = stdout.read_to_end(&mut buffer);
+        buffer
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = stderr.read_to_end(&mut buffer);
+        buffer
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let stdout = stdout_reader.join().ok()?;
+    let stderr = stderr_reader.join().ok()?;
+    Some(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 /// Every executable a session could run, in PATH order: absolute paths first,
 /// then the bare name as a last resort. Windows resolves a bare executable name
 /// through CreateProcess, which reports "access denied" for some installed
 /// clients even though the same file runs by path, so each candidate is tried.
-fn candidates(name: &str) -> Vec<String> {
+/// Candidates are produced lazily, so a slow or dead PATH entry after a working
+/// client is never touched.
+fn candidates(name: &str) -> Box<dyn Iterator<Item = String>> {
     if name.contains('/') || name.contains('\\') {
-        return vec![name.to_owned()];
+        return Box::new(std::iter::once(name.to_owned()));
     }
     let mut file = name.to_owned();
     if cfg!(windows) && std::path::Path::new(name).extension().is_none() {
         file.push_str(".exe");
     }
-    let mut list: Vec<String> = Vec::new();
-    if let Some(paths) = std::env::var_os("PATH") {
-        for directory in std::env::split_paths(&paths) {
-            let candidate = directory.join(&file);
-            if candidate.is_file() {
-                push_unique(&mut list, &candidate.to_string_lossy());
-            }
-        }
-    }
-    push_unique(&mut list, &file);
-    list
+    let path_file = file.clone();
+    let directories: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).collect())
+        .unwrap_or_default();
+    let mut seen = std::collections::HashSet::new();
+    let from_path = directories
+        .into_iter()
+        .map(move |directory: PathBuf| directory.join(&path_file))
+        .filter(|candidate| candidate.is_file())
+        .map(|candidate| candidate.to_string_lossy().into_owned())
+        .filter(move |candidate| seen.insert(candidate.clone()));
+    Box::new(from_path.chain(std::iter::once(file)))
 }
 
 /// Run `ssh -V` / `ssh -G` to learn the client's version and defaults. The
@@ -113,9 +182,7 @@ pub fn probe(program: &str) -> SshCapabilities {
 
 fn inspect(program: &str) -> Option<SshCapabilities> {
     let version = version_of(program)?;
-    let config = Command::new(program).args(["-G", "localhost"]).output();
-    let config = config
-        .ok()
+    let config = run_probe(program, &["-G", "localhost"], PROBE_TIMEOUT)
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
         .unwrap_or_default();
@@ -142,7 +209,7 @@ fn inspect(program: &str) -> Option<SshCapabilities> {
 
 /// Read the one-line version banner. `ssh -V` writes it to stderr.
 fn version_of(program: &str) -> Option<String> {
-    let output = Command::new(program).arg("-V").output().ok()?;
+    let output = run_probe(program, &["-V"], PROBE_TIMEOUT)?;
     let banner = String::from_utf8_lossy(&output.stderr);
     let banner = if banner.trim().is_empty() {
         String::from_utf8_lossy(&output.stdout)
@@ -208,8 +275,10 @@ pub fn is_post_quantum_host_key(name: &str) -> bool {
 }
 
 #[tauri::command]
-pub fn ssh_capabilities() -> SshCapabilities {
-    capabilities().clone()
+pub async fn ssh_capabilities() -> SshCapabilities {
+    tauri::async_runtime::spawn_blocking(|| capabilities().clone())
+        .await
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -310,6 +379,55 @@ hostkeyalgorithms ssh-ed25519,rsa-sha2-512
         assert!(!capabilities.supports_post_quantum());
         assert!(capabilities.preferred().is_none());
         assert!(capabilities.post_quantum_only().is_none());
+    }
+
+    #[test]
+    fn an_explicit_path_is_the_only_candidate() {
+        assert_eq!(
+            candidates("/opt/ssh").collect::<Vec<_>>(),
+            vec!["/opt/ssh".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_missing_program_reports_the_default() {
+        assert_eq!(
+            probe("/definitely/missing/sungrazer-ssh-probe"),
+            SshCapabilities::default()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_command_that_hangs_is_killed_at_the_timeout() {
+        let started = Instant::now();
+        assert!(run_probe("sh", &["-c", "sleep 5"], Duration::from_millis(100)).is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the probe waited past its timeout"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_command_returns_its_piped_output() {
+        let output = run_probe("sh", &["-c", "printf hi"], Duration::from_secs(2))
+            .expect("the probe command should run");
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"hi");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_command_writing_more_than_a_pipe_buffer_completes() {
+        let output = run_probe(
+            "sh",
+            &["-c", "head -c 1048576 /dev/zero"],
+            Duration::from_secs(5),
+        )
+        .expect("a command writing more than a pipe buffer should complete");
+        assert!(output.status.success());
+        assert_eq!(output.stdout.len(), 1_048_576);
     }
 
     #[test]
