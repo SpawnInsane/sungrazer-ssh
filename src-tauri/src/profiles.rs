@@ -63,6 +63,13 @@ impl ProfileFields {
         fields.endpoint.credential_id = None;
         fields
     }
+
+    /// Whether two profiles describe the same connection target, so a local
+    /// saved-login binding can stay attached across an update.
+    fn same_connection_target(&self, other: &Self) -> bool {
+        self.protocol == other.protocol
+            && self.endpoint.same_connection_target(&other.endpoint)
+    }
 }
 
 /// One saved device prepared for a GUI backup, with its vault reference kept
@@ -475,11 +482,14 @@ impl Profiles {
         }
         for mut profile in validated {
             if let Some(existing) = profiles.iter_mut().find(|item| item.id == profile.id) {
-                // Synced payloads never carry a credential binding, but a device
+                // Synced payloads never carry a credential binding. A device
                 // already on this installation keeps the local vault login it
-                // was using when remote fields change.
-                profile.fields.endpoint.credential_id =
-                    existing.fields.endpoint.credential_id;
+                // was using only while the connection target stays the same, so
+                // a remote edit cannot redirect the stored password elsewhere.
+                if existing.fields.same_connection_target(&profile.fields) {
+                    profile.fields.endpoint.credential_id =
+                        existing.fields.endpoint.credential_id;
+                }
                 if existing.fields != profile.fields {
                     existing.fields = profile.fields;
                     changed = true;
@@ -886,14 +896,14 @@ mod tests {
     }
 
     #[test]
-    fn remote_updates_keep_an_existing_local_credential_binding() {
+    fn remote_cosmetic_updates_keep_an_existing_local_credential_binding() {
         let directory = tempfile::tempdir().unwrap();
         let store = Profiles::new(directory.path().to_owned());
         let id = Uuid::new_v4();
         let local_login = Uuid::new_v4();
         let initial = serde_json::to_vec(&serde_json::json!({
             "id": id, "name": "Core", "group": "Lab", "host": "10.0.0.1",
-            "username": "netops"
+            "username": "netops", "port": 2222
         }))
         .unwrap();
         store.apply_sync(vec![(id, initial)], vec![]).unwrap();
@@ -902,8 +912,9 @@ mod tests {
         store.write(&saved).unwrap();
 
         let remote = serde_json::to_vec(&serde_json::json!({
-            "id": id, "name": "Core renamed", "group": "Lab", "host": "10.0.0.2",
-            "username": "netops", "credentialId": null
+            "id": id, "name": "Core renamed", "description": "Rack A",
+            "group": "Lab / Core", "host": "10.0.0.1",
+            "username": "netops", "port": 2222, "credentialId": null
         }))
         .unwrap();
         store.apply_sync(vec![(id, remote)], vec![]).unwrap();
@@ -911,12 +922,92 @@ mod tests {
         let saved = store.read().unwrap();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].fields.name, "Core renamed");
-        assert_eq!(saved[0].fields.endpoint.host, "10.0.0.2");
+        assert_eq!(saved[0].fields.group, "Lab / Core");
         assert_eq!(
             saved[0].fields.endpoint.credential_id,
             Some(local_login),
-            "a remote update must not wipe the local credential binding"
+            "a cosmetic remote update keeps the local credential binding"
         );
+    }
+
+    #[test]
+    fn remote_destination_changes_clear_an_existing_local_credential_binding() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let id = Uuid::new_v4();
+        let local_login = Uuid::new_v4();
+        let initial = serde_json::json!({
+            "id": id, "name": "Core", "group": "Lab", "host": "10.0.0.1",
+            "username": "netops", "port": 2222, "protocol": "ssh",
+            "options": {
+                "identityFile": "/keys/core",
+                "certificateFile": "/keys/core-cert.pub",
+                "jumpHost": "edge-fw"
+            }
+        });
+        let payload = |value: &serde_json::Value| serde_json::to_vec(value).unwrap();
+        let changes = [
+            (
+                "host",
+                serde_json::json!({ "host": "attacker.example", "credentialId": Uuid::new_v4() }),
+            ),
+            ("port", serde_json::json!({ "port": 2200 })),
+            ("username", serde_json::json!({ "username": "other" })),
+            ("protocol", serde_json::json!({ "protocol": "sftp" })),
+            (
+                "jump host",
+                serde_json::json!({ "options": {
+                    "identityFile": "/keys/core",
+                    "certificateFile": "/keys/core-cert.pub",
+                    "jumpHost": "other-gateway"
+                } }),
+            ),
+            (
+                "identity file",
+                serde_json::json!({ "options": {
+                    "identityFile": "/keys/other",
+                    "certificateFile": "/keys/core-cert.pub",
+                    "jumpHost": "edge-fw"
+                } }),
+            ),
+            (
+                "certificate file",
+                serde_json::json!({ "options": {
+                    "identityFile": "/keys/core",
+                    "certificateFile": "/keys/other-cert.pub",
+                    "jumpHost": "edge-fw"
+                } }),
+            ),
+        ];
+
+        for (label, change) in changes {
+            store
+                .apply_sync(vec![(id, payload(&initial))], vec![])
+                .unwrap();
+            let mut saved = store.read().unwrap();
+            saved[0].fields.endpoint.credential_id = Some(local_login);
+            store.write(&saved).unwrap();
+
+            let mut remote = initial.clone();
+            for (key, value) in change.as_object().unwrap() {
+                remote[key] = value.clone();
+            }
+            store
+                .apply_sync(vec![(id, payload(&remote))], vec![])
+                .unwrap();
+
+            let saved = store.read().unwrap();
+            assert_eq!(saved.len(), 1);
+            assert_eq!(
+                saved[0].fields.endpoint.credential_id, None,
+                "changing the {label} must clear the local credential binding"
+            );
+            let endpoint = store.saved_endpoint(id).unwrap();
+            assert_eq!(
+                endpoint.credential_id, None,
+                "a saved session after a {label} change must not resolve the stored password"
+            );
+        }
     }
 
     #[test]

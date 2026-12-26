@@ -35,6 +35,7 @@ Sungrazer SSH is a Tauri 2 desktop client for SSH, SFTP, Telnet, raw TCP, and se
 | Invariant | Detail |
 |---|---|
 | **Saved passwords never stored in device library** | Passwords exist only in the OS credential store (Keychain on macOS, Credential Manager on Windows, Secret Service on Linux). Device exports omit passwords by default. |
+| **Sync destination changes drop the local saved-login binding** | A synced device update that changes host, port, protocol, username, jump host, identity file, or certificate file clears the local `credentialId`; cosmetic updates such as renaming keep it (`src-tauri/src/profiles.rs`). |
 | **Exports redact by default; passphrase >= 8 chars required for saved logins** | `--export` never includes passwords or vault references. The desktop export dialog includes saved logins only when **Include passwords and saved logins** is checked, requiring a passphrase >= 8 chars (`bcrypt-pbkdf` + `AES-256-CBC` + `HMAC-SHA256`). |
 | **Never log credential-shaped values** | Diagnostic log redacts `password=`, `passphrase:`, `secret=`, `token=` (case-insensitive) before writing (`src-tauri/src/diagnostics.rs:272-324`). |
 | **PRs target `develop` and never push to `develop`/`pre-release`/`main`** | All changes flow through pull requests against `develop`. Force pushes are rejected; automated dependency updates target `develop` only. |

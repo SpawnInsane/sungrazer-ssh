@@ -351,6 +351,19 @@ impl Endpoint {
         &self.logon
     }
 
+    /// Whether two endpoints connect to the same destination with the same
+    /// login identity. A local saved-login binding may stay attached only
+    /// while these fields match, so an update cannot redirect the stored
+    /// password to another host.
+    pub(crate) fn same_connection_target(&self, other: &Self) -> bool {
+        self.host == other.host
+            && self.username == other.username
+            && self.port == other.port
+            && self.options.jump_host == other.options.jump_host
+            && self.options.identity_file == other.options.identity_file
+            && self.options.certificate_file == other.options.certificate_file
+    }
+
     pub fn validated(mut self) -> Result<Self, String> {
         self.host = normalize_host(&self.host);
         if !is_valid_host(&self.host) {
