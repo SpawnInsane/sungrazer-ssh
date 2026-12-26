@@ -38,3 +38,18 @@ export function computeEtag(body) {
 export function hmacHex(secret, data) {
   return createHmac('sha256', secret).update(data).digest('hex');
 }
+
+export const DEFAULT_PUBLIC_URL = 'https://sync.sungrazer.dev';
+
+// Trim trailing slashes in linear time. A regular expression such as /\/+$/
+// backtracks quadratically on a long run of slashes followed by a non-slash,
+// so walk the string from the end instead.
+export function trimTrailingSlashes(value) {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 0x2f) end -= 1;
+  return value.slice(0, end);
+}
+
+export function publicBaseUrl(publicUrl) {
+  return trimTrailingSlashes(publicUrl || DEFAULT_PUBLIC_URL);
+}

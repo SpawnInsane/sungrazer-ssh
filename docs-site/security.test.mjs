@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assetUrl, renderChangelog, renderReleaseBody, safeUrl } from "./build.mjs";
+import { assetUrl, htmlToText, renderChangelog, renderReleaseBody, safeUrl, slugify } from "./build.mjs";
 
 // Asset URLs are content-hashed so the long /assets/* cache lifetime cannot
 // pin an old stylesheet or script.
@@ -57,5 +57,28 @@ const changelog = renderChangelog([
 assert.equal(/<script/i.test(changelog), false);
 assert.equal(/[<]img[^>]*onerror/i.test(changelog), false);
 assert.ok(changelog.includes("&lt;script&gt;"), "changelog escapes release HTML too");
+
+// Entities are decoded in a single pass: an escaped entity stays text instead
+// of being decoded twice, and the supported named entities keep their output.
+assert.equal(htmlToText("&amp;lt;b&amp;gt;"), "&lt;b&gt;", "escaped entities must not decode twice");
+assert.equal(htmlToText("&amp;lt;script&amp;gt;"), "&lt;script&gt;", "escaped tag text stays text");
+assert.equal(htmlToText("a &amp; b &lt;tag&gt; &quot;q&quot; &#39;s&#39; &apos;t&apos; &nbsp; &copy; &amp;amp;"), "a & b <tag> \"q\" 's' 't' &copy; &amp;", "supported entities still decode once");
+assert.equal(htmlToText("&copy; &mdash;"), "&copy; &mdash;", "unsupported entities are left untouched");
+
+// Script blocks are removed regardless of tag case, so their text cannot leak
+// into heading text or the search index.
+assert.equal(htmlToText("<SCRIPT>x</SCRIPT>y"), "y", "uppercase script blocks must be removed");
+assert.equal(htmlToText("<ScRiPt>alert(1)</ScRiPt>after"), "after", "mixed-case script blocks must be removed");
+assert.equal(/x/.test(htmlToText("<SCRIPT>x</SCRIPT>y")), false, "script text must not survive");
+
+// Slugify strips markup through its allowlist rather than a one-pass tag regex,
+// so crafted nesting cannot leave a tag fragment behind.
+const craftedSlug = slugify("<scr<script>ipt>x");
+assert.equal(/[<>]/.test(craftedSlug), false, "slug must not contain tag characters");
+assert.equal(craftedSlug, "scrscriptiptx", "crafted nesting yields a safe slug");
+const nestedSlug = slugify("Hello <b>World</b>");
+assert.equal(/[<>]/.test(nestedSlug), false, "slug must not contain tag characters");
+assert.equal(slugify("Getting Started"), "getting-started", "plain headings keep their anchors");
+assert.equal(slugify("A & B"), "a-b", "entity references become a word break");
 
 console.log("docs-site security tests passed");
