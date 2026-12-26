@@ -1,4 +1,4 @@
-import { emptyKeywordSet, type KeywordRule, type KeywordSet } from "./highlight";
+import { emptyKeywordSet, regexSafetyError, type KeywordRule, type KeywordSet } from "./highlight";
 import { parseKeywordIni } from "./keyword-ini";
 import { keys, readStored } from "./workspace";
 
@@ -21,7 +21,10 @@ class KeywordStore {
   }
 
   rules(): KeywordRule[] {
-    return this.sets.filter((set) => set.enabled).flatMap((set) => set.rules);
+    return this.sets
+      .filter((set) => set.enabled)
+      .flatMap((set) => set.rules)
+      .filter((rule) => !(rule.regex && regexSafetyError(rule.pattern)));
   }
 
   replace(sets: KeywordSet[]) {
@@ -78,6 +81,10 @@ export function parseRules(text: string): { rules: KeywordRule[]; error: string 
     if (patternRaw.length > 2048) {
       return { rules, error: `Line ${index + 1} is longer than 2048 characters.` };
     }
+    const regex = flagsText.includes("regex");
+    if (regex && regexSafetyError(patternRaw)) {
+      return { rules, error: `Line ${index + 1} uses a regular expression that can backtrack catastrophically.` };
+    }
     const chosen = color || palette[index % palette.length];
     rules.push({
       pattern: patternRaw,
@@ -87,7 +94,7 @@ export function parseRules(text: string): { rules: KeywordRule[]; error: string 
       underline: flagsText.includes("underline"),
       blink: flagsText.includes("blink"),
       caseSensitive: flagsText.includes("case"),
-      regex: flagsText.includes("regex"),
+      regex,
     });
     if (rules.length >= 500) {
       return { rules, error: "Use at most 500 keywords per set." };
