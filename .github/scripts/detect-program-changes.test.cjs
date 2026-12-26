@@ -87,6 +87,8 @@ assert.deepEqual(mixed.programFiles, ["src/main.ts"]);
 // Windows-style separators and a leading ./ must classify the same way.
 assert.equal(isProgramPath(".\\src\\updates.test.ts"), true);
 assert.equal(isProgramPath("./docs/setup.md"), false);
+assert.equal(isProgramPath(".\\src\\version.json"), false);
+assert.equal(isProgramPath("./src/version.json"), false);
 
 function run(pathList, { writeFile = true } = {}) {
   const listPath = path.join(workspace, "changed-paths.txt");
