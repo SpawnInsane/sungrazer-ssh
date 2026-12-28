@@ -1228,6 +1228,7 @@ const pasteDelayEnable = element<HTMLInputElement>("paste-delay-enable");
 const pasteDelay = element<HTMLInputElement>("paste-delay");
 let pasteSession: Session | null = null;
 let pasteMode = false;
+let pendingClipboardCommand: { resolve: () => void; reject: (error: Error) => void } | null = null;
 
 /** Multiline pastes are confirmed unless the operator turned the prompt off. */
 function confirmMultilinePaste(): boolean {
@@ -1259,6 +1260,7 @@ function refreshPasteSummary(): void {
 function reviewInput(session: Session, text = "", paste = false, commandName?: string) {
   pasteSession = session;
   pasteMode = paste;
+  pasteText.readOnly = false;
   pasteText.value = text;
   element("paste-title").textContent = commandName ? `Review ${commandName}` : paste ? "Confirm multi-line paste" : "Compose terminal input";
   element("paste-confirm").textContent = paste ? "Paste" : "Send";
@@ -1281,6 +1283,45 @@ function reviewInput(session: Session, text = "", paste = false, commandName?: s
   refreshPasteSummary();
   pasteDialog.showModal();
   pasteText.focus();
+}
+
+/**
+ * Confirm a command that pastes the local clipboard with the Send String \v
+ * code. The dialog shows every destination and the clipboard snapshot before
+ * any input is queued.
+ */
+function reviewClipboardCommand(targets: Session[], body: string, clipboardText: string): Promise<void> {
+  if (pendingClipboardCommand) {
+    pendingClipboardCommand.reject(new Error("Clipboard command replaced."));
+    pendingClipboardCommand = null;
+  }
+  if (pasteDialog.open) pasteDialog.close();
+  pasteSession = null;
+  pasteMode = false;
+  pasteText.readOnly = true;
+  element("paste-title").textContent = "Confirm clipboard command";
+  element("paste-confirm").textContent = "Send";
+  element("paste-target").textContent =
+    `Target${targets.length === 1 ? "" : "s"}: ${targets.map((session) => `${session.name} · ${destination(session)}`).join("; ")}`;
+  rememberInput.checked = false;
+  element("remember-input-label").hidden = true;
+  element("composer-history-label").hidden = true;
+  pasteOptions.hidden = true;
+  pasteSummary.hidden = true;
+  pasteSkipConfirm.checked = false;
+  pasteDelayEnable.checked = false;
+  pasteDelayEnable.disabled = false;
+  pasteDelay.value = "0";
+  pasteDelay.disabled = true;
+  pasteText.value = `Command: ${body}\n\nClipboard:\n${clipboardText}`;
+  return new Promise((resolve, reject) => {
+    pendingClipboardCommand = {
+      resolve,
+      reject,
+    };
+    pasteDialog.showModal();
+    element<HTMLButtonElement>("paste-confirm").focus();
+  });
 }
 pasteText.addEventListener("input", refreshPasteSummary);
 pasteDelayEnable.addEventListener("change", () => {
@@ -1405,6 +1446,15 @@ async function pasteClipboard(session: Session, known: string): Promise<void> {
 }
 
 element("paste-confirm").addEventListener("click", () => {
+  if (pendingClipboardCommand) {
+    const pending = pendingClipboardCommand;
+    pendingClipboardCommand = null;
+    pasteText.readOnly = false;
+    pasteText.value = "";
+    pasteDialog.close();
+    pending.resolve();
+    return;
+  }
   const session = pasteSession;
   const text = pasteText.value;
   const remember = rememberInput.checked;
@@ -1426,10 +1476,26 @@ element("paste-confirm").addEventListener("click", () => {
   }
 });
 pasteDialog.addEventListener("close", () => {
+  const pending = pendingClipboardCommand;
+  pendingClipboardCommand = null;
+  pasteText.readOnly = false;
   pasteText.value = "";
   pasteSession = null;
   pasteMode = false;
+  if (pending && !pasteDialog.open) pending.reject(new Error("Clipboard command cancelled."));
 });
+function cancelClipboardCommand(): void {
+  const pending = pendingClipboardCommand;
+  if (!pending) return;
+  pendingClipboardCommand = null;
+  pasteText.readOnly = false;
+  pasteText.value = "";
+  pasteSession = null;
+  pasteMode = false;
+  pending.reject(new Error("Clipboard command cancelled."));
+}
+pasteDialog.querySelector<HTMLButtonElement>('[data-dismiss="paste-dialog"]')?.addEventListener("click", cancelClipboardCommand);
+pasteDialog.addEventListener("cancel", cancelClipboardCommand);
 
 const renameTabDialog = element<HTMLDialogElement>("rename-tab-dialog");
 const renameTabName = element<HTMLInputElement>("rename-tab-name");
@@ -3341,20 +3407,28 @@ function sendToScope(scope: SendScope, text: string): number {
 }
 
 async function sendCommandToScope(scope: SendScope, body: string, appendEnter: boolean): Promise<number> {
-  const targets = scopeSessions(scope);
+  let targets = scopeSessions(scope);
   if (!targets.length) return 0;
-  for (const part of expandSendString(body, appendEnter)) {
+  const parts = expandSendString(body, appendEnter);
+  let clipboardText: string | null = null;
+  if (parts.some((part) => part.type === "clipboard")) {
+    clipboardText = await readClipboardText();
+    if (clipboardText === null) throw new Error("Could not read the clipboard.");
+    targets = targets.filter((session) => !session.removed && session.state === "open");
+    if (!targets.length) return 0;
+    await reviewClipboardCommand(targets, body, clipboardText);
+    targets = targets.filter((session) => !session.removed && session.state === "open");
+    if (!targets.length) return 0;
+  }
+  const encoder = new TextEncoder();
+  for (const part of parts) {
     if (part.type === "pause") {
       await new Promise((resolve) => window.setTimeout(resolve, part.ms));
-    } else if (part.type === "clipboard") {
-      const text = await readClipboardText();
-      if (text === null) throw new Error("Could not read the clipboard.");
-      if (text) {
-        const bytes = new TextEncoder().encode(text);
-        for (const session of targets) queueInput(session, bytes);
-      }
+      targets = targets.filter((session) => !session.removed && session.state === "open");
     } else {
-      for (const session of targets) queueInput(session, part.bytes);
+      const bytes = part.type === "clipboard" ? encoder.encode(clipboardText ?? "") : part.bytes;
+      if (!bytes.length) continue;
+      for (const session of targets) queueInput(session, bytes);
     }
   }
   return targets.length;
