@@ -29,7 +29,7 @@ The active sessions dialog lists every open session with actions: **Disconnect**
 - **Select tab N**: `Alt+1` … `Alt+9`; `Alt+0` for tab 10
 - **Active sessions filter**: filters, disconnects, reconnects, closes in bulk, clones or reorders selected sessions.
 
-Disconnecting keeps the output visible; reconnecting or cloning starts a fresh terminal. An "Open on startup" snapshot takes precedence over reopening the last saved device tabs.
+Disconnecting keeps the output visible; reconnecting or cloning starts a fresh terminal. Press **Enter** in a disconnected tab to reconnect it. An "Open on startup" snapshot takes precedence over reopening the last saved device tabs.
 
 ## Terminal settings and reopening tabs
 
