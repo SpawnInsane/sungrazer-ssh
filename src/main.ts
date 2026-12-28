@@ -1226,6 +1226,7 @@ const pasteOptions = element("paste-options");
 const pasteSkipConfirm = element<HTMLInputElement>("paste-skip-confirm");
 const pasteDelayEnable = element<HTMLInputElement>("paste-delay-enable");
 const pasteDelay = element<HTMLInputElement>("paste-delay");
+const pasteCancelButton = pasteDialog.querySelector<HTMLButtonElement>('[data-dismiss="paste-dialog"]');
 let pasteSession: Session | null = null;
 let pasteMode = false;
 let pendingClipboardCommand: { resolve: () => void; reject: (error: Error) => void } | null = null;
@@ -1320,7 +1321,7 @@ function reviewClipboardCommand(targets: Session[], body: string, clipboardText:
       reject,
     };
     pasteDialog.showModal();
-    element<HTMLButtonElement>("paste-confirm").focus();
+    pasteCancelButton?.focus();
   });
 }
 pasteText.addEventListener("input", refreshPasteSummary);
@@ -1476,13 +1477,16 @@ element("paste-confirm").addEventListener("click", () => {
   }
 });
 pasteDialog.addEventListener("close", () => {
+  // A close() followed immediately by showModal() queues a stale close event
+  // with the dialog already open again; keep the reopened dialog's state.
+  if (pasteDialog.open) return;
   const pending = pendingClipboardCommand;
   pendingClipboardCommand = null;
   pasteText.readOnly = false;
   pasteText.value = "";
   pasteSession = null;
   pasteMode = false;
-  if (pending && !pasteDialog.open) pending.reject(new Error("Clipboard command cancelled."));
+  if (pending) pending.reject(new Error("Clipboard command cancelled."));
 });
 function cancelClipboardCommand(): void {
   const pending = pendingClipboardCommand;
@@ -1494,7 +1498,7 @@ function cancelClipboardCommand(): void {
   pasteMode = false;
   pending.reject(new Error("Clipboard command cancelled."));
 }
-pasteDialog.querySelector<HTMLButtonElement>('[data-dismiss="paste-dialog"]')?.addEventListener("click", cancelClipboardCommand);
+pasteCancelButton?.addEventListener("click", cancelClipboardCommand);
 pasteDialog.addEventListener("cancel", cancelClipboardCommand);
 
 const renameTabDialog = element<HTMLDialogElement>("rename-tab-dialog");
