@@ -95,7 +95,6 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
   if (!shellElement) throw new Error("The workspace shell is missing.");
   const shell: HTMLElement = shellElement;
   const panel = get("command-dock");
-  const closeButton = get<HTMLButtonElement>("command-dock-close");
   const minimizeButton = get<HTMLButtonElement>("command-dock-minimize");
   const expandButton = get<HTMLButtonElement>("command-dock-expand");
   const tree = get("command-dock-tree");
@@ -164,18 +163,16 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
   // ---- panel layout -----------------------------------------------------
 
   function applyVisibility(): void {
-    const minimized = state.visible && state.minimized;
-    panel.hidden = !state.visible || minimized;
-    expandButton.hidden = !minimized;
+    panel.hidden = !state.visible;
+    expandButton.hidden = state.visible;
     shell?.classList.toggle("command-dock-open", state.visible);
-    shell?.classList.toggle("command-dock-minimized", minimized);
-    toolsToggle?.setAttribute("aria-pressed", String(state.visible && !minimized));
+    toolsToggle?.setAttribute("aria-pressed", String(state.visible));
   }
 
   function applyWidth(): void {
     if (state.width === null) shell?.style.removeProperty("--command-dock-width");
     else shell?.style.setProperty("--command-dock-width", `${clampCommandDockWidth(state.width, window.innerWidth)}px`);
-    if (state.visible && !state.minimized) {
+    if (state.visible) {
       const width = state.width ?? Math.round(panel.getBoundingClientRect().width);
       if (width > 0) resizer.setAttribute("aria-valuenow", String(width));
     } else {
@@ -907,7 +904,7 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
   // ---- panel controls ---------------------------------------------------
 
   function open(options: { focusFilter?: boolean } = {}): void {
-    if ((!state.visible || state.minimized) && !updateState({ ...state, visible: true, minimized: false })) return;
+    if (!state.visible && !updateState({ ...state, visible: true })) return;
     applyVisibility();
     applyWidth();
     render();
@@ -918,19 +915,19 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
 
   function hide(): void {
     if (!state.visible) return;
-    updateState({ ...state, visible: false, minimized: false });
-    if (panel.contains(document.activeElement) || document.activeElement === expandButton) actions.focusSession();
+    updateState({ ...state, visible: false });
+    if (panel.contains(document.activeElement)) actions.focusSession();
   }
 
   function minimize(): void {
-    if (!state.visible || state.minimized) return;
-    if (!updateState({ ...state, minimized: true })) return;
+    if (!state.visible) return;
+    if (!updateState({ ...state, visible: false })) return;
     expandButton.focus();
   }
 
   function unminimize(): void {
-    if (!state.visible || !state.minimized) return;
-    if (!updateState({ ...state, minimized: false })) return;
+    if (state.visible) return;
+    if (!updateState({ ...state, visible: true })) return;
     applyWidth();
     render();
     refreshControls();
@@ -938,20 +935,18 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
   }
 
   function toggle(): void {
-    if (!state.visible) open();
-    else if (state.minimized) unminimize();
-    else hide();
+    if (state.visible) hide();
+    else open();
   }
 
   function focusFilter(): void {
-    if (!state.visible || state.minimized) open({ focusFilter: true });
+    if (!state.visible) open({ focusFilter: true });
     else {
       filter.focus();
       filter.select();
     }
   }
 
-  closeButton.addEventListener("click", hide);
   minimizeButton.addEventListener("click", minimize);
   expandButton.addEventListener("click", unminimize);
   toolsToggle?.addEventListener("click", () => toggle());
@@ -1021,7 +1016,7 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
   // Drag the left edge to resize the docked panel; double-click resets it.
   let drag: { pointerId: number; startX: number; startWidth: number } | null = null;
   resizer.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || !state.visible || state.minimized) return;
+    if (event.button !== 0 || !state.visible) return;
     drag = { pointerId: event.pointerId, startX: event.clientX, startWidth: panel.getBoundingClientRect().width };
     try {
       resizer.setPointerCapture(event.pointerId);
@@ -1099,7 +1094,7 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
     toggle,
     focusFilter,
     get isOpen() {
-      return state.visible && !state.minimized;
+      return state.visible;
     },
   };
 }

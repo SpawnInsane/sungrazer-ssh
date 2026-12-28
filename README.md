@@ -477,15 +477,14 @@ The status bar shows how the session you are viewing is protected.
 
 ## Command Dock and button bar
 
-<p align="center"><img src="docs/media/command-dock.png" alt="The Command Dock panel: minimize and close buttons beside the title, a folder tree with colour-coded commands, a selected command, and the send, new, cut, copy, paste, delete, properties, and new-folder toolbar above the filter field" width="360"></p>
+<p align="center"><img src="docs/media/command-dock.png" alt="The Command Dock panel: a minimize button beside the title, a folder tree with colour-coded commands, a selected command, and the send, new, cut, copy, paste, delete, properties, and new-folder toolbar above the filter field" width="360"></p>
 
-- **Command Dock** is a dockable panel on the right, shown or hidden with
-  **Tools → Command Dock** or **Alt+J**. Its header has a minimize button that
-  collapses it to a narrow **Commands** rail on the right edge; click the rail
-  to restore it. The close button hides it completely. Drag its left edge to
-  resize it, or focus the separator and use the arrow keys; double-click or
-  press **Enter** to reset it. Width, visibility, and minimized state are
-  remembered on this device.
+- **Command Dock** sits on the right, with a narrow **Commands** rail always
+  available on the right edge while the panel is closed. Click the rail,
+  **Tools → Command Dock**, or **Alt+J** to open the panel; the header's
+  minimize button collapses it back to the rail. Drag its left edge to resize
+  it, or focus the separator and use the arrow keys; double-click or press
+  **Enter** to reset it. Width and open state are remembered on this device.
 - The toolbar has Send, New command, Cut, Copy, Paste, Delete, Properties, and
   New folder. The tree shows nested folders and commands with optional coloured
   terminal icons, and empty folders persist. Top-level commands come first,

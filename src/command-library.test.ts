@@ -121,13 +121,13 @@ describe("command storage parsing", () => {
     store.set(COMMAND_STORAGE_KEY, "{not json");
     expect(readCommands()).toEqual([]);
 
-    const state = { folders: ["A"], collapsed: ["A"], width: 320, visible: true, minimized: true };
+    const state = { folders: ["A"], collapsed: ["A"], width: 320, visible: true };
     writeCommandState(state);
     expect(store.get(COMMAND_STATE_KEY)).toBe(JSON.stringify(state));
     expect(readCommandState()).toEqual(state);
 
     store.set(COMMAND_STATE_KEY, "nope");
-    expect(readCommandState()).toEqual({ folders: [], collapsed: [], width: null, visible: false, minimized: false });
+    expect(readCommandState()).toEqual({ folders: [], collapsed: [], width: null, visible: false });
   });
 });
 
@@ -335,23 +335,21 @@ describe("command dock state", () => {
       collapsed: ["Lab/Core", "Lab/Core", "   ", "x".repeat(61)],
       width: 360,
       visible: true,
-      minimized: true,
     });
     expect(parsed).toEqual({
       folders: ["Lab/Core", "Zeta"],
       collapsed: ["Lab/Core"],
       width: 360,
       visible: true,
-      minimized: true,
     });
   });
 
   it("falls back to defaults for lenient reads", () => {
-    expect(parseCommandState(null)).toEqual({ folders: [], collapsed: [], width: null, visible: false, minimized: false });
-    expect(parseCommandState({ folders: "nope", collapsed: null, width: -5, visible: "yes", minimized: true }))
-      .toEqual({ folders: [], collapsed: [], width: null, visible: false, minimized: false });
-    expect(parseCommandState({ visible: true, minimized: "yes" }))
-      .toEqual({ folders: [], collapsed: [], width: null, visible: true, minimized: false });
+    expect(parseCommandState(null)).toEqual({ folders: [], collapsed: [], width: null, visible: false });
+    expect(parseCommandState({ folders: "nope", collapsed: null, width: -5, visible: "yes" }))
+      .toEqual({ folders: [], collapsed: [], width: null, visible: false });
+    expect(parseCommandState({ visible: true }))
+      .toEqual({ folders: [], collapsed: [], width: null, visible: true });
     expect(parseCommandState({ width: Number.POSITIVE_INFINITY }).width).toBeNull();
     expect(parseCommandState({ width: Number.NaN }).width).toBeNull();
     expect(parseCommandState({ width: "320" }).width).toBeNull();

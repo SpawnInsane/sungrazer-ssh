@@ -198,20 +198,14 @@ svg { display: block; flex: none; }
   min-height: 100vh;
   height: 100vh;
   display: grid;
-  grid-template-columns: var(--sidebar-width, clamp(208px, 24vw, 280px)) minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width, clamp(208px, 24vw, 280px)) minmax(0, 1fr) 34px;
 }
 .app-shell.command-dock-open {
   grid-template-columns: var(--sidebar-width, clamp(208px, 24vw, 280px)) minmax(0, 1fr) var(--command-dock-width, clamp(240px, 22vw, 340px));
 }
-.app-shell.sidebar-collapsed { grid-template-columns: 34px minmax(0, 1fr); }
+.app-shell.sidebar-collapsed { grid-template-columns: 34px minmax(0, 1fr) 34px; }
 .app-shell.command-dock-open.sidebar-collapsed {
   grid-template-columns: 34px minmax(0, 1fr) var(--command-dock-width, clamp(240px, 22vw, 340px));
-}
-.app-shell.command-dock-open.command-dock-minimized {
-  grid-template-columns: var(--sidebar-width, clamp(208px, 24vw, 280px)) minmax(0, 1fr) 34px;
-}
-.app-shell.command-dock-open.sidebar-collapsed.command-dock-minimized {
-  grid-template-columns: 34px minmax(0, 1fr) 34px;
 }
 .app-shell.sidebar-collapsed .sidebar { display: none; }
 .sidebar, .workspace { min-height: 0; }
@@ -535,7 +529,6 @@ input::placeholder { color: var(--placeholder); opacity: 1; }
   padding: 20px 12px 8px 16px;
 }
 .command-dock-header h2 { font-size: 14px; font-weight: 650; min-width: 0; }
-.command-dock-header-actions { display: flex; align-items: center; gap: 2px; }
 .command-dock-header .icon-button { width: 28px; height: 28px; }
 .command-dock-toolbar {
   display: flex;

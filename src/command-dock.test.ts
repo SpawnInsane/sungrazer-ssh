@@ -40,6 +40,8 @@ describe("Command Dock panel markup", () => {
     expect(indexHtml).toContain("Show the Command Dock");
     expect(indexHtml).toContain('<span class="command-dock-expand-label">Commands</span>');
     expect(indexHtml).toContain(">Command Dock</button>");
+    expect(indexHtml).not.toContain('id="command-dock-close"');
+    expect(indexHtml).not.toMatch(/id="command-dock-expand"[^>]*\bhidden\b/);
   });
 
   it("keeps the command window form and the command properties form separate", () => {

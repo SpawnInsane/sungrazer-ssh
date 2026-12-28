@@ -35,8 +35,6 @@ export interface CommandDockState {
   /** Persisted panel width or null for the CSS default. */
   width: number | null;
   visible: boolean;
-  /** True while the dock is collapsed to the right-hand rail. */
-  minimized: boolean;
 }
 
 export interface CommandFolderNode {
@@ -157,7 +155,7 @@ export function writeCommands(commands: SavedCommand[]): void {
 }
 
 export function parseCommandState(value: unknown): CommandDockState {
-  const state: CommandDockState = { folders: [], collapsed: [], width: null, visible: false, minimized: false };
+  const state: CommandDockState = { folders: [], collapsed: [], width: null, visible: false };
   if (!isRecord(value)) return state;
   const paths = (input: unknown): string[] => {
     if (!Array.isArray(input)) return [];
@@ -174,7 +172,6 @@ export function parseCommandState(value: unknown): CommandDockState {
   state.collapsed = paths(value.collapsed);
   if (typeof value.width === "number" && Number.isFinite(value.width) && value.width > 0) state.width = value.width;
   state.visible = value.visible === true;
-  state.minimized = state.visible && value.minimized === true;
   return state;
 }
 
