@@ -148,9 +148,8 @@ Keyboard shortcuts, Connection defaults, Command Dock, Keyword highlighting,
 Credential vault, Known hosts, Sync, Import and export, Diagnostics, and Updates. Open it with the gear button or
 **Ctrl+,**; terminal settings apply immediately. **Tools** holds the actions that
 work on the current workspace: local shells, serial consoles, the command
-window, the Command Dock, the byte inspector, the input composer, session
-logs, transcripts, and the scratchpad. **Find**, or **Ctrl+F**, opens the
-terminal search bar.
+window, the byte inspector, the input composer, session logs, transcripts, and
+the scratchpad. **Find**, or **Ctrl+F**, opens the terminal search bar.
 
 <p align="center"><img src="docs/media/settings-window.png" alt="The gear button opens the Settings window: a left rail lists settings sections, with a search field pinned at the top" width="820"></p>
 
@@ -480,11 +479,11 @@ The status bar shows how the session you are viewing is protected.
 <p align="center"><img src="docs/media/command-dock.png" alt="The Command Dock panel: a minimize button beside the title, a folder tree with colour-coded commands, a selected command, and the send, new, cut, copy, paste, delete, properties, and new-folder toolbar above the filter field" width="360"></p>
 
 - **Command Dock** sits on the right, with a narrow **Commands** rail always
-  available on the right edge while the panel is closed. Click the rail,
-  **Tools → Command Dock**, or **Alt+J** to open the panel; the header's
-  minimize button collapses it back to the rail. Drag its left edge to resize
-  it, or focus the separator and use the arrow keys; double-click or press
-  **Enter** to reset it. Width and open state are remembered on this device.
+  available on the right edge while the panel is closed. Click the rail or
+  press **Alt+J** to open the panel; the header's minimize button collapses it
+  back to the rail. Drag its left edge to resize it, or focus the separator and
+  use the arrow keys; double-click or press **Enter** to reset it. Width and
+  open state are remembered on this device.
 - The toolbar has Send, New command, Cut, Copy, Paste, Delete, Properties, and
   New folder. The tree shows nested folders and commands with optional coloured
   terminal icons, and empty folders persist. Top-level commands come first,
@@ -514,11 +513,10 @@ The status bar shows how the session you are viewing is protected.
   pause), `\v` (paste the clipboard), and octal codes such as `\033`; literal
   line breaks also send Enter, and **Append Enter** adds a trailing carriage
   return without doubling one trailing newline.
-- **Settings → Command Dock** has **Open Command Dock** (closes Settings
-  and opens the panel) and Import commands and Export commands for JSON backups
-  (version 1; older command backups still import). Backups include folders, icon
-  colour, description, and Append Enter. Commands and panel state are stored on
-  this device and are not synced.
+- **Settings → Command Dock** has Import commands and Export commands for JSON
+  backups (version 1; older command backups still import). Backups include
+  folders, icon colour, description, and Append Enter. Commands and panel state
+  are stored on this device and are not synced.
 - **Button bar** holds reusable buttons that send text to a chosen scope. Add,
   edit, or remove buttons from the button bar editor.
 

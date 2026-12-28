@@ -61,7 +61,7 @@ The window is organized as follows:
 - **Device Manager** — the left rail listing saved devices, folders, and terminals.
 - **Workspace header** — shows the selected device, the layout picker, and the **Find**, **Tools**, and gear buttons.
 - **Status bar** — shows the current terminal's negotiated security details (cipher, MAC, key exchange, host key algorithm) and a **PQ Safe** badge for post-quantum key exchange.
-- **Tools / Find / gear** — the **gear** opens Settings (terminal settings, shortcuts, connection defaults, Command Dock, keyword highlighting, credential vault, known hosts, import/export, diagnostics, updates). **Tools** holds local shells, serial consoles, the command window, the Command Dock, the byte inspector, the input composer, session logs, transcripts, and the scratchpad. **Find** (`Ctrl+F`) opens the terminal search bar.
+- **Tools / Find / gear** — the **gear** opens Settings (terminal settings, shortcuts, connection defaults, Command Dock, keyword highlighting, credential vault, known hosts, import/export, diagnostics, updates). **Tools** holds local shells, serial consoles, the command window, the byte inspector, the input composer, session logs, transcripts, and the scratchpad. **Find** (`Ctrl+F`) opens the terminal search bar.
 - **Save / disconnect** — right-click the tab to save, disconnect, reconnect, or close a session.
 
 ### Device Manager

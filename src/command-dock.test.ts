@@ -18,8 +18,8 @@ describe("Command Dock panel markup", () => {
       "command-properties-form", "command-name", "command-folder", "command-body",
       "command-append-enter", "command-description", "command-icon-color", "command-function",
       "command-folder-dialog", "command-folder-form", "command-folder-name",
-      "open-command-dock", "import-commands", "export-commands", "command-import-file",
-      "command-dock-toggle", "command-dock-minimize", "command-dock-expand",
+      "import-commands", "export-commands", "command-import-file",
+      "command-dock-minimize", "command-dock-expand",
     ];
     for (const id of required) {
       expect(indexHtml, id).toContain(`id="${id}"`);
@@ -39,7 +39,9 @@ describe("Command Dock panel markup", () => {
     expect(indexHtml).toContain("Minimize the Command Dock");
     expect(indexHtml).toContain("Show the Command Dock");
     expect(indexHtml).toContain('<span class="command-dock-expand-label">Commands</span>');
-    expect(indexHtml).toContain(">Command Dock</button>");
+    expect(indexHtml).not.toContain("Open Command Dock");
+    expect(indexHtml).not.toContain('id="open-command-dock"');
+    expect(indexHtml).not.toContain('id="command-dock-toggle"');
     expect(indexHtml).not.toContain('id="command-dock-close"');
     expect(indexHtml).not.toMatch(/id="command-dock-expand"[^>]*\bhidden\b/);
   });

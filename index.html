@@ -103,7 +103,6 @@
                 <button type="button" id="local-shell">Local shell</button>
                 <button type="button" id="serial-console">Serial console</button>
                 <button type="button" id="command-window" aria-pressed="false">Command window</button>
-                <button type="button" id="command-dock-toggle" aria-pressed="false">Command Dock</button>
                 <button type="button" id="terminal-hex">Inspect received bytes</button>
                 <button type="button" id="compose-terminal">Compose input</button>
                 <button type="button" id="session-logging">Start session log</button>
@@ -726,13 +725,10 @@
             <section class="settings-pane" id="settings-pane-commands" data-settings-pane="commands" aria-labelledby="settings-pane-commands-title">
               <header class="settings-pane-header">
                 <h3 id="settings-pane-commands-title">Command Dock</h3>
-                <p class="settings-pane-hint">Keep reusable commands in a resizable panel on the right, organized into folders and sent straight to your sessions.</p>
+                <p class="settings-pane-hint">Manage reusable commands for the Command Dock and keep JSON backups.</p>
               </header>
               <div class="settings-pane-body settings-pane-fill">
-                <p>The Command Dock opens in a resizable panel on the right. Double-click a command to send it to the active session, Shift+double-click to send it to every open session, or right-click for send scopes, folders, cut, copy, paste, and properties.</p>
-                <div class="inline-controls">
-                  <button type="button" class="button primary" id="open-command-dock">Open Command Dock</button>
-                </div>
+                <p>Open the panel from the Commands rail on the right edge or with Alt+J. Double-click a command to send it to the active session, Shift+double-click to send it to every open session, or right-click for send scopes, folders, cut, copy, paste, and properties.</p>
                 <p class="settings-note">Commands support Send String escape codes such as <code>\r</code> for Enter and <code>\p</code> for a one-second pause.</p>
                 <input id="command-import-file" type="file" accept=".json,application/json" hidden>
                 <div class="inline-controls">

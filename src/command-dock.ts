@@ -101,7 +101,6 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
   const filter = get<HTMLInputElement>("command-filter");
   const status = get("command-dock-status");
   const resizer = get("command-dock-resizer");
-  const toolsToggle = document.getElementById("command-dock-toggle") as HTMLButtonElement | null;
   const toolbar = {
     send: get<HTMLButtonElement>("command-dock-send"),
     newCommand: get<HTMLButtonElement>("new-command"),
@@ -137,7 +136,6 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
   const importButton = get<HTMLButtonElement>("import-commands");
   const exportButton = get<HTMLButtonElement>("export-commands");
   const importFile = get<HTMLInputElement>("command-import-file");
-  const openButton = document.getElementById("open-command-dock") as HTMLButtonElement | null;
   const libraryStatus = document.getElementById("command-library-status");
 
   let commands = readCommands();
@@ -166,7 +164,6 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
     panel.hidden = !state.visible;
     expandButton.hidden = state.visible;
     shell?.classList.toggle("command-dock-open", state.visible);
-    toolsToggle?.setAttribute("aria-pressed", String(state.visible));
   }
 
   function applyWidth(): void {
@@ -949,12 +946,6 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
 
   minimizeButton.addEventListener("click", minimize);
   expandButton.addEventListener("click", unminimize);
-  toolsToggle?.addEventListener("click", () => toggle());
-  openButton?.addEventListener("click", () => {
-    const settingsDialog = document.getElementById("settings-window") as HTMLDialogElement | null;
-    if (settingsDialog?.open) settingsDialog.close();
-    open();
-  });
 
   toolbar.send.addEventListener("click", () => {
     const command = selectedCommand();

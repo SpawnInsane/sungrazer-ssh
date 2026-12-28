@@ -133,10 +133,9 @@ export const settingsSections: SettingsSection[] = [
     label: "Command Dock",
     group: "Libraries",
     icon: "list",
-    hint: "Dock a resizable panel of reusable commands on the right and send them straight to your sessions.",
+    hint: "Manage reusable commands for the Command Dock and keep JSON backups.",
     terms: ["commands", "snippets", "library", "panel", "folders", "import", "export"],
     items: [
-      { anchor: "open-command-dock", label: "Open Command Dock", terms: ["show", "dock", "panel", "commands", "snippets"] },
       { anchor: "import-commands", label: "Import commands", terms: ["json", "backup"] },
       { anchor: "export-commands", label: "Export commands", terms: ["json", "backup", "save"] },
     ],
