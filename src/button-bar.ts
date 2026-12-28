@@ -32,6 +32,7 @@ export function bindButtonBar(actions: ButtonBarActions) {
   const status = get("button-status");
   let buttons = readButtons();
   let editing: string | null = null;
+  let visible = true;
 
   function persist() {
     localStorage.setItem(storageKey, JSON.stringify(buttons));
@@ -44,7 +45,7 @@ export function bindButtonBar(actions: ButtonBarActions) {
 
   function renderBar() {
     bar.replaceChildren();
-    bar.hidden = false;
+    bar.hidden = !visible;
     for (const button of buttons) {
       const node = document.createElement("button");
       node.type = "button";
@@ -163,5 +164,12 @@ export function bindButtonBar(actions: ButtonBarActions) {
 
   get("new-user-button").addEventListener("click", clear);
   renderBar();
-  return { renderBar };
+  return {
+    renderBar,
+    isVisible: () => visible,
+    setVisible(next: boolean) {
+      visible = next;
+      renderBar();
+    },
+  };
 }

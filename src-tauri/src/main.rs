@@ -4,6 +4,7 @@ mod askpass;
 mod cipher;
 mod cli;
 mod clipboard;
+mod command_actions;
 mod device_backup;
 mod diagnostics;
 mod exports;
@@ -117,6 +118,8 @@ fn main() {
             ssh::resize_session,
             ssh::close_session,
             ssh::set_session_logging,
+            command_actions::send_saved_credential,
+            command_actions::launch_local,
             diagnostics::diagnostic_log,
             diagnostics::reveal_diagnostic_log,
             diagnostics::log_ui_error,
