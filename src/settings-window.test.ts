@@ -87,7 +87,7 @@ describe("Settings registry integrity", () => {
       "terminal-theme","terminal-font-family","terminal-line-height","terminal-font-weight","terminal-font-weight-bold","terminal-letter-spacing","terminal-font-size","terminal-scrollback","terminal-padding","terminal-cursor-style","terminal-cursor-inactive","terminal-cursor-width","terminal-cursor-blink","terminal-contrast-floor","terminal-bright-bold","terminal-bundled-font","terminal-ligatures","terminal-unicode11","terminal-webgl","reopen-devices",
       "terminal-theme","terminal-font-family","terminal-line-height","terminal-font-weight","terminal-font-weight-bold","terminal-letter-spacing","terminal-font-size","terminal-scrollback","terminal-padding","terminal-cursor-style","terminal-cursor-inactive","terminal-cursor-width","terminal-cursor-blink","terminal-contrast-floor","terminal-bright-bold","terminal-bg-opacity","terminal-bg-blur","terminal-bg-dim","terminal-bg-fit","terminal-bg-image","terminal-bg-image-clear","reopen-devices",
       "connection-options","device-terminal-options","dialog-submit","reset-connection-defaults",
-      "saved-commands","command-filter","new-command","keyword-sets","vault-entries","known-hosts-list",
+      "import-commands","export-commands","keyword-sets","vault-entries","known-hosts-list",
       "import-devices","export-devices","update-check","update-auto","update-prereleases",
       "diagnostic-log-path","reveal-diagnostic-log"
     ];

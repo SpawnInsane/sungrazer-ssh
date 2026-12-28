@@ -130,15 +130,12 @@ export const settingsSections: SettingsSection[] = [
   },
   {
     id: "commands",
-    label: "Command library",
+    label: "Command Dock",
     group: "Libraries",
     icon: "list",
-    hint: "Reusable commands, grouped into folders and shared between sessions.",
-    terms: ["commands", "snippets", "library", "import", "export"],
+    hint: "Manage reusable commands for the Command Dock and keep JSON backups.",
+    terms: ["commands", "snippets", "library", "panel", "folders", "import", "export"],
     items: [
-      { anchor: "saved-commands", label: "Saved commands", terms: ["snippets", "folders"] },
-      { anchor: "command-filter", label: "Find a saved command", terms: ["search", "filter"] },
-      { anchor: "new-command", label: "New command", terms: ["add", "create"] },
       { anchor: "import-commands", label: "Import commands", terms: ["json", "backup"] },
       { anchor: "export-commands", label: "Export commands", terms: ["json", "backup", "save"] },
     ],

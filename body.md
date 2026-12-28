@@ -1,2 +1,3 @@
 # Release notes
 - Express connect can use a saved login from the credential vault for direct SSH and SFTP connections.
+- Commands now live in the dockable Command Dock: organize them in folders, use the right-edge rail to open or minimize the panel, send to the active, visible, or all open sessions, and use Send String escape codes or JSON backups.
