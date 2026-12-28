@@ -489,8 +489,8 @@ The status bar shows how the session you are viewing is protected.
   terminal icons, and empty folders persist. Top-level commands come first,
   then folders sorted naturally; commands sort naturally inside folders. Click
   a folder's chevron, or double-click its name, to collapse or expand it.
-- **Double-click** a command to send it to the active session, or
-  **Shift+double-click** to send it to every open session. Press **Enter** on a
+- **Double-click** a command to run or send it to the active session, or
+  **Shift+double-click** to target every open session. Press **Enter** on a
   focused command row to send to the active session, or **Shift+Enter** for all.
   Right-click a command for **Send to active session**, **Send to visible
   sessions**, **Send to all sessions**, **Review in command window**, Cut, Copy,
@@ -505,22 +505,40 @@ The status bar shows how the session you are viewing is protected.
 - The **filter** field matches command labels, descriptions, command text, and
   folders. End the query with `/` to filter folders by substring and show their
   commands. **Esc** clears the filter, then hides the panel.
-- **Properties** sets the Function (Send String), Folder, Command text,
-  **Append Enter** (on by default, including legacy commands), Label, Icon
+- **Properties** sets the Function, Folder, function detail, Label, Icon
   colour (Default or Red, Orange, Yellow, Green, Teal, Blue, Purple, or Pink),
-  and Description. Send String accepts `\r` (carriage return), `\n` (newline),
-  `\t` (tab), `\e` (escape), `\b` (backspace), `\\` (backslash), `\p` (one-second
-  pause), `\v` (paste the clipboard), and octal codes such as `\033`; literal
+  and Description. **Send String** and **Send String to Command Window** use
+  Command text; **Append Enter** applies to Send String only (on by default,
+  including legacy commands). Send String accepts `\r` (carriage return),
+  `\n` (newline), `\t` (tab), `\e` (escape), `\b` (backspace), `\\` (backslash), `\p` (one-second pause), `\v` (paste the clipboard), and octal codes such as `\033`; literal
   line breaks also send Enter, and **Append Enter** adds a trailing carriage
   return without doubling one trailing newline. A command that uses `\v` shows
   the destinations and clipboard contents and asks for confirmation before
   sending.
+- **Functions** besides Send String are **Send String to Command Window**
+  (loads editable text into the command window), **Credentials** (sends a
+  username, password, or both from a saved login to the active session after a
+  confirmation that does not reveal the password), **Menu Function** (runs an
+  application menu action), **Scroll Bar Function** (vertical terminal
+  scrolling), **Telnet Function** (AO, AYT, break, interrupt, and synch on
+  Telnet sessions), **TN3270 Function** (reported unavailable because this app
+  does not emulate TN3270), **VT Function** (VT key codes and print screen;
+  auto print and hold screen report unavailable), **SSH Function** (break,
+  close, new, next or previous session, and agent status), **Button Bar
+  Function** (show, hide, or toggle the user button bar), **Run Script**
+  (starts a local script or executable with arguments, without a shell), and
+  **Launch Application** (starts a local application from an absolute path,
+  without a shell). Session actions use the chosen scope; Credentials and local
+  actions run once for the active session.
 - **Settings → Command Dock** has Import commands and Export commands for JSON
-  backups (version 1; older command backups still import). Backups include
-  folders, icon colour, description, and Append Enter. Commands and panel state
-  are stored on this device and are not synced.
+  backups (version 2; version 1 command backups still import). Backups include
+  folders, function, detail, arguments, credential field choice, icon colour,
+  description, and Append Enter; Credentials commands store only the saved-login
+  id, never a password. Commands and panel state are stored on this device and
+  are not synced.
 - **Button bar** holds reusable buttons that send text to a chosen scope. Add,
-  edit, or remove buttons from the button bar editor.
+  edit, or remove buttons from the button bar editor; Button Bar Function
+  commands can show, hide, or toggle the bar.
 
 ## Logging and transcripts
 

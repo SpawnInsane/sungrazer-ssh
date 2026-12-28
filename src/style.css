@@ -650,6 +650,9 @@ input::placeholder { color: var(--placeholder); opacity: 1; }
 .app-shell.command-dock-resizing { cursor: col-resize; user-select: none; }
 .command-escape-hint { color: var(--muted); font-size: 12px; line-height: 1.6; }
 .command-escape-hint code { padding: 1px 4px; border-radius: 4px; background: var(--code-bg); color: var(--text-soft); font: 11px ui-monospace, monospace; }
+.command-function-detail { display: grid; gap: 10px; }
+#command-choice-row { grid-template-columns: minmax(0, 1fr); }
+#command-choice-row.has-secondary { grid-template-columns: minmax(0, 1fr) minmax(0, .65fr); }
 :root[data-density="compact"] .command-dock-header { padding: 12px 10px 6px 14px; }
 :root[data-density="compact"] .command-dock-toolbar { padding: 4px 8px; }
 :root[data-density="compact"] .command-row { padding: 3px 6px; }

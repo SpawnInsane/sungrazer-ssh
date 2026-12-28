@@ -1793,6 +1793,25 @@ pub async fn write_session(
     .map_err(|err| err.to_string())?
 }
 
+/// Write raw bytes to an active session's writer. Callers run this on a
+/// blocking thread so slow terminals or serial ports never stall the async
+/// runtime.
+pub(crate) fn write_session_bytes(state: &Sessions, id: Uuid, bytes: &[u8]) -> Result<(), String> {
+    let writer = state
+        .0
+        .lock()
+        .map_err(|err| err.to_string())?
+        .get(&id)
+        .ok_or("This session has ended.")?
+        .writer
+        .clone();
+    writer
+        .lock()
+        .map_err(|err| err.to_string())?
+        .write_all(bytes)
+        .map_err(|err| format!("Could not send terminal input: {err}"))
+}
+
 #[tauri::command]
 pub fn resize_session(
     state: tauri::State<'_, Sessions>,

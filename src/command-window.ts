@@ -108,7 +108,11 @@ export function bindCommandWindow(actions: CommandWindowActions) {
 
   return {
     toggle,
-    insert(text: string) {
+    insert(text: string, scope?: SendScope) {
+      if (scope) {
+        target.value = scope;
+        target.dispatchEvent(new Event("change"));
+      }
       toggle(true);
       input.value = text;
       input.focus();
