@@ -70,7 +70,7 @@ If another computer saves the file while this one is uploading, the save is reje
 
 - Device fields and saved passwords are encrypted with XChaCha20-Poly1305 under a random 256-bit sync key. The passphrase unlocks that key through Argon2id (64 MiB, 3 iterations) and the recovery code wraps it separately. Both key wraps authenticate whether saved logins travel with the sync, so someone who can write to the storage cannot turn saved-login sharing on (or off) behind the owner's back. Version-1 sync files created before this binding remain readable, but a joining computer must explicitly confirm their saved-login setting.
 - The transport — cloud provider, WebDAV server, or sungrazer.dev — sees only opaque record ids, record kinds, timestamps, device ids, and ciphertext. It never sees hostnames, usernames, automation, or passwords.
-- WebDAV requires HTTPS and uses HTTPS Basic authentication; the password is kept in the operating system credential store. Sungrazer Sync uses HTTPS bearer authentication with the account key.
+- WebDAV requires HTTPS and uses HTTPS Basic authentication; the password is kept in the operating system credential store. Sungrazer Sync uses HTTPS bearer authentication with the account key; plain-HTTP requests to the relay and billing host redirect to HTTPS before any request is handled, and the sites send `Strict-Transport-Security` so browsers pin HTTPS.
 - A lapsed Sungrazer Sync subscription pauses syncing (the server answers `402`) and never touches your local devices or logins.
 
 See the [security model](/security.html) for the full trust-boundary description.
