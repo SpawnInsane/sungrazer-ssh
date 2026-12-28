@@ -16,7 +16,7 @@ import { bindSidebarLayout } from "./sidebar-layout";
 import { bindCommandLibrary, type CommandTarget } from "./command-library";
 import { bindContextMenu, bindContextMenuControls, openContextMenu, type ContextAction } from "./context-menu";
 import { selectTabsToClose, type TabCloseScope } from "./tab-close";
-import { bindCredentialVault } from "./credential-vault";
+import { bindCredentialVault, savedLoginEnabled, savedLoginPickerVisible } from "./credential-vault";
 import { keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
 import type { SettingsLogin } from "./settings-export";
 import type { Layout, SessionDescriptor, Snapshot, TerminalSettings } from "./workspace";
@@ -316,7 +316,6 @@ function fillConnectionForm(
   element("reset-connection-defaults").hidden = !defaults;
   element("field-protocol").hidden = !quick;
   element("field-device-protocol").hidden = !device;
-  element("field-credential").hidden = !device || !desktop.isDesktop();
   element<HTMLSelectElement>("protocol").value = "ssh";
   element<HTMLSelectElement>("device-protocol").value = "ssh";
   element<HTMLDetailsElement>("connection-options").open = false;
@@ -373,7 +372,7 @@ function fillConnectionForm(
   (form.elements.namedItem("logMidnightRollover") as HTMLInputElement).checked = logging.midnightRollover;
   (form.elements.namedItem("logUniqueName") as HTMLInputElement).checked = logging.uniqueName;
   (form.elements.namedItem("logAppend") as HTMLInputElement).checked = logging.append;
-  if (device) credentialVault.showForDevice(profile?.credentialId ?? null);
+  if (device || quick) credentialVault.showForDevice(device ? profile?.credentialId ?? null : null);
   updateForwardFields();
   updateProtocolHint();
   renderKeyExchangeHint();
@@ -436,9 +435,7 @@ function updateProtocolHint() {
   const info = protocolInfo(select.value as SessionKind);
   const port = form.elements.namedItem("port") as HTMLInputElement;
   port.placeholder = info ? `Default ${info.defaultPort}` : "SSH default";
-  if (dialogMode === "device") {
-    element("field-credential").hidden = !desktop.isDesktop() || !info?.vault;
-  }
+  element("field-credential").hidden = !savedLoginPickerVisible(dialogMode, info?.vault === true, desktop.isDesktop());
 }
 deviceProtocol.addEventListener("change", updateProtocolHint);
 quickProtocol.addEventListener("change", updateProtocolHint);
@@ -494,6 +491,10 @@ form.addEventListener("submit", async (event) => {
     formError.hidden = false;
     return;
   }
+  const quick = dialogMode === "quick";
+  const kind = element<HTMLSelectElement>("protocol").value as SessionKind;
+  const protocol = (quick ? kind : element<HTMLSelectElement>("device-protocol").value) as SessionKind;
+  const usesVaultLogin = savedLoginEnabled(dialogMode, protocolInfo(protocol)?.vault === true);
   const endpoint: Endpoint = {
     host: value("host"),
     username: value("username"),
@@ -501,7 +502,7 @@ form.addEventListener("submit", async (event) => {
     terminal,
     logon,
     logging,
-    credentialId: dialogMode === "device" ? value("credentialId") || null : null,
+    credentialId: usesVaultLogin ? value("credentialId") || null : null,
     options: {
       identityFile: value("identityFile"), certificateFile: value("certificateFile"), jumpHost: value("jumpHost"),
       keepAlive: number("keepAlive"), socksPort: number("socksPort"),
@@ -513,8 +514,6 @@ form.addEventListener("submit", async (event) => {
       } : null,
     },
   };
-  const quick = dialogMode === "quick";
-  const kind = element<HTMLSelectElement>("protocol").value as SessionKind;
   if (quick && availableSessionSlots() < 1) {
     formError.textContent = "Close a session before connecting.";
     formError.hidden = false;
@@ -539,7 +538,6 @@ form.addEventListener("submit", async (event) => {
       message("Connection defaults saved.");
       return;
     }
-    const protocol = (quick ? kind : element<HTMLSelectElement>("device-protocol").value) as SessionKind;
     const saved = await desktop.saveProfile(editing?.id ?? null, {
       ...endpoint, name: value("name"), group: value("group"), description: value("description"), protocol,
     });

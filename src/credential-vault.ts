@@ -25,6 +25,25 @@ export function pickerLogins(
     });
 }
 
+/** Whether a connection form may bind a saved login: saved devices and one-time
+ * Express connect on transports that carry a password; Connection defaults
+ * never stores a login. */
+export function savedLoginEnabled(
+  mode: "device" | "quick" | "defaults",
+  supportsVault: boolean,
+): boolean {
+  return supportsVault && (mode === "device" || mode === "quick");
+}
+
+/** Whether a connection form can offer its login picker in the desktop app. */
+export function savedLoginPickerVisible(
+  mode: "device" | "quick" | "defaults",
+  supportsVault: boolean,
+  desktopApp: boolean,
+): boolean {
+  return desktopApp && savedLoginEnabled(mode, supportsVault);
+}
+
 export function bindCredentialVault() {
   const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const editor = get<HTMLDialogElement>("credential-editor");
