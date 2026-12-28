@@ -44,7 +44,7 @@ If you choose **Add device** without connecting, connect later by double-clickin
 
 ### Express connect
 
-**Express connect** opens a one-time connection using a hostname, IP address, or OpenSSH config alias. Choose **SSH**, **SFTP**, **Telnet**, or **Raw TCP**. Select **Save to device library** to create a profile and connect in one step.
+**Express connect** opens a one-time connection using a hostname, IP address, or OpenSSH config alias. Choose **SSH**, **SFTP**, **Telnet**, or **Raw TCP**. Select **Save to device library** to create a profile and connect in one step. For SSH and SFTP in the desktop app, choose a **Saved login** from the credential vault to use it for that one connection; ticking **Save to device library** also stores the saved-login binding on the new device. The selector is hidden for Telnet and Raw TCP and in the browser build.
 
 ### Add device
 
