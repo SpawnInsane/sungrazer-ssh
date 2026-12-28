@@ -4,12 +4,12 @@ import {
   COMMAND_COLORS, allCommandFolders, commandTree, newCommandId, normalizeFolderPath,
   parseCommandBackup, readCommands, readCommandState, serializeCommandBackup,
   validCommandBody, withinFolder, writeCommands, writeCommandState,
-  type CommandColor, type CommandFolderNode, type CommandManagerState, type SavedCommand,
+  type CommandColor, type CommandFolderNode, type CommandDockState, type SavedCommand,
 } from "./command-library";
 import type { SendScope } from "./command-window";
 import { icon } from "./icons";
 
-export interface CommandManagerActions {
+export interface CommandDockActions {
   /** Send a command body to every session in the scope; returns the recipient count. */
   send(scope: SendScope, body: string, appendEnter: boolean): Promise<number>;
   /** Open the review composer for the active session; returns false when no session can take it. */
@@ -20,9 +20,11 @@ export interface CommandManagerActions {
   focusSession(): void;
 }
 
-export interface CommandManagerHandle {
+export interface CommandDockHandle {
   open(options?: { focusFilter?: boolean }): void;
   hide(): void;
+  minimize(): void;
+  unminimize(): void;
   toggle(): void;
   focusFilter(): void;
   readonly isOpen: boolean;
@@ -57,8 +59,8 @@ const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
 const MIN_WIDTH = 220;
 const MAX_WIDTH = 520;
 
-/** Keeps the docked Command Manager readable without dictating the workspace width. */
-export function clampCommandManagerWidth(width: number, viewport = 1280): number {
+/** Keeps the docked Command Dock readable without dictating the workspace width. */
+export function clampCommandDockWidth(width: number, viewport = 1280): number {
   const maximum = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(viewport * 0.45)));
   const value = Number.isFinite(width) ? Math.round(width) : MIN_WIDTH;
   return Math.min(Math.max(value, MIN_WIDTH), maximum);
@@ -86,21 +88,23 @@ function folderParent(path: string): string {
   return path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
 }
 
-/** Wire the docked Command Manager: tree, toolbar, filter, properties dialogs, and backup. */
-export function bindCommandManager(actions: CommandManagerActions): CommandManagerHandle {
+/** Wire the docked Command Dock: tree, toolbar, filter, properties dialogs, and backup. */
+export function bindCommandDock(actions: CommandDockActions): CommandDockHandle {
   const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const shellElement = document.querySelector<HTMLElement>(".app-shell");
   if (!shellElement) throw new Error("The workspace shell is missing.");
   const shell: HTMLElement = shellElement;
-  const panel = get("command-manager");
-  const closeButton = get<HTMLButtonElement>("command-manager-close");
-  const tree = get("command-manager-tree");
+  const panel = get("command-dock");
+  const closeButton = get<HTMLButtonElement>("command-dock-close");
+  const minimizeButton = get<HTMLButtonElement>("command-dock-minimize");
+  const expandButton = get<HTMLButtonElement>("command-dock-expand");
+  const tree = get("command-dock-tree");
   const filter = get<HTMLInputElement>("command-filter");
-  const status = get("command-manager-status");
-  const resizer = get("command-manager-resizer");
-  const toolsToggle = document.getElementById("command-manager-toggle") as HTMLButtonElement | null;
+  const status = get("command-dock-status");
+  const resizer = get("command-dock-resizer");
+  const toolsToggle = document.getElementById("command-dock-toggle") as HTMLButtonElement | null;
   const toolbar = {
-    send: get<HTMLButtonElement>("command-manager-send"),
+    send: get<HTMLButtonElement>("command-dock-send"),
     newCommand: get<HTMLButtonElement>("new-command"),
     cut: get<HTMLButtonElement>("cut-command"),
     copy: get<HTMLButtonElement>("copy-command"),
@@ -134,7 +138,7 @@ export function bindCommandManager(actions: CommandManagerActions): CommandManag
   const importButton = get<HTMLButtonElement>("import-commands");
   const exportButton = get<HTMLButtonElement>("export-commands");
   const importFile = get<HTMLInputElement>("command-import-file");
-  const openButton = document.getElementById("open-command-manager") as HTMLButtonElement | null;
+  const openButton = document.getElementById("open-command-dock") as HTMLButtonElement | null;
   const libraryStatus = document.getElementById("command-library-status");
 
   let commands = readCommands();
@@ -160,15 +164,18 @@ export function bindCommandManager(actions: CommandManagerActions): CommandManag
   // ---- panel layout -----------------------------------------------------
 
   function applyVisibility(): void {
-    panel.hidden = !state.visible;
-    shell?.classList.toggle("command-manager-open", state.visible);
-    toolsToggle?.setAttribute("aria-pressed", String(state.visible));
+    const minimized = state.visible && state.minimized;
+    panel.hidden = !state.visible || minimized;
+    expandButton.hidden = !minimized;
+    shell?.classList.toggle("command-dock-open", state.visible);
+    shell?.classList.toggle("command-dock-minimized", minimized);
+    toolsToggle?.setAttribute("aria-pressed", String(state.visible && !minimized));
   }
 
   function applyWidth(): void {
-    if (state.width === null) shell?.style.removeProperty("--command-manager-width");
-    else shell?.style.setProperty("--command-manager-width", `${clampCommandManagerWidth(state.width, window.innerWidth)}px`);
-    if (state.visible) {
+    if (state.width === null) shell?.style.removeProperty("--command-dock-width");
+    else shell?.style.setProperty("--command-dock-width", `${clampCommandDockWidth(state.width, window.innerWidth)}px`);
+    if (state.visible && !state.minimized) {
       const width = state.width ?? Math.round(panel.getBoundingClientRect().width);
       if (width > 0) resizer.setAttribute("aria-valuenow", String(width));
     } else {
@@ -176,7 +183,7 @@ export function bindCommandManager(actions: CommandManagerActions): CommandManag
     }
   }
 
-  function updateState(next: CommandManagerState, persist = true): boolean {
+  function updateState(next: CommandDockState, persist = true): boolean {
     try {
       if (persist) writeCommandState(next);
       state = next;
@@ -184,12 +191,12 @@ export function bindCommandManager(actions: CommandManagerActions): CommandManag
       applyWidth();
       return true;
     } catch {
-      say("Could not save the Command Manager layout.");
+      say("Could not save the Command Dock layout.");
       return false;
     }
   }
 
-  function commit(nextCommands: SavedCommand[], nextState: CommandManagerState = state): boolean {
+  function commit(nextCommands: SavedCommand[], nextState: CommandDockState = state): boolean {
     try {
       writeCommands(nextCommands);
       if (nextState !== state) writeCommandState(nextState);
@@ -335,7 +342,7 @@ export function bindCommandManager(actions: CommandManagerActions): CommandManag
         folderError.hidden = false;
         return;
       }
-      const nextState: CommandManagerState = {
+      const nextState: CommandDockState = {
         ...state,
         folders: uniqueFolders([...state.folders, path]),
         collapsed: state.collapsed.filter((entry) => entry !== editingFolder?.parent),
@@ -370,7 +377,7 @@ export function bindCommandManager(actions: CommandManagerActions): CommandManag
     const nextCommands = commands.map((command) => withinFolder(command.folder, source)
       ? { ...command, folder: remap(command.folder) }
       : command);
-    const nextState: CommandManagerState = {
+    const nextState: CommandDockState = {
       ...state,
       folders: uniqueFolders(state.folders.map((entry) => withinFolder(entry, source) ? remap(entry) : entry)),
       collapsed: uniqueFolders(state.collapsed.map((entry) => withinFolder(entry, source) ? remap(entry) : entry)),
@@ -614,7 +621,7 @@ export function bindCommandManager(actions: CommandManagerActions): CommandManag
       }
     }
 
-    const nextState: CommandManagerState = { ...state, folders: uniqueFolders(nextFolders), collapsed: uniqueFolders(nextCollapsed) };
+    const nextState: CommandDockState = { ...state, folders: uniqueFolders(nextFolders), collapsed: uniqueFolders(nextCollapsed) };
     if (!commit(nextCommands, nextState)) return;
     if (entry.mode === "cut") clipboard = null;
     selection = selectAfter && selectAfter.kind === "command" && !nextCommands.some((command) => command.id === selectAfter?.id)
@@ -900,7 +907,7 @@ export function bindCommandManager(actions: CommandManagerActions): CommandManag
   // ---- panel controls ---------------------------------------------------
 
   function open(options: { focusFilter?: boolean } = {}): void {
-    if (!state.visible && !updateState({ ...state, visible: true })) return;
+    if ((!state.visible || state.minimized) && !updateState({ ...state, visible: true, minimized: false })) return;
     applyVisibility();
     applyWidth();
     render();
@@ -911,17 +918,33 @@ export function bindCommandManager(actions: CommandManagerActions): CommandManag
 
   function hide(): void {
     if (!state.visible) return;
-    updateState({ ...state, visible: false });
-    if (panel.contains(document.activeElement)) actions.focusSession();
+    updateState({ ...state, visible: false, minimized: false });
+    if (panel.contains(document.activeElement) || document.activeElement === expandButton) actions.focusSession();
+  }
+
+  function minimize(): void {
+    if (!state.visible || state.minimized) return;
+    if (!updateState({ ...state, minimized: true })) return;
+    expandButton.focus();
+  }
+
+  function unminimize(): void {
+    if (!state.visible || !state.minimized) return;
+    if (!updateState({ ...state, minimized: false })) return;
+    applyWidth();
+    render();
+    refreshControls();
+    minimizeButton.focus();
   }
 
   function toggle(): void {
-    if (state.visible) hide();
-    else open();
+    if (!state.visible) open();
+    else if (state.minimized) unminimize();
+    else hide();
   }
 
   function focusFilter(): void {
-    if (!state.visible) open({ focusFilter: true });
+    if (!state.visible || state.minimized) open({ focusFilter: true });
     else {
       filter.focus();
       filter.select();
@@ -929,6 +952,8 @@ export function bindCommandManager(actions: CommandManagerActions): CommandManag
   }
 
   closeButton.addEventListener("click", hide);
+  minimizeButton.addEventListener("click", minimize);
+  expandButton.addEventListener("click", unminimize);
   toolsToggle?.addEventListener("click", () => toggle());
   openButton?.addEventListener("click", () => {
     const settingsDialog = document.getElementById("settings-window") as HTMLDialogElement | null;
@@ -978,7 +1003,7 @@ export function bindCommandManager(actions: CommandManagerActions): CommandManag
   bindContextMenu(tree, tree, (event, anchor) => {
     if (event.target instanceof Element && event.target.closest(".command-row, .command-folder-row")) return;
     select(null);
-    openContextMenu(event, anchor, "Command Manager", [
+    openContextMenu(event, anchor, "Command Dock", [
       [
         { label: "New command…", run: () => showCommandEditor(null, { folder: "" }) },
         { label: "New folder…", run: () => showFolderDialog("new", "") },
@@ -996,19 +1021,19 @@ export function bindCommandManager(actions: CommandManagerActions): CommandManag
   // Drag the left edge to resize the docked panel; double-click resets it.
   let drag: { pointerId: number; startX: number; startWidth: number } | null = null;
   resizer.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || !state.visible) return;
+    if (event.button !== 0 || !state.visible || state.minimized) return;
     drag = { pointerId: event.pointerId, startX: event.clientX, startWidth: panel.getBoundingClientRect().width };
     try {
       resizer.setPointerCapture(event.pointerId);
     } catch {
       // Pointer capture is best effort; dragging still tracks outside the handle.
     }
-    shell.classList.add("command-manager-resizing");
+    shell.classList.add("command-dock-resizing");
     event.preventDefault();
   });
   resizer.addEventListener("pointermove", (event) => {
     if (!drag || event.pointerId !== drag.pointerId) return;
-    state = { ...state, width: clampCommandManagerWidth(drag.startWidth + drag.startX - event.clientX, window.innerWidth) };
+    state = { ...state, width: clampCommandDockWidth(drag.startWidth + drag.startX - event.clientX, window.innerWidth) };
     applyWidth();
   });
   function endDrag(event: PointerEvent): void {
@@ -1019,11 +1044,11 @@ export function bindCommandManager(actions: CommandManagerActions): CommandManag
     } catch {
       // The capture may already be gone when the pointer is cancelled.
     }
-    shell.classList.remove("command-manager-resizing");
+    shell.classList.remove("command-dock-resizing");
     try {
       writeCommandState(state);
     } catch {
-      say("Could not save the Command Manager width.");
+      say("Could not save the Command Dock width.");
     }
   }
   resizer.addEventListener("pointerup", endDrag);
@@ -1047,11 +1072,11 @@ export function bindCommandManager(actions: CommandManagerActions): CommandManag
       return;
     }
     event.preventDefault();
-    updateState({ ...state, width: clampCommandManagerWidth(width, window.innerWidth) });
+    updateState({ ...state, width: clampCommandDockWidth(width, window.innerWidth) });
   });
   window.addEventListener("resize", () => {
     if (!state.visible || state.width === null) return;
-    const next = clampCommandManagerWidth(state.width, window.innerWidth);
+    const next = clampCommandDockWidth(state.width, window.innerWidth);
     if (next !== state.width) {
       state = { ...state, width: next };
       applyWidth();
@@ -1069,10 +1094,12 @@ export function bindCommandManager(actions: CommandManagerActions): CommandManag
   return {
     open,
     hide,
+    minimize,
+    unminimize,
     toggle,
     focusFilter,
     get isOpen() {
-      return state.visible;
+      return state.visible && !state.minimized;
     },
   };
 }

@@ -200,12 +200,18 @@ svg { display: block; flex: none; }
   display: grid;
   grid-template-columns: var(--sidebar-width, clamp(208px, 24vw, 280px)) minmax(0, 1fr);
 }
-.app-shell.command-manager-open {
-  grid-template-columns: var(--sidebar-width, clamp(208px, 24vw, 280px)) minmax(0, 1fr) var(--command-manager-width, clamp(240px, 22vw, 340px));
+.app-shell.command-dock-open {
+  grid-template-columns: var(--sidebar-width, clamp(208px, 24vw, 280px)) minmax(0, 1fr) var(--command-dock-width, clamp(240px, 22vw, 340px));
 }
 .app-shell.sidebar-collapsed { grid-template-columns: 34px minmax(0, 1fr); }
-.app-shell.command-manager-open.sidebar-collapsed {
-  grid-template-columns: 34px minmax(0, 1fr) var(--command-manager-width, clamp(240px, 22vw, 340px));
+.app-shell.command-dock-open.sidebar-collapsed {
+  grid-template-columns: 34px minmax(0, 1fr) var(--command-dock-width, clamp(240px, 22vw, 340px));
+}
+.app-shell.command-dock-open.command-dock-minimized {
+  grid-template-columns: var(--sidebar-width, clamp(208px, 24vw, 280px)) minmax(0, 1fr) 34px;
+}
+.app-shell.command-dock-open.sidebar-collapsed.command-dock-minimized {
+  grid-template-columns: 34px minmax(0, 1fr) 34px;
 }
 .app-shell.sidebar-collapsed .sidebar { display: none; }
 .sidebar, .workspace { min-height: 0; }
@@ -251,6 +257,27 @@ svg { display: block; flex: none; }
 .sidebar-expand:hover { color: var(--text-strong); background: var(--hover); }
 .sidebar-expand svg { width: 18px; height: 18px; }
 .sidebar-expand-label {
+  writing-mode: vertical-rl;
+  font-size: 11px;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+.command-dock-expand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 14px 0;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  cursor: pointer;
+}
+.command-dock-expand:hover { color: var(--text-strong); background: var(--hover); }
+.command-dock-expand svg { width: 18px; height: 18px; }
+.command-dock-expand-label {
   writing-mode: vertical-rl;
   font-size: 11px;
   letter-spacing: .12em;
@@ -489,8 +516,8 @@ input::placeholder { color: var(--placeholder); opacity: 1; }
 .quick-connect:hover { background: var(--hover); }
 .quick-connect svg { color: var(--accent); width: 15px; height: 15px; }
 
-/* ---- Command Manager ------------------------------------------------ */
-.command-manager-panel {
+/* ---- Command Dock ------------------------------------------------ */
+.command-dock-panel {
   position: relative;
   display: flex;
   flex-direction: column;
@@ -499,16 +526,18 @@ input::placeholder { color: var(--placeholder); opacity: 1; }
   background: var(--panel);
   border-left: 1px solid var(--line);
 }
-.command-manager-panel[hidden] { display: none; }
-.command-manager-header {
+.command-dock-panel[hidden] { display: none; }
+.command-dock-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 20px 12px 8px 16px;
 }
-.command-manager-header h2 { font-size: 14px; font-weight: 650; min-width: 0; }
-.command-manager-toolbar {
+.command-dock-header h2 { font-size: 14px; font-weight: 650; min-width: 0; }
+.command-dock-header-actions { display: flex; align-items: center; gap: 2px; }
+.command-dock-header .icon-button { width: 28px; height: 28px; }
+.command-dock-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -518,27 +547,27 @@ input::placeholder { color: var(--placeholder); opacity: 1; }
   border-bottom: 1px solid var(--line-soft);
   background: var(--bar);
 }
-.command-manager-toolbar .icon-button { width: 28px; height: 28px; border-radius: 6px; color: var(--text-soft); }
-.command-manager-toolbar .icon-button:hover:not(:disabled) { color: var(--text-strong); }
-.command-manager-toolbar .icon-button svg { width: 15px; height: 15px; }
-.command-manager-toolbar .icon-button:disabled { opacity: .38; }
-.command-manager-filter { margin: 8px 12px 0; }
-.command-manager-filter input { height: 32px; }
-.command-manager-status {
+.command-dock-toolbar .icon-button { width: 28px; height: 28px; border-radius: 6px; color: var(--text-soft); }
+.command-dock-toolbar .icon-button:hover:not(:disabled) { color: var(--text-strong); }
+.command-dock-toolbar .icon-button svg { width: 15px; height: 15px; }
+.command-dock-toolbar .icon-button:disabled { opacity: .38; }
+.command-dock-filter { margin: 8px 12px 0; }
+.command-dock-filter input { height: 32px; }
+.command-dock-status {
   min-height: 18px;
   margin: 5px 14px 0;
   color: var(--muted);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
-.command-manager-tree {
+.command-dock-tree {
   flex: 1;
   min-height: 0;
   overflow: auto;
   padding: 8px 8px 14px;
 }
-.command-manager-tree::-webkit-scrollbar { width: 10px; }
-.command-manager-tree::-webkit-scrollbar-thumb { background: var(--line-mid); border: 2px solid var(--panel); border-radius: 6px; }
+.command-dock-tree::-webkit-scrollbar { width: 10px; }
+.command-dock-tree::-webkit-scrollbar-thumb { background: var(--line-mid); border: 2px solid var(--panel); border-radius: 6px; }
 .command-group { margin-bottom: 2px; }
 .command-folder-row {
   display: flex;
@@ -601,13 +630,13 @@ input::placeholder { color: var(--placeholder); opacity: 1; }
 }
 /* Top-level commands sit on the same row as folder icons, not under the
    disclosure chevrons, so they read as siblings of the folders above. */
-.command-manager-tree > .command-row { padding-left: 24px; }
+.command-dock-tree > .command-row { padding-left: 24px; }
 .command-row:hover { color: var(--text-strong); background: var(--hover-soft); }
 .command-row.selected { color: var(--text-strong); background: var(--selected); box-shadow: inset 0 0 0 1px var(--accent-selected-border); }
 .command-row-icon { display: grid; place-items: center; flex: none; color: var(--accent); }
 .command-row-icon svg { width: 14px; height: 14px; }
 .command-row-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
-.command-manager-resizer {
+.command-dock-resizer {
   position: absolute;
   top: 0;
   left: -3px;
@@ -618,18 +647,18 @@ input::placeholder { color: var(--placeholder); opacity: 1; }
   touch-action: none;
   background: transparent;
 }
-.command-manager-resizer:hover,
-.command-manager-resizer:focus-visible,
-.app-shell.command-manager-resizing .command-manager-resizer {
+.command-dock-resizer:hover,
+.command-dock-resizer:focus-visible,
+.app-shell.command-dock-resizing .command-dock-resizer {
   background: var(--accent);
   opacity: .5;
   outline: none;
 }
-.app-shell.command-manager-resizing { cursor: col-resize; user-select: none; }
+.app-shell.command-dock-resizing { cursor: col-resize; user-select: none; }
 .command-escape-hint { color: var(--muted); font-size: 12px; line-height: 1.6; }
 .command-escape-hint code { padding: 1px 4px; border-radius: 4px; background: var(--code-bg); color: var(--text-soft); font: 11px ui-monospace, monospace; }
-:root[data-density="compact"] .command-manager-header { padding: 12px 10px 6px 14px; }
-:root[data-density="compact"] .command-manager-toolbar { padding: 4px 8px; }
+:root[data-density="compact"] .command-dock-header { padding: 12px 10px 6px 14px; }
+:root[data-density="compact"] .command-dock-toolbar { padding: 4px 8px; }
 :root[data-density="compact"] .command-row { padding: 3px 6px; }
 :root[data-density="compact"] .command-folder-row { height: 24px; }
 
@@ -1463,7 +1492,8 @@ dialog::backdrop { background: var(--backdrop); }
 /* UI density: compact tightens list rows, dialog padding, and toolbar heights,
    and generalises the sidebar's compact-device rules for the whole window. */
 :root[data-density="compact"] .workspace-header { height: 52px; }
-:root[data-density="compact"] .sidebar-expand { gap: 9px; padding: 9px 0; }
+:root[data-density="compact"] .sidebar-expand,
+:root[data-density="compact"] .command-dock-expand { gap: 9px; padding: 9px 0; }
 :root[data-density="compact"] .library-toolbar { padding: 12px 14px 6px 16px; }
 :root[data-density="compact"] .icon-button { width: 28px; height: 28px; }
 :root[data-density="compact"] .quick-connect { min-height: 32px; padding: 4px 8px; }

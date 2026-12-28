@@ -8,7 +8,7 @@
  * not offer are simply absent, and every binding stays user-editable.
  */
 
-export type ShortcutGroup = "Sessions" | "Tabs" | "Terminal" | "View" | "Command window" | "Command Manager" | "Application";
+export type ShortcutGroup = "Sessions" | "Tabs" | "Terminal" | "View" | "Command window" | "Command Dock" | "Application";
 
 export interface ShortcutDefinition {
   id: string;
@@ -208,10 +208,10 @@ export const shortcutDefinitions: ShortcutDefinition[] = [
     defaults: ["Alt+G"],
   },
   {
-    id: "view.commandManager",
-    label: "Command Manager",
+    id: "view.commandDock",
+    label: "Command Dock",
     group: "View",
-    description: "Show or hide the Command Manager.",
+    description: "Show or hide the Command Dock.",
     defaults: ["Alt+J"],
   },
   {
@@ -236,10 +236,10 @@ export const shortcutDefinitions: ShortcutDefinition[] = [
     defaults: ["Ctrl+Shift+S"],
   },
   {
-    id: "commandManager.filter",
+    id: "commandDock.filter",
     label: "Focus the command filter",
-    group: "Command Manager",
-    description: "Move focus to the Command Manager filter.",
+    group: "Command Dock",
+    description: "Move focus to the Command Dock filter.",
     defaults: ["Alt+Y"],
   },
   {
@@ -251,7 +251,7 @@ export const shortcutDefinitions: ShortcutDefinition[] = [
   },
 ];
 
-export const shortcutGroups: ShortcutGroup[] = ["Sessions", "Tabs", "Terminal", "View", "Command window", "Command Manager", "Application"];
+export const shortcutGroups: ShortcutGroup[] = ["Sessions", "Tabs", "Terminal", "View", "Command window", "Command Dock", "Application"];
 
 const modifierOrder = ["Ctrl", "Alt", "Shift", "Meta"] as const;
 type Modifier = (typeof modifierOrder)[number];

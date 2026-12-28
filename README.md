@@ -46,7 +46,7 @@ backend is Rust with Tauri 2 and the terminal front end is xterm.js.
 - [Connection defaults](#connection-defaults)
 - [Sessions and workspaces](#sessions-and-workspaces)
 - [Terminal security badge](#terminal-security-badge)
-- [Command Manager and button bar](#command-manager-and-button-bar)
+- [Command Dock and button bar](#command-dock-and-button-bar)
 - [Logging and transcripts](#logging-and-transcripts)
 - [Keyword highlighting and known hosts](#keyword-highlighting-and-known-hosts)
 - [Automate logon and logging](#automate-logon-and-logging)
@@ -135,7 +135,7 @@ platform requirements.
   serial consoles in the same window, across ten terminal emulations.
 - **Signed in-place updates.** The installer is verified against the update key
   built into the app before it runs. See [Updates](#updates).
-- **And many more:** Command Manager, button bar, keyword highlighting,
+- **And many more:** Command Dock, button bar, keyword highlighting,
   known-hosts editor, scratchpad, port forwards, jump hosts, and SOCKS proxies —
   each has its own section below.
 
@@ -144,11 +144,11 @@ platform requirements.
 The workspace header carries a **gear** button, a **Tools** menu, and a **Find**
 button. The gear opens a Settings window with a scrollable list of sections and a
 search field pinned at the top of that list; the sections are Terminal,
-Keyboard shortcuts, Connection defaults, Command Manager, Keyword highlighting,
+Keyboard shortcuts, Connection defaults, Command Dock, Keyword highlighting,
 Credential vault, Known hosts, Sync, Import and export, Diagnostics, and Updates. Open it with the gear button or
 **Ctrl+,**; terminal settings apply immediately. **Tools** holds the actions that
 work on the current workspace: local shells, serial consoles, the command
-window, the Command Manager, the byte inspector, the input composer, session
+window, the Command Dock, the byte inspector, the input composer, session
 logs, transcripts, and the scratchpad. **Find**, or **Ctrl+F**, opens the
 terminal search bar.
 
@@ -157,7 +157,7 @@ terminal search bar.
 ## Keyboard shortcuts
 
 Every command has an editable key. The defaults cover sessions and tabs, the
-terminal, the workspace, the command window, the Command Manager, and Settings
+terminal, the workspace, the command window, the Command Dock, and Settings
 itself, using the accelerators a terminal operator expects.
 
 <p align="center"><img src="docs/media/keyboard-shortcuts.png" alt="The Keyboard shortcuts settings pane: grouped actions with their key capsules, a filter field, and Reset all" width="650"></p>
@@ -208,7 +208,7 @@ itself, using the accelerators a terminal operator expects.
 | Full screen | Alt+Enter |
 | Toggle the Device Manager | Alt+M |
 | Command window | Alt+G |
-| Command Manager | Alt+J |
+| Command Dock | Alt+J |
 
 **Command window**
 
@@ -218,7 +218,7 @@ itself, using the accelerators a terminal operator expects.
 | Send to visible sessions | Ctrl+Shift+B |
 | Send to all sessions | Ctrl+Shift+S |
 
-**Command Manager**
+**Command Dock**
 
 | Action | Default keys |
 | --- | --- |
@@ -391,9 +391,9 @@ in the terminal.
 
 - Right-click a tab to clone, disconnect, reconnect, rename, save, or edit the
   session, or to close the tab, other tabs, tabs to its right, disconnected
-  tabs, or all tabs; the menu also opens the Command Manager for that session.
+  tabs, or all tabs; the menu also opens the Command Dock for that session.
   Right-click terminal output to copy, review a clipboard paste, find text, or
-  open the Command Manager for that terminal.
+  open the Command Dock for that terminal.
 - **Layout** switches between tabs, columns, and rows.
 - **Active sessions** filters sessions, disconnects, reconnects, or closes them
   in bulk, and clones or reorders a selected session. Disconnecting keeps the
@@ -475,15 +475,17 @@ The status bar shows how the session you are viewing is protected.
 - Telnet, raw TCP, and serial consoles are labelled **Unencrypted**, because
   those transports have no encryption at all.
 
-## Command Manager and button bar
+## Command Dock and button bar
 
-<p align="center"><img src="docs/media/command-manager.png" alt="The Command Manager panel: a folder tree with colour-coded commands, a selected command, and the send, new, cut, copy, paste, delete, properties, and new-folder toolbar above the filter field" width="360"></p>
+<p align="center"><img src="docs/media/command-dock.png" alt="The Command Dock panel: minimize and close buttons beside the title, a folder tree with colour-coded commands, a selected command, and the send, new, cut, copy, paste, delete, properties, and new-folder toolbar above the filter field" width="360"></p>
 
-- **Command Manager** is a dockable panel on the right, shown or hidden with
-  **Tools → Command Manager** or **Alt+J**. Drag its left edge to resize it, or
-  focus the separator and use the arrow keys; double-click or press **Enter** to
-  reset it. The close button hides it, and width and visibility are remembered
-  on this device.
+- **Command Dock** is a dockable panel on the right, shown or hidden with
+  **Tools → Command Dock** or **Alt+J**. Its header has a minimize button that
+  collapses it to a narrow **Commands** rail on the right edge; click the rail
+  to restore it. The close button hides it completely. Drag its left edge to
+  resize it, or focus the separator and use the arrow keys; double-click or
+  press **Enter** to reset it. Width, visibility, and minimized state are
+  remembered on this device.
 - The toolbar has Send, New command, Cut, Copy, Paste, Delete, Properties, and
   New folder. The tree shows nested folders and commands with optional coloured
   terminal icons, and empty folders persist. Top-level commands come first,
@@ -513,7 +515,7 @@ The status bar shows how the session you are viewing is protected.
   pause), `\v` (paste the clipboard), and octal codes such as `\033`; literal
   line breaks also send Enter, and **Append Enter** adds a trailing carriage
   return without doubling one trailing newline.
-- **Settings → Command Manager** has **Open Command Manager** (closes Settings
+- **Settings → Command Dock** has **Open Command Dock** (closes Settings
   and opens the panel) and Import commands and Export commands for JSON backups
   (version 1; older command backups still import). Backups include folders, icon
   colour, description, and Append Enter. Commands and panel state are stored on

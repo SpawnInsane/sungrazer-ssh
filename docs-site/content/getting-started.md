@@ -61,7 +61,7 @@ The window is organized as follows:
 - **Device Manager** — the left rail listing saved devices, folders, and terminals.
 - **Workspace header** — shows the selected device, the layout picker, and the **Find**, **Tools**, and gear buttons.
 - **Status bar** — shows the current terminal's negotiated security details (cipher, MAC, key exchange, host key algorithm) and a **PQ Safe** badge for post-quantum key exchange.
-- **Tools / Find / gear** — the **gear** opens Settings (terminal settings, shortcuts, connection defaults, Command Manager, keyword highlighting, credential vault, known hosts, import/export, diagnostics, updates). **Tools** holds local shells, serial consoles, the command window, the Command Manager, the byte inspector, the input composer, session logs, transcripts, and the scratchpad. **Find** (`Ctrl+F`) opens the terminal search bar.
+- **Tools / Find / gear** — the **gear** opens Settings (terminal settings, shortcuts, connection defaults, Command Dock, keyword highlighting, credential vault, known hosts, import/export, diagnostics, updates). **Tools** holds local shells, serial consoles, the command window, the Command Dock, the byte inspector, the input composer, session logs, transcripts, and the scratchpad. **Find** (`Ctrl+F`) opens the terminal search bar.
 - **Save / disconnect** — right-click the tab to save, disconnect, reconnect, or close a session.
 
 ### Device Manager
@@ -78,7 +78,7 @@ The status bar names the cipher, MAC or key-exchange hash, key exchange, and hos
 
 ## Keyboard shortcuts
 
-Every command has an editable key. The defaults cover sessions and tabs, the terminal, the workspace, the command window, Command Manager, and Settings itself. A few of the most-used defaults:
+Every command has an editable key. The defaults cover sessions and tabs, the terminal, the workspace, the command window, Command Dock, and Settings itself. A few of the most-used defaults:
 
 | Action | Default keys |
 | --- | --- |
@@ -94,7 +94,7 @@ Every command has an editable key. The defaults cover sessions and tabs, the ter
 | Copy selection | Ctrl+Shift+C, Ctrl+Insert |
 | Paste | Ctrl+Shift+V, Shift+Insert |
 | Toggle the Device Manager | Alt+M |
-| Command Manager | Alt+J |
+| Command Dock | Alt+J |
 | Settings | Ctrl+, |
 
 The full table and the editor live in [Sessions & Tabs](sessions.md#keyboard-shortcuts).

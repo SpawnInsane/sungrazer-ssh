@@ -14,7 +14,7 @@ import { bindDeviceExport } from "./device-export";
 import { bindSavedSessions } from "./saved-sessions";
 import { bindSidebarLayout } from "./sidebar-layout";
 import { expandSendString } from "./command-library";
-import { bindCommandManager } from "./command-manager";
+import { bindCommandDock } from "./command-dock";
 import { bindContextMenu, bindContextMenuControls, openContextMenu, type ContextAction } from "./context-menu";
 import { selectTabsToClose, type TabCloseScope } from "./tab-close";
 import { bindCredentialVault, savedLoginEnabled, savedLoginPickerVisible } from "./credential-vault";
@@ -1504,10 +1504,10 @@ function showSessionMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement,
     ],
     edits,
     [
-      { label: "Command Manager…", disabled: session.state !== "open", run: () => {
+      { label: "Command Dock…", disabled: session.state !== "open", run: () => {
         assertSessionReady(session);
         selectSession(session);
-        commandManager.open();
+        commandDock.open();
       } },
       { label: "Save transcript…", run: () => session.removed ? undefined : saveText("transcript", getTranscript(session.terminal)) },
     ],
@@ -1553,10 +1553,10 @@ function showTerminalMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement
         assertSessionReady(session);
         reviewInput(session);
       } },
-      { label: "Command Manager…", disabled: session.state !== "open", run: () => {
+      { label: "Command Dock…", disabled: session.state !== "open", run: () => {
         assertSessionReady(session);
         selectSession(session);
-        commandManager.open();
+        commandDock.open();
       } },
     ],
   ], (error) => message(errorMessage(error)));
@@ -3231,11 +3231,11 @@ const shortcutActions: Record<string, () => void> = {
   "view.fullScreen": () => void toggleFullScreen(),
   "view.sidebar": () => sidebarLayout?.toggle(),
   "view.commandWindow": () => commandWindow.toggle(),
-  "view.commandManager": () => commandManager.toggle(),
+  "view.commandDock": () => commandDock.toggle(),
   "command.active": () => openCommandFor("active"),
   "command.visible": () => openCommandFor("visible"),
   "command.all": () => openCommandFor("all"),
-  "commandManager.filter": () => commandManager.focusFilter(),
+  "commandDock.filter": () => commandDock.focusFilter(),
   "app.settings": () => openSettings(),
 };
 
@@ -3364,7 +3364,7 @@ const commandWindow = bindCommandWindow({
   send: sendToScope,
   count: (scope) => scopeSessions(scope).length,
 });
-const commandManager = bindCommandManager({
+const commandDock = bindCommandDock({
   send: sendCommandToScope,
   review: (body, name) => {
     const session = active;

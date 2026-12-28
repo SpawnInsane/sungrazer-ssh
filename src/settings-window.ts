@@ -130,13 +130,13 @@ export const settingsSections: SettingsSection[] = [
   },
   {
     id: "commands",
-    label: "Command Manager",
+    label: "Command Dock",
     group: "Libraries",
     icon: "list",
-    hint: "Dock the Command Manager beside your sessions to organize reusable commands in folders and send them instantly.",
+    hint: "Dock a resizable panel of reusable commands on the right and send them straight to your sessions.",
     terms: ["commands", "snippets", "library", "panel", "folders", "import", "export"],
     items: [
-      { anchor: "open-command-manager", label: "Open Command Manager", terms: ["show", "dock", "panel", "commands", "snippets"] },
+      { anchor: "open-command-dock", label: "Open Command Dock", terms: ["show", "dock", "panel", "commands", "snippets"] },
       { anchor: "import-commands", label: "Import commands", terms: ["json", "backup"] },
       { anchor: "export-commands", label: "Export commands", terms: ["json", "backup", "save"] },
     ],

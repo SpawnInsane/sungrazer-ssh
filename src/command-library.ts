@@ -27,7 +27,7 @@ export interface SavedCommand {
   appendEnter: boolean;
 }
 
-export interface CommandManagerState {
+export interface CommandDockState {
   /** Explicit folder paths (includes empty folders), normalized/deduped. */
   folders: string[];
   /** Collapsed folder paths. */
@@ -35,6 +35,8 @@ export interface CommandManagerState {
   /** Persisted panel width or null for the CSS default. */
   width: number | null;
   visible: boolean;
+  /** True while the dock is collapsed to the right-hand rail. */
+  minimized: boolean;
 }
 
 export interface CommandFolderNode {
@@ -52,7 +54,7 @@ export type SendSegment =
   | { type: "clipboard" };
 
 export const COMMAND_STORAGE_KEY = "sungrazer-ssh-commands-v1";
-export const COMMAND_STATE_KEY = "sungrazer-ssh-command-manager-v1";
+export const COMMAND_STATE_KEY = "sungrazer-ssh-command-dock-v1";
 export const MAX_COMMANDS = 1000;
 
 const MAX_NAME = 80;
@@ -154,8 +156,8 @@ export function writeCommands(commands: SavedCommand[]): void {
   localStorage.setItem(COMMAND_STORAGE_KEY, JSON.stringify(commands));
 }
 
-export function parseCommandState(value: unknown): CommandManagerState {
-  const state: CommandManagerState = { folders: [], collapsed: [], width: null, visible: false };
+export function parseCommandState(value: unknown): CommandDockState {
+  const state: CommandDockState = { folders: [], collapsed: [], width: null, visible: false, minimized: false };
   if (!isRecord(value)) return state;
   const paths = (input: unknown): string[] => {
     if (!Array.isArray(input)) return [];
@@ -172,10 +174,11 @@ export function parseCommandState(value: unknown): CommandManagerState {
   state.collapsed = paths(value.collapsed);
   if (typeof value.width === "number" && Number.isFinite(value.width) && value.width > 0) state.width = value.width;
   state.visible = value.visible === true;
+  state.minimized = state.visible && value.minimized === true;
   return state;
 }
 
-export function readCommandState(): CommandManagerState {
+export function readCommandState(): CommandDockState {
   try {
     const raw = localStorage.getItem(COMMAND_STATE_KEY);
     return raw === null ? parseCommandState(null) : parseCommandState(JSON.parse(raw));
@@ -184,7 +187,7 @@ export function readCommandState(): CommandManagerState {
   }
 }
 
-export function writeCommandState(state: CommandManagerState): void {
+export function writeCommandState(state: CommandDockState): void {
   localStorage.setItem(COMMAND_STATE_KEY, JSON.stringify(state));
 }
 

@@ -103,7 +103,7 @@
                 <button type="button" id="local-shell">Local shell</button>
                 <button type="button" id="serial-console">Serial console</button>
                 <button type="button" id="command-window" aria-pressed="false">Command window</button>
-                <button type="button" id="command-manager-toggle" aria-pressed="false">Command Manager</button>
+                <button type="button" id="command-dock-toggle" aria-pressed="false">Command Dock</button>
                 <button type="button" id="terminal-hex">Inspect received bytes</button>
                 <button type="button" id="compose-terminal">Compose input</button>
                 <button type="button" id="session-logging">Start session log</button>
@@ -181,13 +181,16 @@
           <span id="session-count"></span>
         </footer>
       </main>
-      <aside class="command-manager-panel" id="command-manager" aria-label="Command Manager" hidden>
-        <div class="command-manager-header">
-          <h2>Command Manager</h2>
-          <button type="button" class="icon-button" id="command-manager-close" title="Hide the Command Manager" aria-label="Hide the Command Manager" data-icon="close"></button>
+      <aside class="command-dock-panel" id="command-dock" aria-label="Command Dock" hidden>
+        <div class="command-dock-header">
+          <h2>Command Dock</h2>
+          <div class="command-dock-header-actions">
+            <button type="button" class="icon-button" id="command-dock-minimize" title="Minimize the Command Dock" aria-label="Minimize the Command Dock" data-icon="expand"></button>
+            <button type="button" class="icon-button" id="command-dock-close" title="Hide the Command Dock" aria-label="Hide the Command Dock" data-icon="close"></button>
+          </div>
         </div>
-        <div class="command-manager-toolbar" role="toolbar" aria-label="Command Manager actions">
-          <button type="button" class="icon-button" id="command-manager-send" title="Send selected command to the active session" aria-label="Send selected command" data-icon="send"></button>
+        <div class="command-dock-toolbar" role="toolbar" aria-label="Command Dock actions">
+          <button type="button" class="icon-button" id="command-dock-send" title="Send selected command to the active session" aria-label="Send selected command" data-icon="send"></button>
           <button type="button" class="icon-button" id="new-command" title="New command" aria-label="New command" data-icon="plus"></button>
           <button type="button" class="icon-button" id="cut-command" title="Cut" aria-label="Cut" data-icon="cut"></button>
           <button type="button" class="icon-button" id="copy-command" title="Copy" aria-label="Copy" data-icon="copy"></button>
@@ -196,14 +199,18 @@
           <button type="button" class="icon-button" id="command-properties" title="Properties" aria-label="Command properties" data-icon="properties"></button>
           <button type="button" class="icon-button" id="new-command-folder" title="New folder" aria-label="New folder" data-icon="folder"></button>
         </div>
-        <label class="search command-manager-filter">
+        <label class="search command-dock-filter">
           <span data-icon="search"></span>
           <input id="command-filter" type="search" placeholder="Filter commands" aria-label="Filter commands" title="Filter commands. End with / to filter folders." autocomplete="off">
         </label>
-        <p id="command-manager-status" role="status" class="command-manager-status" aria-live="polite"></p>
-        <div id="command-manager-tree" class="command-manager-tree" role="tree" aria-label="Saved commands"></div>
-        <div class="command-manager-resizer" id="command-manager-resizer" role="separator" aria-orientation="vertical" aria-label="Resize the Command Manager" aria-valuemin="220" aria-valuemax="520" tabindex="0"></div>
+        <p id="command-dock-status" role="status" class="command-dock-status" aria-live="polite"></p>
+        <div id="command-dock-tree" class="command-dock-tree" role="tree" aria-label="Saved commands"></div>
+        <div class="command-dock-resizer" id="command-dock-resizer" role="separator" aria-orientation="vertical" aria-label="Resize the Command Dock" aria-valuemin="220" aria-valuemax="520" tabindex="0"></div>
       </aside>
+      <button type="button" class="command-dock-expand" id="command-dock-expand" title="Show the Command Dock" aria-label="Show the Command Dock" hidden>
+        <span data-icon="collapse"></span>
+        <span class="command-dock-expand-label">Commands</span>
+      </button>
     </div>
 
     <dialog id="connection-dialog" aria-labelledby="dialog-title">
@@ -721,13 +728,13 @@
             </section>
             <section class="settings-pane" id="settings-pane-commands" data-settings-pane="commands" aria-labelledby="settings-pane-commands-title">
               <header class="settings-pane-header">
-                <h3 id="settings-pane-commands-title">Command Manager</h3>
-                <p class="settings-pane-hint">Dock the Command Manager beside your sessions to organize commands in folders and send them instantly.</p>
+                <h3 id="settings-pane-commands-title">Command Dock</h3>
+                <p class="settings-pane-hint">Keep reusable commands in a resizable panel on the right, organized into folders and sent straight to your sessions.</p>
               </header>
               <div class="settings-pane-body settings-pane-fill">
-                <p>The Command Manager opens in a resizable panel on the right. Double-click a command to send it to the active session, Shift+double-click to send it to every open session, or right-click for send scopes, folders, cut, copy, paste, and properties.</p>
+                <p>The Command Dock opens in a resizable panel on the right. Double-click a command to send it to the active session, Shift+double-click to send it to every open session, or right-click for send scopes, folders, cut, copy, paste, and properties.</p>
                 <div class="inline-controls">
-                  <button type="button" class="button primary" id="open-command-manager">Open Command Manager</button>
+                  <button type="button" class="button primary" id="open-command-dock">Open Command Dock</button>
                 </div>
                 <p class="settings-note">Commands support Send String escape codes such as <code>\r</code> for Enter and <code>\p</code> for a one-second pause.</p>
                 <input id="command-import-file" type="file" accept=".json,application/json" hidden>
