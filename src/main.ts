@@ -13,7 +13,8 @@ import { bindDeviceManager } from "./device-library";
 import { bindDeviceExport } from "./device-export";
 import { bindSavedSessions } from "./saved-sessions";
 import { bindSidebarLayout } from "./sidebar-layout";
-import { bindCommandLibrary, type CommandTarget } from "./command-library";
+import { expandSendString } from "./command-library";
+import { bindCommandManager } from "./command-manager";
 import { bindContextMenu, bindContextMenuControls, openContextMenu, type ContextAction } from "./context-menu";
 import { selectTabsToClose, type TabCloseScope } from "./tab-close";
 import { bindCredentialVault, savedLoginEnabled, savedLoginPickerVisible } from "./credential-vault";
@@ -1464,17 +1465,6 @@ function assertSessionReady(session: Session) {
   if (session.removed || session.state !== "open") throw new Error("This session is no longer open.");
 }
 
-function commandTarget(session: Session): CommandTarget {
-  const ready = () => !session.removed && session.state === "open";
-  return {
-    ready,
-    review: (name, body) => {
-      assertSessionReady(session);
-      reviewInput(session, body, false, name);
-    },
-  };
-}
-
 function showSessionMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement, session: Session) {
   const profile = profiles.find(({ id }) => id === session.profileId);
   const endpoint = session.endpoint;
@@ -1514,9 +1504,10 @@ function showSessionMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement,
     ],
     edits,
     [
-      { label: "Saved commands…", disabled: session.state !== "open", run: () => {
+      { label: "Command Manager…", disabled: session.state !== "open", run: () => {
         assertSessionReady(session);
-        openCommandLibrary(commandTarget(session));
+        selectSession(session);
+        commandManager.open();
       } },
       { label: "Save transcript…", run: () => session.removed ? undefined : saveText("transcript", getTranscript(session.terminal)) },
     ],
@@ -1562,9 +1553,10 @@ function showTerminalMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement
         assertSessionReady(session);
         reviewInput(session);
       } },
-      { label: "Saved commands…", disabled: session.state !== "open", run: () => {
+      { label: "Command Manager…", disabled: session.state !== "open", run: () => {
         assertSessionReady(session);
-        openCommandLibrary(commandTarget(session));
+        selectSession(session);
+        commandManager.open();
       } },
     ],
   ], (error) => message(errorMessage(error)));
@@ -3016,7 +3008,6 @@ const settingsHandle = bindSettingsWindow({
     refreshTerminalSettings();
     if (sectionId === "updates") void checkForUpdates(false);
     else if (sectionId === "connection") prepareDefaultsPane();
-    else if (sectionId === "commands") commandLibrary.open();
     else if (sectionId === "keywords") keywordEditor.open();
     else if (sectionId === "vault") credentialVault.open();
     else if (sectionId === "known-hosts") knownHosts.open();
@@ -3029,12 +3020,6 @@ const settingsHandle = bindSettingsWindow({
 
 function openSettings(sectionId?: string): void {
   settingsHandle.open(sectionId);
-}
-
-/** Open the command library section, optionally for a specific session. */
-function openCommandLibrary(target?: CommandTarget | null): void {
-  openSettings("commands");
-  commandLibrary.open(target ?? undefined);
 }
 
 const notesText = element<HTMLTextAreaElement>("notes-text");
@@ -3246,9 +3231,11 @@ const shortcutActions: Record<string, () => void> = {
   "view.fullScreen": () => void toggleFullScreen(),
   "view.sidebar": () => sidebarLayout?.toggle(),
   "view.commandWindow": () => commandWindow.toggle(),
+  "view.commandManager": () => commandManager.toggle(),
   "command.active": () => openCommandFor("active"),
   "command.visible": () => openCommandFor("visible"),
   "command.all": () => openCommandFor("all"),
+  "commandManager.filter": () => commandManager.focusFilter(),
   "app.settings": () => openSettings(),
 };
 
@@ -3353,15 +3340,42 @@ function sendToScope(scope: SendScope, text: string): number {
   return targets.length;
 }
 
+async function sendCommandToScope(scope: SendScope, body: string, appendEnter: boolean): Promise<number> {
+  const targets = scopeSessions(scope);
+  if (!targets.length) return 0;
+  for (const part of expandSendString(body, appendEnter)) {
+    if (part.type === "pause") {
+      await new Promise((resolve) => window.setTimeout(resolve, part.ms));
+    } else if (part.type === "clipboard") {
+      const text = await readClipboardText();
+      if (text === null) throw new Error("Could not read the clipboard.");
+      if (text) {
+        const bytes = new TextEncoder().encode(text);
+        for (const session of targets) queueInput(session, bytes);
+      }
+    } else {
+      for (const session of targets) queueInput(session, part.bytes);
+    }
+  }
+  return targets.length;
+}
+
 const commandWindow = bindCommandWindow({
   send: sendToScope,
   count: (scope) => scopeSessions(scope).length,
 });
-const commandLibrary = bindCommandLibrary(() => {
-  if (active) return commandTarget(active);
-  return sessions.some((session) => session.state === "open")
-    ? { ready: () => true, review: (_name: string, body: string) => commandWindow.insert(body) }
-    : null;
+const commandManager = bindCommandManager({
+  send: sendCommandToScope,
+  review: (body, name) => {
+    const session = active;
+    if (!session || session.removed || session.state !== "open") return false;
+    reviewInput(session, body, false, name);
+    return true;
+  },
+  count: (scope) => scopeSessions(scope).length,
+  focusSession: () => {
+    if (active && !active.removed && active.state === "open") active.terminal.focus();
+  },
 });
 bindContextMenuControls();
 const sidebarLayout = bindSidebarLayout();

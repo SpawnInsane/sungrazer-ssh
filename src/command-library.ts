@@ -1,219 +1,412 @@
-import { bindContextMenu, openContextMenu } from "./context-menu";
-import { readStored } from "./workspace";
-import { saveText } from "./desktop";
+export type CommandColor = "red" | "orange" | "yellow" | "green" | "teal" | "blue" | "purple" | "pink";
 
-interface SavedCommand {
+export const COMMAND_COLORS: readonly { id: CommandColor; label: string }[] = [
+  { id: "red", label: "Red" },
+  { id: "orange", label: "Orange" },
+  { id: "yellow", label: "Yellow" },
+  { id: "green", label: "Green" },
+  { id: "teal", label: "Teal" },
+  { id: "blue", label: "Blue" },
+  { id: "purple", label: "Purple" },
+  { id: "pink", label: "Pink" },
+];
+
+export interface SavedCommand {
   id: string;
+  /** Label, trimmed, 1..80 chars. */
   name: string;
+  /** Normalized folder path "A/B" or "". */
   folder: string;
+  /** Send String text, non-empty, <=12000, no hidden control chars. */
   body: string;
+  /** Single-line hint, default "". */
+  description: string;
+  /** Icon colour id, default "". */
+  iconColor: CommandColor | "";
+  /** Send a carriage return after the body, default true. */
+  appendEnter: boolean;
 }
 
-const key = "sungrazer-ssh-commands-v1";
-const validBody = (body: string) => Boolean(body.trim()) && body.length <= 12000
-  && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(body);
+export interface CommandManagerState {
+  /** Explicit folder paths (includes empty folders), normalized/deduped. */
+  folders: string[];
+  /** Collapsed folder paths. */
+  collapsed: string[];
+  /** Persisted panel width or null for the CSS default. */
+  width: number | null;
+  visible: boolean;
+}
 
-const commandId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+export interface CommandFolderNode {
+  /** "" for root. */
+  path: string;
+  /** "" for root, last path segment otherwise. */
+  name: string;
+  folders: CommandFolderNode[];
+  commands: SavedCommand[];
+}
 
-function readBackup(text: string): Omit<SavedCommand, "id">[] {
-  const data: unknown = JSON.parse(text.replace(/^\uFEFF/, ""));
-  if (typeof data !== "object" || !data || !("version" in data) || data.version !== 1
-    || !("commands" in data) || !Array.isArray(data.commands) || data.commands.length > 1000) {
+export type SendSegment =
+  | { type: "data"; bytes: Uint8Array }
+  | { type: "pause"; ms: number }
+  | { type: "clipboard" };
+
+export const COMMAND_STORAGE_KEY = "sungrazer-ssh-commands-v1";
+export const COMMAND_STATE_KEY = "sungrazer-ssh-command-manager-v1";
+export const MAX_COMMANDS = 1000;
+
+const MAX_NAME = 80;
+const MAX_FOLDER = 60;
+const MAX_BODY = 12000;
+const MAX_DESCRIPTION = 250;
+
+// Body allows tab, LF and CR; everything else hidden is rejected.
+const BODY_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
+// Descriptions and folder segments must be single-line printable text.
+const INLINE_CONTROL = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
+
+const naturalSort = new Intl.Collator(undefined, { numeric: true });
+const encoder = new TextEncoder();
+
+export function newCommandId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function normalizeFolderPath(input: string): string {
+  return input.split("/").map((part) => part.trim()).filter(Boolean).join("/");
+}
+
+export function folderPathParts(input: string): string[] {
+  const normalized = normalizeFolderPath(input);
+  return normalized ? normalized.split("/") : [];
+}
+
+export function withinFolder(path: string, folder: string): boolean {
+  return folder === "" || path === folder || path.startsWith(`${folder}/`);
+}
+
+export function validCommandBody(body: string): boolean {
+  return Boolean(body.trim()) && body.length <= MAX_BODY && !BODY_CONTROL.test(body);
+}
+
+/**
+ * Validates a folder path after normalization. Input may have surrounding
+ * whitespace or repeated slashes; validation applies to the normalized path.
+ * Root "" is not a valid explicit folder path.
+ */
+export function validFolderPath(path: string): boolean {
+  const normalized = normalizeFolderPath(path);
+  return normalized.length > 0 && normalized.length <= MAX_FOLDER && !INLINE_CONTROL.test(normalized);
+}
+
+export function isValidIconColor(value: unknown): value is CommandColor {
+  return COMMAND_COLORS.some(({ id }) => id === value);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function uniqueId(seen: Set<string>): string {
+  let id = newCommandId();
+  while (seen.has(id)) id = newCommandId();
+  seen.add(id);
+  return id;
+}
+
+export function parseStoredCommands(value: unknown): SavedCommand[] {
+  if (!Array.isArray(value)) return [];
+  const commands: SavedCommand[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (commands.length >= MAX_COMMANDS) break;
+    if (!isRecord(item)) continue;
+    const name = typeof item.name === "string" ? item.name.trim() : "";
+    if (!name || name.length > MAX_NAME) continue;
+    if (typeof item.body !== "string" || !validCommandBody(item.body)) continue;
+    let folder = typeof item.folder === "string" ? normalizeFolderPath(item.folder) : "";
+    if (folder && !validFolderPath(folder)) continue;
+    const description = typeof item.description === "string"
+      && item.description.length <= MAX_DESCRIPTION && !INLINE_CONTROL.test(item.description)
+      ? item.description
+      : "";
+    const iconColor = isValidIconColor(item.iconColor) ? item.iconColor : "";
+    const appendEnter = item.appendEnter !== false;
+    const keep = typeof item.id === "string" && item.id.length > 0 && !seen.has(item.id);
+    const id = keep ? (item.id as string) : uniqueId(seen);
+    if (keep) seen.add(id);
+    commands.push({ id, name, folder, body: item.body, description, iconColor, appendEnter });
+  }
+  return commands;
+}
+
+export function readCommands(): SavedCommand[] {
+  try {
+    const raw = localStorage.getItem(COMMAND_STORAGE_KEY);
+    return raw === null ? [] : parseStoredCommands(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+export function writeCommands(commands: SavedCommand[]): void {
+  // Quota and storage errors are left for the caller to surface.
+  localStorage.setItem(COMMAND_STORAGE_KEY, JSON.stringify(commands));
+}
+
+export function parseCommandState(value: unknown): CommandManagerState {
+  const state: CommandManagerState = { folders: [], collapsed: [], width: null, visible: false };
+  if (!isRecord(value)) return state;
+  const paths = (input: unknown): string[] => {
+    if (!Array.isArray(input)) return [];
+    const result: string[] = [];
+    for (const entry of input) {
+      if (typeof entry !== "string") continue;
+      const normalized = normalizeFolderPath(entry);
+      if (!normalized || normalized.length > MAX_FOLDER || INLINE_CONTROL.test(normalized)) continue;
+      if (!result.includes(normalized)) result.push(normalized);
+    }
+    return result;
+  };
+  state.folders = paths(value.folders);
+  state.collapsed = paths(value.collapsed);
+  if (typeof value.width === "number" && Number.isFinite(value.width) && value.width > 0) state.width = value.width;
+  state.visible = value.visible === true;
+  return state;
+}
+
+export function readCommandState(): CommandManagerState {
+  try {
+    const raw = localStorage.getItem(COMMAND_STATE_KEY);
+    return raw === null ? parseCommandState(null) : parseCommandState(JSON.parse(raw));
+  } catch {
+    return parseCommandState(null);
+  }
+}
+
+export function writeCommandState(state: CommandManagerState): void {
+  localStorage.setItem(COMMAND_STATE_KEY, JSON.stringify(state));
+}
+
+function withAncestors(paths: Iterable<string>, target: Set<string>): void {
+  for (const path of paths) {
+    const parts = folderPathParts(path);
+    for (let count = 1; count <= parts.length; count += 1) target.add(parts.slice(0, count).join("/"));
+  }
+}
+
+export function allCommandFolders(commands: SavedCommand[], folders: string[]): string[] {
+  const all = new Set<string>();
+  const explicit = folders.map(normalizeFolderPath).filter((path) => path && path.length <= MAX_FOLDER && !INLINE_CONTROL.test(path));
+  withAncestors(explicit, all);
+  withAncestors(commands.map((command) => normalizeFolderPath(command.folder)).filter(Boolean), all);
+  return [...all].sort((a, b) => naturalSort.compare(a, b));
+}
+
+export function commandTree(commands: SavedCommand[], folders: string[], query = ""): CommandFolderNode {
+  const root: CommandFolderNode = { path: "", name: "", folders: [], commands: [] };
+  const nodes = new Map<string, CommandFolderNode>([["", root]]);
+  const ensure = (rawPath: string): CommandFolderNode => {
+    const path = normalizeFolderPath(rawPath);
+    const existing = nodes.get(path);
+    if (existing) return existing;
+    const parts = folderPathParts(path);
+    const parent = ensure(parts.slice(0, -1).join("/"));
+    const node: CommandFolderNode = { path, name: parts[parts.length - 1], folders: [], commands: [] };
+    nodes.set(path, node);
+    parent.folders.push(node);
+    return node;
+  };
+
+  const trimmed = query.trim().toLowerCase();
+  const folderMode = trimmed.endsWith("/");
+  const needle = folderMode ? normalizeFolderPath(trimmed.slice(0, -1)).toLowerCase() : trimmed;
+  const includeAll = !folderMode && needle === "";
+
+  if (includeAll || folderMode) {
+    for (const folder of folders) {
+      const path = normalizeFolderPath(folder);
+      if (!path || path.length > MAX_FOLDER || INLINE_CONTROL.test(path)) continue;
+      if (includeAll || path.toLowerCase().includes(needle)) ensure(path);
+    }
+  }
+
+  for (const command of commands) {
+    const folder = normalizeFolderPath(command.folder);
+    if (!includeAll) {
+      if (folderMode) {
+        if (!folder.toLowerCase().includes(needle)) continue;
+      } else {
+        const haystacks = [command.name, command.description, command.body, folder];
+        if (!haystacks.some((text) => text.toLowerCase().includes(needle))) continue;
+      }
+    }
+    ensure(folder).commands.push(command);
+  }
+
+  const sortNode = (node: CommandFolderNode) => {
+    node.folders.sort((a, b) => naturalSort.compare(a.name, b.name));
+    node.commands.sort((a, b) => naturalSort.compare(a.name, b.name));
+    node.folders.forEach(sortNode);
+  };
+  sortNode(root);
+  return root;
+}
+
+export function parseCommandBackup(text: string): { commands: Omit<SavedCommand, "id">[]; folders: string[] } {
+  let data: unknown;
+  try {
+    data = JSON.parse(text.replace(/^\uFEFF/, ""));
+  } catch {
+    throw new Error("The command backup is not valid JSON.");
+  }
+  if (!isRecord(data) || data.version !== 1 || !Array.isArray(data.commands) || data.commands.length > MAX_COMMANDS) {
     throw new Error("Choose a Sungrazer SSH command backup with version 1 and up to 1,000 entries.");
   }
-  return data.commands.map((item: unknown) => {
-    if (typeof item !== "object" || !item || !("name" in item) || typeof item.name !== "string"
-      || !("folder" in item) || typeof item.folder !== "string" || !("body" in item) || typeof item.body !== "string"
-      || !item.name.trim() || item.name.length > 80 || item.folder.length > 60 || !validBody(item.body)) {
-      throw new Error("The backup contains an invalid command entry.");
+
+  const folders: string[] = [];
+  if (data.folders !== undefined) {
+    if (!Array.isArray(data.folders) || data.folders.length > MAX_COMMANDS) {
+      throw new Error("The backup contains an invalid folder entry.");
     }
-    return { name: item.name.trim(), folder: item.folder.trim(), body: item.body };
+    for (const entry of data.folders) {
+      if (typeof entry !== "string") throw new Error("The backup contains an invalid folder entry.");
+      const normalized = normalizeFolderPath(entry);
+      if (!normalized || normalized.length > MAX_FOLDER || INLINE_CONTROL.test(normalized)) {
+        throw new Error("The backup contains an invalid folder entry.");
+      }
+      if (!folders.includes(normalized)) folders.push(normalized);
+    }
+  }
+
+  const invalidCommand = () => new Error("The backup contains an invalid command entry.");
+  const commands = data.commands.map((item: unknown): Omit<SavedCommand, "id"> => {
+    if (!isRecord(item)) throw invalidCommand();
+    const name = typeof item.name === "string" ? item.name.trim() : "";
+    if (!name || name.length > MAX_NAME) throw invalidCommand();
+    if (typeof item.folder !== "string") throw invalidCommand();
+    const folder = normalizeFolderPath(item.folder);
+    if (folder && (folder.length > MAX_FOLDER || INLINE_CONTROL.test(folder))) throw invalidCommand();
+    if (typeof item.body !== "string" || !validCommandBody(item.body)) throw invalidCommand();
+
+    let description = "";
+    if (item.description !== undefined) {
+      if (typeof item.description !== "string" || item.description.length > MAX_DESCRIPTION
+        || INLINE_CONTROL.test(item.description)) {
+        throw invalidCommand();
+      }
+      description = item.description;
+    }
+
+    let iconColor: CommandColor | "" = "";
+    if (item.iconColor !== undefined && item.iconColor !== "") {
+      if (!isValidIconColor(item.iconColor)) throw new Error("The backup contains an unknown icon colour.");
+      iconColor = item.iconColor;
+    }
+
+    let appendEnter = true;
+    if (item.appendEnter !== undefined) {
+      if (typeof item.appendEnter !== "boolean") throw invalidCommand();
+      appendEnter = item.appendEnter;
+    }
+
+    return { name, folder, body: item.body, description, iconColor, appendEnter };
   });
+
+  return { commands, folders };
 }
 
-export interface CommandTarget {
-  ready(): boolean;
-  review(name: string, body: string): void;
+export function serializeCommandBackup(commands: SavedCommand[], folders: string[]): string {
+  return JSON.stringify({
+    version: 1,
+    folders: allCommandFolders(commands, folders),
+    commands: commands.map((command) => ({
+      name: command.name,
+      folder: normalizeFolderPath(command.folder),
+      body: command.body,
+      description: command.description,
+      iconColor: command.iconColor,
+      appendEnter: command.appendEnter,
+    })),
+  }, null, 2);
 }
 
-export function bindCommandLibrary(defaultTarget: () => CommandTarget | null) {
-  const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-  const editor = get<HTMLDialogElement>("command-editor");
-  const removal = get<HTMLDialogElement>("remove-command");
-  const form = get<HTMLFormElement>("command-form");
-  const filter = get<HTMLInputElement>("command-filter");
-  const list = get("saved-commands");
-  const hint = get("command-library-status");
-  const error = get("command-editor-error");
-  let saved = readStored<SavedCommand[]>(key, []);
-  let editing: SavedCommand | null = null;
-  let removing: SavedCommand | null = null;
-  let target: CommandTarget | null = null;
-  const report = (error: unknown) => { hint.textContent = error instanceof Error ? error.message : String(error); };
+export function expandSendString(text: string, appendEnter = false): SendSegment[] {
+  if (text === "") return [];
+  let source = text;
+  // Strip one trailing literal line ending so the checkbox adds the final CR.
+  if (appendEnter) source = source.replace(/\r\n$|\n$|\r$/, "");
 
-  function write(next: SavedCommand[]) {
-    localStorage.setItem(key, JSON.stringify(next));
-    saved = next;
-  }
+  const segments: SendSegment[] = [];
+  let pending: number[] = [];
+  const flush = () => {
+    if (pending.length) {
+      segments.push({ type: "data", bytes: new Uint8Array(pending) });
+      pending = [];
+    }
+  };
+  const pushBytes = (bytes: Uint8Array | number[]) => {
+    for (const byte of bytes) pending.push(byte);
+  };
+  const pushText = (value: string) => pushBytes(encoder.encode(value));
 
-  function button(label: string, effect: () => void) {
-    const result = document.createElement("button");
-    result.type = "button";
-    result.className = "button small secondary";
-    result.textContent = label;
-    result.addEventListener("click", effect);
-    return result;
-  }
+  const simpleEscapes: Record<string, number> = {
+    r: 0x0d,
+    n: 0x0a,
+    b: 0x08,
+    e: 0x1b,
+    t: 0x09,
+    "\\": 0x5c,
+  };
 
-  function showEditor(command: SavedCommand | null, duplicate = false) {
-    editing = duplicate ? null : command;
-    form.reset();
-    error.hidden = true;
-    get("command-editor-title").textContent = duplicate ? "Duplicate command" : command ? "Edit command" : "New command";
-    if (command) {
-      for (const name of ["name", "folder", "body"] as const) {
-        (form.elements.namedItem(name) as HTMLInputElement | HTMLTextAreaElement).value =
-          duplicate && name === "name" ? `${command.name.slice(0, 73)} (copy)` : command[name];
+  let index = 0;
+  while (index < source.length) {
+    const char = source[index];
+    if (char === "\\") {
+      if (index + 1 >= source.length) {
+        pushBytes([0x5c]);
+        index += 1;
+        continue;
       }
-    }
-    editor.showModal();
-    get("command-name").focus();
-  }
-
-  function render() {
-    list.replaceChildren();
-    const needle = filter.value.trim().toLocaleLowerCase();
-    const visible = saved.filter(({ name, folder }) => [name, folder].some((part) => part.toLocaleLowerCase().includes(needle)))
-      .sort((a, b) => a.folder.localeCompare(b.folder) || a.name.localeCompare(b.name));
-    for (const command of visible) {
-      const row = document.createElement("section");
-      row.className = "saved-command";
-      const title = document.createElement("strong");
-      title.textContent = command.name;
-      const folder = document.createElement("small");
-      folder.textContent = command.folder;
-      const actions = document.createElement("div");
-      actions.className = "inline-controls";
-      const review = () => {
-        if (!target?.ready()) {
-          hint.textContent = "Open a terminal session to review a saved command.";
-          return;
-        }
-        target.review(command.name, command.body);
-      };
-      const editCommand = () => showEditor(command);
-      const removeCommand = () => {
-        removing = command;
-        get("remove-command-name").textContent = command.name;
-        removal.showModal();
-      };
-      const preview = button("Review", review);
-      const edit = button("Edit", editCommand);
-      const remove = button("Remove", removeCommand);
-      bindContextMenu(row, preview, (event, anchor) => openContextMenu(event, anchor, command.name, [
-        [{ label: "Review command…", disabled: !target?.ready(), run: review }],
-        [
-          { label: "Edit command…", run: editCommand },
-          { label: "Duplicate command…", run: () => showEditor(command, true) },
-          { label: "Remove command…", run: removeCommand },
-        ],
-      ], report));
-      preview.setAttribute("aria-label", `Review ${command.name}`);
-      edit.setAttribute("aria-label", `Edit ${command.name}`);
-      remove.setAttribute("aria-label", `Remove ${command.name}`);
-      actions.append(preview, edit, remove);
-      row.append(title, folder, actions);
-      list.append(row);
-    }
-    if (!visible.length) list.textContent = needle ? "No matching commands." : "No saved commands yet.";
-  }
-
-  /** Render the library into its settings pane. */
-  function open(session = defaultTarget()) {
-    target = session;
-    filter.value = "";
-    hint.textContent = "";
-    render();
-  }
-  bindContextMenu(list, get("new-command"), (event, anchor) => openContextMenu(event, anchor, "Command library", [
-    [{ label: "New command…", run: () => showEditor(null) }],
-    [
-      { label: "Import commands…", run: () => get("import-commands").click() },
-      { label: "Export commands…", run: () => get("export-commands").click() },
-    ],
-  ], report));
-  filter.addEventListener("input", render);
-  get("new-command").addEventListener("click", () => showEditor(null));
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const fields = new FormData(form);
-    const name = String(fields.get("name") ?? "").trim();
-    const folder = String(fields.get("folder") ?? "").trim();
-    const body = String(fields.get("body") ?? "");
-    if (!name || !validBody(body)) {
-      error.textContent = "Enter a name and command text without hidden control characters.";
-      error.hidden = false;
-      return;
-    }
-    const id = editing?.id ?? commandId();
-    const command = { id, name, folder, body };
-    try {
-      write(editing ? saved.map((entry) => entry.id === id ? command : entry) : [...saved, command]);
-      editor.close();
-      filter.value = "";
-      hint.textContent = "Command saved.";
-      render();
-    } catch {
-      error.textContent = "Could not save this command to local storage.";
-      error.hidden = false;
-    }
-  });
-  get("confirm-remove-command").addEventListener("click", () => {
-    if (!removing) return;
-    try {
-      write(saved.filter(({ id }) => id !== removing?.id));
-      hint.textContent = "Command removed.";
-      render();
-    } catch {
-      hint.textContent = "Could not update local command storage.";
-    } finally {
-      removal.close();
-      removing = null;
-    }
-  });
-  const importFile = get<HTMLInputElement>("command-import-file");
-  get("import-commands").addEventListener("click", () => importFile.click());
-  importFile.addEventListener("change", async () => {
-    const file = importFile.files?.[0];
-    importFile.value = "";
-    if (!file) return;
-    try {
-      if (file.size > 4 * 1024 * 1024) throw new Error("Choose a command backup no larger than 4 MB.");
-      const next = [...saved];
-      for (const entry of readBackup(await file.text())) {
-        if (!next.some(({ name, folder, body }) => name === entry.name && folder === entry.folder && body === entry.body)) {
-          next.push({ ...entry, id: commandId() });
-        }
+      const next = source[index + 1];
+      if (next === "p") {
+        flush();
+        segments.push({ type: "pause", ms: 1000 });
+        index += 2;
+      } else if (next === "v") {
+        flush();
+        segments.push({ type: "clipboard" });
+        index += 2;
+      } else if (next >= "0" && next <= "7") {
+        let end = index + 1;
+        while (end < source.length && end < index + 4 && source[end] >= "0" && source[end] <= "7") end += 1;
+        pending.push(parseInt(source.slice(index + 1, end), 8) & 0xff);
+        index = end;
+      } else if (next in simpleEscapes) {
+        pending.push(simpleEscapes[next]);
+        index += 2;
+      } else {
+        // Unknown escape: keep the backslash and the character literally.
+        pushText("\\");
+        pushText(next);
+        index += 2;
       }
-      const count = next.length - saved.length;
-      write(next);
-      filter.value = "";
-      hint.textContent = `Imported ${count} ${count === 1 ? "command" : "commands"}.`;
-      render();
-    } catch (failure) {
-      hint.textContent = failure instanceof Error ? failure.message : "Could not import commands.";
+      continue;
     }
-  });
-  get("export-commands").addEventListener("click", async () => {
-    try {
-      const data = JSON.stringify({
-        version: 1,
-        commands: saved.map(({ name, folder, body }) => ({ name, folder, body })),
-      }, null, 2);
-      if (await saveText("commands", data)) hint.textContent = "Command backup saved.";
-    } catch (failure) {
-      hint.textContent = failure instanceof Error ? failure.message : String(failure);
+    if (char === "\r" || char === "\n") {
+      // Literal line breaks (CR, LF, CRLF) send a single carriage return.
+      if (char === "\r" && source[index + 1] === "\n") index += 2;
+      else index += 1;
+      pending.push(0x0d);
+      continue;
     }
-  });
-  return { open };
+    let end = index;
+    while (end < source.length && source[end] !== "\\" && source[end] !== "\r" && source[end] !== "\n") end += 1;
+    pushText(source.slice(index, end));
+    index = end;
+  }
+
+  if (appendEnter) pending.push(0x0d);
+  flush();
+  return segments;
 }

@@ -83,6 +83,14 @@ export const darkTokens: AppearanceTokens = {
   "--dot": "#8192a5",
   "--code-bg": "#162233",
   "--focus-ring": "#6be6b7",
+  "--command-color-red": "#ff9c9c",
+  "--command-color-orange": "#ffbe7d",
+  "--command-color-yellow": "#f3dc7c",
+  "--command-color-green": "#86e8ae",
+  "--command-color-teal": "#6be6b7",
+  "--command-color-blue": "#82beff",
+  "--command-color-purple": "#c9a3ff",
+  "--command-color-pink": "#ffa4d2",
 };
 
 /** Light appearance tokens, trimmed for contrast against a bright shell. */
@@ -152,6 +160,14 @@ export const lightTokens: AppearanceTokens = {
   "--dot": "#7b8ea3",
   "--code-bg": "#e8eef6",
   "--focus-ring": "#0c6b52",
+  "--command-color-red": "#b42318",
+  "--command-color-orange": "#a84a00",
+  "--command-color-yellow": "#7a5a00",
+  "--command-color-green": "#17653c",
+  "--command-color-teal": "#0c6b52",
+  "--command-color-blue": "#1d5fa8",
+  "--command-color-purple": "#6236a8",
+  "--command-color-pink": "#9c2f6f",
 };
 
 export function isAppearanceMode(value: unknown): value is AppearanceMode {

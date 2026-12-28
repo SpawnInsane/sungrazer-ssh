@@ -103,6 +103,7 @@
                 <button type="button" id="local-shell">Local shell</button>
                 <button type="button" id="serial-console">Serial console</button>
                 <button type="button" id="command-window" aria-pressed="false">Command window</button>
+                <button type="button" id="command-manager-toggle" aria-pressed="false">Command Manager</button>
                 <button type="button" id="terminal-hex">Inspect received bytes</button>
                 <button type="button" id="compose-terminal">Compose input</button>
                 <button type="button" id="session-logging">Start session log</button>
@@ -180,6 +181,29 @@
           <span id="session-count"></span>
         </footer>
       </main>
+      <aside class="command-manager-panel" id="command-manager" aria-label="Command Manager" hidden>
+        <div class="command-manager-header">
+          <h2>Command Manager</h2>
+          <button type="button" class="icon-button" id="command-manager-close" title="Hide the Command Manager" aria-label="Hide the Command Manager" data-icon="close"></button>
+        </div>
+        <div class="command-manager-toolbar" role="toolbar" aria-label="Command Manager actions">
+          <button type="button" class="icon-button" id="command-manager-send" title="Send selected command to the active session" aria-label="Send selected command" data-icon="send"></button>
+          <button type="button" class="icon-button" id="new-command" title="New command" aria-label="New command" data-icon="plus"></button>
+          <button type="button" class="icon-button" id="cut-command" title="Cut" aria-label="Cut" data-icon="cut"></button>
+          <button type="button" class="icon-button" id="copy-command" title="Copy" aria-label="Copy" data-icon="copy"></button>
+          <button type="button" class="icon-button" id="paste-command" title="Paste" aria-label="Paste" data-icon="paste"></button>
+          <button type="button" class="icon-button" id="delete-command" title="Delete" aria-label="Delete" data-icon="trash"></button>
+          <button type="button" class="icon-button" id="command-properties" title="Properties" aria-label="Command properties" data-icon="properties"></button>
+          <button type="button" class="icon-button" id="new-command-folder" title="New folder" aria-label="New folder" data-icon="folder"></button>
+        </div>
+        <label class="search command-manager-filter">
+          <span data-icon="search"></span>
+          <input id="command-filter" type="search" placeholder="Filter commands" aria-label="Filter commands" title="Filter commands. End with / to filter folders." autocomplete="off">
+        </label>
+        <p id="command-manager-status" role="status" class="command-manager-status" aria-live="polite"></p>
+        <div id="command-manager-tree" class="command-manager-tree" role="tree" aria-label="Saved commands"></div>
+        <div class="command-manager-resizer" id="command-manager-resizer" role="separator" aria-orientation="vertical" aria-label="Resize the Command Manager" aria-valuemin="220" aria-valuemax="520" tabindex="0"></div>
+      </aside>
     </div>
 
     <dialog id="connection-dialog" aria-labelledby="dialog-title">
@@ -697,21 +721,21 @@
             </section>
             <section class="settings-pane" id="settings-pane-commands" data-settings-pane="commands" aria-labelledby="settings-pane-commands-title">
               <header class="settings-pane-header">
-                <h3 id="settings-pane-commands-title">Command library</h3>
-                <p class="settings-pane-hint">Reusable commands, grouped into folders and shared between sessions.</p>
+                <h3 id="settings-pane-commands-title">Command Manager</h3>
+                <p class="settings-pane-hint">Dock the Command Manager beside your sessions to organize commands in folders and send them instantly.</p>
               </header>
               <div class="settings-pane-body settings-pane-fill">
+                <p>The Command Manager opens in a resizable panel on the right. Double-click a command to send it to the active session, Shift+double-click to send it to every open session, or right-click for send scopes, folders, cut, copy, paste, and properties.</p>
                 <div class="inline-controls">
-                  <input id="command-filter" type="search" aria-label="Find saved commands" placeholder="Find by name or folder">
-                  <button type="button" class="button secondary" id="new-command">New command</button>
+                  <button type="button" class="button primary" id="open-command-manager">Open Command Manager</button>
                 </div>
-                <div id="saved-commands" class="settings-scroll"></div>
-                <p id="command-library-status" role="status"></p>
+                <p class="settings-note">Commands support Send String escape codes such as <code>\r</code> for Enter and <code>\p</code> for a one-second pause.</p>
+                <input id="command-import-file" type="file" accept=".json,application/json" hidden>
                 <div class="inline-controls">
-                  <input id="command-import-file" type="file" accept=".json,application/json" hidden>
                   <button type="button" class="button small secondary" id="import-commands">Import commands</button>
                   <button type="button" class="button small secondary" id="export-commands">Export commands</button>
                 </div>
+                <p id="command-library-status" role="status"></p>
                 <p class="settings-note">Saved commands are stored on this device. Passwords belong in the terminal prompt, not in a command.</p>
               </div>
             </section>
@@ -1017,14 +1041,22 @@
       </form>
     </dialog>
     <dialog id="command-editor" aria-labelledby="command-editor-title">
-      <form id="command-form">
-        <header class="dialog-header"><h2 id="command-editor-title">New command</h2></header>
+      <form id="command-properties-form">
+        <header class="dialog-header"><h2 id="command-editor-title">Command properties</h2></header>
         <div class="dialog-fields">
           <div class="field-row">
-            <label>Name<input id="command-name" name="name" maxlength="80" required></label>
-            <label>Folder<input name="folder" maxlength="60" placeholder="Diagnostics"></label>
+            <label>Function<select id="command-function" name="function"><option value="send-string">Send String</option></select></label>
+            <label>Folder<input id="command-folder" name="folder" list="command-folder-options" maxlength="60" placeholder="No folder" autocomplete="off"></label>
           </div>
-          <label>Command text<textarea name="body" rows="8" maxlength="12000" required spellcheck="false"></textarea></label>
+          <datalist id="command-folder-options"></datalist>
+          <label>Command text<textarea id="command-body" name="body" rows="8" maxlength="12000" required spellcheck="false"></textarea></label>
+          <label class="checkbox-line"><input id="command-append-enter" type="checkbox" checked> Append Enter after sending</label>
+          <p class="command-escape-hint">Send String codes: <code>\r</code> Enter, <code>\n</code> newline, <code>\t</code> tab, <code>\e</code> escape, <code>\b</code> backspace, <code>\\</code> backslash, <code>\p</code> one-second pause, <code>\v</code> paste clipboard, and octal codes such as <code>\033</code>. Line breaks in the command also press Enter.</p>
+          <div class="field-row">
+            <label>Label<input id="command-name" name="name" maxlength="80" required></label>
+            <label>Icon colour<select id="command-icon-color" name="iconColor"></select></label>
+          </div>
+          <label>Description<input id="command-description" name="description" maxlength="250"></label>
           <p>Saved commands are stored on this device. Use the terminal prompt for passwords.</p>
           <p class="form-error" id="command-editor-error" role="alert" hidden></p>
         </div>
@@ -1034,9 +1066,25 @@
         </div></footer>
       </form>
     </dialog>
+    <dialog id="command-folder-dialog" aria-labelledby="command-folder-title">
+      <form id="command-folder-form">
+        <header class="dialog-header"><h2 id="command-folder-title">New folder</h2></header>
+        <div class="dialog-fields">
+          <label>Folder name<input id="command-folder-name" maxlength="60" required autocomplete="off"></label>
+          <p class="form-error" id="command-folder-error" role="alert" hidden></p>
+        </div>
+        <footer class="dialog-footer"><div class="dialog-actions">
+          <button type="button" class="button secondary" data-dismiss="command-folder-dialog">Cancel</button>
+          <button type="submit" class="button primary">Save folder</button>
+        </div></footer>
+      </form>
+    </dialog>
     <dialog id="remove-command" aria-labelledby="remove-command-title">
       <header class="dialog-header"><h2 id="remove-command-title">Remove saved command?</h2></header>
-      <p class="remove-description" id="remove-command-name"></p>
+      <div class="dialog-fields">
+        <p class="remove-description" id="remove-command-name"></p>
+        <p class="form-error" id="remove-command-error" role="alert" hidden></p>
+      </div>
       <footer class="dialog-footer"><div class="dialog-actions">
         <button type="button" class="button secondary" data-dismiss="remove-command">Cancel</button>
         <button type="button" class="button danger" id="confirm-remove-command">Remove</button>

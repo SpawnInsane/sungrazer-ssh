@@ -25,7 +25,7 @@ The file is a versioned JSON document with a hard limit of 1 MiB and 5,000 recor
 - **Saved logins:** with **Sync saved logins and passwords** turned on, each login's label, username, scope, and password. Passwords are written into each computer's operating system credential store, never into the sync file or the app's own files.
 - **Login index without passwords:** when saved-login syncing is off, logins are still matched by id and label so devices keep pointing at the right login; each computer keeps its own password.
 
-Not synced: the folder order and collapsed state of the device rail, the command library, keyword sets, keyboard shortcuts, connection defaults, terminal appearance, workspace snapshots, session logs, the OpenSSH `known_hosts` file, and the diagnostic log. They stay local to each computer.
+Not synced: the folder order and collapsed state of the device rail, the Command Manager commands and panel layout, keyword sets, keyboard shortcuts, connection defaults, terminal appearance, workspace snapshots, session logs, the OpenSSH `known_hosts` file, and the diagnostic log. They stay local to each computer.
 
 ## Set up the first computer
 
