@@ -639,3 +639,18 @@ export function pickSyncFolder(): Promise<string | null> {
   if (!isTauri()) throw new Error("Open the desktop app to choose a sync folder.");
   return invoke<string | null>("sync_pick_folder");
 }
+
+/** Which fields of a saved login a Credentials function sends. */
+export type SavedCredentialFields = "username" | "password" | "username-and-password";
+
+/** Send saved-login fields to an active session without exposing them to the page. */
+export function sendSavedCredential(sessionId: string, credentialId: string, fields: SavedCredentialFields): Promise<void> {
+  if (!isTauri()) return Promise.reject(new Error("Open the desktop app to send saved credentials."));
+  return invoke("send_saved_credential", { id: sessionId, credentialId, fields });
+}
+
+/** Launch a local script or application directly, outside a shell. */
+export function launchLocal(path: string, args: string[] = []): Promise<void> {
+  if (!isTauri()) return Promise.reject(new Error("Open the desktop app to launch local applications."));
+  return invoke("launch_local", { path, args });
+}

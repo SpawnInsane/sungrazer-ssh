@@ -7,15 +7,42 @@ import {
   type CommandColor, type CommandFolderNode, type CommandDockState, type SavedCommand,
 } from "./command-library";
 import type { SendScope } from "./command-window";
+import {
+  BUTTON_BAR_FUNCTIONS,
+  COMMAND_FUNCTIONS,
+  CREDENTIAL_FIELD_CHOICES,
+  FUNCTION_LABELS,
+  MENU_FUNCTIONS,
+  SCROLL_BAR_FUNCTIONS,
+  SSH_FUNCTIONS,
+  TELNET_FUNCTIONS,
+  TN3270_FUNCTIONS,
+  VT_FUNCTIONS,
+  isCommandFunction,
+  isCredentialFieldChoice,
+  isValidFunctionDetail,
+  validScriptArguments,
+  type CommandFunction,
+  type CredentialFieldChoice,
+  type FunctionChoice,
+} from "./command-functions";
 import { icon } from "./icons";
 
+export interface CredentialOption {
+  id: string;
+  name: string;
+  username: string;
+}
+
 export interface CommandDockActions {
-  /** Send a command body to every session in the scope; returns the recipient count. */
-  send(scope: SendScope, body: string, appendEnter: boolean): Promise<number>;
+  /** Run a saved command for the selected scope; resolves to the status text. */
+  execute(command: SavedCommand, scope: SendScope): Promise<string>;
   /** Open the review composer for the active session; returns false when no session can take it. */
-  review(body: string, name: string): boolean;
+  review(command: SavedCommand): boolean;
   /** Number of sessions currently in the scope. */
   count(scope: SendScope): number;
+  /** Shared saved logins available to the Credentials function. */
+  credentials(): Promise<CredentialOption[]>;
   /** Focus the active terminal after the panel releases the keyboard. */
   focusSession(): void;
 }
@@ -116,11 +143,26 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
   const editorTitle = get("command-editor-title");
   const nameInput = get<HTMLInputElement>("command-name");
   const folderInput = get<HTMLInputElement>("command-folder");
+  const bodyLabel = get("command-body-label");
+  const bodyCaption = get("command-body-caption");
   const bodyInput = get<HTMLTextAreaElement>("command-body");
+  const appendLabel = get("command-append-enter-label");
   const appendInput = get<HTMLInputElement>("command-append-enter");
+  const escapeHint = get("command-escape-hint");
   const descriptionInput = get<HTMLInputElement>("command-description");
   const iconSelect = get<HTMLSelectElement>("command-icon-color");
   const functionSelect = get<HTMLSelectElement>("command-function");
+  const choiceRow = get("command-choice-row");
+  const choiceLabel = get("command-choice-label");
+  const choiceSelect = get<HTMLSelectElement>("command-choice");
+  const credentialSendLabel = get("command-credential-send-label");
+  const credentialSendSelect = get<HTMLSelectElement>("command-credential-send");
+  const pathField = get("command-path-field");
+  const pathLabel = get("command-path-label");
+  const pathInput = get<HTMLInputElement>("command-path");
+  const argumentsField = get("command-arguments-field");
+  const argumentsInput = get<HTMLInputElement>("command-arguments");
+  const functionHint = get("command-function-hint");
   const editorError = get("command-editor-error");
   const folderOptions = get<HTMLDataListElement>("command-folder-options");
   const folderDialog = get<HTMLDialogElement>("command-folder-dialog");
@@ -210,6 +252,110 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
   // ---- dialogs ----------------------------------------------------------
 
   iconSelect.replaceChildren(new Option("Default", ""), ...COMMAND_COLORS.map((option) => new Option(option.label, option.id)));
+  functionSelect.replaceChildren(...COMMAND_FUNCTIONS.map((definition) => new Option(definition.label, definition.id)));
+  credentialSendSelect.replaceChildren(...CREDENTIAL_FIELD_CHOICES.map((option) => new Option(option.label, option.id)));
+
+  const FUNCTION_HINTS: Partial<Record<CommandFunction, string>> = {
+    "send-to-command-window": "Loads the text into the command window so it can be edited before it is sent. Send String codes are expanded, except pauses.",
+    credentials: "Sends fields from a saved login to the active session only, after confirmation. Passwords stay in the system credential store. Save logins in Settings → Credentials.",
+    menu: "Runs an application command, such as Copy selection or Reset terminal.",
+    "scroll-bar": "Scrolls the terminal viewport in every open session in the chosen scope. This terminal has no horizontal scrollback, so column and page left or right actions report that they are unavailable.",
+    telnet: "Sends Telnet control functions to open Telnet sessions in the chosen scope.",
+    tn3270: "TN3270 actions require a TN3270 session. This app does not include a TN3270 emulator, so these commands report that when run.",
+    vt: "Sends VT key codes to open sessions. Print screen opens a printable transcript; auto print and hold screen are not available in this terminal.",
+    ssh: "Runs SSH session actions. BREAK uses the OpenSSH escape sequence; the agent cache is managed by the system ssh-agent.",
+    "button-bar": "Shows, hides, or toggles the user button bar.",
+    "run-script": "Starts a local script or executable with the arguments below. Quotes group arguments and backslash escapes the next character; no shell expansion is performed.",
+    "launch-application": "Starts a local application from an absolute path, without a shell.",
+  };
+
+  function functionChoices(functionId: CommandFunction): { label: string; options: readonly FunctionChoice[] } | null {
+    switch (functionId) {
+      case "menu": return { label: "Menu action", options: MENU_FUNCTIONS };
+      case "scroll-bar": return { label: "Scroll action", options: SCROLL_BAR_FUNCTIONS };
+      case "telnet": return { label: "Telnet action", options: TELNET_FUNCTIONS };
+      case "tn3270": return { label: "TN3270 key", options: TN3270_FUNCTIONS };
+      case "vt": return { label: "VT key", options: VT_FUNCTIONS };
+      case "ssh": return { label: "SSH action", options: SSH_FUNCTIONS };
+      case "button-bar": return { label: "Button bar action", options: BUTTON_BAR_FUNCTIONS };
+      default: return null;
+    }
+  }
+
+  let credentialRequest = 0;
+
+  async function loadCredentialChoices(selected: string, token: number): Promise<void> {
+    let available: CredentialOption[] = [];
+    let failure = "";
+    try {
+      available = await actions.credentials();
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error);
+    }
+    if (token !== credentialRequest || functionSelect.value !== "credentials") return;
+    const list = available.map((login) => new Option(login.username ? `${login.name} · ${login.username}` : login.name, login.id));
+    if (selected && !available.some((login) => login.id === selected)) {
+      list.push(new Option("Saved login unavailable", selected));
+    }
+    if (!list.length) list.push(new Option("No saved logins", ""));
+    choiceSelect.replaceChildren(...list);
+    if (selected) choiceSelect.value = selected;
+    else if (available.length) choiceSelect.value = available[0].id;
+    if (failure) functionHint.textContent = `Could not load saved logins: ${failure}`;
+  }
+
+  function syncFunctionFields(command: SavedCommand | null): void {
+    const value = functionSelect.value;
+    const functionId: CommandFunction = isCommandFunction(value) ? value : "send-string";
+    const usesBody = functionId === "send-string" || functionId === "send-to-command-window";
+    bodyLabel.hidden = !usesBody;
+    bodyCaption.textContent = functionId === "send-to-command-window" ? "Text to load" : "Command text";
+    bodyInput.required = usesBody;
+    appendLabel.hidden = functionId !== "send-string";
+    escapeHint.hidden = !usesBody;
+
+    credentialRequest += 1;
+    const token = credentialRequest;
+    const choices = functionChoices(functionId);
+    const usesCredentials = functionId === "credentials";
+    choiceRow.hidden = !choices && !usesCredentials;
+    choiceRow.classList.toggle("has-secondary", usesCredentials);
+    credentialSendLabel.hidden = !usesCredentials;
+    if (usesCredentials) {
+      choiceLabel.textContent = "Saved login";
+      choiceSelect.replaceChildren();
+      void loadCredentialChoices(command?.detail ?? "", token);
+    } else if (choices) {
+      choiceLabel.textContent = choices.label;
+      choiceSelect.replaceChildren(...choices.options.map((option) => new Option(option.label, option.id)));
+      const wanted = command?.detail ?? "";
+      choiceSelect.value = wanted && isValidFunctionDetail(functionId, wanted) ? wanted : choices.options[0]?.id ?? "";
+    } else {
+      choiceSelect.replaceChildren();
+    }
+
+    const usesPath = functionId === "run-script" || functionId === "launch-application";
+    pathField.hidden = !usesPath;
+    if (usesPath) {
+      pathLabel.textContent = functionId === "run-script" ? "Script file" : "Application";
+      pathInput.placeholder = functionId === "run-script"
+        ? "Absolute path to a script or executable"
+        : "Absolute path to an application";
+      pathInput.value = command?.detail ?? "";
+    } else {
+      pathInput.value = "";
+    }
+    const usesArguments = functionId === "run-script";
+    argumentsField.hidden = !usesArguments;
+    argumentsInput.value = usesArguments ? command?.arguments ?? "" : "";
+    credentialSendSelect.value = usesCredentials && command && isCredentialFieldChoice(command.credentialFields)
+      ? command.credentialFields
+      : "username";
+
+    const hint = FUNCTION_HINTS[functionId];
+    functionHint.hidden = !hint;
+    functionHint.textContent = hint ?? "";
+  }
 
   function updateFolderOptions(): void {
     folderOptions.replaceChildren(...allCommandFolders(commands, state.folders).map((path) => new Option(path, path)));
@@ -221,12 +367,13 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
     editorForm.reset();
     editorError.hidden = true;
     editorTitle.textContent = duplicate ? "Duplicate command" : command ? "Command properties" : "New command";
-    functionSelect.value = "send-string";
+    const functionId: CommandFunction = command && isCommandFunction(command.function) ? command.function : "send-string";
+    functionSelect.value = functionId;
     if (command) {
       nameInput.value = duplicate ? `${command.name.slice(0, 73)} (copy)` : command.name;
       folderInput.value = command.folder;
-      bodyInput.value = command.body;
-      appendInput.checked = command.appendEnter;
+      bodyInput.value = functionId === "send-string" || functionId === "send-to-command-window" ? command.body : "";
+      appendInput.checked = functionId === "send-string" ? command.appendEnter : false;
       descriptionInput.value = command.description;
       iconSelect.value = command.iconColor;
     } else {
@@ -238,16 +385,18 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
       iconSelect.value = "";
     }
     updateFolderOptions();
+    syncFunctionFields(command);
     editor.showModal();
     nameInput.focus();
   }
+
+  functionSelect.addEventListener("change", () => syncFunctionFields(null));
 
   editorForm.addEventListener("submit", (event) => {
     event.preventDefault();
     const name = nameInput.value.trim();
     const rawFolder = folderInput.value.trim();
     const folder = normalizeFolderPath(rawFolder);
-    const body = bodyInput.value;
     const description = descriptionInput.value.trim();
     if (!name || name.length > 80) {
       editorError.textContent = "Enter a command label of up to 80 characters.";
@@ -259,15 +408,69 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
       editorError.hidden = false;
       return;
     }
-    if (!validCommandBody(body)) {
-      editorError.textContent = "Enter command text without hidden control characters.";
-      editorError.hidden = false;
-      return;
-    }
     if (CONTROL_CHARS.test(description) || description.length > 250) {
       editorError.textContent = "Enter a description without hidden control characters.";
       editorError.hidden = false;
       return;
+    }
+    const rawFunction = functionSelect.value;
+    if (!isCommandFunction(rawFunction)) {
+      editorError.textContent = "Choose a valid command function.";
+      editorError.hidden = false;
+      return;
+    }
+    const functionId = rawFunction;
+    let body = "";
+    let detail = "";
+    let scriptArguments = "";
+    let credentialFields: CredentialFieldChoice = "username";
+    let appendEnter = false;
+    if (functionId === "send-string" || functionId === "send-to-command-window") {
+      body = bodyInput.value;
+      if (!validCommandBody(body)) {
+        editorError.textContent = "Enter command text without hidden control characters.";
+        editorError.hidden = false;
+        return;
+      }
+      appendEnter = functionId === "send-string" ? appendInput.checked : false;
+    } else if (functionId === "credentials") {
+      detail = choiceSelect.value;
+      const fieldValue = credentialSendSelect.value;
+      if (!isCredentialFieldChoice(fieldValue)) {
+        editorError.textContent = "Choose the saved login fields to send.";
+        editorError.hidden = false;
+        return;
+      }
+      credentialFields = fieldValue;
+      if (!isValidFunctionDetail(functionId, detail)) {
+        editorError.textContent = "Choose a saved login for the Credentials function.";
+        editorError.hidden = false;
+        return;
+      }
+    } else if (functionId === "run-script" || functionId === "launch-application") {
+      detail = pathInput.value.trim();
+      if (!isValidFunctionDetail(functionId, detail)) {
+        editorError.textContent = functionId === "run-script"
+          ? "Enter an absolute script path of up to 1024 characters without hidden control characters."
+          : "Enter an absolute application path of up to 1024 characters without hidden control characters.";
+        editorError.hidden = false;
+        return;
+      }
+      if (functionId === "run-script") {
+        scriptArguments = argumentsInput.value.trim();
+        if (!validScriptArguments(scriptArguments)) {
+          editorError.textContent = "Enter script arguments without hidden control characters.";
+          editorError.hidden = false;
+          return;
+        }
+      }
+    } else {
+      detail = choiceSelect.value;
+      if (!isValidFunctionDetail(functionId, detail)) {
+        editorError.textContent = `Choose a valid ${FUNCTION_LABELS[functionId]} detail.`;
+        editorError.hidden = false;
+        return;
+      }
     }
     const colorValue = iconSelect.value;
     const iconColor: CommandColor | "" = COMMAND_COLORS.some(({ id }) => id === colorValue)
@@ -277,10 +480,14 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
       id: editing?.id ?? newCommandId(),
       name,
       folder,
+      function: functionId,
       body,
       description,
       iconColor,
-      appendEnter: appendInput.checked,
+      appendEnter,
+      detail,
+      arguments: scriptArguments,
+      credentialFields,
     };
     const next = editing
       ? commands.map((entry) => entry.id === editing?.id ? nextCommand : entry)
@@ -482,6 +689,16 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
     }
   }
 
+  function isAppCommand(functionId: CommandFunction): boolean {
+    return functionId === "menu" || functionId === "button-bar"
+      || functionId === "run-script" || functionId === "launch-application";
+  }
+
+  function invocationScope(command: SavedCommand, all: boolean): SendScope {
+    if (command.function === "credentials" || isAppCommand(command.function)) return "active";
+    return all ? "all" : "active";
+  }
+
   function refreshControls(): void {
     const command = selectedCommand();
     const selected = command !== undefined || selectedFolder() !== null;
@@ -492,8 +709,10 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
     toolbar.remove.disabled = !selected;
     toolbar.properties.disabled = !command;
     toolbar.send.title = command
-      ? `Send ${command.name} to the active session`
-      : "Send the selected command to the active session";
+      ? (command.function === "send-string"
+        ? `Send ${command.name} to the active session`
+        : `Run ${command.name}`)
+      : "Run the selected command";
   }
 
   function focusCommand(id: string): void {
@@ -631,31 +850,20 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
 
   // ---- commands ---------------------------------------------------------
 
-  async function sendCommand(command: SavedCommand, scope: SendScope): Promise<void> {
-    if (actions.count(scope) === 0) {
-      say(scope === "active"
-        ? "Open a terminal session to send this command."
-        : scope === "visible"
-          ? "No visible sessions to send to."
-          : "No open sessions to send to.");
+  async function runCommand(command: SavedCommand, scope: SendScope): Promise<void> {
+    if ((command.function === "credentials" || isAppCommand(command.function)) && scope !== "active") {
+      say(`${FUNCTION_LABELS[command.function]} commands run once and do not target multiple sessions.`);
       return;
     }
     try {
-      say(`Sending ${command.name}…`);
-      const recipients = await actions.send(scope, command.body, command.appendEnter);
-      if (!recipients) {
-        say("No open sessions in that scope.");
-        return;
-      }
-      const where = scope === "active" ? "the active session" : scope === "visible" ? "visible sessions" : "all sessions";
-      say(`${command.name} sent to ${recipients} ${recipients === 1 ? "session" : "sessions"} (${where}).`);
+      say(await actions.execute(command, scope));
     } catch (error) {
       report(error);
     }
   }
 
   function reviewCommand(command: SavedCommand): void {
-    if (!actions.review(command.body, command.name)) {
+    if (!actions.review(command)) {
       say("Open a terminal session to review a command.");
       return;
     }
@@ -664,15 +872,29 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
 
   function commandMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement, command: SavedCommand): void {
     select({ kind: "command", id: command.id });
-    const groups: ContextAction[][] = [
-      [
-        { label: "Send to active session", disabled: actions.count("active") === 0, run: () => sendCommand(command, "active") },
-        { label: "Send to visible sessions", disabled: actions.count("visible") === 0, run: () => sendCommand(command, "visible") },
-        { label: "Send to all sessions", disabled: actions.count("all") === 0, run: () => sendCommand(command, "all") },
-      ],
-      [
+    const groups: ContextAction[][] = [];
+    if (isAppCommand(command.function)) {
+      groups.push([
+        { label: command.function === "menu" ? "Run menu action" : "Run", run: () => runCommand(command, "active") },
+      ]);
+    } else if (command.function === "credentials") {
+      groups.push([
+        { label: "Send to active session", disabled: actions.count("active") === 0, run: () => runCommand(command, "active") },
+      ]);
+    } else {
+      const verb = command.function === "send-to-command-window" ? "Load for" : "Send to";
+      groups.push([
+        { label: `${verb} active session`, disabled: actions.count("active") === 0, run: () => runCommand(command, "active") },
+        { label: `${verb} visible sessions`, disabled: actions.count("visible") === 0, run: () => runCommand(command, "visible") },
+        { label: `${verb} all sessions`, disabled: actions.count("all") === 0, run: () => runCommand(command, "all") },
+      ]);
+    }
+    if (command.function === "send-string") {
+      groups.push([
         { label: "Review in command window", disabled: actions.count("active") === 0, run: () => reviewCommand(command) },
-      ],
+      ]);
+    }
+    groups.push(
       [
         { label: "Cut", run: () => copySelection("cut") },
         { label: "Copy", run: () => copySelection("copy") },
@@ -682,7 +904,7 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
       [
         { label: "Properties…", run: () => showCommandEditor(command) },
       ],
-    ];
+    );
     openContextMenu(event, anchor, command.name, groups, report);
   }
 
@@ -710,7 +932,9 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
     row.dataset.commandId = command.id;
     row.setAttribute("role", "treeitem");
     row.setAttribute("aria-selected", "false");
-    row.title = command.description ? `${command.name} — ${command.description}` : `Double-click to send ${command.name}`;
+    row.title = command.description
+      ? `${command.name} — ${command.description}`
+      : `${command.function === "send-string" ? "Double-click to send" : "Double-click to run"} ${command.name}`;
     const glyph = document.createElement("span");
     glyph.className = "command-row-icon";
     glyph.innerHTML = icon("terminal");
@@ -722,12 +946,12 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
     row.addEventListener("click", () => select({ kind: "command", id: command.id }));
     row.addEventListener("dblclick", (event) => {
       event.preventDefault();
-      void sendCommand(command, event.shiftKey ? "all" : "active");
+      void runCommand(command, invocationScope(command, event.shiftKey));
     });
     row.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         event.preventDefault();
-        void sendCommand(command, event.shiftKey ? "all" : "active");
+        void runCommand(command, invocationScope(command, event.shiftKey));
       } else if (event.key === "Delete") {
         event.preventDefault();
         askRemoveCommand(command);
@@ -839,7 +1063,10 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
   }
 
   function dedupeKey(command: Omit<SavedCommand, "id">): string {
-    return JSON.stringify([command.name, command.folder, command.body, command.description, command.iconColor, command.appendEnter]);
+    return JSON.stringify([
+      command.name, command.folder, command.function, command.body, command.description,
+      command.iconColor, command.appendEnter, command.detail, command.arguments, command.credentialFields,
+    ]);
   }
 
   importButton.addEventListener("click", () => importFile.click());
@@ -949,7 +1176,7 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
 
   toolbar.send.addEventListener("click", () => {
     const command = selectedCommand();
-    if (command) void sendCommand(command, "active");
+    if (command) void runCommand(command, "active");
   });
   toolbar.newCommand.addEventListener("click", () => showCommandEditor(null, { folder: targetFolder() }));
   toolbar.cut.addEventListener("click", () => copySelection("cut"));

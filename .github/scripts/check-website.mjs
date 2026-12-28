@@ -17,6 +17,24 @@ function fail(message) {
   failures.push(message);
 }
 
+function checkHsts(file, label) {
+  let block = null;
+  let found = false;
+  for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    if (!/^\s/.test(line)) block = line.trim();
+    else if (
+      block === "/*" &&
+      /^\s*Strict-Transport-Security:\s*max-age=31536000;\s*includeSubDomains\s*$/i.test(line)
+    ) {
+      found = true;
+    }
+  }
+  if (!found) {
+    fail(`${label} does not send Strict-Transport-Security: max-age=31536000; includeSubDomains on /*`);
+  }
+}
+
 function collectLocalRefs(html) {
   const refs = new Set();
   for (const match of html.matchAll(/\b(?:href|src)="([^"]+)"/g)) {
@@ -76,6 +94,7 @@ for (const page of sitePages) {
 for (const asset of ["styles.css", "app.js", "_headers", "robots.txt", "sitemap.xml", "assets/logo.svg"]) {
   if (!existsSync(join(SITE, asset))) fail(`site/${asset} is missing`);
 }
+checkHsts(join(SITE, "_headers"), "site/_headers");
 for (const required of ["assets/fonts/inter-latin.woff2", "assets/fonts/jetbrains-mono-latin.woff2", "assets/media/hero.png"]) {
   if (!existsSync(join(SITE, required))) fail(`site/${required} is missing`);
 }
@@ -93,6 +112,7 @@ if (!existsSync(DOCS)) {
     const path = join(DOCS, required);
     if (!existsSync(path) || statSync(path).size === 0) fail(`docs-site/dist/${required} is missing or empty`);
   }
+  checkHsts(join(DOCS, "_headers"), "docs-site/dist/_headers");
   const index = JSON.parse(readFileSync(join(DOCS, "search-index.json"), "utf8"));
   if (!Array.isArray(index) || index.length < 2) fail("search-index.json is missing entries");
   const llms = readFileSync(join(DOCS, "llms.txt"), "utf8");

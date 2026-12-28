@@ -1,3 +1,13 @@
+import {
+  commandFunctionSearchText,
+  isCommandFunction,
+  isCredentialFieldChoice,
+  isValidFunctionDetail,
+  validScriptArguments,
+  type CommandFunction,
+  type CredentialFieldChoice,
+} from "./command-functions";
+
 export type CommandColor = "red" | "orange" | "yellow" | "green" | "teal" | "blue" | "purple" | "pink";
 
 export const COMMAND_COLORS: readonly { id: CommandColor; label: string }[] = [
@@ -17,14 +27,22 @@ export interface SavedCommand {
   name: string;
   /** Normalized folder path "A/B" or "". */
   folder: string;
-  /** Send String text, non-empty, <=12000, no hidden control chars. */
+  /** Function genre; default "send-string". */
+  function: CommandFunction;
+  /** Send String or Send String to Command Window text; empty for other functions. */
   body: string;
   /** Single-line hint, default "". */
   description: string;
   /** Icon colour id, default "". */
   iconColor: CommandColor | "";
-  /** Send a carriage return after the body, default true. */
+  /** Send a carriage return after Send String; default true for send-string, false otherwise. */
   appendEnter: boolean;
+  /** Function detail: catalog/action id, saved-login id, or local path; default "". */
+  detail: string;
+  /** Run Script arguments; default "". */
+  arguments: string;
+  /** Credentials: which fields to send; default "username". */
+  credentialFields: CredentialFieldChoice;
 }
 
 export interface CommandDockState {
@@ -123,7 +141,12 @@ export function parseStoredCommands(value: unknown): SavedCommand[] {
     if (!isRecord(item)) continue;
     const name = typeof item.name === "string" ? item.name.trim() : "";
     if (!name || name.length > MAX_NAME) continue;
-    if (typeof item.body !== "string" || !validCommandBody(item.body)) continue;
+    let functionId: CommandFunction;
+    if (item.function === undefined) functionId = "send-string";
+    else if (isCommandFunction(item.function)) functionId = item.function;
+    else continue;
+    const isText = functionId === "send-string" || functionId === "send-to-command-window";
+    if (isText && (typeof item.body !== "string" || !validCommandBody(item.body))) continue;
     let folder = typeof item.folder === "string" ? normalizeFolderPath(item.folder) : "";
     if (folder && !validFolderPath(folder)) continue;
     const description = typeof item.description === "string"
@@ -131,11 +154,41 @@ export function parseStoredCommands(value: unknown): SavedCommand[] {
       ? item.description
       : "";
     const iconColor = isValidIconColor(item.iconColor) ? item.iconColor : "";
-    const appendEnter = item.appendEnter !== false;
+
+    let detail = "";
+    let args = "";
+    let credentialFields: CredentialFieldChoice = "username";
+    if (!isText) {
+      if (typeof item.detail !== "string" || !isValidFunctionDetail(functionId, item.detail)) continue;
+      detail = item.detail;
+      if (item.arguments !== undefined) {
+        if (typeof item.arguments !== "string" || !validScriptArguments(item.arguments)) continue;
+        if (functionId === "run-script") args = item.arguments;
+      }
+      if (functionId === "credentials" && item.credentialFields !== undefined) {
+        if (!isCredentialFieldChoice(item.credentialFields)) continue;
+        credentialFields = item.credentialFields;
+      }
+    }
+
+    const appendEnter = functionId === "send-string" && item.appendEnter !== false;
+
     const keep = typeof item.id === "string" && item.id.length > 0 && !seen.has(item.id);
     const id = keep ? (item.id as string) : uniqueId(seen);
     if (keep) seen.add(id);
-    commands.push({ id, name, folder, body: item.body, description, iconColor, appendEnter });
+    commands.push({
+      id,
+      name,
+      folder,
+      function: functionId,
+      body: isText ? (item.body as string) : "",
+      description,
+      iconColor,
+      appendEnter,
+      detail,
+      arguments: args,
+      credentialFields,
+    });
   }
   return commands;
 }
@@ -237,7 +290,15 @@ export function commandTree(commands: SavedCommand[], folders: string[], query =
       if (folderMode) {
         if (!folder.toLowerCase().includes(needle)) continue;
       } else {
-        const haystacks = [command.name, command.description, command.body, folder];
+        const haystacks = [
+          command.name,
+          command.description,
+          command.body,
+          folder,
+          commandFunctionSearchText(command.function, command.detail),
+          command.detail,
+          command.arguments,
+        ];
         if (!haystacks.some((text) => text.toLowerCase().includes(needle))) continue;
       }
     }
@@ -260,9 +321,10 @@ export function parseCommandBackup(text: string): { commands: Omit<SavedCommand,
   } catch {
     throw new Error("The command backup is not valid JSON.");
   }
-  if (!isRecord(data) || data.version !== 1 || !Array.isArray(data.commands) || data.commands.length > MAX_COMMANDS) {
-    throw new Error("Choose a Sungrazer SSH command backup with version 1 and up to 1,000 entries.");
+  if (!isRecord(data) || (data.version !== 1 && data.version !== 2) || !Array.isArray(data.commands) || data.commands.length > MAX_COMMANDS) {
+    throw new Error("Choose a Sungrazer SSH command backup with version 1 or 2 and up to 1,000 entries.");
   }
+  const version = data.version;
 
   const folders: string[] = [];
   if (data.folders !== undefined) {
@@ -287,7 +349,6 @@ export function parseCommandBackup(text: string): { commands: Omit<SavedCommand,
     if (typeof item.folder !== "string") throw invalidCommand();
     const folder = normalizeFolderPath(item.folder);
     if (folder && (folder.length > MAX_FOLDER || INLINE_CONTROL.test(folder))) throw invalidCommand();
-    if (typeof item.body !== "string" || !validCommandBody(item.body)) throw invalidCommand();
 
     let description = "";
     if (item.description !== undefined) {
@@ -304,13 +365,77 @@ export function parseCommandBackup(text: string): { commands: Omit<SavedCommand,
       iconColor = item.iconColor;
     }
 
-    let appendEnter = true;
-    if (item.appendEnter !== undefined) {
-      if (typeof item.appendEnter !== "boolean") throw invalidCommand();
-      appendEnter = item.appendEnter;
+    if (version === 1) {
+      if (item.function !== undefined && item.function !== "send-string") throw invalidCommand();
+      if (typeof item.body !== "string" || !validCommandBody(item.body)) throw invalidCommand();
+      let appendEnter = true;
+      if (item.appendEnter !== undefined) {
+        if (typeof item.appendEnter !== "boolean") throw invalidCommand();
+        appendEnter = item.appendEnter;
+      }
+      return {
+        name,
+        folder,
+        function: "send-string",
+        body: item.body,
+        description,
+        iconColor,
+        appendEnter,
+        detail: "",
+        arguments: "",
+        credentialFields: "username",
+      };
     }
 
-    return { name, folder, body: item.body, description, iconColor, appendEnter };
+    if (!isCommandFunction(item.function)) throw invalidCommand();
+    const functionId = item.function;
+    const isText = functionId === "send-string" || functionId === "send-to-command-window";
+    let body = "";
+    let detail = "";
+    let args = "";
+    let credentialFields: CredentialFieldChoice = "username";
+
+    if (isText) {
+      if (typeof item.body !== "string" || !validCommandBody(item.body)) throw invalidCommand();
+      body = item.body;
+      if (item.detail !== undefined && item.detail !== "") throw invalidCommand();
+      if (item.arguments !== undefined && item.arguments !== "") throw invalidCommand();
+      if (item.credentialFields !== undefined && !isCredentialFieldChoice(item.credentialFields)) {
+        throw invalidCommand();
+      }
+    } else {
+      if (item.body !== undefined && (typeof item.body !== "string" || item.body !== "")) throw invalidCommand();
+      if (typeof item.detail !== "string" || !isValidFunctionDetail(functionId, item.detail)) throw invalidCommand();
+      detail = item.detail;
+      if (item.arguments !== undefined) {
+        if (typeof item.arguments !== "string" || !validScriptArguments(item.arguments)) throw invalidCommand();
+        if (functionId === "run-script") args = item.arguments;
+        else if (item.arguments !== "") throw invalidCommand();
+      }
+      if (item.credentialFields !== undefined) {
+        if (!isCredentialFieldChoice(item.credentialFields)) throw invalidCommand();
+        if (functionId === "credentials") credentialFields = item.credentialFields;
+      }
+    }
+
+    let appendEnter = functionId === "send-string";
+    if (item.appendEnter !== undefined) {
+      if (typeof item.appendEnter !== "boolean") throw invalidCommand();
+      if (functionId === "send-string") appendEnter = item.appendEnter;
+    }
+
+    return {
+      name,
+      folder,
+      function: functionId,
+      body,
+      description,
+      iconColor,
+      appendEnter,
+      detail,
+      arguments: args,
+      credentialFields,
+    };
   });
 
   return { commands, folders };
@@ -318,15 +443,19 @@ export function parseCommandBackup(text: string): { commands: Omit<SavedCommand,
 
 export function serializeCommandBackup(commands: SavedCommand[], folders: string[]): string {
   return JSON.stringify({
-    version: 1,
+    version: 2,
     folders: allCommandFolders(commands, folders),
     commands: commands.map((command) => ({
       name: command.name,
       folder: normalizeFolderPath(command.folder),
+      function: command.function,
       body: command.body,
       description: command.description,
       iconColor: command.iconColor,
       appendEnter: command.appendEnter,
+      detail: command.detail,
+      arguments: command.arguments,
+      credentialFields: command.credentialFields,
     })),
   }, null, 2);
 }

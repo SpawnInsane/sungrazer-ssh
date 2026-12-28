@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { shortcutDefinitions } from "./shortcuts";
 import {
   COMMAND_COLORS,
   COMMAND_STATE_KEY,
@@ -31,10 +32,14 @@ function command(overrides: Partial<SavedCommand> = {}): SavedCommand {
     id: "id-1",
     name: "Show version",
     folder: "",
+    function: "send-string",
     body: "show version",
     description: "",
     iconColor: "",
     appendEnter: true,
+    detail: "",
+    arguments: "",
+    credentialFields: "username",
     ...overrides,
   };
 }
@@ -57,10 +62,14 @@ describe("command storage parsing", () => {
       id: "abc",
       name: "Show running config",
       folder: "Lab/Core",
+      function: "send-string",
       body: "show run",
       description: "",
       iconColor: "",
       appendEnter: true,
+      detail: "",
+      arguments: "",
+      credentialFields: "username",
     });
   });
 
@@ -258,11 +267,33 @@ describe("command backups", () => {
     const parsed = parseCommandBackup(text);
     expect(parsed.folders).toEqual(["Ops", "Ops/Empty", "Ops/Net"]);
     expect(parsed.commands).toEqual([
-      { name: "Ping", folder: "Ops/Net", body: "ping 1.1.1.1", description: "Loopback", iconColor: "blue", appendEnter: false },
-      { name: "Reload", folder: "", body: "reload\n", description: "", iconColor: "red", appendEnter: true },
+      {
+        name: "Ping",
+        folder: "Ops/Net",
+        function: "send-string",
+        body: "ping 1.1.1.1",
+        description: "Loopback",
+        iconColor: "blue",
+        appendEnter: false,
+        detail: "",
+        arguments: "",
+        credentialFields: "username",
+      },
+      {
+        name: "Reload",
+        folder: "",
+        function: "send-string",
+        body: "reload\n",
+        description: "",
+        iconColor: "red",
+        appendEnter: true,
+        detail: "",
+        arguments: "",
+        credentialFields: "username",
+      },
     ]);
     const json = JSON.parse(text) as { version: number };
-    expect(json.version).toBe(1);
+    expect(json.version).toBe(2);
     expect(JSON.stringify(parsed.commands[0])).not.toContain("\"id\"");
   });
 
@@ -274,7 +305,18 @@ describe("command backups", () => {
     const parsed = parseCommandBackup(legacy);
     expect(parsed.folders).toEqual([]);
     expect(parsed.commands).toEqual([
-      { name: "Show clock", folder: "Lab/Core", body: "show clock", description: "", iconColor: "", appendEnter: true },
+      {
+        name: "Show clock",
+        folder: "Lab/Core",
+        function: "send-string",
+        body: "show clock",
+        description: "",
+        iconColor: "",
+        appendEnter: true,
+        detail: "",
+        arguments: "",
+        credentialFields: "username",
+      },
     ]);
   });
 
@@ -289,9 +331,9 @@ describe("command backups", () => {
 
   it("rejects malformed backups", () => {
     expect(() => parseCommandBackup("{oops")).toThrow("The command backup is not valid JSON.");
-    const shape = "Choose a Sungrazer SSH command backup with version 1 and up to 1,000 entries.";
+    const shape = "Choose a Sungrazer SSH command backup with version 1 or 2 and up to 1,000 entries.";
     expect(() => parseCommandBackup("[]")).toThrow(shape);
-    expect(() => parseCommandBackup(JSON.stringify({ version: 2, commands: [] }))).toThrow(shape);
+    expect(() => parseCommandBackup(JSON.stringify({ version: 3, commands: [] }))).toThrow(shape);
     expect(() => parseCommandBackup(JSON.stringify({ version: 1 }))).toThrow(shape);
     expect(() => parseCommandBackup(JSON.stringify({ version: 1, commands: {}, folders: [] }))).toThrow(shape);
     expect(() => parseCommandBackup(JSON.stringify({
@@ -325,6 +367,128 @@ describe("command backups", () => {
     expect(parseCommandBackup(backup({ ...base, iconColor: "" })).commands[0].iconColor).toBe("");
     expect(parseCommandBackup(backup({ ...base, description: "Fine", appendEnter: false })).commands[0])
       .toMatchObject({ description: "Fine", appendEnter: false });
+  });
+});
+
+describe("command functions", () => {
+  it("parses stored non-text commands and normalizes their fields", () => {
+    const script = { id: "s", name: "Script", folder: "", function: "run-script", body: "", detail: "/scripts/run.sh", arguments: "--flag 'a b'" };
+    const credentials = { id: "c", name: "Login", folder: "", function: "credentials", body: "", detail: "login-1", credentialFields: "password", appendEnter: true };
+    const scroll = { id: "b", name: "Scroll", folder: "", function: "scroll-bar", body: "ignored body", detail: "SB_PAGE_UP", appendEnter: true };
+    const sentToWindow = { id: "w", name: "Window", folder: "", function: "send-to-command-window", body: "show clock", appendEnter: true };
+    const parsed = parseStoredCommands([script, credentials, scroll, sentToWindow]);
+    expect(parsed).toHaveLength(4);
+    expect(parsed[0]).toEqual({
+      id: "s",
+      name: "Script",
+      folder: "",
+      function: "run-script",
+      body: "",
+      description: "",
+      iconColor: "",
+      appendEnter: false,
+      detail: "/scripts/run.sh",
+      arguments: "--flag 'a b'",
+      credentialFields: "username",
+    });
+    expect(parsed[1]).toMatchObject({ function: "credentials", detail: "login-1", credentialFields: "password", appendEnter: false });
+    expect(parsed[2]).toMatchObject({ function: "scroll-bar", body: "", detail: "SB_PAGE_UP", appendEnter: false });
+    expect(parsed[3]).toMatchObject({ function: "send-to-command-window", body: "show clock", appendEnter: false });
+  });
+
+  it("skips stored commands with invalid functions, details, arguments or credential fields", () => {
+    const parsed = parseStoredCommands([
+      { id: "a", name: "Bad function", folder: "", function: "teleport", body: "x" },
+      { id: "b", name: "Bad detail", folder: "", function: "scroll-bar", body: "", detail: "SB_NOPE" },
+      { id: "c", name: "Missing detail", folder: "", function: "credentials", body: "" },
+      { id: "d", name: "Bad fields", folder: "", function: "credentials", body: "", detail: "login-1", credentialFields: "both" },
+      { id: "e", name: "Bad args", folder: "", function: "run-script", body: "", detail: "/run.sh", arguments: "bad\narg" },
+      { id: "f", name: "Good", folder: "", function: "button-bar", detail: "toggle" },
+    ]);
+    expect(parsed.map((entry) => entry.name)).toEqual(["Good"]);
+    expect(parsed[0]).toMatchObject({ function: "button-bar", detail: "toggle", body: "" });
+  });
+
+  it("rejects v1 backups that try to carry a non-send-string function", () => {
+    const invalid = "The backup contains an invalid command entry.";
+    expect(() => parseCommandBackup(JSON.stringify({
+      version: 1,
+      commands: [{ name: "Scroll", folder: "", function: "scroll-bar", body: "", detail: "SB_PAGE_UP" }],
+    }))).toThrow(invalid);
+    expect(parseCommandBackup(JSON.stringify({
+      version: 1,
+      commands: [{ name: "Ping", folder: "", function: "send-string", body: "ping" }],
+    })).commands[0]).toMatchObject({ function: "send-string", detail: "", arguments: "", credentialFields: "username" });
+  });
+
+  it("round trips every function kind through a version 2 backup", () => {
+    const shortcut = shortcutDefinitions[0];
+    const saved: SavedCommand[] = [
+      command({ id: "1" }),
+      command({ id: "2", name: "Window", function: "send-to-command-window", body: "show clock", appendEnter: false }),
+      command({ id: "3", name: "Login", function: "credentials", body: "", detail: "login-1", credentialFields: "username-and-password", appendEnter: false }),
+      command({ id: "4", name: "Menu", function: "menu", body: "", detail: shortcut.id, appendEnter: false }),
+      command({ id: "5", name: "Scroll", function: "scroll-bar", body: "", detail: "SB_PAGE_UP", appendEnter: false }),
+      command({ id: "6", name: "Telnet", function: "telnet", body: "", detail: "TN_BREAK", appendEnter: false }),
+      command({ id: "7", name: "3270", function: "tn3270", body: "", detail: "TN3270_PF1", appendEnter: false }),
+      command({ id: "8", name: "VT", function: "vt", body: "", detail: "VT_F6", appendEnter: false }),
+      command({ id: "9", name: "SSH", function: "ssh", body: "", detail: "SSH_NEW_SESSION", appendEnter: false }),
+      command({ id: "10", name: "Bar", function: "button-bar", body: "", detail: "toggle", appendEnter: false }),
+      command({ id: "11", name: "Script", function: "run-script", body: "", detail: "/scripts/run.sh", arguments: "--flag 'two words'", appendEnter: false }),
+      command({ id: "12", name: "App", function: "launch-application", body: "", detail: "C:\\Tools\\app.exe", appendEnter: false }),
+    ];
+    const text = serializeCommandBackup(saved, []);
+    expect((JSON.parse(text) as { version: number }).version).toBe(2);
+    const parsed = parseCommandBackup(text);
+    expect(parsed.commands).toEqual(saved.map(({ id: _id, ...rest }) => rest));
+  });
+
+  it("rejects invalid version 2 backup fields", () => {
+    const invalid = "The backup contains an invalid command entry.";
+    const backup = (item: Record<string, unknown>) => JSON.stringify({ version: 2, commands: [item] });
+    const base = { name: "Ping", folder: "", function: "send-string", body: "ping" };
+    expect(() => parseCommandBackup(backup({ ...base, function: "unknown" }))).toThrow(invalid);
+    expect(() => parseCommandBackup(backup({ ...base, function: undefined }))).toThrow(invalid);
+    expect(() => parseCommandBackup(backup({ ...base, detail: "extra" }))).toThrow(invalid);
+    expect(() => parseCommandBackup(backup({ ...base, arguments: "extra" }))).toThrow(invalid);
+    expect(() => parseCommandBackup(backup({ ...base, credentialFields: "both" }))).toThrow(invalid);
+
+    const scroll = { name: "Scroll", folder: "", function: "scroll-bar", body: "", detail: "SB_PAGE_UP" };
+    expect(() => parseCommandBackup(backup({ ...scroll, detail: "SB_NOPE" }))).toThrow(invalid);
+    expect(() => parseCommandBackup(backup({ ...scroll, detail: undefined }))).toThrow(invalid);
+    expect(() => parseCommandBackup(backup({ ...scroll, body: "extra" }))).toThrow(invalid);
+    expect(() => parseCommandBackup(backup({ ...scroll, body: 42 }))).toThrow(invalid);
+    expect(() => parseCommandBackup(backup({ ...scroll, arguments: "extra" }))).toThrow(invalid);
+    expect(() => parseCommandBackup(backup({ ...scroll, credentialFields: "both" }))).toThrow(invalid);
+
+    const credentials = { name: "Login", folder: "", function: "credentials", body: "", detail: "login-1" };
+    expect(() => parseCommandBackup(backup({ ...credentials, detail: "" }))).toThrow(invalid);
+    expect(() => parseCommandBackup(backup({ ...credentials, credentialFields: "both" }))).toThrow(invalid);
+    expect(parseCommandBackup(backup({ ...credentials, credentialFields: "password" })).commands[0])
+      .toMatchObject({ function: "credentials", credentialFields: "password", appendEnter: false });
+
+    const script = { name: "Script", folder: "", function: "run-script", body: "", detail: "/run.sh", arguments: "--x" };
+    expect(() => parseCommandBackup(backup({ ...script, arguments: "bad\narg" }))).toThrow(invalid);
+    expect(() => parseCommandBackup(backup({ ...script, detail: "" }))).toThrow(invalid);
+    expect(parseCommandBackup(backup({ name: "Window", folder: "", function: "send-to-command-window", body: "show clock", appendEnter: true })).commands[0])
+      .toMatchObject({ function: "send-to-command-window", appendEnter: false });
+  });
+
+  it("searches function labels, details and arguments", () => {
+    const commands = [
+      command({ id: "s", name: "Scroll top", function: "scroll-bar", body: "", detail: "SB_PAGE_UP" }),
+      command({ id: "c", name: "Login", function: "credentials", body: "", detail: "saved-login-7" }),
+      command({ id: "p", name: "3270 key", function: "tn3270", body: "", detail: "TN3270_PF1" }),
+      command({ id: "r", name: "Run", function: "run-script", body: "", detail: "/scripts/run.sh", arguments: "--verbose" }),
+    ];
+    const names = (query: string) => commandTree(commands, [], query).folders.flatMap((folder) =>
+      folder.commands.map((entry) => entry.name)).concat(commandTree(commands, [], query).commands.map((entry) => entry.name));
+    expect(names("scroll")).toEqual(["Scroll top"]);
+    expect(names("page up")).toEqual(["Scroll top"]);
+    expect(names("credentials")).toEqual(["Login"]);
+    expect(names("saved-login")).toEqual(["Login"]);
+    expect(names("pf1")).toEqual(["3270 key"]);
+    expect(names("verbose")).toEqual(["Run"]);
   });
 });
 
