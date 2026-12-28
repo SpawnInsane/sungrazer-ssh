@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pickerLogins, vaultLogins } from "./credential-vault";
+import { pickerLogins, savedLoginEnabled, savedLoginPickerVisible, vaultLogins } from "./credential-vault";
 import type { Credential } from "./desktop";
 
 const shared: Credential = {
@@ -37,5 +37,29 @@ describe("credential vault scoping", () => {
 
   it("leaves an unknown selection to the unavailable placeholder", () => {
     expect(pickerLogins([shared, session], "gone-1")).toHaveLength(1);
+  });
+});
+
+describe("saved login picker visibility", () => {
+  it("offers the picker to saved devices and Express connect in the desktop app", () => {
+    expect(savedLoginPickerVisible("device", true, true)).toBe(true);
+    expect(savedLoginPickerVisible("quick", true, true)).toBe(true);
+  });
+
+  it("hides the picker in connection defaults and outside the desktop app", () => {
+    expect(savedLoginPickerVisible("defaults", true, true)).toBe(false);
+    expect(savedLoginPickerVisible("quick", true, false)).toBe(false);
+  });
+
+  it("hides the picker for transports that cannot carry a saved password", () => {
+    expect(savedLoginPickerVisible("quick", false, true)).toBe(false);
+    expect(savedLoginPickerVisible("device", false, true)).toBe(false);
+  });
+
+  it("only submits a saved login for SSH and SFTP connections outside defaults", () => {
+    expect(savedLoginEnabled("quick", true)).toBe(true);
+    expect(savedLoginEnabled("device", true)).toBe(true);
+    expect(savedLoginEnabled("quick", false)).toBe(false);
+    expect(savedLoginEnabled("defaults", true)).toBe(false);
   });
 });

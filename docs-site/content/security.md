@@ -21,10 +21,10 @@ Saved logins require an unlocked credential store at connect time. The app does 
 
 ## SSH_ASKPASS mechanism and its limits
 
-When a device uses vault-authenticated password login, Sungrazer SSH launches a local askpass helper (`src-tauri/src/askpass.rs`). The mechanism is limited to **direct SSH and SFTP connections only**:
+When a device or **Express connect** (SSH or SFTP in the desktop app) uses vault-authenticated password login, Sungrazer SSH launches a local askpass helper (`src-tauri/src/askpass.rs`). The mechanism is limited to **direct SSH and SFTP connections only**:
 
-- **Direct SSH/SFTP**: `SSH_ASKPASS` is set to the app binary, and `SSH_ASKPASS_REQUIRE=force` forces the client to use it. The askpass server receives a token-authenticated TCP connection, presents the prompt `username@host's password:`, and on confirmation, writes the password to stdout for OpenSSH to consume.
-- **Jump hosts, keyboard-interactive, MFA**: These authentication methods are **not** routed through the askpass helper. OpenSSH's `KbdInteractiveAuthentication` is disabled when the vault path is active (`-o KbdInteractiveAuthentication=no`). For jump hosts, keyboard-interactive, or MFA, the operator must use **Connect manually** or **Express connect** and enter credentials directly in the UI, where the app can handle the interaction flow outside the `SSH_ASKPASS` contract.
+- **Direct SSH/SFTP**: `SSH_ASKPASS` is set to the app binary, and `SSH_ASKPASS_REQUIRE=force` forces the client to use it. The askpass server receives a token-authenticated TCP connection, presents the prompt `username@host's password:`, and on confirmation, writes the password to stdout for OpenSSH to consume. **Express connect** can also use a saved login for direct SSH or SFTP password authentication, with the same askpass limits; the selector is hidden for Telnet, Raw TCP, and in the browser build.
+- **Jump hosts, keyboard-interactive, MFA**: These authentication methods are **not** routed through the askpass helper. OpenSSH's `KbdInteractiveAuthentication` is disabled when the vault path is active (`-o KbdInteractiveAuthentication=no`). For jump hosts, keyboard-interactive, or MFA, the operator must use **Connect manually** or **Express connect** without a saved login and enter credentials directly in the UI, where the app can handle the interaction flow outside the `SSH_ASKPASS` contract.
 - The askpass pipe can truncate at 1023 bytes (`src-tauri/src/vault.rs:400-408`). Passwords with newlines or null characters are rejected.
 
 ## Device backup export encryption

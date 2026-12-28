@@ -43,9 +43,15 @@ Pasting text containing line breaks opens **Confirm multi-line paste**, which sh
 
 The **Command window** sends typed text or a saved command to the active session, the visible sessions, or every open session, and keeps a local history of what was sent. The **Button bar** holds reusable buttons that send text to a chosen scope (e.g., send to the active session, visible sessions, or all sessions). Buttons can be added, edited, or removed via the button bar editor.
 
-## Command library
+## Command Dock
 
-**Settings → Command library** organizes reusable commands into folders and supports JSON backup and import. Right-click a saved command to review, edit, duplicate, or remove it. The composer shows the target terminal before sending, and multiline clipboard pastes also open a review dialog.
+Click the **Commands** rail on the right edge (or press `Alt+J`) to open the **Command Dock** panel. The header's minimize button collapses it back to the rail, and `Alt+J` opens or closes the panel. Drag the panel's left edge to resize it, or focus the separator and use the arrow keys; double-click or press Enter to reset it. Width and open state are remembered on this device. The toolbar has Send, New command, Cut, Copy, Paste, Delete, Properties, and New folder. The tree shows nested folders and commands with optional coloured terminal icons, empty folders persist, top-level commands come first and then folders sorted naturally, and commands sort naturally inside folders; click a folder's chevron, or double-click its name, to collapse or expand it.
+
+- **Sending:** double-click a command to send it to the active session, or **Shift+double-click** to send it to all open sessions. Press **Enter** on a focused command row to send to the active session, or **Shift+Enter** for all. Right-click a command for **Send to active session**, **Send to visible sessions**, **Send to all sessions**, **Review in command window**, Cut, Copy, Duplicate, Delete, and Properties. Visible sessions are the sessions currently shown: the active tab in tabs layout, or every open session in columns and rows.
+- **Folders and clipboard:** right-click a folder for New command, New folder, Paste, Rename folder, and Delete folder; right-click blank tree space for new commands and folders, Paste, Import commands, and Export commands. Cut, copy, and paste work on commands and folders, including nested folder paths; a folder cannot be pasted into itself, and deleting a folder removes its commands after confirmation.
+- **Filter:** matches command labels, descriptions, command text, and folders. End the query with `/` to filter folders by substring and show their commands; **Esc** clears the filter, then hides the panel.
+- **Properties:** Function (Send String), Folder, Command text, **Append Enter** (on by default, including legacy commands), Label, Icon colour (Default or Red, Orange, Yellow, Green, Teal, Blue, Purple, or Pink), and Description. Send String accepts `\r` (carriage return), `\n` (newline), `\t` (tab), `\e` (escape), `\b` (backspace), `\\` (backslash), `\p` (one-second pause), `\v` (paste the clipboard), and octal codes such as `\033`; literal line breaks also send Enter, and **Append Enter** adds a trailing carriage return without doubling one trailing newline. A command that uses `\v` shows the destinations and clipboard contents and asks for confirmation before sending.
+- **Settings → Command Dock** has Import commands and Export commands for JSON backups (version 1; older command backups still import). Backups include folders, icon colour, description, and Append Enter. Commands and panel state are stored on this device and are not synced.
 
 ## Logging and transcripts
 
@@ -73,7 +79,7 @@ Devices and express connections can select an emulation: xterm with 256 colours 
 
 ## Keyboard shortcuts
 
-Key bindings cover sessions, tabs, terminal, view, command window, and Settings. The defaults below are the starting point; you can add or replace bindings via **Settings → Keyboard shortcuts**.
+Key bindings cover sessions, tabs, terminal, view, command window, Command Dock, and Settings. The defaults below are the starting point; you can add or replace bindings via **Settings → Keyboard shortcuts**.
 
 ### Sessions
 
@@ -121,6 +127,7 @@ Key bindings cover sessions, tabs, terminal, view, command window, and Settings.
 | Full screen | Alt+Enter |
 | Toggle Device Manager | Alt+M |
 | Command window | Alt+G |
+| Command Dock | Alt+J |
 
 ### Command window
 
@@ -129,6 +136,12 @@ Key bindings cover sessions, tabs, terminal, view, command window, and Settings.
 | Send to active session | Ctrl+Shift+T |
 | Send to visible sessions | Ctrl+Shift+B |
 | Send to all sessions | Ctrl+Shift+S |
+
+### Command Dock
+
+| Action | Default keys |
+| --- | --- |
+| Focus the command filter | Alt+Y |
 
 ### Application
 

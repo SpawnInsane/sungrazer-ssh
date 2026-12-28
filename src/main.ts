@@ -13,10 +13,11 @@ import { bindDeviceManager } from "./device-library";
 import { bindDeviceExport } from "./device-export";
 import { bindSavedSessions } from "./saved-sessions";
 import { bindSidebarLayout } from "./sidebar-layout";
-import { bindCommandLibrary, type CommandTarget } from "./command-library";
+import { expandSendString } from "./command-library";
+import { bindCommandDock } from "./command-dock";
 import { bindContextMenu, bindContextMenuControls, openContextMenu, type ContextAction } from "./context-menu";
 import { selectTabsToClose, type TabCloseScope } from "./tab-close";
-import { bindCredentialVault } from "./credential-vault";
+import { bindCredentialVault, savedLoginEnabled, savedLoginPickerVisible } from "./credential-vault";
 import { keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
 import type { SettingsLogin } from "./settings-export";
 import type { Layout, SessionDescriptor, Snapshot, TerminalSettings } from "./workspace";
@@ -316,7 +317,6 @@ function fillConnectionForm(
   element("reset-connection-defaults").hidden = !defaults;
   element("field-protocol").hidden = !quick;
   element("field-device-protocol").hidden = !device;
-  element("field-credential").hidden = !device || !desktop.isDesktop();
   element<HTMLSelectElement>("protocol").value = "ssh";
   element<HTMLSelectElement>("device-protocol").value = "ssh";
   element<HTMLDetailsElement>("connection-options").open = false;
@@ -373,7 +373,7 @@ function fillConnectionForm(
   (form.elements.namedItem("logMidnightRollover") as HTMLInputElement).checked = logging.midnightRollover;
   (form.elements.namedItem("logUniqueName") as HTMLInputElement).checked = logging.uniqueName;
   (form.elements.namedItem("logAppend") as HTMLInputElement).checked = logging.append;
-  if (device) credentialVault.showForDevice(profile?.credentialId ?? null);
+  if (device || quick) credentialVault.showForDevice(device ? profile?.credentialId ?? null : null);
   updateForwardFields();
   updateProtocolHint();
   renderKeyExchangeHint();
@@ -436,9 +436,7 @@ function updateProtocolHint() {
   const info = protocolInfo(select.value as SessionKind);
   const port = form.elements.namedItem("port") as HTMLInputElement;
   port.placeholder = info ? `Default ${info.defaultPort}` : "SSH default";
-  if (dialogMode === "device") {
-    element("field-credential").hidden = !desktop.isDesktop() || !info?.vault;
-  }
+  element("field-credential").hidden = !savedLoginPickerVisible(dialogMode, info?.vault === true, desktop.isDesktop());
 }
 deviceProtocol.addEventListener("change", updateProtocolHint);
 quickProtocol.addEventListener("change", updateProtocolHint);
@@ -494,6 +492,10 @@ form.addEventListener("submit", async (event) => {
     formError.hidden = false;
     return;
   }
+  const quick = dialogMode === "quick";
+  const kind = element<HTMLSelectElement>("protocol").value as SessionKind;
+  const protocol = (quick ? kind : element<HTMLSelectElement>("device-protocol").value) as SessionKind;
+  const usesVaultLogin = savedLoginEnabled(dialogMode, protocolInfo(protocol)?.vault === true);
   const endpoint: Endpoint = {
     host: value("host"),
     username: value("username"),
@@ -501,7 +503,7 @@ form.addEventListener("submit", async (event) => {
     terminal,
     logon,
     logging,
-    credentialId: dialogMode === "device" ? value("credentialId") || null : null,
+    credentialId: usesVaultLogin ? value("credentialId") || null : null,
     options: {
       identityFile: value("identityFile"), certificateFile: value("certificateFile"), jumpHost: value("jumpHost"),
       keepAlive: number("keepAlive"), socksPort: number("socksPort"),
@@ -513,8 +515,6 @@ form.addEventListener("submit", async (event) => {
       } : null,
     },
   };
-  const quick = dialogMode === "quick";
-  const kind = element<HTMLSelectElement>("protocol").value as SessionKind;
   if (quick && availableSessionSlots() < 1) {
     formError.textContent = "Close a session before connecting.";
     formError.hidden = false;
@@ -539,7 +539,6 @@ form.addEventListener("submit", async (event) => {
       message("Connection defaults saved.");
       return;
     }
-    const protocol = (quick ? kind : element<HTMLSelectElement>("device-protocol").value) as SessionKind;
     const saved = await desktop.saveProfile(editing?.id ?? null, {
       ...endpoint, name: value("name"), group: value("group"), description: value("description"), protocol,
     });
@@ -1227,8 +1226,10 @@ const pasteOptions = element("paste-options");
 const pasteSkipConfirm = element<HTMLInputElement>("paste-skip-confirm");
 const pasteDelayEnable = element<HTMLInputElement>("paste-delay-enable");
 const pasteDelay = element<HTMLInputElement>("paste-delay");
+const pasteCancelButton = pasteDialog.querySelector<HTMLButtonElement>('[data-dismiss="paste-dialog"]');
 let pasteSession: Session | null = null;
 let pasteMode = false;
+let pendingClipboardCommand: { resolve: () => void; reject: (error: Error) => void } | null = null;
 
 /** Multiline pastes are confirmed unless the operator turned the prompt off. */
 function confirmMultilinePaste(): boolean {
@@ -1260,6 +1261,7 @@ function refreshPasteSummary(): void {
 function reviewInput(session: Session, text = "", paste = false, commandName?: string) {
   pasteSession = session;
   pasteMode = paste;
+  pasteText.readOnly = false;
   pasteText.value = text;
   element("paste-title").textContent = commandName ? `Review ${commandName}` : paste ? "Confirm multi-line paste" : "Compose terminal input";
   element("paste-confirm").textContent = paste ? "Paste" : "Send";
@@ -1282,6 +1284,45 @@ function reviewInput(session: Session, text = "", paste = false, commandName?: s
   refreshPasteSummary();
   pasteDialog.showModal();
   pasteText.focus();
+}
+
+/**
+ * Confirm a command that pastes the local clipboard with the Send String \v
+ * code. The dialog shows every destination and the clipboard snapshot before
+ * any input is queued.
+ */
+function reviewClipboardCommand(targets: Session[], body: string, clipboardText: string): Promise<void> {
+  if (pendingClipboardCommand) {
+    pendingClipboardCommand.reject(new Error("Clipboard command replaced."));
+    pendingClipboardCommand = null;
+  }
+  if (pasteDialog.open) pasteDialog.close();
+  pasteSession = null;
+  pasteMode = false;
+  pasteText.readOnly = true;
+  element("paste-title").textContent = "Confirm clipboard command";
+  element("paste-confirm").textContent = "Send";
+  element("paste-target").textContent =
+    `Target${targets.length === 1 ? "" : "s"}: ${targets.map((session) => `${session.name} · ${destination(session)}`).join("; ")}`;
+  rememberInput.checked = false;
+  element("remember-input-label").hidden = true;
+  element("composer-history-label").hidden = true;
+  pasteOptions.hidden = true;
+  pasteSummary.hidden = true;
+  pasteSkipConfirm.checked = false;
+  pasteDelayEnable.checked = false;
+  pasteDelayEnable.disabled = false;
+  pasteDelay.value = "0";
+  pasteDelay.disabled = true;
+  pasteText.value = `Command: ${body}\n\nClipboard:\n${clipboardText}`;
+  return new Promise((resolve, reject) => {
+    pendingClipboardCommand = {
+      resolve,
+      reject,
+    };
+    pasteDialog.showModal();
+    pasteCancelButton?.focus();
+  });
 }
 pasteText.addEventListener("input", refreshPasteSummary);
 pasteDelayEnable.addEventListener("change", () => {
@@ -1406,6 +1447,15 @@ async function pasteClipboard(session: Session, known: string): Promise<void> {
 }
 
 element("paste-confirm").addEventListener("click", () => {
+  if (pendingClipboardCommand) {
+    const pending = pendingClipboardCommand;
+    pendingClipboardCommand = null;
+    pasteText.readOnly = false;
+    pasteText.value = "";
+    pasteDialog.close();
+    pending.resolve();
+    return;
+  }
   const session = pasteSession;
   const text = pasteText.value;
   const remember = rememberInput.checked;
@@ -1427,10 +1477,29 @@ element("paste-confirm").addEventListener("click", () => {
   }
 });
 pasteDialog.addEventListener("close", () => {
+  // A close() followed immediately by showModal() queues a stale close event
+  // with the dialog already open again; keep the reopened dialog's state.
+  if (pasteDialog.open) return;
+  const pending = pendingClipboardCommand;
+  pendingClipboardCommand = null;
+  pasteText.readOnly = false;
   pasteText.value = "";
   pasteSession = null;
   pasteMode = false;
+  if (pending) pending.reject(new Error("Clipboard command cancelled."));
 });
+function cancelClipboardCommand(): void {
+  const pending = pendingClipboardCommand;
+  if (!pending) return;
+  pendingClipboardCommand = null;
+  pasteText.readOnly = false;
+  pasteText.value = "";
+  pasteSession = null;
+  pasteMode = false;
+  pending.reject(new Error("Clipboard command cancelled."));
+}
+pasteCancelButton?.addEventListener("click", cancelClipboardCommand);
+pasteDialog.addEventListener("cancel", cancelClipboardCommand);
 
 const renameTabDialog = element<HTMLDialogElement>("rename-tab-dialog");
 const renameTabName = element<HTMLInputElement>("rename-tab-name");
@@ -1464,17 +1533,6 @@ element("rename-tab-form").addEventListener("submit", (event) => {
 
 function assertSessionReady(session: Session) {
   if (session.removed || session.state !== "open") throw new Error("This session is no longer open.");
-}
-
-function commandTarget(session: Session): CommandTarget {
-  const ready = () => !session.removed && session.state === "open";
-  return {
-    ready,
-    review: (name, body) => {
-      assertSessionReady(session);
-      reviewInput(session, body, false, name);
-    },
-  };
 }
 
 function showSessionMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement, session: Session) {
@@ -1516,9 +1574,10 @@ function showSessionMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement,
     ],
     edits,
     [
-      { label: "Saved commands…", disabled: session.state !== "open", run: () => {
+      { label: "Command Dock…", disabled: session.state !== "open", run: () => {
         assertSessionReady(session);
-        openCommandLibrary(commandTarget(session));
+        selectSession(session);
+        commandDock.open();
       } },
       { label: "Save transcript…", run: () => session.removed ? undefined : saveText("transcript", getTranscript(session.terminal)) },
     ],
@@ -1564,9 +1623,10 @@ function showTerminalMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement
         assertSessionReady(session);
         reviewInput(session);
       } },
-      { label: "Saved commands…", disabled: session.state !== "open", run: () => {
+      { label: "Command Dock…", disabled: session.state !== "open", run: () => {
         assertSessionReady(session);
-        openCommandLibrary(commandTarget(session));
+        selectSession(session);
+        commandDock.open();
       } },
     ],
   ], (error) => message(errorMessage(error)));
@@ -3018,7 +3078,6 @@ const settingsHandle = bindSettingsWindow({
     refreshTerminalSettings();
     if (sectionId === "updates") void checkForUpdates(false);
     else if (sectionId === "connection") prepareDefaultsPane();
-    else if (sectionId === "commands") commandLibrary.open();
     else if (sectionId === "keywords") keywordEditor.open();
     else if (sectionId === "vault") credentialVault.open();
     else if (sectionId === "known-hosts") knownHosts.open();
@@ -3031,12 +3090,6 @@ const settingsHandle = bindSettingsWindow({
 
 function openSettings(sectionId?: string): void {
   settingsHandle.open(sectionId);
-}
-
-/** Open the command library section, optionally for a specific session. */
-function openCommandLibrary(target?: CommandTarget | null): void {
-  openSettings("commands");
-  commandLibrary.open(target ?? undefined);
 }
 
 const notesText = element<HTMLTextAreaElement>("notes-text");
@@ -3248,9 +3301,11 @@ const shortcutActions: Record<string, () => void> = {
   "view.fullScreen": () => void toggleFullScreen(),
   "view.sidebar": () => sidebarLayout?.toggle(),
   "view.commandWindow": () => commandWindow.toggle(),
+  "view.commandDock": () => commandDock.toggle(),
   "command.active": () => openCommandFor("active"),
   "command.visible": () => openCommandFor("visible"),
   "command.all": () => openCommandFor("all"),
+  "commandDock.filter": () => commandDock.focusFilter(),
   "app.settings": () => openSettings(),
 };
 
@@ -3355,15 +3410,50 @@ function sendToScope(scope: SendScope, text: string): number {
   return targets.length;
 }
 
+async function sendCommandToScope(scope: SendScope, body: string, appendEnter: boolean): Promise<number> {
+  let targets = scopeSessions(scope);
+  if (!targets.length) return 0;
+  const parts = expandSendString(body, appendEnter);
+  let clipboardText: string | null = null;
+  if (parts.some((part) => part.type === "clipboard")) {
+    clipboardText = await readClipboardText();
+    if (clipboardText === null) throw new Error("Could not read the clipboard.");
+    targets = targets.filter((session) => !session.removed && session.state === "open");
+    if (!targets.length) return 0;
+    await reviewClipboardCommand(targets, body, clipboardText);
+    targets = targets.filter((session) => !session.removed && session.state === "open");
+    if (!targets.length) return 0;
+  }
+  const encoder = new TextEncoder();
+  for (const part of parts) {
+    if (part.type === "pause") {
+      await new Promise((resolve) => window.setTimeout(resolve, part.ms));
+      targets = targets.filter((session) => !session.removed && session.state === "open");
+    } else {
+      const bytes = part.type === "clipboard" ? encoder.encode(clipboardText ?? "") : part.bytes;
+      if (!bytes.length) continue;
+      for (const session of targets) queueInput(session, bytes);
+    }
+  }
+  return targets.length;
+}
+
 const commandWindow = bindCommandWindow({
   send: sendToScope,
   count: (scope) => scopeSessions(scope).length,
 });
-const commandLibrary = bindCommandLibrary(() => {
-  if (active) return commandTarget(active);
-  return sessions.some((session) => session.state === "open")
-    ? { ready: () => true, review: (_name: string, body: string) => commandWindow.insert(body) }
-    : null;
+const commandDock = bindCommandDock({
+  send: sendCommandToScope,
+  review: (body, name) => {
+    const session = active;
+    if (!session || session.removed || session.state !== "open") return false;
+    reviewInput(session, body, false, name);
+    return true;
+  },
+  count: (scope) => scopeSessions(scope).length,
+  focusSession: () => {
+    if (active && !active.removed && active.state === "open") active.terminal.focus();
+  },
 });
 bindContextMenuControls();
 const sidebarLayout = bindSidebarLayout();
