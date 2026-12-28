@@ -241,7 +241,10 @@ while it is open.
   `Lab / Switches`, or create the folder from the sidebar first.
 - **Express connect** opens a one-time connection using a hostname, IP address, or
   OpenSSH config alias. Choose **SSH**, **SFTP**, **Telnet**, or **Raw TCP**.
-  Select **Save to device library** to create a profile and connect in one step.
+  For SSH and SFTP in the desktop app, pick a **Saved login** from the credential
+  vault to use it for that connection. Select **Save to device library** to create
+  a profile and connect in one step; ticking it also stores the saved-login
+  binding.
 - **Double-click** a saved device, or press **Enter** on it, to connect. A
   folder's arrow expands or collapses it, and folder actions can connect every
   device in a folder and its subfolders.
@@ -540,8 +543,8 @@ them for those devices.
 ## Credentials
 
 Open **Settings → Credential vault**, then select a saved login in the device
-editor. A username on the saved login takes precedence over the device
-username.
+editor or in **Express connect** (SSH and SFTP, desktop app only). A username on
+the saved login takes precedence over the device username.
 Passwords are stored in the operating system credential store: an unlocked
 Secret Service on Linux, Keychain on macOS, Credential Manager on Windows.
 Device backups omit passwords and local vault references unless you choose
@@ -552,8 +555,11 @@ Saved passwords require a direct SSH or SFTP connection and an OpenSSH client
 with `SSH_ASKPASS` support. On the first connection, compare the fingerprint in
 the host key dialog with a trusted source before selecting **Trust host key**.
 OpenSSH records the accepted key and continues the connection with the saved
-password. Use **Connect manually** or **Express connect** for jump hosts,
-keyboard-interactive authentication, or MFA.
+password. In the desktop app, **Express connect** can also use a saved login for
+direct SSH or SFTP password authentication, with the same `SSH_ASKPASS` limits;
+ticking **Save to device library** also stores the binding on the new device.
+Jump hosts, keyboard-interactive authentication, and MFA still require **Connect
+manually** or **Express connect** without a saved login.
 
 ## Sync across computers
 
