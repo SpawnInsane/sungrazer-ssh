@@ -1382,7 +1382,10 @@ dialog::backdrop { background: var(--backdrop); }
 }
 
 /* Keyboard shortcuts pane: grouped actions with editable key caps. */
-.shortcut-list { display: grid; gap: 0; padding-right: 4px; }
+/* The list fills the pane height through settings-scroll; without start
+   alignment the grid stretches its auto rows and pushes filtered results
+   apart when only a few rows match. */
+.shortcut-list { display: grid; align-content: start; gap: 0; padding-right: 4px; }
 .shortcut-group {
   margin: 14px 0 2px;
   color: var(--muted-dim);
