@@ -22,6 +22,7 @@ import {
 import { bindCommandDock } from "./command-dock";
 import { bindContextMenu, bindContextMenuControls, openContextMenu, type ContextAction } from "./context-menu";
 import { selectTabsToClose, type TabCloseScope } from "./tab-close";
+import { isReconnectOnEnter } from "./reconnect-input";
 import { bindCredentialVault, savedLoginEnabled, savedLoginPickerVisible, vaultLogins } from "./credential-vault";
 import { keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
 import type { SettingsLogin } from "./settings-export";
@@ -1030,6 +1031,14 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
   fitTerminals(true);
   if (!findBar.hidden) findInTerminal();
   terminal.onData((text) => {
+    // Enter on a disconnected tab reconnects it, matching the Reconnect action.
+    if (isReconnectOnEnter(session.state, text)) {
+      queueMicrotask(() => {
+        if (session !== active || session.removed || session.state !== "ended") return;
+        reconnectSession(session);
+      });
+      return;
+    }
     // Typing abandons a paced paste, so a long multiline paste can always be
     // stopped from the keyboard.
     cancelPasteJob(session);

@@ -396,7 +396,8 @@ in the terminal.
 - **Layout** switches between tabs, columns, and rows.
 - **Active sessions** filters sessions, disconnects, reconnects, or closes them
   in bulk, and clones or reorders a selected session. Disconnecting keeps the
-  output visible; reconnecting or cloning starts a fresh terminal.
+  output visible; reconnecting or cloning starts a fresh terminal. Press
+  **Enter** in a disconnected tab to reconnect it.
 - **Workspace snapshots** save session definitions plus the tab or tile layout.
   Enter a new name to save, rename, or duplicate a snapshot. **Replace from
   current** captures the current sessions and layout under the selected
