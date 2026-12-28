@@ -512,7 +512,9 @@ The status bar shows how the session you are viewing is protected.
   `\t` (tab), `\e` (escape), `\b` (backspace), `\\` (backslash), `\p` (one-second
   pause), `\v` (paste the clipboard), and octal codes such as `\033`; literal
   line breaks also send Enter, and **Append Enter** adds a trailing carriage
-  return without doubling one trailing newline.
+  return without doubling one trailing newline. A command that uses `\v` shows
+  the destinations and clipboard contents and asks for confirmation before
+  sending.
 - **Settings → Command Dock** has Import commands and Export commands for JSON
   backups (version 1; older command backups still import). Backups include
   folders, icon colour, description, and Append Enter. Commands and panel state
