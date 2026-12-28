@@ -17,6 +17,21 @@ function positiveSetting(value, fallback) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 const BILLING_LOGIN_URL = 'https://billing.stripe.com/p/login/eVqdR9gGU7g1gVn0sH1Jm00';
+const HSTS_VALUE = 'max-age=31536000; includeSubDomains';
+
+function withSecurityHeaders(response) {
+  response.headers.set('Strict-Transport-Security', HSTS_VALUE);
+  return response;
+}
+
+function plainHttpRedirect(url) {
+  if (url.protocol !== 'http:') return null;
+  const secureUrl = new URL(url);
+  secureUrl.protocol = 'https:';
+  return withSecurityHeaders(
+    new Response(null, { status: 308, headers: { Location: secureUrl.toString() } })
+  );
+}
 
 const PAGE_STYLE = `
   :root { color-scheme: dark; }
@@ -1044,13 +1059,7 @@ export function createWorker(config = {}) {
     return jsonResponse(200, { url: session.url });
   }
 
-  async function handle(request) {
-    let url;
-    try {
-      url = new URL(request.url);
-    } catch {
-      return jsonResponse(400, { error: 'bad request' });
-    }
+  async function route(request, url) {
     const path = url.pathname;
 
     if (path === '/health') return textResponse(200, 'ok');
@@ -1070,16 +1079,50 @@ export function createWorker(config = {}) {
     return jsonResponse(404, { error: 'not found' });
   }
 
+  async function handle(request) {
+    let url;
+    try {
+      url = new URL(request.url);
+    } catch {
+      return withSecurityHeaders(jsonResponse(400, { error: 'bad request' }));
+    }
+    // Never process credentials or account traffic over cleartext: send every
+    // plain-HTTP request to the same URL on HTTPS and pin HTTPS with HSTS.
+    const redirect = plainHttpRedirect(url);
+    if (redirect) return redirect;
+    try {
+      return withSecurityHeaders(await route(request, url));
+    } catch {
+      console.error('request failed');
+      return withSecurityHeaders(jsonResponse(500, { error: 'internal error' }));
+    }
+  }
+
   return handle;
 }
 
 export default {
   async fetch(request, env, ctx) {
+    let url;
+    try {
+      url = new URL(request.url);
+    } catch {
+      return withSecurityHeaders(
+        new Response(JSON.stringify({ error: 'bad request' }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      );
+    }
+    const redirect = plainHttpRedirect(url);
+    if (redirect) return redirect;
     if (!env || !env.DB || typeof env.DB.prepare !== 'function') {
-      return new Response(JSON.stringify({ error: 'D1 binding DB is not configured' }), {
-        status: 500,
-        headers: { 'Content-Type': 'application/json' }
-      });
+      return withSecurityHeaders(
+        new Response(JSON.stringify({ error: 'D1 binding DB is not configured' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      );
     }
     const worker = createWorker({
       env,

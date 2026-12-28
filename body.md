@@ -4,3 +4,4 @@
 - Filtered shortcut results stay directly under their group heading instead of spreading across the pane.
 - Commands that paste the clipboard with `\v` now show the destinations and clipboard contents and ask you to confirm before sending.
 - Overlapping clipboard command prompts keep the newest command and let you confirm or cancel it normally.
+- Sungrazer Sync now enforces HTTPS end to end: plain-HTTP requests to the relay and billing host redirect to HTTPS before any account, recovery, or billing request is handled, and sungrazer.dev, docs.sungrazer.dev, sync.sungrazer.dev, and billing.sungrazer.dev send Strict-Transport-Security so browsers pin HTTPS.
