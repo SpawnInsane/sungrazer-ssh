@@ -20,9 +20,9 @@
 <p align="center">
   <a href="https://github.com/SpawnInsane/sungrazer-ssh/releases/latest"><img src="https://img.shields.io/github/v/release/SpawnInsane/sungrazer-ssh?display_name=tag&amp;sort=semver&amp;label=stable&amp;color=1f6feb" alt="Latest stable release version"></a>
   <a href="https://github.com/SpawnInsane/sungrazer-ssh/releases"><img src="https://img.shields.io/github/v/release/SpawnInsane/sungrazer-ssh?include_prereleases&amp;display_name=tag&amp;sort=semver&amp;label=pre-release&amp;color=orange" alt="Latest pre-release version"></a>
-  <a href="https://github.com/SpawnInsane/sungrazer-ssh/releases/latest"><img src="https://img.shields.io/badge/Windows-x64-0078D4?logo=windows&amp;logoColor=white" alt="Windows x64 installer"></a>
-  <a href="https://github.com/SpawnInsane/sungrazer-ssh/releases/latest"><img src="https://img.shields.io/badge/macOS-universal-555555?logo=apple&amp;logoColor=white" alt="macOS universal installer"></a>
-  <a href="https://github.com/SpawnInsane/sungrazer-ssh/releases/latest"><img src="https://img.shields.io/badge/Linux-x64-FCC624?logo=linux&amp;logoColor=black" alt="Linux x64 installer"></a>
+  <a href="https://github.com/SpawnInsane/sungrazer-ssh/actions/workflows/bumpversion.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/SpawnInsane/sungrazer-ssh/installer-status-windows.yml?branch=main&amp;label=Windows%20x64&amp;logo=windows&amp;logoColor=white" alt="Windows x64 installer build status on main"></a>
+  <a href="https://github.com/SpawnInsane/sungrazer-ssh/actions/workflows/bumpversion.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/SpawnInsane/sungrazer-ssh/installer-status-macos.yml?branch=main&amp;label=macOS%20universal&amp;logo=apple&amp;logoColor=white" alt="macOS universal installer build status on main"></a>
+  <a href="https://github.com/SpawnInsane/sungrazer-ssh/actions/workflows/bumpversion.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/SpawnInsane/sungrazer-ssh/installer-status-linux.yml?branch=main&amp;label=Linux%20x64&amp;logo=linux&amp;logoColor=black" alt="Linux x64 installer build status on main"></a>
 </p>
 
 ---

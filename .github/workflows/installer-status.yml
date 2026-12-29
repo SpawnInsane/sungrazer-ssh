@@ -1,0 +1,72 @@
+name: Installer status
+
+# Shared by the three installer-status-*.yml badge workflows. GitHub's
+# workflow badge reports a whole workflow file and cannot address one job of
+# a matrix or a reusable workflow, so each README installer badge reads the
+# pass/fail status of its own reporter workflow, which mirrors the packaging
+# job for one platform from the latest main-branch release build. Read-only:
+# it lists workflow runs and their jobs with actions: read, checks out no
+# code, and touches no artifacts or secrets.
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        description: Platform key of the packaging job in build-installers.yml
+        required: true
+        type: string
+
+permissions:
+  actions: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Mirror the latest ${{ inputs.package }} installer build on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PACKAGE: ${{ inputs.package }}
+          JOB_NAME: build_installers / Package ${{ inputs.package }}
+        run: |
+          set -euo pipefail
+
+          api() {
+            local attempt out
+            for attempt in 1 2 3 4 5; do
+              if out="$(gh api "$1")"; then
+                printf '%s' "${out}"
+                return 0
+              fi
+              echo "GitHub API request failed (attempt ${attempt}/5): $1" >&2
+              sleep $((attempt * 3))
+            done
+            return 1
+          }
+
+          # Newest first. A documentation-only promotion runs Bump version
+          # without packaging anything, so keep looking for the latest run
+          # that actually built installers; a promotion that changes no
+          # program must not change a badge.
+          runs="$(api "repos/${REPO}/actions/workflows/bumpversion.yml/runs?branch=main&per_page=50" \
+            | jq -r '.workflow_runs | sort_by(.created_at) | reverse | .[].id')"
+
+          for run in ${runs}; do
+            jobs="$(api "repos/${REPO}/actions/runs/${run}/jobs?filter=latest&per_page=100")"
+            conclusion="$(printf '%s' "${jobs}" \
+              | jq -r --arg name "${JOB_NAME}" '[.jobs[] | select(.name == $name)][0].conclusion // empty')"
+            if [ -z "${conclusion}" ]; then
+              continue
+            fi
+            if [ "${conclusion}" = "success" ]; then
+              echo "${JOB_NAME} succeeded in run ${run}."
+              exit 0
+            fi
+            echo "${JOB_NAME} concluded ${conclusion} in run ${run}."
+            exit 1
+          done
+
+          echo "No main-branch run with a ${JOB_NAME} job was found." >&2
+          exit 1
