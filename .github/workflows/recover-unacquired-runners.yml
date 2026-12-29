@@ -1,0 +1,82 @@
+name: Recover unacquired runners
+
+# GitHub-hosted macOS arm64 runners are intermittently short of capacity: a
+# job waits about 15 minutes for a machine and is then cancelled before any
+# step runs, annotated "The job was not acquired by Runner of type hosted
+# even after multiple attempts". Re-run the failed jobs of a release build
+# when, and only when, a job was cancelled that way, a bounded number of
+# times, so a capacity shortfall does not leave a release half-built. A job
+# that actually ran and failed carries no such annotation and stays failed.
+# The workflow checks out no code: it reads the triggering run's jobs and
+# check-run annotations, then calls the re-run endpoint. It only follows the
+# release workflows, whose runs come from pushes to main or pre-release or
+# a manual dispatch by a user with write access.
+
+on:
+  workflow_run:
+    workflows:
+      - Build desktop installers
+      - Pre-release build
+      - Bump version
+    types:
+      - completed
+
+permissions:
+  actions: write
+  checks: read
+
+concurrency:
+  group: recover-unacquired-runners-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  rerun:
+    # GitHub cancels a starved job after about 15 minutes; eight attempts
+    # cover the observed multi-attempt waits without retrying indefinitely.
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.run_attempt < 8
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run a build whose hosted runner was never acquired
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+
+          # Jobs cancelled before their first step, with the check-run id
+          # taken from the API URL. Skipped jobs are never "cancelled", so
+          # they do not match.
+          candidates="$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/attempts/${ATTEMPT}/jobs" \
+            --jq '.jobs[]
+              | select(.conclusion == "cancelled" and (.steps | length) == 0 and .check_run_url != null)
+              | "\(.id) \(.check_run_url | split("/") | last)"')"
+
+          unacquired=false
+          while read -r job_id check_run_id; do
+            [ -n "${job_id:-}" ] || continue
+            if gh api "repos/${REPO}/check-runs/${check_run_id}/annotations" \
+              --jq 'any(.[]; .message | contains("not acquired by Runner of type hosted"))' | grep -qx true; then
+              echo "Job ${job_id} was cancelled without an acquired hosted runner."
+              unacquired=true
+            fi
+          done <<< "${candidates}"
+
+          if [ "${unacquired}" != true ]; then
+            echo "No job in ${RUN_ID} attempt ${ATTEMPT} was cancelled for want of a hosted runner; nothing to retry."
+            exit 0
+          fi
+
+          # Re-read the run before re-running so an overlapping event or a
+          # manual re-run cannot start a second attempt on top of the first.
+          read -r current_attempt current_status < <(gh api "repos/${REPO}/actions/runs/${RUN_ID}" --jq '"\(.run_attempt) \(.status)"')
+          if [ "${current_attempt}" != "${ATTEMPT}" ] || [ "${current_status}" != "completed" ]; then
+            echo "Run ${RUN_ID} is already at attempt ${current_attempt} (${current_status}); leaving it alone."
+            exit 0
+          fi
+
+          gh run rerun "${RUN_ID}" --repo "${REPO}" --failed
