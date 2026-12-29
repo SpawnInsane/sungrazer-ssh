@@ -1,0 +1,27 @@
+name: Linux installer
+
+# Status badge source for the Linux x64 installer on main. GitHub's
+# workflow badge cannot target one job of a matrix or of a reusable
+# workflow, so this reporter workflow mirrors that platform's packaging
+# result as its own pass/fail status. The reporting logic lives in
+# installer-status.yml; GitHub reads the workflow_run trigger only from the
+# default branch, so the badge starts reporting once main carries it.
+
+on:
+  workflow_run:
+    workflows:
+      - Bump version
+    types:
+      - completed
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  actions: read
+
+jobs:
+  status:
+    uses: ./.github/workflows/installer-status.yml
+    with:
+      package: linux-x64

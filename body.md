@@ -8,3 +8,4 @@
 - Sungrazer Sync now enforces HTTPS end to end: plain-HTTP requests to the relay and billing host redirect to HTTPS before any account, recovery, or billing request is handled, and sungrazer.dev, docs.sungrazer.dev, sync.sungrazer.dev, and billing.sungrazer.dev send Strict-Transport-Security so browsers pin HTTPS.
 - Pressing Enter in a disconnected tab reconnects it.
 - The Command Dock settings pane no longer shows a stray escape-code hint line.
+- The README's Windows x64, macOS universal, and Linux x64 installer badges now show whether the latest main-branch build of each installer passed or failed, instead of a fixed platform label.
