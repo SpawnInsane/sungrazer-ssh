@@ -8,3 +8,4 @@
 - Sungrazer Sync now enforces HTTPS end to end: plain-HTTP requests to the relay and billing host redirect to HTTPS before any account, recovery, or billing request is handled, and sungrazer.dev, docs.sungrazer.dev, sync.sungrazer.dev, and billing.sungrazer.dev send Strict-Transport-Security so browsers pin HTTPS.
 - Pressing Enter in a disconnected tab reconnects it.
 - The Command Dock settings pane no longer shows a stray escape-code hint line.
+- A release build whose macOS installer job is cancelled before GitHub assigns it a hosted runner is now retried automatically, up to eight attempts, instead of waiting for a manual re-run; a build that actually failed is left failed.
