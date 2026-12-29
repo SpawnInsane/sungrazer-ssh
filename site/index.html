@@ -185,7 +185,7 @@
               <h3>One command. Every session.</h3>
               <p>Send typed text or a saved command to the active session, the visible sessions, or every open session — with a local history of what was sent and a target preview before it goes.</p>
               <ul class="tick-list">
-                <li>Saved commands in folders with JSON backup and import</li>
+                <li>Saved commands in the Command Dock with JSON backup and import</li>
                 <li>Reusable buttons that send text to a chosen scope</li>
                 <li>Multiline paste review with optional line-by-line pacing</li>
               </ul>
@@ -258,7 +258,7 @@
           <div class="showcase-tabs" role="tablist" aria-label="Feature showcase">
             <button type="button" role="tab" id="tab-library" aria-controls="panel-library" aria-selected="true" data-tab="library">Device library</button>
             <button type="button" role="tab" id="tab-workspaces" aria-controls="panel-workspaces" aria-selected="false" data-tab="workspaces" tabindex="-1">Workspaces</button>
-            <button type="button" role="tab" id="tab-commands" aria-controls="panel-commands" aria-selected="false" data-tab="commands" tabindex="-1">Command library</button>
+            <button type="button" role="tab" id="tab-commands" aria-controls="panel-commands" aria-selected="false" data-tab="commands" tabindex="-1">Command Dock</button>
             <button type="button" role="tab" id="tab-badge" aria-controls="panel-badge" aria-selected="false" data-tab="badge" tabindex="-1">Security badge</button>
             <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" data-tab="settings" tabindex="-1">Settings</button>
             <button type="button" role="tab" id="tab-updates" aria-controls="panel-updates" aria-selected="false" data-tab="updates" tabindex="-1">Updates</button>
@@ -303,19 +303,19 @@
 
             <section class="showcase-panel" id="panel-commands" role="tabpanel" aria-labelledby="tab-commands" data-panel="commands" hidden>
               <div class="panel-copy">
-                <h3>Reusable commands, safely sent</h3>
-                <p>Keep runbooks in folders, review before sending, and target the right terminal. Multiline clipboard pastes ask for confirmation and show how many lines will run.</p>
+                <h3>Commands, one click away</h3>
+                <p>The Command Dock sits on the right edge with a Commands rail that stays in reach while the panel is closed. Open it with Alt+J or the rail, organise runbooks in nested folders with coloured icons, and send to the active, visible, or all open sessions.</p>
                 <ul class="tick-list">
-                  <li>JSON backup and import for the whole library</li>
-                  <li>Button bar for the commands you run daily</li>
-                  <li>Optional per-line delay for slow or busy consoles</li>
+                  <li>Nested folders, coloured icons, and a filter that matches labels, text, and folders</li>
+                  <li>Function types beyond text: saved-login credentials, key sequences, scripts, and applications</li>
+                  <li>JSON backup and import, with version 1 backups still supported</li>
                 </ul>
               </div>
-              <figure class="panel-shot">
-                <button class="zoom-shot" type="button" aria-label="Open larger view of the Command library screenshot">
-                  <img src="assets/media/command-library.png" width="1244" height="1162" loading="lazy" alt="The Command library settings pane with reusable commands in folders and Review, Edit and Remove actions">
+              <figure class="panel-shot panel-shot-rail">
+                <button class="zoom-shot zoom-shot-rail" type="button" aria-label="Open larger view of the Command Dock screenshot">
+                  <img src="assets/media/command-dock.png" width="720" height="1800" loading="lazy" alt="The Command Dock panel with its minimize button, toolbar, filter field, and a folder tree of saved commands with coloured terminal icons">
                 </button>
-                <figcaption>Command library: folders of saved commands with review before sending.</figcaption>
+                <figcaption>Command Dock: nested folders of saved commands, one click from any session.</figcaption>
               </figure>
             </section>
 
@@ -340,7 +340,7 @@
             <section class="showcase-panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" data-panel="settings" hidden>
               <div class="panel-copy">
                 <h3>Every option, searchable</h3>
-                <p>A Settings window with a pinned search field covers terminal appearance, keyboard shortcuts, key exchange, command library, keyword highlighting, credential vault, known hosts, imports and exports, diagnostics, and updates.</p>
+                <p>A Settings window with a pinned search field covers terminal appearance, keyboard shortcuts, key exchange, Command Dock, keyword highlighting, credential vault, known hosts, imports and exports, diagnostics, and updates.</p>
                 <ul class="tick-list">
                   <li>Remap every command with chord capture and conflict handoff</li>
                   <li>Keyword sets with colour, bold, reverse, underline, blink, regex</li>
