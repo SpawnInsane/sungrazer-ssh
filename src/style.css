@@ -87,6 +87,14 @@
   --dot: #8192a5;
   --code-bg: #162233;
   --focus-ring: #6be6b7;
+  --command-color-red: #ff9c9c;
+  --command-color-orange: #ffbe7d;
+  --command-color-yellow: #f3dc7c;
+  --command-color-green: #86e8ae;
+  --command-color-teal: #6be6b7;
+  --command-color-blue: #82beff;
+  --command-color-purple: #c9a3ff;
+  --command-color-pink: #ffa4d2;
   color: var(--text);
   background: var(--bg);
 }
@@ -158,6 +166,14 @@
   --dot: #7b8ea3;
   --code-bg: #e8eef6;
   --focus-ring: #0c6b52;
+  --command-color-red: #b42318;
+  --command-color-orange: #a84a00;
+  --command-color-yellow: #7a5a00;
+  --command-color-green: #17653c;
+  --command-color-teal: #0c6b52;
+  --command-color-blue: #1d5fa8;
+  --command-color-purple: #6236a8;
+  --command-color-pink: #9c2f6f;
 }
 
 * { box-sizing: border-box; }
@@ -182,9 +198,15 @@ svg { display: block; flex: none; }
   min-height: 100vh;
   height: 100vh;
   display: grid;
-  grid-template-columns: var(--sidebar-width, clamp(208px, 24vw, 280px)) minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width, clamp(208px, 24vw, 280px)) minmax(0, 1fr) 34px;
 }
-.app-shell.sidebar-collapsed { grid-template-columns: 34px minmax(0, 1fr); }
+.app-shell.command-dock-open {
+  grid-template-columns: var(--sidebar-width, clamp(208px, 24vw, 280px)) minmax(0, 1fr) var(--command-dock-width, clamp(240px, 22vw, 340px));
+}
+.app-shell.sidebar-collapsed { grid-template-columns: 34px minmax(0, 1fr) 34px; }
+.app-shell.command-dock-open.sidebar-collapsed {
+  grid-template-columns: 34px minmax(0, 1fr) var(--command-dock-width, clamp(240px, 22vw, 340px));
+}
 .app-shell.sidebar-collapsed .sidebar { display: none; }
 .sidebar, .workspace { min-height: 0; }
 .sidebar {
@@ -229,6 +251,27 @@ svg { display: block; flex: none; }
 .sidebar-expand:hover { color: var(--text-strong); background: var(--hover); }
 .sidebar-expand svg { width: 18px; height: 18px; }
 .sidebar-expand-label {
+  writing-mode: vertical-rl;
+  font-size: 11px;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+.command-dock-expand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 14px 0;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  cursor: pointer;
+}
+.command-dock-expand:hover { color: var(--text-strong); background: var(--hover); }
+.command-dock-expand svg { width: 18px; height: 18px; }
+.command-dock-expand-label {
   writing-mode: vertical-rl;
   font-size: 11px;
   letter-spacing: .12em;
@@ -466,6 +509,154 @@ input::placeholder { color: var(--placeholder); opacity: 1; }
 }
 .quick-connect:hover { background: var(--hover); }
 .quick-connect svg { color: var(--accent); width: 15px; height: 15px; }
+
+/* ---- Command Dock ------------------------------------------------ */
+.command-dock-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+}
+.command-dock-panel[hidden] { display: none; }
+.command-dock-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 20px 12px 8px 16px;
+}
+.command-dock-header h2 { font-size: 14px; font-weight: 650; min-width: 0; }
+.command-dock-header .icon-button { width: 28px; height: 28px; }
+.command-dock-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  padding: 5px 10px;
+  border-top: 1px solid var(--line-soft);
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--bar);
+}
+.command-dock-toolbar .icon-button { width: 28px; height: 28px; border-radius: 6px; color: var(--text-soft); }
+.command-dock-toolbar .icon-button:hover:not(:disabled) { color: var(--text-strong); }
+.command-dock-toolbar .icon-button svg { width: 15px; height: 15px; }
+.command-dock-toolbar .icon-button:disabled { opacity: .38; }
+.command-dock-filter { margin: 8px 12px 0; }
+.command-dock-filter input { height: 32px; }
+.command-dock-status {
+  min-height: 18px;
+  margin: 5px 14px 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.command-dock-tree {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 8px 14px;
+}
+.command-dock-tree::-webkit-scrollbar { width: 10px; }
+.command-dock-tree::-webkit-scrollbar-thumb { background: var(--line-mid); border: 2px solid var(--panel); border-radius: 6px; }
+.command-group { margin-bottom: 2px; }
+.command-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  border-radius: 6px;
+}
+.command-folder-row:hover { background: var(--hover-soft); }
+.command-folder-row.selected { background: var(--selected); box-shadow: inset 0 0 0 1px var(--accent-selected-border); }
+.command-folder-chevron {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  color: var(--muted);
+  background: transparent;
+}
+.command-folder-chevron:hover { color: var(--text-strong); background: var(--hover); }
+.command-folder-chevron svg { width: 13px; height: 13px; }
+.command-folder-arrow { display: grid; transition: transform .12s ease; }
+.command-folder-chevron[aria-expanded="true"] .command-folder-arrow { transform: rotate(90deg); }
+.command-folder-select {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px 0 2px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  text-align: left;
+}
+.command-folder-select:hover { color: var(--text); }
+.command-folder-icon { display: grid; flex: none; }
+.command-folder-icon svg { width: 14px; height: 14px; }
+.command-folder-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.command-folder-children { margin-left: 32px; }
+.command-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--text-soft);
+  background: none;
+  text-align: left;
+  user-select: none;
+}
+/* Top-level commands sit on the same row as folder icons, not under the
+   disclosure chevrons, so they read as siblings of the folders above. */
+.command-dock-tree > .command-row { padding-left: 24px; }
+.command-row:hover { color: var(--text-strong); background: var(--hover-soft); }
+.command-row.selected { color: var(--text-strong); background: var(--selected); box-shadow: inset 0 0 0 1px var(--accent-selected-border); }
+.command-row-icon { display: grid; place-items: center; flex: none; color: var(--accent); }
+.command-row-icon svg { width: 14px; height: 14px; }
+.command-row-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.command-dock-resizer {
+  position: absolute;
+  top: 0;
+  left: -3px;
+  bottom: 0;
+  width: 7px;
+  z-index: 6;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+}
+.command-dock-resizer:hover,
+.command-dock-resizer:focus-visible,
+.app-shell.command-dock-resizing .command-dock-resizer {
+  background: var(--accent);
+  opacity: .5;
+  outline: none;
+}
+.app-shell.command-dock-resizing { cursor: col-resize; user-select: none; }
+.command-escape-hint { color: var(--muted); font-size: 12px; line-height: 1.6; }
+.command-escape-hint code { padding: 1px 4px; border-radius: 4px; background: var(--code-bg); color: var(--text-soft); font: 11px ui-monospace, monospace; }
+.command-function-detail { display: grid; gap: 10px; }
+#command-choice-row { grid-template-columns: minmax(0, 1fr); }
+#command-choice-row.has-secondary { grid-template-columns: minmax(0, 1fr) minmax(0, .65fr); }
+:root[data-density="compact"] .command-dock-header { padding: 12px 10px 6px 14px; }
+:root[data-density="compact"] .command-dock-toolbar { padding: 4px 8px; }
+:root[data-density="compact"] .command-row { padding: 3px 6px; }
+:root[data-density="compact"] .command-folder-row { height: 24px; }
 
 .workspace { display: flex; flex-direction: column; min-width: 0; }
 .workspace-header {
@@ -1194,7 +1385,10 @@ dialog::backdrop { background: var(--backdrop); }
 }
 
 /* Keyboard shortcuts pane: grouped actions with editable key caps. */
-.shortcut-list { display: grid; gap: 0; padding-right: 4px; }
+/* The list fills the pane height through settings-scroll; without start
+   alignment the grid stretches its auto rows and pushes filtered results
+   apart when only a few rows match. */
+.shortcut-list { display: grid; align-content: start; gap: 0; padding-right: 4px; }
 .shortcut-group {
   margin: 14px 0 2px;
   color: var(--muted-dim);
@@ -1297,7 +1491,8 @@ dialog::backdrop { background: var(--backdrop); }
 /* UI density: compact tightens list rows, dialog padding, and toolbar heights,
    and generalises the sidebar's compact-device rules for the whole window. */
 :root[data-density="compact"] .workspace-header { height: 52px; }
-:root[data-density="compact"] .sidebar-expand { gap: 9px; padding: 9px 0; }
+:root[data-density="compact"] .sidebar-expand,
+:root[data-density="compact"] .command-dock-expand { gap: 9px; padding: 9px 0; }
 :root[data-density="compact"] .library-toolbar { padding: 12px 14px 6px 16px; }
 :root[data-density="compact"] .icon-button { width: 28px; height: 28px; }
 :root[data-density="compact"] .quick-connect { min-height: 32px; padding: 4px 8px; }

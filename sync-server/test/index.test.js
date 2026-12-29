@@ -3,6 +3,7 @@ import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { createWorker } from '../src/index.js';
+import workerDefault from '../src/index.js';
 import { InMemoryStorage } from '../src/storage.js';
 import { createD1Storage } from '../src/d1storage.js';
 import { sha256hex, hmacHex, publicBaseUrl } from '../src/util.js';
@@ -1905,4 +1906,200 @@ test('recover link trims many trailing slashes from PUBLIC_URL', { timeout: 1000
     .find((line) => line.startsWith('https://example.com/reset.html?token='));
   assert.ok(linkLine, 'reset link should not repeat trailing slashes');
   assert.equal(linkLine.includes('///'), false);
+});
+
+test('plain HTTP requests are redirected to HTTPS before credentials are processed', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://sync.sungrazer.dev' });
+  const storage = new InMemoryStorage();
+  let stripeCalls = 0;
+  let emailCalls = 0;
+  const stripe = {
+    billingPortal: {
+      sessions: {
+        create: async () => {
+          stripeCalls++;
+          return { url: 'https://billing.stripe.com/p/session/ok' };
+        }
+      }
+    }
+  };
+  const email = {
+    async send() {
+      emailCalls++;
+    }
+  };
+  const worker = createWorker({ env, storage, stripe, email });
+  await storage.createAccount({
+    id: 'acct_plain_http',
+    keyHash: sha256hex('plain-key'),
+    status: 'active',
+    email: 'buyer@example.com'
+  });
+  await storage.createStripeSubscription({
+    id: 'sub_plain_http',
+    accountId: 'acct_plain_http',
+    customerId: 'cus_plain_http',
+    status: 'active'
+  });
+
+  const cases = [
+    [
+      'http://sync.sungrazer.dev/v1/doc?x=1',
+      'GET',
+      { Authorization: 'Bearer plain-key' },
+      null,
+      'https://sync.sungrazer.dev/v1/doc?x=1'
+    ],
+    [
+      'http://sync.sungrazer.dev/v1/account/recover',
+      'POST',
+      { 'Content-Type': 'application/json' },
+      JSON.stringify({ email: 'buyer@example.com' }),
+      'https://sync.sungrazer.dev/v1/account/recover'
+    ],
+    [
+      'http://billing.sungrazer.dev/v1/billing/portal',
+      'POST',
+      { Authorization: 'Bearer plain-key' },
+      null,
+      'https://billing.sungrazer.dev/v1/billing/portal'
+    ],
+    [
+      'http://billing.sungrazer.dev/billing.html',
+      'GET',
+      {},
+      null,
+      'https://billing.sungrazer.dev/billing.html'
+    ],
+    [
+      'http://sync.sungrazer.dev/health',
+      'GET',
+      {},
+      null,
+      'https://sync.sungrazer.dev/health'
+    ],
+    [
+      'http://sync.sungrazer.dev/v1/checkout',
+      'OPTIONS',
+      {},
+      null,
+      'https://sync.sungrazer.dev/v1/checkout'
+    ],
+    [
+      'http://sync.sungrazer.dev/v1/checkout',
+      'POST',
+      {},
+      null,
+      'https://sync.sungrazer.dev/v1/checkout'
+    ],
+    [
+      'http://sync.sungrazer.dev/v1/stripe/webhook',
+      'POST',
+      {},
+      null,
+      'https://sync.sungrazer.dev/v1/stripe/webhook'
+    ],
+    [
+      'http://sync.sungrazer.dev/v1/claim?session_id=cs_live_probe',
+      'GET',
+      {},
+      null,
+      'https://sync.sungrazer.dev/v1/claim?session_id=cs_live_probe'
+    ],
+    [
+      'http://sync.sungrazer.dev/v1/account/reset',
+      'POST',
+      { 'Content-Type': 'application/json' },
+      JSON.stringify({ token: 'probe-token' }),
+      'https://sync.sungrazer.dev/v1/account/reset'
+    ],
+    [
+      'http://sync.sungrazer.dev/v1/admin/accounts',
+      'POST',
+      {},
+      null,
+      'https://sync.sungrazer.dev/v1/admin/accounts'
+    ],
+    [
+      'http://sync.sungrazer.dev/claim.html?session_id=cs_live_probe',
+      'GET',
+      {},
+      null,
+      'https://sync.sungrazer.dev/claim.html?session_id=cs_live_probe'
+    ],
+    [
+      'http://sync.sungrazer.dev/recover.html',
+      'GET',
+      {},
+      null,
+      'https://sync.sungrazer.dev/recover.html'
+    ],
+    [
+      'http://sync.sungrazer.dev/reset.html?token=probe',
+      'GET',
+      {},
+      null,
+      'https://sync.sungrazer.dev/reset.html?token=probe'
+    ]
+  ];
+  for (const [url, method, headers, body, location] of cases) {
+    const res = await worker(new Request(url, { method, headers, body }));
+    assert.equal(res.status, 308, url);
+    assert.equal(res.headers.get('Location'), location, url);
+    assert.equal(res.headers.get('Strict-Transport-Security'), 'max-age=31536000; includeSubDomains');
+    assert.equal(await res.text(), '');
+  }
+  assert.equal(stripeCalls, 0);
+  assert.equal(emailCalls, 0);
+});
+
+test('HTTPS responses carry Strict-Transport-Security on every route', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://sync.sungrazer.dev' });
+  const storage = new InMemoryStorage();
+  const worker = createWorker({ env, storage });
+  const requests = [
+    new Request('https://sync.sungrazer.dev/health'),
+    new Request('https://sync.sungrazer.dev/v1/doc'),
+    new Request('https://billing.sungrazer.dev/billing.html'),
+    new Request('https://sync.sungrazer.dev/not-found'),
+    new Request('https://sync.sungrazer.dev/v1/checkout', { method: 'OPTIONS' })
+  ];
+  for (const request of requests) {
+    const res = await worker(request);
+    assert.equal(res.headers.get('Strict-Transport-Security'), 'max-age=31536000; includeSubDomains', request.url);
+  }
+});
+
+test('default fetch redirects plain HTTP before the DB binding check and adds HSTS', async () => {
+  const redirect = await workerDefault.fetch(
+    new Request('http://sync.sungrazer.dev/v1/doc?x=1'),
+    {},
+    {}
+  );
+  assert.equal(redirect.status, 308);
+  assert.equal(redirect.headers.get('Location'), 'https://sync.sungrazer.dev/v1/doc?x=1');
+  assert.equal(redirect.headers.get('Strict-Transport-Security'), 'max-age=31536000; includeSubDomains');
+
+  const missingDb = await workerDefault.fetch(
+    new Request('https://sync.sungrazer.dev/health'),
+    {},
+    {}
+  );
+  assert.equal(missingDb.status, 500);
+  assert.equal(missingDb.headers.get('Strict-Transport-Security'), 'max-age=31536000; includeSubDomains');
+});
+
+test('worker answers an unexpected route error with 500 and HSTS', async () => {
+  const env = createEnv({ PUBLIC_URL: 'https://sync.sungrazer.dev' });
+  const storage = new InMemoryStorage();
+  storage.findAccountByKeyHash = async () => {
+    throw new Error('storage unavailable');
+  };
+  const worker = createWorker({ env, storage });
+  const res = await worker(new Request('https://sync.sungrazer.dev/v1/doc', {
+    headers: { Authorization: 'Bearer account-key' }
+  }));
+  assert.equal(res.status, 500);
+  assert.equal(res.headers.get('Strict-Transport-Security'), 'max-age=31536000; includeSubDomains');
+  assert.deepEqual(await res.json(), { error: 'internal error' });
 });

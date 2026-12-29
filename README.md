@@ -46,7 +46,7 @@ backend is Rust with Tauri 2 and the terminal front end is xterm.js.
 - [Connection defaults](#connection-defaults)
 - [Sessions and workspaces](#sessions-and-workspaces)
 - [Terminal security badge](#terminal-security-badge)
-- [Command library and button bar](#command-library-and-button-bar)
+- [Command Dock and button bar](#command-dock-and-button-bar)
 - [Logging and transcripts](#logging-and-transcripts)
 - [Keyword highlighting and known hosts](#keyword-highlighting-and-known-hosts)
 - [Automate logon and logging](#automate-logon-and-logging)
@@ -135,7 +135,7 @@ platform requirements.
   serial consoles in the same window, across ten terminal emulations.
 - **Signed in-place updates.** The installer is verified against the update key
   built into the app before it runs. See [Updates](#updates).
-- **And many more:** command library, button bar, keyword highlighting,
+- **And many more:** Command Dock, button bar, keyword highlighting,
   known-hosts editor, scratchpad, port forwards, jump hosts, and SOCKS proxies —
   each has its own section below.
 
@@ -144,7 +144,7 @@ platform requirements.
 The workspace header carries a **gear** button, a **Tools** menu, and a **Find**
 button. The gear opens a Settings window with a scrollable list of sections and a
 search field pinned at the top of that list; the sections are Terminal,
-Keyboard shortcuts, Connection defaults, Command library, Keyword highlighting,
+Keyboard shortcuts, Connection defaults, Command Dock, Keyword highlighting,
 Credential vault, Known hosts, Sync, Import and export, Diagnostics, and Updates. Open it with the gear button or
 **Ctrl+,**; terminal settings apply immediately. **Tools** holds the actions that
 work on the current workspace: local shells, serial consoles, the command
@@ -156,8 +156,8 @@ the scratchpad. **Find**, or **Ctrl+F**, opens the terminal search bar.
 ## Keyboard shortcuts
 
 Every command has an editable key. The defaults cover sessions and tabs, the
-terminal, the workspace, the command window, and Settings itself, using the
-accelerators a terminal operator expects.
+terminal, the workspace, the command window, the Command Dock, and Settings
+itself, using the accelerators a terminal operator expects.
 
 <p align="center"><img src="docs/media/keyboard-shortcuts.png" alt="The Keyboard shortcuts settings pane: grouped actions with their key capsules, a filter field, and Reset all" width="650"></p>
 
@@ -207,6 +207,7 @@ accelerators a terminal operator expects.
 | Full screen | Alt+Enter |
 | Toggle the Device Manager | Alt+M |
 | Command window | Alt+G |
+| Command Dock | Alt+J |
 
 **Command window**
 
@@ -215,6 +216,12 @@ accelerators a terminal operator expects.
 | Send to the active session | Ctrl+Shift+T |
 | Send to visible sessions | Ctrl+Shift+B |
 | Send to all sessions | Ctrl+Shift+S |
+
+**Command Dock**
+
+| Action | Default keys |
+| --- | --- |
+| Focus the command filter | Alt+Y |
 
 **Application**
 
@@ -241,7 +248,10 @@ while it is open.
   `Lab / Switches`, or create the folder from the sidebar first.
 - **Express connect** opens a one-time connection using a hostname, IP address, or
   OpenSSH config alias. Choose **SSH**, **SFTP**, **Telnet**, or **Raw TCP**.
-  Select **Save to device library** to create a profile and connect in one step.
+  For SSH and SFTP in the desktop app, pick a **Saved login** from the credential
+  vault to use it for that connection. Select **Save to device library** to create
+  a profile and connect in one step; ticking it also stores the saved-login
+  binding.
 - **Double-click** a saved device, or press **Enter** on it, to connect. A
   folder's arrow expands or collapses it, and folder actions can connect every
   device in a folder and its subfolders.
@@ -380,12 +390,14 @@ in the terminal.
 
 - Right-click a tab to clone, disconnect, reconnect, rename, save, or edit the
   session, or to close the tab, other tabs, tabs to its right, disconnected
-  tabs, or all tabs. Right-click terminal output to copy, review a clipboard
-  paste, find text, or open the command library for that terminal.
+  tabs, or all tabs; the menu also opens the Command Dock for that session.
+  Right-click terminal output to copy, review a clipboard paste, find text, or
+  open the Command Dock for that terminal.
 - **Layout** switches between tabs, columns, and rows.
 - **Active sessions** filters sessions, disconnects, reconnects, or closes them
   in bulk, and clones or reorders a selected session. Disconnecting keeps the
-  output visible; reconnecting or cloning starts a fresh terminal.
+  output visible; reconnecting or cloning starts a fresh terminal. Press
+  **Enter** in a disconnected tab to reconnect it.
 - **Workspace snapshots** save session definitions plus the tab or tile layout.
   Enter a new name to save, rename, or duplicate a snapshot. **Replace from
   current** captures the current sessions and layout under the selected
@@ -463,16 +475,71 @@ The status bar shows how the session you are viewing is protected.
 - Telnet, raw TCP, and serial consoles are labelled **Unencrypted**, because
   those transports have no encryption at all.
 
-## Command library and button bar
+## Command Dock and button bar
 
-<p align="center"><img src="docs/media/command-library.png" alt="The Command library settings pane, with reusable commands organised into folders and Review, Edit and Remove actions on each row" width="622"></p>
+<p align="center"><img src="docs/media/command-dock.png" alt="The Command Dock panel: a minimize button beside the title, a folder tree with colour-coded commands, a selected command, and the send, new, cut, copy, paste, delete, properties, and new-folder toolbar above the filter field" width="360"></p>
 
-- **Settings → Command library** organizes reusable commands into folders and
-  supports JSON backup and import. Right-click a saved command to review, edit,
-  duplicate, or remove it. The composer shows the target terminal before
-  sending, and multiline clipboard pastes also open a review dialog.
+- **Command Dock** sits on the right, with a narrow **Commands** rail always
+  available on the right edge while the panel is closed. Click the rail or
+  press **Alt+J** to open the panel; the header's minimize button collapses it
+  back to the rail. Drag its left edge to resize it, or focus the separator and
+  use the arrow keys; double-click or press **Enter** to reset it. Width and
+  open state are remembered on this device.
+- The toolbar has Send, New command, Cut, Copy, Paste, Delete, Properties, and
+  New folder. The tree shows nested folders and commands with optional coloured
+  terminal icons, and empty folders persist. Top-level commands come first,
+  then folders sorted naturally; commands sort naturally inside folders. Click
+  a folder's chevron, or double-click its name, to collapse or expand it.
+- **Double-click** a command to run or send it to the active session, or
+  **Shift+double-click** to target every open session. Press **Enter** on a
+  focused command row to send to the active session, or **Shift+Enter** for all.
+  Right-click a command for **Send to active session**, **Send to visible
+  sessions**, **Send to all sessions**, **Review in command window**, Cut, Copy,
+  Duplicate, Delete, and Properties. Visible sessions are those currently shown:
+  the active tab in tabs layout, or every open session in columns and rows.
+- Right-click a folder for New command, New folder, Paste, Rename folder, and
+  Delete folder; right-click blank tree space for new commands and folders,
+  Paste, Import commands, and Export commands. Cut, copy, and paste work on
+  commands and folders, including nested folder paths; a folder cannot be
+  pasted into itself, and deleting a folder removes its commands after
+  confirmation.
+- The **filter** field matches command labels, descriptions, command text, and
+  folders. End the query with `/` to filter folders by substring and show their
+  commands. **Esc** clears the filter, then hides the panel.
+- **Properties** sets the Function, Folder, function detail, Label, Icon
+  colour (Default or Red, Orange, Yellow, Green, Teal, Blue, Purple, or Pink),
+  and Description. **Send String** and **Send String to Command Window** use
+  Command text; **Append Enter** applies to Send String only (on by default,
+  including legacy commands). Send String accepts `\r` (carriage return),
+  `\n` (newline), `\t` (tab), `\e` (escape), `\b` (backspace), `\\` (backslash), `\p` (one-second pause), `\v` (paste the clipboard), and octal codes such as `\033`; literal
+  line breaks also send Enter, and **Append Enter** adds a trailing carriage
+  return without doubling one trailing newline. A command that uses `\v` shows
+  the destinations and clipboard contents and asks for confirmation before
+  sending.
+- **Functions** besides Send String are **Send String to Command Window**
+  (loads editable text into the command window), **Credentials** (sends a
+  username, password, or both from a saved login to the active session after a
+  confirmation that does not reveal the password), **Menu Function** (runs an
+  application menu action), **Scroll Bar Function** (vertical terminal
+  scrolling), **Telnet Function** (AO, AYT, break, interrupt, and synch on
+  Telnet sessions), **TN3270 Function** (reported unavailable because this app
+  does not emulate TN3270), **VT Function** (VT key codes and print screen;
+  auto print and hold screen report unavailable), **SSH Function** (break,
+  close, new, next or previous session, and agent status), **Button Bar
+  Function** (show, hide, or toggle the user button bar), **Run Script**
+  (starts a local script or executable with arguments, without a shell), and
+  **Launch Application** (starts a local application from an absolute path,
+  without a shell). Session actions use the chosen scope; Credentials and local
+  actions run once for the active session.
+- **Settings → Command Dock** has Import commands and Export commands for JSON
+  backups (version 2; version 1 command backups still import). Backups include
+  folders, function, detail, arguments, credential field choice, icon colour,
+  description, and Append Enter; Credentials commands store only the saved-login
+  id, never a password. Commands and panel state are stored on this device and
+  are not synced.
 - **Button bar** holds reusable buttons that send text to a chosen scope. Add,
-  edit, or remove buttons from the button bar editor.
+  edit, or remove buttons from the button bar editor; Button Bar Function
+  commands can show, hide, or toggle the bar.
 
 ## Logging and transcripts
 
@@ -540,8 +607,8 @@ them for those devices.
 ## Credentials
 
 Open **Settings → Credential vault**, then select a saved login in the device
-editor. A username on the saved login takes precedence over the device
-username.
+editor or in **Express connect** (SSH and SFTP, desktop app only). A username on
+the saved login takes precedence over the device username.
 Passwords are stored in the operating system credential store: an unlocked
 Secret Service on Linux, Keychain on macOS, Credential Manager on Windows.
 Device backups omit passwords and local vault references unless you choose
@@ -552,8 +619,11 @@ Saved passwords require a direct SSH or SFTP connection and an OpenSSH client
 with `SSH_ASKPASS` support. On the first connection, compare the fingerprint in
 the host key dialog with a trusted source before selecting **Trust host key**.
 OpenSSH records the accepted key and continues the connection with the saved
-password. Use **Connect manually** or **Express connect** for jump hosts,
-keyboard-interactive authentication, or MFA.
+password. In the desktop app, **Express connect** can also use a saved login for
+direct SSH or SFTP password authentication, with the same `SSH_ASKPASS` limits;
+ticking **Save to device library** also stores the binding on the new device.
+Jump hosts, keyboard-interactive authentication, and MFA still require **Connect
+manually** or **Express connect** without a saved login.
 
 ## Sync across computers
 
@@ -598,10 +668,10 @@ device or login removes it
 from the other computers. Before remote changes are applied, copies of
 `profiles.json` and `credentials.json` are saved under `sync/backups/`.
 
-Not synced: the device rail's folder order and collapsed state, the command
-library, keyword sets, shortcuts, connection defaults, terminal appearance,
-snapshots, logs, `known_hosts`, the diagnostic log, and whether logon automation
-is enabled. **Disconnect** stops
+Not synced: the device rail's folder order and collapsed state, the Command
+Manager commands and panel layout, keyword sets, shortcuts, connection
+defaults, terminal appearance, snapshots, logs, `known_hosts`, the diagnostic
+log, and whether logon automation is enabled. **Disconnect** stops
 syncing on that computer and removes its sync key while keeping the local
 device library and saved logins. Losing both the passphrase and the recovery
 code is unrecoverable; no key is stored on the server. The

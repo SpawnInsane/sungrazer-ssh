@@ -13,10 +13,17 @@ import { bindDeviceManager } from "./device-library";
 import { bindDeviceExport } from "./device-export";
 import { bindSavedSessions } from "./saved-sessions";
 import { bindSidebarLayout } from "./sidebar-layout";
-import { bindCommandLibrary, type CommandTarget } from "./command-library";
+import { expandSendString, type SavedCommand } from "./command-library";
+import {
+  CREDENTIAL_FIELD_CHOICES, FUNCTION_LABELS, SCROLL_BAR_FUNCTIONS,
+  TELNET_FUNCTIONS, VT_FUNCTIONS, TELNET_SEQUENCES, VT_SEQUENCES,
+  splitCommandArguments, type CredentialFieldChoice,
+} from "./command-functions";
+import { bindCommandDock } from "./command-dock";
 import { bindContextMenu, bindContextMenuControls, openContextMenu, type ContextAction } from "./context-menu";
 import { selectTabsToClose, type TabCloseScope } from "./tab-close";
-import { bindCredentialVault } from "./credential-vault";
+import { isReconnectOnEnter } from "./reconnect-input";
+import { bindCredentialVault, savedLoginEnabled, savedLoginPickerVisible, vaultLogins } from "./credential-vault";
 import { keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
 import type { SettingsLogin } from "./settings-export";
 import type { Layout, SessionDescriptor, Snapshot, TerminalSettings } from "./workspace";
@@ -39,7 +46,7 @@ import { importLabel, importPercent, ringOffset, type ImportStage } from "./impo
 import { syncProgressLabel, syncProgressPercent, type SyncProgressStage } from "./sync-progress";
 import { describeCipher, describeKeyExchange } from "./session-cipher";
 import { importLogins } from "./import-logins";
-import { actionsForChord, chordFromEvent, loadBindings, type ShortcutBindings } from "./shortcuts";
+import { actionsForChord, chordFromEvent, loadBindings, shortcutDefinitions, type ShortcutBindings } from "./shortcuts";
 import { bindShortcutSettings } from "./shortcut-settings";
 import { bindSyncSettings } from "./sync-settings";
 import { listen } from "@tauri-apps/api/event";
@@ -316,7 +323,6 @@ function fillConnectionForm(
   element("reset-connection-defaults").hidden = !defaults;
   element("field-protocol").hidden = !quick;
   element("field-device-protocol").hidden = !device;
-  element("field-credential").hidden = !device || !desktop.isDesktop();
   element<HTMLSelectElement>("protocol").value = "ssh";
   element<HTMLSelectElement>("device-protocol").value = "ssh";
   element<HTMLDetailsElement>("connection-options").open = false;
@@ -373,7 +379,7 @@ function fillConnectionForm(
   (form.elements.namedItem("logMidnightRollover") as HTMLInputElement).checked = logging.midnightRollover;
   (form.elements.namedItem("logUniqueName") as HTMLInputElement).checked = logging.uniqueName;
   (form.elements.namedItem("logAppend") as HTMLInputElement).checked = logging.append;
-  if (device) credentialVault.showForDevice(profile?.credentialId ?? null);
+  if (device || quick) credentialVault.showForDevice(device ? profile?.credentialId ?? null : null);
   updateForwardFields();
   updateProtocolHint();
   renderKeyExchangeHint();
@@ -436,9 +442,7 @@ function updateProtocolHint() {
   const info = protocolInfo(select.value as SessionKind);
   const port = form.elements.namedItem("port") as HTMLInputElement;
   port.placeholder = info ? `Default ${info.defaultPort}` : "SSH default";
-  if (dialogMode === "device") {
-    element("field-credential").hidden = !desktop.isDesktop() || !info?.vault;
-  }
+  element("field-credential").hidden = !savedLoginPickerVisible(dialogMode, info?.vault === true, desktop.isDesktop());
 }
 deviceProtocol.addEventListener("change", updateProtocolHint);
 quickProtocol.addEventListener("change", updateProtocolHint);
@@ -494,6 +498,10 @@ form.addEventListener("submit", async (event) => {
     formError.hidden = false;
     return;
   }
+  const quick = dialogMode === "quick";
+  const kind = element<HTMLSelectElement>("protocol").value as SessionKind;
+  const protocol = (quick ? kind : element<HTMLSelectElement>("device-protocol").value) as SessionKind;
+  const usesVaultLogin = savedLoginEnabled(dialogMode, protocolInfo(protocol)?.vault === true);
   const endpoint: Endpoint = {
     host: value("host"),
     username: value("username"),
@@ -501,7 +509,7 @@ form.addEventListener("submit", async (event) => {
     terminal,
     logon,
     logging,
-    credentialId: dialogMode === "device" ? value("credentialId") || null : null,
+    credentialId: usesVaultLogin ? value("credentialId") || null : null,
     options: {
       identityFile: value("identityFile"), certificateFile: value("certificateFile"), jumpHost: value("jumpHost"),
       keepAlive: number("keepAlive"), socksPort: number("socksPort"),
@@ -513,8 +521,6 @@ form.addEventListener("submit", async (event) => {
       } : null,
     },
   };
-  const quick = dialogMode === "quick";
-  const kind = element<HTMLSelectElement>("protocol").value as SessionKind;
   if (quick && availableSessionSlots() < 1) {
     formError.textContent = "Close a session before connecting.";
     formError.hidden = false;
@@ -539,7 +545,6 @@ form.addEventListener("submit", async (event) => {
       message("Connection defaults saved.");
       return;
     }
-    const protocol = (quick ? kind : element<HTMLSelectElement>("device-protocol").value) as SessionKind;
     const saved = await desktop.saveProfile(editing?.id ?? null, {
       ...endpoint, name: value("name"), group: value("group"), description: value("description"), protocol,
     });
@@ -1026,6 +1031,14 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
   fitTerminals(true);
   if (!findBar.hidden) findInTerminal();
   terminal.onData((text) => {
+    // Enter on a disconnected tab reconnects it, matching the Reconnect action.
+    if (isReconnectOnEnter(session.state, text)) {
+      queueMicrotask(() => {
+        if (session !== active || session.removed || session.state !== "ended") return;
+        reconnectSession(session);
+      });
+      return;
+    }
     // Typing abandons a paced paste, so a long multiline paste can always be
     // stopped from the keyboard.
     cancelPasteJob(session);
@@ -1227,8 +1240,15 @@ const pasteOptions = element("paste-options");
 const pasteSkipConfirm = element<HTMLInputElement>("paste-skip-confirm");
 const pasteDelayEnable = element<HTMLInputElement>("paste-delay-enable");
 const pasteDelay = element<HTMLInputElement>("paste-delay");
+const pasteCancelButton = pasteDialog.querySelector<HTMLButtonElement>('[data-dismiss="paste-dialog"]');
 let pasteSession: Session | null = null;
 let pasteMode = false;
+let pendingClipboardCommand: { resolve: () => void; reject: (error: Error) => void } | null = null;
+let pendingCredentialCommand: {
+  resolve: () => void;
+  reject: (error: Error) => void;
+  send: () => Promise<void>;
+} | null = null;
 
 /** Multiline pastes are confirmed unless the operator turned the prompt off. */
 function confirmMultilinePaste(): boolean {
@@ -1260,6 +1280,7 @@ function refreshPasteSummary(): void {
 function reviewInput(session: Session, text = "", paste = false, commandName?: string) {
   pasteSession = session;
   pasteMode = paste;
+  pasteText.readOnly = false;
   pasteText.value = text;
   element("paste-title").textContent = commandName ? `Review ${commandName}` : paste ? "Confirm multi-line paste" : "Compose terminal input";
   element("paste-confirm").textContent = paste ? "Paste" : "Send";
@@ -1283,6 +1304,93 @@ function reviewInput(session: Session, text = "", paste = false, commandName?: s
   pasteDialog.showModal();
   pasteText.focus();
 }
+
+/**
+ * Confirm a command that pastes the local clipboard with the Send String \v
+ * code. The dialog shows every destination and the clipboard snapshot before
+ * any input is queued.
+ */
+function reviewClipboardCommand(targets: Session[], body: string, clipboardText: string): Promise<void> {
+  if (pendingClipboardCommand) {
+    pendingClipboardCommand.reject(new Error("Clipboard command replaced."));
+    pendingClipboardCommand = null;
+  }
+  if (pendingCredentialCommand) {
+    pendingCredentialCommand.reject(new Error("Credential command replaced."));
+    pendingCredentialCommand = null;
+  }
+  if (pasteDialog.open) pasteDialog.close();
+  pasteSession = null;
+  pasteMode = false;
+  pasteText.readOnly = true;
+  element("paste-title").textContent = "Confirm clipboard command";
+  element("paste-confirm").textContent = "Send";
+  element("paste-target").textContent =
+    `Target${targets.length === 1 ? "" : "s"}: ${targets.map((session) => `${session.name} · ${destination(session)}`).join("; ")}`;
+  rememberInput.checked = false;
+  element("remember-input-label").hidden = true;
+  element("composer-history-label").hidden = true;
+  pasteOptions.hidden = true;
+  pasteSummary.hidden = true;
+  pasteSkipConfirm.checked = false;
+  pasteDelayEnable.checked = false;
+  pasteDelayEnable.disabled = false;
+  pasteDelay.value = "0";
+  pasteDelay.disabled = true;
+  pasteText.value = `Command: ${body}\n\nClipboard:\n${clipboardText}`;
+  return new Promise((resolve, reject) => {
+    pendingClipboardCommand = {
+      resolve,
+      reject,
+    };
+    pasteDialog.showModal();
+    pasteCancelButton?.focus();
+  });
+}
+
+function credentialFieldLabel(fields: CredentialFieldChoice): string {
+  return CREDENTIAL_FIELD_CHOICES.find((choice) => choice.id === fields)?.label ?? fields;
+}
+
+function reviewCredentialCommand(
+  session: Session,
+  credential: { name: string; username: string },
+  fields: CredentialFieldChoice,
+  send: () => Promise<void>,
+): Promise<void> {
+  if (pendingCredentialCommand) {
+    pendingCredentialCommand.reject(new Error("Credential command replaced."));
+    pendingCredentialCommand = null;
+  }
+  if (pendingClipboardCommand) {
+    pendingClipboardCommand.reject(new Error("Clipboard command replaced."));
+    pendingClipboardCommand = null;
+  }
+  if (pasteDialog.open) pasteDialog.close();
+  pasteSession = null;
+  pasteMode = false;
+  pasteText.readOnly = true;
+  element("paste-title").textContent = "Confirm saved credentials";
+  element("paste-confirm").textContent = "Send";
+  element("paste-target").textContent = `Target: ${session.name} · ${destination(session)}`;
+  rememberInput.checked = false;
+  element("remember-input-label").hidden = true;
+  element("composer-history-label").hidden = true;
+  pasteOptions.hidden = true;
+  pasteSummary.hidden = true;
+  pasteSkipConfirm.checked = false;
+  pasteDelayEnable.checked = false;
+  pasteDelayEnable.disabled = false;
+  pasteDelay.value = "0";
+  pasteDelay.disabled = true;
+  pasteText.value = `Saved login: ${credential.name}\nUsername: ${credential.username || "(not set)"}\nSend: ${credentialFieldLabel(fields)}\n\nPasswords come from the system credential store and are not shown here.`;
+  return new Promise((resolve, reject) => {
+    pendingCredentialCommand = { resolve, reject, send };
+    pasteDialog.showModal();
+    pasteCancelButton?.focus();
+  });
+}
+
 pasteText.addEventListener("input", refreshPasteSummary);
 pasteDelayEnable.addEventListener("change", () => {
   pasteDelay.disabled = !pasteDelayEnable.checked;
@@ -1406,6 +1514,24 @@ async function pasteClipboard(session: Session, known: string): Promise<void> {
 }
 
 element("paste-confirm").addEventListener("click", () => {
+  if (pendingClipboardCommand) {
+    const pending = pendingClipboardCommand;
+    pendingClipboardCommand = null;
+    pasteText.readOnly = false;
+    pasteText.value = "";
+    pasteDialog.close();
+    pending.resolve();
+    return;
+  }
+  if (pendingCredentialCommand) {
+    const pending = pendingCredentialCommand;
+    pendingCredentialCommand = null;
+    pasteText.readOnly = false;
+    pasteText.value = "";
+    pasteDialog.close();
+    void pending.send().then(pending.resolve, pending.reject);
+    return;
+  }
   const session = pasteSession;
   const text = pasteText.value;
   const remember = rememberInput.checked;
@@ -1427,10 +1553,35 @@ element("paste-confirm").addEventListener("click", () => {
   }
 });
 pasteDialog.addEventListener("close", () => {
+  // A close() followed immediately by showModal() queues a stale close event
+  // with the dialog already open again; keep the reopened dialog's state.
+  if (pasteDialog.open) return;
+  const pending = pendingClipboardCommand;
+  const credential = pendingCredentialCommand;
+  pendingClipboardCommand = null;
+  pendingCredentialCommand = null;
+  pasteText.readOnly = false;
   pasteText.value = "";
   pasteSession = null;
   pasteMode = false;
+  if (pending) pending.reject(new Error("Clipboard command cancelled."));
+  if (credential) credential.reject(new Error("Credential command cancelled."));
 });
+function cancelClipboardCommand(): void {
+  const pending = pendingClipboardCommand;
+  const credential = pendingCredentialCommand;
+  if (!pending && !credential) return;
+  pendingClipboardCommand = null;
+  pendingCredentialCommand = null;
+  pasteText.readOnly = false;
+  pasteText.value = "";
+  pasteSession = null;
+  pasteMode = false;
+  if (pending) pending.reject(new Error("Clipboard command cancelled."));
+  if (credential) credential.reject(new Error("Credential command cancelled."));
+}
+pasteCancelButton?.addEventListener("click", cancelClipboardCommand);
+pasteDialog.addEventListener("cancel", cancelClipboardCommand);
 
 const renameTabDialog = element<HTMLDialogElement>("rename-tab-dialog");
 const renameTabName = element<HTMLInputElement>("rename-tab-name");
@@ -1464,17 +1615,6 @@ element("rename-tab-form").addEventListener("submit", (event) => {
 
 function assertSessionReady(session: Session) {
   if (session.removed || session.state !== "open") throw new Error("This session is no longer open.");
-}
-
-function commandTarget(session: Session): CommandTarget {
-  const ready = () => !session.removed && session.state === "open";
-  return {
-    ready,
-    review: (name, body) => {
-      assertSessionReady(session);
-      reviewInput(session, body, false, name);
-    },
-  };
 }
 
 function showSessionMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement, session: Session) {
@@ -1516,9 +1656,10 @@ function showSessionMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement,
     ],
     edits,
     [
-      { label: "Saved commands…", disabled: session.state !== "open", run: () => {
+      { label: "Command Dock…", disabled: session.state !== "open", run: () => {
         assertSessionReady(session);
-        openCommandLibrary(commandTarget(session));
+        selectSession(session);
+        commandDock.open();
       } },
       { label: "Save transcript…", run: () => session.removed ? undefined : saveText("transcript", getTranscript(session.terminal)) },
     ],
@@ -1564,9 +1705,10 @@ function showTerminalMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement
         assertSessionReady(session);
         reviewInput(session);
       } },
-      { label: "Saved commands…", disabled: session.state !== "open", run: () => {
+      { label: "Command Dock…", disabled: session.state !== "open", run: () => {
         assertSessionReady(session);
-        openCommandLibrary(commandTarget(session));
+        selectSession(session);
+        commandDock.open();
       } },
     ],
   ], (error) => message(errorMessage(error)));
@@ -3018,7 +3160,6 @@ const settingsHandle = bindSettingsWindow({
     refreshTerminalSettings();
     if (sectionId === "updates") void checkForUpdates(false);
     else if (sectionId === "connection") prepareDefaultsPane();
-    else if (sectionId === "commands") commandLibrary.open();
     else if (sectionId === "keywords") keywordEditor.open();
     else if (sectionId === "vault") credentialVault.open();
     else if (sectionId === "known-hosts") knownHosts.open();
@@ -3031,12 +3172,6 @@ const settingsHandle = bindSettingsWindow({
 
 function openSettings(sectionId?: string): void {
   settingsHandle.open(sectionId);
-}
-
-/** Open the command library section, optionally for a specific session. */
-function openCommandLibrary(target?: CommandTarget | null): void {
-  openSettings("commands");
-  commandLibrary.open(target ?? undefined);
 }
 
 const notesText = element<HTMLTextAreaElement>("notes-text");
@@ -3248,9 +3383,11 @@ const shortcutActions: Record<string, () => void> = {
   "view.fullScreen": () => void toggleFullScreen(),
   "view.sidebar": () => sidebarLayout?.toggle(),
   "view.commandWindow": () => commandWindow.toggle(),
+  "view.commandDock": () => commandDock.toggle(),
   "command.active": () => openCommandFor("active"),
   "command.visible": () => openCommandFor("visible"),
   "command.all": () => openCommandFor("all"),
+  "commandDock.filter": () => commandDock.focusFilter(),
   "app.settings": () => openSettings(),
 };
 
@@ -3355,19 +3492,240 @@ function sendToScope(scope: SendScope, text: string): number {
   return targets.length;
 }
 
+async function sendCommandToScope(scope: SendScope, body: string, appendEnter: boolean): Promise<number> {
+  let targets = scopeSessions(scope);
+  if (!targets.length) return 0;
+  const parts = expandSendString(body, appendEnter);
+  let clipboardText: string | null = null;
+  if (parts.some((part) => part.type === "clipboard")) {
+    clipboardText = await readClipboardText();
+    if (clipboardText === null) throw new Error("Could not read the clipboard.");
+    targets = targets.filter((session) => !session.removed && session.state === "open");
+    if (!targets.length) return 0;
+    await reviewClipboardCommand(targets, body, clipboardText);
+    targets = targets.filter((session) => !session.removed && session.state === "open");
+    if (!targets.length) return 0;
+  }
+  const encoder = new TextEncoder();
+  for (const part of parts) {
+    if (part.type === "pause") {
+      await new Promise((resolve) => window.setTimeout(resolve, part.ms));
+      targets = targets.filter((session) => !session.removed && session.state === "open");
+    } else {
+      const bytes = part.type === "clipboard" ? encoder.encode(clipboardText ?? "") : part.bytes;
+      if (!bytes.length) continue;
+      for (const session of targets) queueInput(session, bytes);
+    }
+  }
+  return targets.length;
+}
+
+function scopeLabel(scope: SendScope): string {
+  return scope === "active" ? "the active session" : scope === "visible" ? "visible sessions" : "all sessions";
+}
+
+function scopeEmptyMessage(scope: SendScope): string {
+  return scope === "active"
+    ? "Open a terminal session first."
+    : scope === "visible"
+      ? "No visible sessions are open."
+      : "No sessions are open.";
+}
+
+function choiceLabel(choices: readonly { id: string; label: string }[], id: string): string {
+  return choices.find((choice) => choice.id === id)?.label ?? id;
+}
+
+async function sendStringToText(body: string): Promise<string> {
+  const parts = expandSendString(body, false);
+  const decoder = new TextDecoder();
+  let text = "";
+  for (const part of parts) {
+    if (part.type === "data") {
+      text += decoder.decode(part.bytes, { stream: true });
+    } else if (part.type === "pause") {
+      text += decoder.decode();
+    } else {
+      const clipboard = await readClipboardText();
+      if (clipboard === null) throw new Error("Could not read the clipboard.");
+      text += clipboard;
+    }
+  }
+  return text + decoder.decode();
+}
+
+function applyScrollAction(terminal: Terminal, action: string): void {
+  switch (action) {
+    case "SB_LINE_UP": terminal.scrollLines(-1); break;
+    case "SB_LINE_DOWN": terminal.scrollLines(1); break;
+    case "SB_PAGE_UP": terminal.scrollPages(-1); break;
+    case "SB_PAGE_DOWN": terminal.scrollPages(1); break;
+    case "SB_HALF_PAGE_UP": terminal.scrollLines(-Math.max(1, Math.floor(terminal.rows / 2))); break;
+    case "SB_HALF_PAGE_DOWN": terminal.scrollLines(Math.max(1, Math.floor(terminal.rows / 2))); break;
+    case "SB_BEGIN": terminal.scrollToTop(); break;
+    case "SB_END": terminal.scrollToBottom(); break;
+    default: throw new Error("This terminal has no horizontal scrollback.");
+  }
+}
+
+function localFileName(path: string): string {
+  const parts = path.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
+
+async function executeCommand(command: SavedCommand, scope: SendScope): Promise<string> {
+  switch (command.function) {
+    case "send-string": {
+      if (scopeSessions(scope).length === 0) throw new Error(scopeEmptyMessage(scope));
+      const recipients = await sendCommandToScope(scope, command.body, command.appendEnter);
+      if (!recipients) throw new Error(scopeEmptyMessage(scope));
+      return `${command.name} sent to ${recipients} ${recipients === 1 ? "session" : "sessions"} (${scopeLabel(scope)}).`;
+    }
+    case "send-to-command-window": {
+      const text = await sendStringToText(command.body);
+      commandWindow.insert(text, scope);
+      return `Loaded ${command.name} in the command window (${scopeLabel(scope)}).`;
+    }
+    case "credentials": {
+      if (scope !== "active") throw new Error("Credentials commands only run for the active session.");
+      const session = active;
+      if (!session || session.removed || session.state !== "open" || !session.id) {
+        throw new Error("Open a terminal session to send credentials.");
+      }
+      const sessionId = session.id;
+      const logins = vaultLogins(await desktop.listCredentials());
+      const credential = logins.find((login) => login.id === command.detail);
+      if (!credential) throw new Error("This saved login is missing from Settings → Credentials.");
+      await reviewCredentialCommand(session, credential, command.credentialFields, () =>
+        desktop.sendSavedCredential(sessionId, credential.id, command.credentialFields));
+      return `Sent ${credentialFieldLabel(command.credentialFields).toLowerCase()} for "${credential.name}" to ${session.name}.`;
+    }
+    case "menu": {
+      const action = shortcutActions[command.detail];
+      if (!action) throw new Error("This menu action is not available.");
+      action();
+      const label = shortcutDefinitions.find((item) => item.id === command.detail)?.label ?? command.detail;
+      return `Ran ${label}.`;
+    }
+    case "scroll-bar": {
+      if (["SB_COLUMN_LEFT", "SB_COLUMN_RIGHT", "SB_PAGE_LEFT", "SB_PAGE_RIGHT"].includes(command.detail)) {
+        throw new Error("This terminal has no horizontal scrollback.");
+      }
+      const targets = scopeSessions(scope);
+      if (!targets.length) throw new Error(scopeEmptyMessage(scope));
+      for (const session of targets) applyScrollAction(session.terminal, command.detail);
+      return `Ran ${choiceLabel(SCROLL_BAR_FUNCTIONS, command.detail)} in ${targets.length} ${targets.length === 1 ? "session" : "sessions"} (${scopeLabel(scope)}).`;
+    }
+    case "telnet": {
+      const targets = scopeSessions(scope).filter((session) => session.kind === "telnet");
+      if (!targets.length) throw new Error("Open a Telnet session to send Telnet functions.");
+      const sequence = TELNET_SEQUENCES[command.detail];
+      if (!sequence) throw new Error("This Telnet function is not available.");
+      const bytes = Uint8Array.from(sequence);
+      for (const session of targets) queueInput(session, bytes);
+      return `Sent ${choiceLabel(TELNET_FUNCTIONS, command.detail)} to ${targets.length} Telnet ${targets.length === 1 ? "session" : "sessions"}.`;
+    }
+    case "tn3270":
+      throw new Error("TN3270 functions require a TN3270 session, which this app does not emulate.");
+    case "vt": {
+      if (command.detail === "VT_PRINT_SCREEN") {
+        const session = active;
+        if (!session || session.removed || session.state !== "open") throw new Error("Open a terminal session to print.");
+        const opened = await desktop.printTranscript(getTranscript(session.terminal));
+        return opened ? "Opened a printable screen transcript." : "Printing was cancelled.";
+      }
+      if (command.detail === "VT_AUTO_PRINT" || command.detail === "VT_HOLD_SCREEN") {
+        throw new Error(`${choiceLabel(VT_FUNCTIONS, command.detail)} is not available in this terminal.`);
+      }
+      const sequence = VT_SEQUENCES[command.detail];
+      if (!sequence) throw new Error("This VT function is not available.");
+      const targets = scopeSessions(scope);
+      if (!targets.length) throw new Error(scopeEmptyMessage(scope));
+      for (const session of targets) queueInput(session, Uint8Array.from(sequence));
+      return `Sent ${choiceLabel(VT_FUNCTIONS, command.detail)} to ${targets.length} ${targets.length === 1 ? "session" : "sessions"} (${scopeLabel(scope)}).`;
+    }
+    case "ssh": {
+      const sshTargets = () => scopeSessions(scope).filter((session) => session.kind === "ssh");
+      switch (command.detail) {
+        case "SSH_BREAK": {
+          const targets = sshTargets();
+          if (!targets.length) throw new Error("Open an SSH session to send BREAK.");
+          const sequence = new TextEncoder().encode("~B");
+          for (const session of targets) queueInput(session, sequence);
+          return `Sent BREAK to ${targets.length} SSH ${targets.length === 1 ? "session" : "sessions"}.`;
+        }
+        case "SSH_CLOSE_SESSION": {
+          const targets = sshTargets();
+          if (!targets.length) throw new Error("Open an SSH session to close.");
+          const count = targets.length;
+          for (const session of [...targets]) await removeSession(session);
+          return `Closed ${count} SSH ${count === 1 ? "session" : "sessions"}.`;
+        }
+        case "SSH_NEW_SESSION": {
+          if (availableSessionSlots() <= 0) throw new Error("Close a tab before opening another session.");
+          if (active && active.state === "open" && active.kind === "ssh" && active.endpoint) {
+            const name = active.name;
+            openSession(active.endpoint, name, "ssh", null, active.usingVault);
+            return `Opened a new ${name} session.`;
+          }
+          openSession(null, "Local shell", "local");
+          return "Opened a local shell session.";
+        }
+        case "SSH_NEXT_SESSION":
+        case "SSH_PREV_SESSION": {
+          if (sessions.length === 0) return "Open a session first.";
+          if (sessions.length === 1) return "Only one session is open.";
+          stepTab(command.detail === "SSH_NEXT_SESSION" ? 1 : -1);
+          return `Switched to ${active?.name ?? "the next session"}.`;
+        }
+        case "SSH_FLUSH_AGENT":
+          return "SSH agent identities are managed by the system ssh-agent; nothing was flushed.";
+        case "SSH_TOGGLE_MONITOR_SERVER":
+          throw new Error("The monitoring server is not available in this app.");
+        default:
+          throw new Error("This SSH function is not available.");
+      }
+    }
+    case "button-bar": {
+      const visible = command.detail === "show" ? true : command.detail === "hide" ? false : !buttonBar.isVisible();
+      buttonBar.setVisible(visible);
+      return `${visible ? "Showing" : "Hiding"} the button bar.`;
+    }
+    case "run-script": {
+      const args = splitCommandArguments(command.arguments);
+      await desktop.launchLocal(command.detail, args);
+      return `Started ${localFileName(command.detail)}.`;
+    }
+    case "launch-application": {
+      await desktop.launchLocal(command.detail, []);
+      return `Launched ${localFileName(command.detail)}.`;
+    }
+    default:
+      throw new Error(`The ${FUNCTION_LABELS[command.function] ?? command.function} function is not available.`);
+  }
+}
+
 const commandWindow = bindCommandWindow({
   send: sendToScope,
   count: (scope) => scopeSessions(scope).length,
 });
-const commandLibrary = bindCommandLibrary(() => {
-  if (active) return commandTarget(active);
-  return sessions.some((session) => session.state === "open")
-    ? { ready: () => true, review: (_name: string, body: string) => commandWindow.insert(body) }
-    : null;
+const buttonBar = bindButtonBar({ send: sendToScope });
+const commandDock = bindCommandDock({
+  execute: executeCommand,
+  review: (command) => {
+    const session = active;
+    if (!session || session.removed || session.state !== "open") return false;
+    reviewInput(session, command.body, false, command.name);
+    return true;
+  },
+  count: (scope) => scopeSessions(scope).length,
+  credentials: async () => vaultLogins(await desktop.listCredentials()),
+  focusSession: () => {
+    if (active && !active.removed && active.state === "open") active.terminal.focus();
+  },
 });
 bindContextMenuControls();
 const sidebarLayout = bindSidebarLayout();
-bindButtonBar({ send: sendToScope });
 const keywordEditor = bindKeywordEditor();
 const knownHosts = bindKnownHosts();
 element("print-transcript").addEventListener("click", () => {

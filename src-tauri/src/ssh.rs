@@ -812,6 +812,28 @@ pub fn validate_endpoint(endpoint: Endpoint) -> Result<Endpoint, String> {
     endpoint.validated()
 }
 
+/// Pick the endpoint a session starts from. A vault session uses the saved
+/// profile when one is selected, otherwise it may run one-time against the
+/// supplied endpoint as long as that endpoint names a saved login.
+fn session_endpoint(
+    use_vault: bool,
+    profile_id: Option<Uuid>,
+    endpoint: Option<Endpoint>,
+    saved: impl FnOnce(Uuid) -> Result<Endpoint, String>,
+) -> Result<Endpoint, String> {
+    match (use_vault, profile_id) {
+        (true, Some(profile)) => saved(profile),
+        (true, None) => {
+            let endpoint = endpoint.ok_or("Enter a remote destination.")?;
+            if endpoint.credential_id.is_none() {
+                return Err("Select a saved login to use the credential vault.".into());
+            }
+            Ok(endpoint)
+        }
+        (false, _) => endpoint.ok_or_else(|| "Enter a remote destination.".into()),
+    }
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn start_session(
@@ -839,14 +861,10 @@ pub async fn start_session(
                 Err("Telnet and Raw sessions use the TCP transport.".into())
             }
             _ => {
-                let mut endpoint = if use_vault {
-                    let profile =
-                        profile_id.ok_or("Select a saved device to use the credential vault.")?;
+                let mut endpoint = session_endpoint(use_vault, profile_id, endpoint, |profile| {
                     app.state::<crate::profiles::Profiles>()
-                        .saved_endpoint(profile)?
-                } else {
-                    endpoint.ok_or("Enter a remote destination.")?
-                }
+                        .saved_endpoint(profile)
+                })?
                 .validated()
                 .map_err(|err| {
                     crate::diagnostics::warn("ssh", &err);
@@ -1775,6 +1793,25 @@ pub async fn write_session(
     .map_err(|err| err.to_string())?
 }
 
+/// Write raw bytes to an active session's writer. Callers run this on a
+/// blocking thread so slow terminals or serial ports never stall the async
+/// runtime.
+pub(crate) fn write_session_bytes(state: &Sessions, id: Uuid, bytes: &[u8]) -> Result<(), String> {
+    let writer = state
+        .0
+        .lock()
+        .map_err(|err| err.to_string())?
+        .get(&id)
+        .ok_or("This session has ended.")?
+        .writer
+        .clone();
+    writer
+        .lock()
+        .map_err(|err| err.to_string())?
+        .write_all(bytes)
+        .map_err(|err| format!("Could not send terminal input: {err}"))
+}
+
 #[tauri::command]
 pub fn resize_session(
     state: tauri::State<'_, Sessions>,
@@ -2411,5 +2448,74 @@ mod tests {
             .position(|arg| arg == "KexAlgorithms=mlkem768x25519-sha256")
             .expect("the override is on the command line");
         assert_eq!(pinned[position - 1], "-o");
+    }
+
+    fn session_test_endpoint(credential_id: Option<Uuid>) -> Endpoint {
+        serde_json::from_value(serde_json::json!({
+            "host": "router",
+            "username": "operator",
+            "port": null,
+            "credentialId": credential_id
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn one_time_vault_endpoint_with_a_saved_login_is_accepted() {
+        let credential_id = Uuid::new_v4();
+        let endpoint = session_test_endpoint(Some(credential_id));
+        let selected = session_endpoint(true, None, Some(endpoint.clone()), |_| {
+            panic!("a one-time vault session must not load a saved profile")
+        })
+        .unwrap();
+        assert_eq!(selected.host, endpoint.host);
+        assert_eq!(selected.username, endpoint.username);
+        assert_eq!(selected.credential_id, Some(credential_id));
+    }
+
+    #[test]
+    fn one_time_vault_endpoint_without_a_saved_login_is_rejected() {
+        let error = session_endpoint(true, None, Some(session_test_endpoint(None)), |_| {
+            panic!("a one-time vault session must not load a saved profile")
+        })
+        .err()
+        .expect("a vault session without a credential must be rejected");
+        assert!(error.contains("saved login"), "{error}");
+    }
+
+    #[test]
+    fn one_time_vault_connection_without_an_endpoint_is_rejected() {
+        let error = session_endpoint(true, None, None, |_| {
+            panic!("a one-time vault session must not load a saved profile")
+        })
+        .err()
+        .expect("a one-time vault session needs an endpoint");
+        assert_eq!(error, "Enter a remote destination.");
+    }
+
+    #[test]
+    fn saved_profile_vault_connection_uses_the_saved_endpoint() {
+        let profile_id = Uuid::new_v4();
+        let saved = session_test_endpoint(Some(Uuid::new_v4()));
+        let expected = saved.clone();
+        let selected = session_endpoint(true, Some(profile_id), None, move |requested| {
+            assert_eq!(requested, profile_id);
+            Ok(saved)
+        })
+        .unwrap();
+        assert_eq!(selected.host, expected.host);
+        assert_eq!(selected.credential_id, expected.credential_id);
+    }
+
+    #[test]
+    fn non_vault_connection_uses_the_supplied_endpoint_and_ignores_the_profile() {
+        let supplied = session_test_endpoint(None);
+        let selected =
+            session_endpoint(false, Some(Uuid::new_v4()), Some(supplied.clone()), |_| {
+                panic!("a non-vault session must not load a saved profile")
+            })
+            .unwrap();
+        assert_eq!(selected.host, supplied.host);
+        assert_eq!(selected.credential_id, None);
     }
 }

@@ -29,7 +29,7 @@ The active sessions dialog lists every open session with actions: **Disconnect**
 - **Select tab N**: `Alt+1` … `Alt+9`; `Alt+0` for tab 10
 - **Active sessions filter**: filters, disconnects, reconnects, closes in bulk, clones or reorders selected sessions.
 
-Disconnecting keeps the output visible; reconnecting or cloning starts a fresh terminal. An "Open on startup" snapshot takes precedence over reopening the last saved device tabs.
+Disconnecting keeps the output visible; reconnecting or cloning starts a fresh terminal. Press **Enter** in a disconnected tab to reconnect it. An "Open on startup" snapshot takes precedence over reopening the last saved device tabs.
 
 ## Terminal settings and reopening tabs
 
@@ -41,11 +41,18 @@ Pasting text containing line breaks opens **Confirm multi-line paste**, which sh
 
 ## Command window and button bar
 
-The **Command window** sends typed text or a saved command to the active session, the visible sessions, or every open session, and keeps a local history of what was sent. The **Button bar** holds reusable buttons that send text to a chosen scope (e.g., send to the active session, visible sessions, or all sessions). Buttons can be added, edited, or removed via the button bar editor.
+The **Command window** sends typed text or a saved command to the active session, the visible sessions, or every open session, keeps a local history of what was sent, and can be prefilled by a Send String to Command Window command. The **Button bar** holds reusable buttons that send text to a chosen scope (e.g., send to the active session, visible sessions, or all sessions). Buttons can be added, edited, or removed via the button bar editor; Button Bar Function commands can show, hide, or toggle the bar.
 
-## Command library
+## Command Dock
 
-**Settings → Command library** organizes reusable commands into folders and supports JSON backup and import. Right-click a saved command to review, edit, duplicate, or remove it. The composer shows the target terminal before sending, and multiline clipboard pastes also open a review dialog.
+Click the **Commands** rail on the right edge (or press `Alt+J`) to open the **Command Dock** panel. The header's minimize button collapses it back to the rail, and `Alt+J` opens or closes the panel. Drag the panel's left edge to resize it, or focus the separator and use the arrow keys; double-click or press Enter to reset it. Width and open state are remembered on this device. The toolbar has Send, New command, Cut, Copy, Paste, Delete, Properties, and New folder. The tree shows nested folders and commands with optional coloured terminal icons, empty folders persist, top-level commands come first and then folders sorted naturally, and commands sort naturally inside folders; click a folder's chevron, or double-click its name, to collapse or expand it.
+
+- **Sending:** double-click a command to run or send it to the active session, or **Shift+double-click** to target all open sessions. Press **Enter** on a focused command row to send to the active session, or **Shift+Enter** for all. Right-click a command for **Send to active session**, **Send to visible sessions**, **Send to all sessions**, **Review in command window**, Cut, Copy, Duplicate, Delete, and Properties. Visible sessions are the sessions currently shown: the active tab in tabs layout, or every open session in columns and rows.
+- **Folders and clipboard:** right-click a folder for New command, New folder, Paste, Rename folder, and Delete folder; right-click blank tree space for new commands and folders, Paste, Import commands, and Export commands. Cut, copy, and paste work on commands and folders, including nested folder paths; a folder cannot be pasted into itself, and deleting a folder removes its commands after confirmation.
+- **Filter:** matches command labels, descriptions, command text, and folders. End the query with `/` to filter folders by substring and show their commands; **Esc** clears the filter, then hides the panel.
+- **Properties:** Function, Folder, function detail, Label, Icon colour (Default or Red, Orange, Yellow, Green, Teal, Blue, Purple, or Pink), and Description. **Send String** and **Send String to Command Window** use Command text; **Append Enter** applies to Send String only (on by default, including legacy commands). Send String accepts `\r` (carriage return), `\n` (newline), `\t` (tab), `\e` (escape), `\b` (backspace), `\\` (backslash), `\p` (one-second pause), `\v` (paste the clipboard), and octal codes such as `\033`; literal line breaks also send Enter, and **Append Enter** adds a trailing carriage return without doubling one trailing newline. A command that uses `\v` shows the destinations and clipboard contents and asks for confirmation before sending.
+- **Functions:** besides Send String, a command can be **Send String to Command Window** (loads editable text into the command window), **Credentials** (sends a username, password, or both from a saved login to the active session after a confirmation that does not reveal the password), **Menu Function** (runs an application menu action), **Scroll Bar Function** (vertical terminal scrolling), **Telnet Function** (AO, AYT, break, interrupt, and synch on Telnet sessions), **TN3270 Function** (reported unavailable because this app does not emulate TN3270), **VT Function** (VT key codes and print screen; auto print and hold screen report unavailable), **SSH Function** (break, close, new, next or previous session, and agent status), **Button Bar Function** (show, hide, or toggle the user button bar), **Run Script** (starts a local script or executable with arguments, without a shell), and **Launch Application** (starts a local application from an absolute path, without a shell). Session actions use the chosen scope; Credentials and local actions run once for the active session.
+- **Settings → Command Dock** has Import commands and Export commands for JSON backups (version 2; version 1 command backups still import). Backups include folders, function, detail, arguments, credential field choice, icon colour, description, and Append Enter; Credentials commands store only the saved-login id, never a password. Commands and panel state are stored on this device and are not synced.
 
 ## Logging and transcripts
 
@@ -73,7 +80,7 @@ Devices and express connections can select an emulation: xterm with 256 colours 
 
 ## Keyboard shortcuts
 
-Key bindings cover sessions, tabs, terminal, view, command window, and Settings. The defaults below are the starting point; you can add or replace bindings via **Settings → Keyboard shortcuts**.
+Key bindings cover sessions, tabs, terminal, view, command window, Command Dock, and Settings. The defaults below are the starting point; you can add or replace bindings via **Settings → Keyboard shortcuts**.
 
 ### Sessions
 
@@ -121,6 +128,7 @@ Key bindings cover sessions, tabs, terminal, view, command window, and Settings.
 | Full screen | Alt+Enter |
 | Toggle Device Manager | Alt+M |
 | Command window | Alt+G |
+| Command Dock | Alt+J |
 
 ### Command window
 
@@ -129,6 +137,12 @@ Key bindings cover sessions, tabs, terminal, view, command window, and Settings.
 | Send to active session | Ctrl+Shift+T |
 | Send to visible sessions | Ctrl+Shift+B |
 | Send to all sessions | Ctrl+Shift+S |
+
+### Command Dock
+
+| Action | Default keys |
+| --- | --- |
+| Focus the command filter | Alt+Y |
 
 ### Application
 

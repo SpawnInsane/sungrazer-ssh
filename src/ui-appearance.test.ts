@@ -59,4 +59,9 @@ describe("UI appearance", () => {
     // Existing sidebar compact rules remain intact for the name-only toggle.
     expect(styleCss).toContain(".sidebar.compact-devices .device-connect");
   });
+
+  it("packs filtered shortcut rows to the top of the scroll pane", () => {
+    const rule = styleCss.match(/\.shortcut-list\s*\{([^}]*)\}/);
+    expect(rule?.[1]).toContain("align-content: start");
+  });
 });
