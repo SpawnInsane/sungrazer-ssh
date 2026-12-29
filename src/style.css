@@ -722,8 +722,8 @@ input::placeholder { color: var(--placeholder); opacity: 1; }
 
 /* ---- Settings window ------------------------------------------------- */
 .settings-window {
-  width: min(940px, calc(100vw - 40px));
-  height: min(680px, calc(100vh - 40px));
+  width: min(1040px, calc(100vw - 40px));
+  height: min(760px, calc(100vh - 40px));
   overflow: hidden;
 }
 .settings-shell { display: flex; flex-direction: column; height: 100%; min-height: 0; }
@@ -846,13 +846,16 @@ input::placeholder { color: var(--placeholder); opacity: 1; }
 .settings-pane-body {
   flex: 1;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 14px;
   margin-top: 18px;
-  max-width: 620px;
+  max-width: 720px;
 }
+.settings-pane-body > * { min-width: 0; }
 /* Panes that manage a list: toolbar and notes fixed, the list scrolls. */
 .settings-pane-fill { display: flex; flex-direction: column; gap: 12px; max-width: none; overflow: hidden; }
 .settings-pane-fill > *:not(.settings-scroll) { flex: none; }

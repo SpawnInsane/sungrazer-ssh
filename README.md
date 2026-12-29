@@ -151,7 +151,7 @@ work on the current workspace: local shells, serial consoles, the command
 window, the byte inspector, the input composer, session logs, transcripts, and
 the scratchpad. **Find**, or **Ctrl+F**, opens the terminal search bar.
 
-<p align="center"><img src="docs/media/settings-window.png" alt="The gear button opens the Settings window: a left rail lists settings sections, with a search field pinned at the top" width="820"></p>
+<p align="center"><img src="docs/media/settings-window.png" alt="The gear button opens the Settings window: a left rail lists settings sections, with a search field pinned at the top" width="900"></p>
 
 ## Keyboard shortcuts
 
@@ -159,7 +159,7 @@ Every command has an editable key. The defaults cover sessions and tabs, the
 terminal, the workspace, the command window, the Command Dock, and Settings
 itself, using the accelerators a terminal operator expects.
 
-<p align="center"><img src="docs/media/keyboard-shortcuts.png" alt="The Keyboard shortcuts settings pane: grouped actions with their key capsules, a filter field, and Reset all" width="650"></p>
+<p align="center"><img src="docs/media/keyboard-shortcuts.png" alt="The Keyboard shortcuts settings pane: grouped actions with their key capsules, a filter field, and Reset all" width="722"></p>
 
 **Sessions**
 
@@ -363,7 +363,7 @@ passphrase there too.
 
 ## Connection defaults
 
-<p align="center"><img src="docs/media/connection-defaults.png" alt="The Connection defaults settings pane, with the username and port fields above the collapsible SSH options, terminal preferences, logon actions and logging sections, and Reset and Save defaults actions" width="622"></p>
+<p align="center"><img src="docs/media/connection-defaults.png" alt="The Connection defaults settings pane, with the username and port fields above the collapsible SSH options, terminal preferences, logon actions and logging sections, and Reset and Save defaults actions" width="722"></p>
 
 **Settings → Connection defaults** prefills SSH options and terminal
 preferences in Express connect and new profiles. Leave **Username** and
@@ -559,9 +559,9 @@ The status bar shows how the session you are viewing is protected.
 
 ## Keyword highlighting and known hosts
 
-<p align="center"><img src="docs/media/keyword-highlighting.png" alt="The Keyword highlighting settings pane, listing named keyword sets above the editor for colours, styles and regular expressions" width="622"></p>
+<p align="center"><img src="docs/media/keyword-highlighting.png" alt="The Keyword highlighting settings pane, listing named keyword sets above the editor for colours, styles and regular expressions" width="722"></p>
 
-<p align="center"><img src="docs/media/known-hosts.png" alt="The Known hosts settings pane listing host keys with their key type and SHA-256 fingerprint, each with a Remove action" width="622"></p>
+<p align="center"><img src="docs/media/known-hosts.png" alt="The Known hosts settings pane listing host keys with their key type and SHA-256 fingerprint, each with a Remove action" width="722"></p>
 
 - **Settings → Keyword highlighting** keeps named keyword sets. Enabled sets
   colour matched text in every open terminal. Each rule can set a colour, bold,
@@ -717,7 +717,7 @@ says how the device proved its identity.
 
 ## Updates
 
-<p align="center"><img src="docs/media/updates.png" alt="The Updates settings pane, showing the installed version, a Check now button, the startup and pre-release options, and the release and install actions" width="622"></p>
+<p align="center"><img src="docs/media/updates.png" alt="The Updates settings pane, showing the installed version, a Check now button, the startup and pre-release options, and the release and install actions" width="722"></p>
 
 The status bar shows the installed version in the bottom-right corner. Select
 it, or use **Settings → Updates** and select **Check now**, to ask GitHub for
