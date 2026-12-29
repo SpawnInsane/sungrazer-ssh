@@ -28,16 +28,19 @@ every stable release. A release created with `GITHUB_TOKEN` does not trigger
 the `release` event, so the `Bump version` release job explicitly dispatches
 `deploy-website.yml` on `main` once the release is published (the
 `release: published` trigger remains for a release published by hand). That
-run rebuilds the docs changelog from the GitHub Releases feed and redeploys the
-site and docs as they stand on `main`, so the published website always matches
-the newest stable release. The workflow needs two repository secrets:
+run rebuilds the docs changelog from the GitHub Releases feed, stamps the
+newest stable release tag into the marketing site's prerendered version badges
+before upload, and redeploys the site and docs as they stand on `main`, so the
+published website always matches the newest stable release. The workflow needs
+two repository secrets:
 
 | Secret | Value |
 | --- | --- |
 | `CLOUDFLARE_API_TOKEN` | API token scoped to Pages (edit) and account settings (read) only. Do not grant zone DNS (edit) or zone rules (edit) to the stored token. Use a separate temporary token for one-off DNS/redirect setup, and rotate any broader token stored in GitHub. |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account ID that owns the `sungrazer.dev` zone and both Pages projects |
 
-To redeploy manually, build the docs and run
+To redeploy manually, run `node .github/scripts/stamp-site-release.cjs` (with
+`GITHUB_TOKEN` exported for the Releases API), build the docs and run
 `npx wrangler@4 pages deploy site --project-name sungrazer-site --branch main`
 and `npx wrangler@4 pages deploy docs-site/dist --project-name sungrazer-docs --branch main`
 with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` exported.
