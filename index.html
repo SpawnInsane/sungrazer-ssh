@@ -104,6 +104,7 @@
                 <button type="button" id="local-shell">Local shell</button>
                 <button type="button" id="serial-console">Serial console</button>
                 <button type="button" id="command-window" aria-pressed="false">Command window</button>
+                <button type="button" id="open-transfer" aria-pressed="false">File transfer</button>
                 <button type="button" id="terminal-hex">Inspect received bytes</button>
                 <button type="button" id="compose-terminal">Compose input</button>
                 <button type="button" id="session-logging">Start session log</button>
@@ -232,10 +233,46 @@
         <div id="command-dock-tree" class="command-dock-tree" role="tree" aria-label="Saved commands"></div>
         <div class="command-dock-resizer" id="command-dock-resizer" role="separator" aria-orientation="vertical" aria-label="Resize the Command Dock" aria-valuemin="220" aria-valuemax="520" tabindex="0"></div>
       </aside>
-      <button type="button" class="command-dock-expand" id="command-dock-expand" title="Show the Command Dock" aria-label="Show the Command Dock">
-        <span data-icon="collapse"></span>
-        <span class="command-dock-expand-label">Commands</span>
-      </button>
+      <aside class="transfer-panel" id="transfer-panel" aria-label="File transfer" hidden>
+        <div class="transfer-header">
+          <h2>File transfer</h2>
+          <button type="button" class="icon-button" id="transfer-close" title="Close File transfer" aria-label="Close File transfer" data-icon="close"></button>
+        </div>
+        <p id="transfer-session" class="transfer-session"></p>
+        <p id="transfer-status" role="status" class="transfer-status" aria-live="polite"></p>
+        <div class="transfer-toolbar" role="toolbar" aria-label="File transfer actions">
+          <button type="button" class="icon-button" id="transfer-up" title="Up one folder" aria-label="Up one folder" data-icon="up"></button>
+          <button type="button" class="icon-button" id="transfer-refresh" title="Refresh" aria-label="Refresh folder" data-icon="refresh"></button>
+          <button type="button" class="icon-button" id="transfer-new-folder" title="New folder" aria-label="New folder" data-icon="folder"></button>
+          <button type="button" class="icon-button" id="transfer-upload" title="Upload files" aria-label="Upload files" data-icon="plus"></button>
+        </div>
+        <form id="transfer-path-form" class="transfer-path-form">
+          <input id="transfer-path" type="text" spellcheck="false" autocomplete="off" aria-label="Remote path" placeholder="Remote path">
+        </form>
+        <div class="transfer-list-header" aria-hidden="true">
+          <span>Name</span><span>Size</span><span>Modified</span><span></span>
+        </div>
+        <div id="transfer-list" class="transfer-list" role="list" aria-label="Remote files"></div>
+        <section class="transfer-section" aria-label="Transfer queue">
+          <h3>Transfers</h3>
+          <div id="transfer-queue" class="transfer-queue" role="list" aria-label="Transfer queue"></div>
+        </section>
+        <section class="transfer-section" id="transfer-edits-section" aria-label="Open remote files" hidden>
+          <h3>Open remote files</h3>
+          <div id="transfer-edits" class="transfer-edits" role="list" aria-label="Open remote files"></div>
+        </section>
+        <div class="transfer-resizer" id="transfer-resizer" role="separator" aria-orientation="vertical" aria-label="Resize File transfer" aria-valuemin="300" aria-valuemax="560" tabindex="0"></div>
+      </aside>
+      <div class="dock-rail">
+        <button type="button" class="command-dock-expand" id="command-dock-expand" title="Show the Command Dock" aria-label="Show the Command Dock">
+          <span data-icon="collapse"></span>
+          <span class="command-dock-expand-label">Commands</span>
+        </button>
+        <button type="button" class="transfer-expand" id="transfer-expand" title="Show File transfer" aria-label="Show File transfer">
+          <span data-icon="transfer"></span>
+          <span class="transfer-expand-label">Files</span>
+        </button>
+      </div>
     </div>
 
     <dialog id="connection-dialog" aria-labelledby="dialog-title">
@@ -1208,6 +1245,40 @@
           <button type="submit" class="button primary">Save command</button>
         </div></footer>
       </form>
+    </dialog>
+    <dialog id="transfer-name-dialog" aria-labelledby="transfer-name-title">
+      <form id="transfer-name-form">
+        <header class="dialog-header"><h2 id="transfer-name-title">New folder</h2></header>
+        <div class="dialog-fields">
+          <label>Name<input id="transfer-name-input" maxlength="255" required autocomplete="off" spellcheck="false"></label>
+          <p class="form-error" id="transfer-name-error" role="alert" hidden></p>
+        </div>
+        <footer class="dialog-footer"><div class="dialog-actions">
+          <button type="button" class="button secondary" data-dismiss="transfer-name-dialog">Cancel</button>
+          <button type="submit" class="button primary" id="transfer-name-submit">Create folder</button>
+        </div></footer>
+      </form>
+    </dialog>
+    <dialog id="transfer-delete-dialog" aria-labelledby="transfer-delete-title">
+      <header class="dialog-header"><h2 id="transfer-delete-title">Delete item?</h2></header>
+      <div class="dialog-fields">
+        <p class="remove-description" id="transfer-delete-name"></p>
+        <p class="form-error" id="transfer-delete-error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" data-dismiss="transfer-delete-dialog">Cancel</button>
+        <button type="button" class="button danger" id="transfer-delete-confirm">Delete</button>
+      </div></footer>
+    </dialog>
+    <dialog id="transfer-diff-dialog" class="transfer-diff-dialog" aria-labelledby="transfer-diff-title">
+      <header class="dialog-header"><h2 id="transfer-diff-title">Changes</h2></header>
+      <div class="dialog-fields">
+        <p class="hint" id="transfer-diff-note" hidden></p>
+        <pre id="transfer-diff-output"></pre>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button primary" data-dismiss="transfer-diff-dialog">Close</button>
+      </div></footer>
     </dialog>
     <dialog id="command-folder-dialog" aria-labelledby="command-folder-title">
       <form id="command-folder-form">
