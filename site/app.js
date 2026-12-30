@@ -10,7 +10,7 @@
 
   /* ------------------------------------------------------------ version badge + direct downloads */
   const REPO = "SpawnInsane/sungrazer-ssh";
-  const CACHE_KEY = "sungrazer:latest-release:v3";
+  const CACHE_KEY = "sungrazer:latest-release:v4";
   // The deploy workflow stamps the latest stable tag into index.html before
   // upload; reuse that prerendered badge as the fallback instead of keeping a
   // second hard-coded copy here that goes stale between releases.
@@ -61,11 +61,24 @@
     return downloads;
   }
 
+  // GitHub appends a generated commit list and full-changelog link to the
+  // release body after the notes from body.md; keep only the written notes.
+  const GENERATED_NOTE_HEADINGS = ["## What's Changed", "## New Contributors"];
+
+  function authoredReleaseNotes(body) {
+    const lines = String(body || "").split(/\r?\n/);
+    const generated = lines.findIndex((line) => {
+      const heading = line.trim();
+      return GENERATED_NOTE_HEADINGS.includes(heading) || heading.startsWith("**Full Changelog**:");
+    });
+    return (generated < 0 ? lines : lines.slice(0, generated)).join("\n");
+  }
+
   // Turn the release body's bullet list into short plain-text highlights for
   // the landing page; formatting markers are stripped, never injected as HTML.
   function extractReleaseNotes(body) {
     const notes = [];
-    for (const line of String(body || "").split(/\r?\n/)) {
+    for (const line of authoredReleaseNotes(body).split(/\r?\n/)) {
       const match = /^\s*[-*]\s+(.*\S)\s*$/.exec(line);
       if (match) notes.push(match[1]);
     }

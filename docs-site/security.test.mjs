@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assetUrl, htmlToText, renderChangelog, renderReleaseBody, safeUrl, slugify } from "./build.mjs";
+import { assetUrl, htmlToText, releaseBodyText, renderChangelog, renderReleaseBody, safeUrl, slugify } from "./build.mjs";
 
 // Asset URLs are content-hashed so the long /assets/* cache lifetime cannot
 // pin an old stylesheet or script.
@@ -57,6 +57,40 @@ const changelog = renderChangelog([
 assert.equal(/<script/i.test(changelog), false);
 assert.equal(/[<]img[^>]*onerror/i.test(changelog), false);
 assert.ok(changelog.includes("&lt;script&gt;"), "changelog escapes release HTML too");
+
+// GitHub appends a generated commit list and a Full Changelog link to the
+// release body; the changelog keeps only the notes written for the release.
+const generatedBody = [
+  "# Release notes",
+  "- A real change",
+  "- Another change",
+  "",
+  "## What's Changed",
+  "* fix(site): something by @someone in https://example.test/pull/1",
+  "* feat: something else by @someone in https://example.test/pull/2",
+  "",
+  "## New Contributors",
+  "* @someone made their first contribution in https://example.test/pull/3",
+  "",
+  "**Full Changelog**: https://example.test/compare/v1...v2",
+].join("\n");
+assert.equal(releaseBodyText(generatedBody), "# Release notes\n- A real change\n- Another change");
+assert.equal(releaseBodyText("- A change\r\n\r\n**Full Changelog**: https://example.test/compare/v1...v2"), "- A change");
+assert.equal(releaseBodyText("- A change\n\n## What's Changed\n* one commit"), "- A change");
+const generatedChangelog = renderChangelog([
+  {
+    tag_name: "v1.0.0",
+    html_url: "https://github.com/SpawnInsane/sungrazer-ssh/releases/tag/v1.0.0",
+    published_at: "2026-01-01T00:00:00Z",
+    body: generatedBody,
+  },
+]);
+assert.ok(generatedChangelog.includes("A real change"), "written release notes still render");
+assert.equal(
+  /What's Changed|New Contributors|Full Changelog|pull\/1/.test(generatedChangelog),
+  false,
+  "generated commit list is dropped from the changelog"
+);
 
 // Entities are decoded in a single pass: an escaped entity stays text instead
 // of being decoded twice, and the supported named entities keep their output.

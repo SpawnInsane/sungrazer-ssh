@@ -564,12 +564,18 @@ function renderReleaseBody(body) {
   return marked.parse(body || "");
 }
 
+const GENERATED_NOTE_HEADINGS = ["## What's Changed", "## New Contributors"];
+
 function releaseBodyText(body) {
-  // The release body ends with an auto-generated link; the version heading
-  // already links to the release, so drop it from the rendered notes.
-  return String(body || "")
-    .replace(/\n+\*\*Full Changelog\*\*:.*$/s, "")
-    .trim();
+  // The body is the written release notes followed by GitHub's auto-generated
+  // commit list and a Full Changelog link; the changelog shows the written
+  // notes only, and the version heading already links to the release.
+  const lines = String(body || "").split(/\r?\n/);
+  const generated = lines.findIndex((line) => {
+    const heading = line.trim();
+    return GENERATED_NOTE_HEADINGS.includes(heading) || heading.startsWith("**Full Changelog**:");
+  });
+  return (generated < 0 ? lines : lines.slice(0, generated)).join("\n").trim();
 }
 
 function renderChangelog(releases) {
@@ -709,7 +715,7 @@ async function build() {
   for (const page of pages) console.log(`  ${page.url.padEnd(24)} ${page.title}`);
 }
 
-export { assetUrl, htmlToText, renderChangelog, renderReleaseBody, safeUrl, slugify };
+export { assetUrl, htmlToText, releaseBodyText, renderChangelog, renderReleaseBody, safeUrl, slugify };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await build();
