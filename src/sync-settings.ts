@@ -116,6 +116,7 @@ export function syncStatusSummary(status: SyncStatus): string[] {
   if (status.deviceName) lines.push(`Device: ${status.deviceName}`);
   if (status.username) lines.push(`Username: ${status.username}`);
   lines.push(`Saved logins sync: ${status.includeCredentials ? "yes" : "no"}`);
+  lines.push("Workspace settings and data: synced");
   if (status.lastSyncAt) lines.push(`Last sync: ${status.lastSyncAt}${status.lastResult ? ` · ${status.lastResult}` : ""}`);
   else if (status.lastResult) lines.push(`Last result: ${status.lastResult}`);
   return lines;

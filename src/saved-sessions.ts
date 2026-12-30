@@ -6,6 +6,7 @@ import {
 import type { Profile } from "./desktop";
 import { icon, type Icon } from "./icons";
 import { keys, readStored } from "./workspace";
+import { noteWorkspaceSettingChanged } from "./workspace-sync";
 
 interface SavedSessionActions {
   list(): Profile[];
@@ -51,7 +52,7 @@ export function bindSavedSessions(actions: SavedSessionActions) {
   const save = get<HTMLButtonElement>("save-device-folder");
   const formError = get("device-folder-error");
 
-  const state = readStored<DeviceLibraryState>(keys.deviceLibrary, {
+  let state = readStored<DeviceLibraryState>(keys.deviceLibrary, {
     folders: [], collapsed: [], order: {},
   });
   const collapsed = new Set(state.collapsed);
@@ -79,6 +80,7 @@ export function bindSavedSessions(actions: SavedSessionActions) {
   function persist() {
     state.collapsed = [...collapsed];
     localStorage.setItem(keys.deviceLibrary, JSON.stringify(state));
+    noteWorkspaceSettingChanged();
   }
 
   function tree(query: string) {
@@ -734,5 +736,14 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     }
   });
 
-  return { render, tree };
+  function reload() {
+    state = readStored<DeviceLibraryState>(keys.deviceLibrary, { folders: [], collapsed: [], order: {} });
+    collapsed.clear();
+    for (const path of state.collapsed) collapsed.add(path);
+    selection.clear();
+    anchor = null;
+    render();
+  }
+
+  return { render, tree, reload };
 }

@@ -37,6 +37,7 @@ Sungrazer SSH is a Tauri 2 desktop client for SSH, SFTP, Telnet, raw TCP, and se
 | **Saved passwords never stored in device library** | Passwords exist only in the OS credential store (Keychain on macOS, Credential Manager on Windows, Secret Service on Linux). Device exports omit passwords by default. |
 | **Sync destination changes drop the local saved-login binding** | A synced device update that changes host, port, protocol, username, jump host, identity file, or certificate file clears the local `credentialId`; cosmetic updates such as renaming keep it (`src-tauri/src/profiles.rs`). |
 | **Synced logon automation never arms a device** | A synced device record cannot enable logon automation: new or changed actions, or actions for a changed destination, are stored disabled, the enabled flag is never synced, and only an existing local enabled state with the same destination and actions is kept (`src-tauri/src/profiles.rs`, `src-tauri/src/ssh.rs`). |
+| **Synced workspace settings are untrusted and never arm automation** | Workspace records travel encrypted with devices and logins; decrypted payloads must be valid UTF-8 JSON within 384 KiB and keyed to a fixed workspace id, and frontend consumers still treat them as untrusted input. Synced Command Dock entries with Run Script, Launch Application, or Credentials references are operator-initiated and never run automatically (`src-tauri/src/sync_workspace.rs`, `src/workspace-sync.ts`). |
 | **Exports redact by default; passphrase >= 8 chars required for saved logins** | `--export` never includes passwords or vault references. The desktop export dialog includes saved logins only when **Include passwords and saved logins** is checked, requiring a passphrase >= 8 chars (`bcrypt-pbkdf` + `AES-256-CBC` + `HMAC-SHA256`). |
 | **Never log credential-shaped values** | Diagnostic log redacts `password=`, `passphrase:`, `secret=`, `token=` (case-insensitive) before writing (`src-tauri/src/diagnostics.rs:272-324`). |
 | **PRs target `develop` and never push to `develop`/`pre-release`/`main`** | All changes flow through pull requests against `develop`. Force pushes are rejected; automated dependency updates target `develop` only. |
@@ -68,7 +69,7 @@ Sungrazer SSH is a Tauri 2 desktop client for SSH, SFTP, Telnet, raw TCP, and se
 | **macOS** | `~/Library/Application Support/dev.sungrazer.ssh` |
 | **Linux (XDG)** | `$XDG_DATA_HOME/dev.sungrazer.ssh` or `~/.local/share/dev.sungrazer.ssh` |
 
-The `SUNGRAZER_SSH_CONFIG_DIR` environment variable points the headless CLI switches (`--list-sessions`, `--export`, `--import`) at another device library. The desktop app always uses its platform application-data directory.
+The `SUNGRAZER_SSH_CONFIG_DIR` environment variable points the headless CLI switches (`--list-sessions`, `--export`, `--import`) at another device library. The desktop app always uses its platform application-data directory. Synced workspace settings are mirrored in `workspace-sync.json` in that directory; pre-apply backups live in `sync/backups/` and conflict archives in `sync/conflicts/`.
 
 ## Operating the device library headlessly via CLI switches
 

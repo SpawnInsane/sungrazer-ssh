@@ -62,6 +62,13 @@ import {
   clampTerminalPadding, DEFAULT_TERMINAL_APPEARANCE, FONT_FAMILY_SUGGESTIONS,
   parseCursorInactiveStyle, parseCursorStyle, terminalFontFamily,
 } from "./terminal-typography";
+import {
+  applyRemoteWorkspaceSettings,
+  flushWorkspaceSettingChanges,
+  hydrateWorkspaceSettings,
+  noteWorkspaceSettingChanged,
+  type SyncedWorkspaceKey,
+} from "./workspace-sync";
 
 import { appearanceForExport } from "./appearance-export";
 import {
@@ -75,6 +82,11 @@ import {
   createCustomScheme, EDITABLE_SLOTS, importScheme, isKnownScheme, MAX_CUSTOM_SCHEMES, mergeCustomSchemes, parseCustomSchemes,
   resetSchemeSlot, resolveSchemeWithCustom, schemeShareJson, setSchemeSlot, type CustomScheme, type EditableSlot,
 } from "./custom-schemes";
+
+// Hydrate synced settings before the workspace reads localStorage. The bridge
+// falls back to the local values when this is a browser preview or no sync is
+// configured, so the rest of startup is unchanged.
+await hydrateWorkspaceSettings();
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 for (const item of document.querySelectorAll<HTMLElement>("[data-icon]")) {
@@ -539,6 +551,7 @@ form.addEventListener("submit", async (event) => {
       const { username, port, options, terminal } = await desktop.validateEndpoint({ ...endpoint, host: "localhost" });
       const next = { username, port, options, terminal };
       localStorage.setItem(keys.defaults, JSON.stringify(next));
+      noteWorkspaceSettingChanged();
       connectionDefaults = next;
       if (form.dataset.host === "pane") defaultsStatus.textContent = "Connection defaults saved.";
       else dialog.close();
@@ -1259,6 +1272,7 @@ function setConfirmMultilinePaste(value: boolean): void {
   if (confirmMultilinePaste() === value) return;
   settings = { ...settings, confirmMultilinePaste: value };
   localStorage.setItem(keys.settings, JSON.stringify(settings));
+  noteWorkspaceSettingChanged();
   const toggle = element<HTMLInputElement>("confirm-multiline-paste");
   if (toggle) toggle.checked = value;
 }
@@ -1806,6 +1820,7 @@ function persistSnapshots(next: Snapshot[], selected?: string) {
   try {
     localStorage.setItem(keys.snapshots, JSON.stringify(next));
     snapshots = next;
+    noteWorkspaceSettingChanged();
     setWorkspaceError("");
     renderSnapshots(selected);
     return true;
@@ -2292,6 +2307,7 @@ importFile.addEventListener("change", async () => {
         const merged = mergeCustomSchemes(customSchemes, appearance.customSchemes);
         customSchemes = merged.schemes;
         localStorage.setItem(keys.customSchemes, JSON.stringify(customSchemes));
+        noteWorkspaceSettingChanged();
         populateSchemeSelect();
         refreshSchemeSettings();
         if (merged.added || merged.skipped) {
@@ -2307,6 +2323,7 @@ importFile.addEventListener("change", async () => {
       localStorage.setItem(keys.appTheme, JSON.stringify(appThemeId));
       localStorage.setItem(keys.appAccent, JSON.stringify(accentColor));
       localStorage.setItem(keys.ui, JSON.stringify(uiAppearance));
+      noteWorkspaceSettingChanged();
       applyAppearance();
       applyUiAppearance();
       refreshAppearanceSettings();
@@ -2324,7 +2341,7 @@ importFile.addEventListener("change", async () => {
 
 // ---- Update checks ------------------------------------------------------
 const appVersion = versionInfo.version;
-const updatePreferences = parseUpdatePreferences(localStorage.getItem(keys.updates));
+let updatePreferences = parseUpdatePreferences(localStorage.getItem(keys.updates));
 const updateStatus = element("update-status");
 const updateResult = element("update-result");
 const updateVersion = element("update-version");
@@ -2364,6 +2381,13 @@ function persistUpdatePreferences() {
   updatePreferences.auto = updateAuto.checked;
   updatePreferences.prereleases = updatePrereleases.checked;
   localStorage.setItem(keys.updates, JSON.stringify(updatePreferences));
+  noteWorkspaceSettingChanged();
+}
+
+function refreshUpdatePreferences() {
+  updatePreferences = parseUpdatePreferences(localStorage.getItem(keys.updates));
+  updateAuto.checked = updatePreferences.auto;
+  updatePrereleases.checked = updatePreferences.prereleases;
 }
 
 function showUpdate(info: UpdateInfo | null) {
@@ -2553,6 +2577,7 @@ function clampSetting(value: number, fallback: number, min: number, max: number)
 function saveAppearance(): void {
   localStorage.setItem(keys.appTheme, JSON.stringify(appThemeId));
   localStorage.setItem(keys.appAccent, JSON.stringify(accentColor));
+  noteWorkspaceSettingChanged();
   applyAppearance();
 }
 
@@ -2577,6 +2602,7 @@ function applyUiSettings(): void {
   uiFontSizeInput.value = String(uiAppearance.fontSize);
   uiLineHeightInput.value = String(uiAppearance.lineHeight);
   localStorage.setItem(keys.ui, JSON.stringify(uiAppearance));
+  noteWorkspaceSettingChanged();
   applyUiAppearance();
 }
 
@@ -2687,6 +2713,7 @@ function applyTerminalSettings(): void {
   paddingInput.value = String(settings.padding);
   cursorWidthInput.value = String(settings.cursorWidth);
   localStorage.setItem(keys.settings, JSON.stringify(settings));
+  noteWorkspaceSettingChanged();
   if (settings.reopenDevices) rememberOpenDevices();
   else localStorage.removeItem(keys.reopen);
   applyTerminalPadding();
@@ -2732,6 +2759,7 @@ bgFileInput.addEventListener("change", () => {
       const image = validateBackgroundImage(reader.result);
       settings = { ...settings, backgroundImage: image };
       localStorage.setItem(keys.settings, JSON.stringify(settings));
+      noteWorkspaceSettingChanged();
       refreshTerminalSettings();
       updateTerminalSettings();
       applyAppearance();
@@ -2746,6 +2774,7 @@ bgFileInput.addEventListener("change", () => {
 bgImageClearButton.addEventListener("click", () => {
   settings = { ...settings, backgroundImage: "" };
   localStorage.setItem(keys.settings, JSON.stringify(settings));
+  noteWorkspaceSettingChanged();
   refreshTerminalSettings();
   updateTerminalSettings();
   applyAppearance();
@@ -2795,6 +2824,7 @@ function activeCustomScheme(): CustomScheme | undefined {
 
 function persistCustomSchemes(): void {
   localStorage.setItem(keys.customSchemes, JSON.stringify(customSchemes));
+  noteWorkspaceSettingChanged();
   populateSchemeSelect();
   refreshSchemeSettings();
   if (appThemeId === "terminal") applyAppearance();
@@ -2917,6 +2947,7 @@ schemeDeleteButton.addEventListener("click", () => {
   if (settings.theme === active.id) {
     settings = { ...settings, theme: "dark" };
     localStorage.setItem(keys.settings, JSON.stringify(settings));
+    noteWorkspaceSettingChanged();
   }
   persistCustomSchemes();
   refreshTerminalSettings();
@@ -3122,14 +3153,94 @@ async function runSyncWithProgress<T>(title: string, work: () => Promise<T>): Pr
 
 const syncSettings = bindSyncSettings({
   syncStatus: () => desktop.syncStatus(),
-  syncSetup: (request) => runSyncWithProgress("Setting up sync", () => desktop.syncSetup(request)),
-  syncNow: () => runSyncWithProgress("Syncing", () => desktop.syncNow()),
+  syncSetup: async (request) => {
+    // Settings changed in the debounce window must be in the backend store
+    // before the first snapshot is uploaded.
+    await flushWorkspaceSettingChanges();
+    return runSyncWithProgress("Setting up sync", () => desktop.syncSetup(request));
+  },
+  syncNow: async () => {
+    await flushWorkspaceSettingChanges();
+    return runSyncWithProgress("Syncing", () => desktop.syncNow());
+  },
   syncDisconnect: () => desktop.syncDisconnect(),
   pickSyncFolder: () => desktop.pickSyncFolder(),
   onSyncApplied: () => {
-    void refreshDevices().then(() => credentialVault.refresh());
+    void applyWorkspaceAfterSync();
   },
 });
+
+/** Apply settings pulled by sync, then refresh the device list and vault. */
+function applyWorkspaceAfterSync(): Promise<void> {
+  return applyRemoteWorkspaceSettings()
+    .then((changed) => {
+      applySyncedWorkspaceSettings(changed);
+      return refreshDevices();
+    })
+    .then(() => credentialVault.refresh());
+}
+
+function applySyncedWorkspaceSettings(changedKeys: SyncedWorkspaceKey[]): void {
+  if (!changedKeys.length) return;
+  const changed = new Set(changedKeys);
+  if (changed.has("app-theme") || changed.has("app-accent")) {
+    const storedTheme = readStored<string>(keys.appTheme, "");
+    appThemeId = storedTheme
+      ? parseThemeSelection(storedTheme)
+      : themeFromLegacyMode(readStored<unknown>(keys.appearance, null));
+    accentColor = parseAccent(readStored<unknown>(keys.appAccent, ""));
+    refreshAppearanceSettings();
+  }
+  if (changed.has("ui-appearance")) {
+    uiAppearance = readUiAppearance();
+    refreshAppearanceSettings();
+  }
+  if (changed.has("custom-schemes")) {
+    try {
+      customSchemes = parseCustomSchemes(readStored<unknown>(keys.customSchemes, []));
+    } catch {
+      customSchemes = [];
+    }
+    populateSchemeSelect();
+    refreshSchemeSettings();
+  }
+  if (changed.has("terminal")) {
+    settings = readStored<TerminalSettings>(keys.settings, {
+      theme: "dark", fontSize: 14, scrollback: 5000, confirmMultilinePaste: true,
+    });
+    applyTerminalPadding();
+    refreshTerminalSettings();
+  }
+  if (changed.has("app-theme") || changed.has("app-accent") || changed.has("ui-appearance")
+    || changed.has("custom-schemes") || changed.has("terminal")) {
+    if (changed.has("app-accent") || changed.has("app-theme")) applyAppearance();
+    if (changed.has("ui-appearance")) applyUiAppearance();
+    updateTerminalSettings();
+  }
+  if (changed.has("snapshots")) {
+    snapshots = readStored<Snapshot[]>(keys.snapshots, []);
+    renderSnapshots();
+  }
+  if (changed.has("notes")) {
+    notesText.value = readStored(keys.notes, "");
+  }
+  if (changed.has("connection-defaults")) {
+    connectionDefaults = readStored<Partial<Pick<Endpoint, "username" | "port" | "options" | "terminal">>>(keys.defaults, {});
+    if (settingsWindow.open) prepareDefaultsPane();
+  }
+  if (changed.has("device-library")) savedSessions.reload();
+  if (changed.has("sidebar")) sidebarLayout?.reload();
+  if (changed.has("keywords")) {
+    keywords.reload();
+    keywordEditor.refresh();
+  }
+  if (changed.has("shortcuts")) shortcutSettings.refresh();
+  if (changed.has("commands") || changed.has("command-dock")) commandDock.reload();
+  if (changed.has("button-bar")) buttonBar.reload();
+  if (changed.has("command-history")) commandWindow.reload();
+  if (changed.has("updates")) refreshUpdatePreferences();
+  message("Workspace settings updated from sync.");
+}
 
 // Background sync (or a sync triggered elsewhere) can change the library while
 // the window is open, so refresh the device list, vault and Sync pane when it
@@ -3141,8 +3252,7 @@ if (desktop.isDesktop()) {
     reportSyncProgress(event.payload.stage, event.payload.done ?? 0, event.payload.total ?? 0);
   }).catch((error) => console.error("sync-progress listener failed", error));
   void listen("sync-finished", () => {
-    void refreshDevices().then(() => credentialVault.refresh());
-    void syncSettings.refresh();
+    void applyWorkspaceAfterSync().then(() => syncSettings.refresh());
   }).catch(() => {});
 }
 
@@ -3179,7 +3289,10 @@ element("open-notes").addEventListener("click", () => {
   notesText.value = readStored(keys.notes, "");
   element<HTMLDialogElement>("notes-dialog").showModal();
 });
-notesText.addEventListener("input", () => localStorage.setItem(keys.notes, JSON.stringify(notesText.value)));
+notesText.addEventListener("input", () => {
+  localStorage.setItem(keys.notes, JSON.stringify(notesText.value));
+  noteWorkspaceSettingChanged();
+});
 element("export-notes").addEventListener("click", () => void saveText("notes", notesText.value));
 element("local-shell").addEventListener("click", () => openSession(null, "Local shell", "local"));
 
@@ -3428,6 +3541,7 @@ element("reset-connection-defaults").addEventListener("click", () => {
   if (submit.disabled) return;
   try {
     localStorage.removeItem(keys.defaults);
+    noteWorkspaceSettingChanged();
     connectionDefaults = {};
     prepareDefaultsPane();
     defaultsStatus.textContent = "Connection defaults restored.";

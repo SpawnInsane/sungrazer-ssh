@@ -1,4 +1,5 @@
-import { readStored } from "./workspace";
+import { keys, readStored } from "./workspace";
+import { noteWorkspaceSettingChanged } from "./workspace-sync";
 import type { SendScope } from "./command-window";
 
 export interface UserButton {
@@ -13,7 +14,7 @@ export interface ButtonBarActions {
   send(scope: SendScope, text: string): number;
 }
 
-const storageKey = "sungrazer-ssh-button-bar-v1";
+const storageKey = keys.buttonBar;
 
 const readButtons = () => readStored<UserButton[]>(storageKey, []).filter((button) =>
   button && typeof button.label === "string" && typeof button.payload === "string");
@@ -36,6 +37,7 @@ export function bindButtonBar(actions: ButtonBarActions) {
 
   function persist() {
     localStorage.setItem(storageKey, JSON.stringify(buttons));
+    noteWorkspaceSettingChanged();
   }
 
   function showError(text = "") {
@@ -163,9 +165,15 @@ export function bindButtonBar(actions: ButtonBarActions) {
   });
 
   get("new-user-button").addEventListener("click", clear);
+  function reload() {
+    buttons = readButtons();
+    renderList();
+    renderBar();
+  }
   renderBar();
   return {
     renderBar,
+    reload,
     isVisible: () => visible,
     setVisible(next: boolean) {
       visible = next;

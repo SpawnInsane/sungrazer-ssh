@@ -49,10 +49,14 @@ Terminal output is captured in a background thread (`ssh-output`), chunked into 
 | `src-tauri/src/exports.rs` | Printable transcripts (`sungrazer-ssh-transcript-*.html`), printable page handling |
 | `src-tauri/src/cipher.rs` | `parse_debug_cipher()` extracts negotiated algorithms from OpenSSH `-v -E` logs → status bar badge |
 | `src-tauri/src/device_backup.rs` | Version‑1 plain backup, version‑2 encrypted backup (AES‑256‑CBC + HMAC‑SHA256 + bcrypt KDF), `WRONG_PASSPHRASE` rejection |
+| `src-tauri/src/sync.rs` / `sync_transport.rs` | Optional encrypted sync: transports, merge, backups, conflicts, and `sync_*` / `workspace_sync_*` IPC commands |
+| `src-tauri/src/sync_model.rs` / `sync_crypto.rs` | Sync document format (version 3; versions 1–2 remain readable), record kinds (device, login, workspace, tombstone), XChaCha20-Poly1305 sealing and Argon2id key wraps |
+| `src-tauri/src/sync_workspace.rs` | Workspace settings store (`workspace-sync.json`), fixed logical workspace keys, UTF-8 JSON validation up to 384 KiB |
 | `src-tauri/src/telnet.rs` | Telnet negotiation codec (`TelnetCodec`) for RFC‑854 option negotiation |
 | `src-tauri/src/logging.rs` | Per-session log writers (`LogWriter`), stamped filenames, redacted credential values |
 | `src-tauri/src/updates.rs` | In-place signed releases: `manifest_endpoint()`, `check_for_update()`, `install_update()`, `restart_app()` |
-| `src/main.ts` / `src/workspace.ts` | Webview preferences in `localStorage`: `keys.settings` (`sungrazer-ssh-terminal-v1`), `keys.snapshots`, `keys.deviceLibrary` (`sungrazer-ssh-device-library-v1`), `keys.defaults`, `keys.keywords` |
+| `src/main.ts` / `src/workspace.ts` | Webview preferences in `localStorage` — `keys.settings` (`sungrazer-ssh-terminal-v1`), `keys.snapshots`, `keys.notes`, `keys.reopen`, `keys.defaults`, `keys.deviceLibrary`, `keys.sidebar`, `keys.appTheme`, `keys.appAccent`, `keys.ui`, `keys.keywords`, `keys.updates`, `keys.shortcuts`, `keys.customSchemes`, `keys.commands`, `keys.commandDock`, `keys.buttonBar`, `keys.commandHistory` |
+| `src/workspace-sync.ts` | Mirrors every syncable `localStorage` key to the backend `workspace-sync.json` store, hydrates before the UI reads settings, and applies remote workspace settings live; strips the local terminal `backgroundImage` and snapshot `credentialId` references and preserves each computer's local values on apply |
 | `src/desktop.ts` | Webview preferences in `localStorage`, `invoke` wrappers for `start_session`, `write_session`, `resize_session`, `close_session`, `set_session_logging` |
 
 ## Session spawn, output, and input
@@ -79,9 +83,11 @@ Terminal output is captured in a background thread (`ssh-output`), chunked into 
 | Diagnostic log | `<config_dir>/logs/sungrazer.log` (`CURRENT_FILE`) | Size-rotated (1 MB limit, 5 archives) app log |
 | Session logs | `<config_dir>/logs/` (via `app_log_dir()`) | `sungrazer-ssh-session-{YYYYMMDD-HHMMSS}.log` or `sungrazer-ssh-{host}-{YYYYMMDD-HHMMSS}.log` |
 | Vault | `<config_dir>/credentials.json` | `Vault.file = directory.join("credentials.json")`; service `dev.sungrazer.ssh.vault` |
+| Workspace sync store | `<config_dir>/workspace-sync.json` | Local plaintext mirror of synced workspace settings (`terminal`, `snapshots`, `notes`, `connection-defaults`, `device-library`, `sidebar`, `app-theme`, `app-accent`, `ui-appearance`, `keywords`, `updates`, `shortcuts`, `custom-schemes`, `commands`, `command-dock`, `button-bar`, `command-history`); hydrated into `localStorage` on startup and never uploaded in plaintext |
+| Sync backups / conflicts | `<config_dir>/sync/backups/`, `<config_dir>/sync/conflicts/` | Pre-apply copies of `profiles.json`, `credentials.json`, and `workspace-sync.json` (ten kept); losing local edits archived encrypted under the sync key (fifty kept) |
 | Known hosts | `~/.ssh/known_hosts` (absolute path from `path()`) | One entry per line: `host,key_type,key`, hashed flag for `|1|…` format |
 | Device backups | User-chosen export target folder | Version‑1 plain JSON; version‑2 encrypted JSON; `export_backup(path, filter)` in `profiles.rs` |
-| LocalStorage (web view) | `sungrazer-ssh-terminal-v1`, `sungrazer-ssh-snapshots-v1`, `sungrazer-ssh-notes-v1`, `sungrazer-ssh-reopen-devices-v1`, `sungrazer-ssh-connection-defaults-v1`, `sungrazer-ssh-device-library-v1`, `sungrazer-ssh-sidebar-v1`, `sungrazer-ssh-keywords-v1` | Persisted UI state: settings, snapshots, notes, connection defaults, device library, sidebar, keywords |
+| LocalStorage (web view) | `sungrazer-ssh-terminal-v1`, `sungrazer-ssh-snapshots-v1`, `sungrazer-ssh-notes-v1`, `sungrazer-ssh-reopen-devices-v1`, `sungrazer-ssh-connection-defaults-v1`, `sungrazer-ssh-device-library-v1`, `sungrazer-ssh-sidebar-v1`, `sungrazer-ssh-app-theme-v1`, `sungrazer-ssh-app-accent-v1`, `sungrazer-ssh-ui-appearance-v1`, `sungrazer-ssh-keywords-v1`, `sungrazer-ssh-updates-v1`, `sungrazer-ssh-shortcuts-v1`, `sungrazer-ssh-custom-schemes-v1`, `sungrazer-ssh-commands-v1`, `sungrazer-ssh-command-dock-v1`, `sungrazer-ssh-button-bar-v1`, `sungrazer-ssh-command-history-v1` | Persisted UI state: settings, snapshots, notes, connection defaults, device library, sidebar, appearance, keywords, updates, shortcuts, custom schemes, commands, Command Dock, button bar, command history. All except `sungrazer-ssh-reopen-devices-v1` are mirrored to `workspace-sync.json` and synced as workspace records when Sync is on; the terminal background image stays local |
 
 ## Tauri capabilities & CSP
 
@@ -138,6 +144,10 @@ The following functions are registered via `invoke_handler!` in `src-tauri/src/m
 | `vault::list_credentials` | List vault credentials |
 | `vault::save_credential` | Save credential to vault |
 | `vault::delete_credential` | Remove credential from vault |
+| `sync::sync_status` / `sync_setup` / `sync_now` / `sync_disconnect` / `sync_pick_folder` | Configure, run, disconnect, and report status for encrypted sync |
+| `sync::workspace_sync_bootstrap` | Hydrate the local workspace store from `localStorage` at startup |
+| `sync::workspace_sync_update` | Record local workspace setting changes and deletions for the next sync |
+| `sync::workspace_sync_snapshot` | Read the managed workspace settings snapshot for live apply |
 | `settings_export::import_settings_logins` | Export settings logins |
 | `device_backup::export_device_backup` | Export device backup |
 | `device_backup::import_backup_credentials` | Import backups into vault |

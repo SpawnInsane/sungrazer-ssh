@@ -18,6 +18,7 @@ mod sync;
 mod sync_crypto;
 mod sync_model;
 mod sync_transport;
+mod sync_workspace;
 mod telnet;
 mod updates;
 mod vault;
@@ -100,6 +101,9 @@ fn main() {
             sync::sync_now,
             sync::sync_disconnect,
             sync::sync_pick_folder,
+            sync::workspace_sync_bootstrap,
+            sync::workspace_sync_update,
+            sync::workspace_sync_snapshot,
             settings_export::import_settings_logins,
             device_backup::export_device_backup,
             device_backup::import_backup_credentials,
