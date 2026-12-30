@@ -1,0 +1,2968 @@
+//! Visual SFTP backend: a self-contained SFTP version 3 client that drives
+//! the system OpenSSH client over binary-clean pipes (`ssh -s -- host sftp`).
+//!
+//! Terminal sessions keep using a PTY; this channel deliberately does not,
+//! because PTY newline translation corrupts the binary protocol stream.
+
+use crate::{
+    askpass::{self, Askpass},
+    diagnostics,
+    ssh::{self, Endpoint, SessionKind},
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    fs::{self, File, OpenOptions},
+    io::{Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use tauri::{Manager, ipc::Channel};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+// SFTP version 3 packet types.
+const SSH_FXP_INIT: u8 = 1;
+const SSH_FXP_VERSION: u8 = 2;
+const SSH_FXP_OPEN: u8 = 3;
+const SSH_FXP_CLOSE: u8 = 4;
+const SSH_FXP_READ: u8 = 5;
+const SSH_FXP_WRITE: u8 = 6;
+const SSH_FXP_STAT: u8 = 17;
+const SSH_FXP_OPENDIR: u8 = 11;
+const SSH_FXP_READDIR: u8 = 12;
+const SSH_FXP_REMOVE: u8 = 13;
+const SSH_FXP_MKDIR: u8 = 14;
+const SSH_FXP_RMDIR: u8 = 15;
+const SSH_FXP_REALPATH: u8 = 16;
+const SSH_FXP_RENAME: u8 = 18;
+const SSH_FXP_STATUS: u8 = 101;
+const SSH_FXP_HANDLE: u8 = 102;
+const SSH_FXP_DATA: u8 = 103;
+const SSH_FXP_NAME: u8 = 104;
+const SSH_FXP_ATTRS: u8 = 105;
+
+// Open flags.
+const OPEN_READ: u32 = 0x1;
+const OPEN_WRITE: u32 = 0x2;
+const OPEN_CREAT: u32 = 0x8;
+const OPEN_TRUNC: u32 = 0x10;
+
+const CHUNK: usize = 64 * 1024;
+const MAX_PACKET: usize = 16 * 1024 * 1024;
+const STDERR_LIMIT: usize = 32 * 1024;
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
+const MAX_DIFF_LINES: usize = 2000;
+const DIFF_CONTEXT: usize = 3;
+const MAX_EDIT_NAME: usize = 120;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+// ---------------------------------------------------------------------------
+// Wire format helpers
+// ---------------------------------------------------------------------------
+
+fn put_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_be_bytes());
+}
+
+fn put_u64(out: &mut Vec<u8>, value: u64) {
+    out.extend_from_slice(&value.to_be_bytes());
+}
+
+fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    put_u32(out, bytes.len() as u32);
+    out.extend_from_slice(bytes);
+}
+
+fn put_str(out: &mut Vec<u8>, text: &str) {
+    put_bytes(out, text.as_bytes());
+}
+
+fn encode_frame(kind: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(5 + payload.len());
+    put_u32(&mut out, (1 + payload.len()) as u32);
+    out.push(kind);
+    out.extend_from_slice(payload);
+    out
+}
+
+struct Cursor<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(buf: &'a [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+
+    fn take(&mut self, len: usize) -> Result<&'a [u8], String> {
+        let end = self
+            .pos
+            .checked_add(len)
+            .ok_or_else(|| "The remote server sent a malformed reply.".to_owned())?;
+        if end > self.buf.len() {
+            return Err("The remote server sent a malformed reply.".into());
+        }
+        let slice = &self.buf[self.pos..end];
+        self.pos = end;
+        Ok(slice)
+    }
+
+    fn u32(&mut self) -> Result<u32, String> {
+        let bytes = self.take(4)?;
+        Ok(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+
+    fn u64(&mut self) -> Result<u64, String> {
+        let bytes = self.take(8)?;
+        let mut array = [0u8; 8];
+        array.copy_from_slice(bytes);
+        Ok(u64::from_be_bytes(array))
+    }
+
+    fn string(&mut self) -> Result<Vec<u8>, String> {
+        let len = self.u32()? as usize;
+        Ok(self.take(len)?.to_vec())
+    }
+
+    fn text(&mut self) -> Result<String, String> {
+        String::from_utf8(self.string()?)
+            .map_err(|_| "The remote server sent a malformed reply.".into())
+    }
+
+    fn remaining(&self) -> usize {
+        self.buf.len().saturating_sub(self.pos)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Attrs {
+    size: Option<u64>,
+    permissions: Option<u32>,
+    mtime: Option<u32>,
+}
+
+fn parse_attrs(cursor: &mut Cursor) -> Result<Attrs, String> {
+    let flags = cursor.u32()?;
+    let mut attrs = Attrs::default();
+    if flags & 0x1 != 0 {
+        attrs.size = Some(cursor.u64()?);
+    }
+    if flags & 0x2 != 0 {
+        let _uid = cursor.u32()?;
+        let _gid = cursor.u32()?;
+    }
+    if flags & 0x4 != 0 {
+        attrs.permissions = Some(cursor.u32()?);
+    }
+    if flags & 0x8 != 0 {
+        let _atime = cursor.u32()?;
+        attrs.mtime = Some(cursor.u32()?);
+    }
+    if flags & 0x10 != 0 {
+        let count = cursor.u32()?;
+        if count > 65_536 {
+            return Err("The remote server sent a malformed reply.".into());
+        }
+        for _ in 0..count {
+            let _kind = cursor.string()?;
+            let _data = cursor.string()?;
+        }
+    }
+    Ok(attrs)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NameEntry {
+    name: String,
+    attrs: Attrs,
+}
+
+fn parse_name_payload(payload: &[u8]) -> Result<(u32, Vec<NameEntry>), String> {
+    let mut cursor = Cursor::new(payload);
+    let id = cursor.u32()?;
+    let count = cursor.u32()?;
+    if count > 1_000_000 {
+        return Err("The remote server sent a malformed reply.".into());
+    }
+    let mut entries = Vec::with_capacity(count.min(1024) as usize);
+    for _ in 0..count {
+        let name = cursor.text()?;
+        let _long_name = cursor.text()?;
+        let attrs = parse_attrs(&mut cursor)?;
+        entries.push(NameEntry { name, attrs });
+    }
+    Ok((id, entries))
+}
+
+struct StatusReply {
+    id: u32,
+    code: u32,
+    message: String,
+}
+
+fn parse_status_payload(payload: &[u8]) -> Result<StatusReply, String> {
+    let mut cursor = Cursor::new(payload);
+    let id = cursor.u32()?;
+    let code = cursor.u32()?;
+    let message = if cursor.remaining() >= 4 {
+        cursor.text().unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Ok(StatusReply { id, code, message })
+}
+
+fn status_message(code: u32, detail: &str) -> String {
+    match code {
+        0 => "Success".into(),
+        1 => "End of file".into(),
+        2 => "No such file or directory".into(),
+        3 => "Permission denied".into(),
+        4 => "Failure".into(),
+        5 => "Bad message".into(),
+        6 => "No connection".into(),
+        7 => "Connection lost".into(),
+        8 => "Operation unsupported".into(),
+        9 => "Invalid handle".into(),
+        10 => "No such path".into(),
+        11 => "The remote file already exists".into(),
+        12 => "No such process".into(),
+        13 => "Directory not empty".into(),
+        14 => "Unsupported file operation".into(),
+        15 => "Invalid parameter".into(),
+        _ => {
+            if detail.is_empty() {
+                format!("Remote file operation failed (status {code})")
+            } else {
+                format!("Remote file operation failed (status {code}): {detail}")
+            }
+        }
+    }
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Path validation
+// ---------------------------------------------------------------------------
+
+fn validate_remote_path(path: &str) -> Result<(), String> {
+    if path.is_empty() {
+        return Err("Enter a remote path.".into());
+    }
+    if path.len() > 4096 || path.chars().any(char::is_control) {
+        return Err("The remote path contains characters that are not allowed.".into());
+    }
+    Ok(())
+}
+
+fn valid_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.len() <= 255
+        && !name.chars().any(|ch| {
+            ch.is_control() || matches!(ch, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+        })
+}
+
+fn validate_local_path(path: &str) -> Result<PathBuf, String> {
+    if path.is_empty() || path.chars().any(char::is_control) {
+        return Err("Enter a valid local file path.".into());
+    }
+    let path_buf = PathBuf::from(path);
+    if !path_buf.is_absolute() {
+        return Err("Choose a full local file path.".into());
+    }
+    let name = path_buf
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "Enter a valid local file name.".to_owned())?;
+    if !valid_file_name(name) {
+        return Err("The local file name is not valid.".into());
+    }
+    Ok(path_buf)
+}
+
+fn is_reserved_windows_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0')
+}
+
+/// Turn a remote file name into a single safe local basename.
+fn sanitize_file_name(remote_path: &str) -> String {
+    let base = remote_path
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
+    if base.is_empty() || base == "." || base == ".." {
+        return "file".into();
+    }
+    let mut cleaned = String::with_capacity(base.len());
+    for ch in base.chars() {
+        let mapped = if ch.is_control()
+            || matches!(ch, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+        {
+            '_'
+        } else {
+            ch
+        };
+        cleaned.push(mapped);
+        if cleaned.chars().count() >= MAX_EDIT_NAME {
+            break;
+        }
+    }
+    let trimmed = cleaned.trim_end_matches([' ', '.']).trim_start();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return "file".into();
+    }
+    if is_reserved_windows_name(trimmed) {
+        return format!("_{trimmed}");
+    }
+    trimmed.to_owned()
+}
+
+// ---------------------------------------------------------------------------
+// SFTP connection
+// ---------------------------------------------------------------------------
+
+enum Reply {
+    Ok,
+    Handle(Vec<u8>),
+    Data(Vec<u8>),
+    Name(Vec<NameEntry>),
+    Attrs(Attrs),
+}
+
+enum Fail {
+    Status(u32, String),
+    Closed(String),
+}
+
+impl Fail {
+    fn message(self) -> String {
+        match self {
+            Self::Status(code, detail) => status_message(code, &detail),
+            Self::Closed(message) => message,
+        }
+    }
+}
+
+const UNEXPECTED_REPLY: &str = "The remote server sent an unexpected file transfer reply.";
+
+pub struct Connection {
+    child: Child,
+    stdin: ChildStdin,
+    packets: mpsc::Receiver<Vec<u8>>,
+    stdout_thread: Option<thread::JoinHandle<()>>,
+    stderr_thread: Option<thread::JoinHandle<()>>,
+    stderr: Arc<Mutex<String>>,
+    next_id: u32,
+    _askpass: Option<Askpass>,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+impl Connection {
+    fn shutdown(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(handle) = self.stderr_thread.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.stdout_thread.take() {
+            let _ = handle.join();
+        }
+    }
+
+    fn stderr_text(&self) -> String {
+        self.stderr
+            .lock()
+            .map(|text| text.trim().to_owned())
+            .unwrap_or_default()
+    }
+
+    /// Stop the child, gather whatever OpenSSH wrote to stderr, and combine it
+    /// with the fallback explanation.
+    fn close_and_collect(&mut self, fallback: &str) -> String {
+        self.shutdown();
+        let stderr = self.stderr_text();
+        if stderr.is_empty() {
+            fallback.to_owned()
+        } else {
+            format!("{fallback} {stderr}")
+        }
+    }
+
+    fn write_frame_raw(&mut self, kind: u8, payload: &[u8]) -> Result<(), std::io::Error> {
+        let bytes = encode_frame(kind, payload);
+        self.stdin.write_all(&bytes)?;
+        self.stdin.flush()
+    }
+
+    fn handshake(&mut self) -> Result<(), String> {
+        let mut payload = Vec::new();
+        put_u32(&mut payload, 3);
+        if self.write_frame_raw(SSH_FXP_INIT, &payload).is_err() {
+            let message = self.close_and_collect("Could not start the file transfer session.");
+            return Err(message);
+        }
+        loop {
+            match self.packets.recv() {
+                Ok(packet) if packet.is_empty() => continue,
+                Ok(packet) => {
+                    if packet[0] != SSH_FXP_VERSION {
+                        let message = self.close_and_collect(
+                            "The remote server did not answer with an SFTP version.",
+                        );
+                        return Err(message);
+                    }
+                    let mut cursor = Cursor::new(&packet[1..]);
+                    let version = cursor.u32().map_err(|_| {
+                        "The remote server sent an invalid SFTP version reply.".to_owned()
+                    })?;
+                    if version != 3 {
+                        let message = self.close_and_collect(&format!(
+                            "The remote server offered SFTP version {version}; version 3 is required."
+                        ));
+                        return Err(message);
+                    }
+                    return Ok(());
+                }
+                Err(_) => {
+                    let message =
+                        self.close_and_collect("Could not open the file transfer channel.");
+                    return Err(message);
+                }
+            }
+        }
+    }
+
+    fn request(&mut self, kind: u8, payload: Vec<u8>) -> Result<Reply, Fail> {
+        self.next_id = self.next_id.wrapping_add(1);
+        if self.next_id == 0 {
+            self.next_id = 1;
+        }
+        let id = self.next_id;
+        let mut body = Vec::with_capacity(4 + payload.len());
+        put_u32(&mut body, id);
+        body.extend_from_slice(&payload);
+        if self.write_frame_raw(kind, &body).is_err() {
+            let message = self.close_and_collect("The file transfer connection was closed.");
+            return Err(Fail::Closed(message));
+        }
+        loop {
+            let packet = match self.packets.recv() {
+                Ok(packet) => packet,
+                Err(_) => {
+                    let message =
+                        self.close_and_collect("The file transfer connection was closed.");
+                    return Err(Fail::Closed(message));
+                }
+            };
+            if packet.is_empty() {
+                continue;
+            }
+            let reply_type = packet[0];
+            let reply_payload = &packet[1..];
+            match reply_type {
+                SSH_FXP_STATUS => {
+                    let status = match parse_status_payload(reply_payload) {
+                        Ok(status) => status,
+                        Err(_) => {
+                            let message = self.close_and_collect(UNEXPECTED_REPLY);
+                            return Err(Fail::Closed(message));
+                        }
+                    };
+                    if status.id != id {
+                        continue;
+                    }
+                    if status.code == 0 {
+                        return Ok(Reply::Ok);
+                    }
+                    return Err(Fail::Status(status.code, status.message));
+                }
+                SSH_FXP_HANDLE => {
+                    let mut cursor = Cursor::new(reply_payload);
+                    let reply_id = match cursor.u32() {
+                        Ok(value) => value,
+                        Err(_) => {
+                            let message = self.close_and_collect(UNEXPECTED_REPLY);
+                            return Err(Fail::Closed(message));
+                        }
+                    };
+                    if reply_id != id {
+                        continue;
+                    }
+                    match cursor.string() {
+                        Ok(handle) => return Ok(Reply::Handle(handle)),
+                        Err(_) => {
+                            let message = self.close_and_collect(UNEXPECTED_REPLY);
+                            return Err(Fail::Closed(message));
+                        }
+                    }
+                }
+                SSH_FXP_DATA => {
+                    let mut cursor = Cursor::new(reply_payload);
+                    let reply_id = match cursor.u32() {
+                        Ok(value) => value,
+                        Err(_) => {
+                            let message = self.close_and_collect(UNEXPECTED_REPLY);
+                            return Err(Fail::Closed(message));
+                        }
+                    };
+                    if reply_id != id {
+                        continue;
+                    }
+                    match cursor.string() {
+                        Ok(data) => return Ok(Reply::Data(data)),
+                        Err(_) => {
+                            let message = self.close_and_collect(UNEXPECTED_REPLY);
+                            return Err(Fail::Closed(message));
+                        }
+                    }
+                }
+                SSH_FXP_NAME => match parse_name_payload(reply_payload) {
+                    Ok((reply_id, entries)) if reply_id == id => {
+                        return Ok(Reply::Name(entries));
+                    }
+                    Ok(_) => continue,
+                    Err(_) => {
+                        let message = self.close_and_collect(UNEXPECTED_REPLY);
+                        return Err(Fail::Closed(message));
+                    }
+                },
+                SSH_FXP_ATTRS => {
+                    let mut cursor = Cursor::new(reply_payload);
+                    let reply_id = match cursor.u32() {
+                        Ok(value) => value,
+                        Err(_) => {
+                            let message = self.close_and_collect(UNEXPECTED_REPLY);
+                            return Err(Fail::Closed(message));
+                        }
+                    };
+                    if reply_id != id {
+                        continue;
+                    }
+                    match parse_attrs(&mut cursor) {
+                        Ok(attrs) => return Ok(Reply::Attrs(attrs)),
+                        Err(_) => {
+                            let message = self.close_and_collect(UNEXPECTED_REPLY);
+                            return Err(Fail::Closed(message));
+                        }
+                    }
+                }
+                _ => continue,
+            }
+        }
+    }
+
+    fn realpath(&mut self, path: &str) -> Result<String, String> {
+        let mut payload = Vec::new();
+        put_str(&mut payload, path);
+        match self
+            .request(SSH_FXP_REALPATH, payload)
+            .map_err(Fail::message)?
+        {
+            Reply::Name(entries) => entries
+                .into_iter()
+                .next()
+                .map(|entry| entry.name)
+                .ok_or_else(|| "The remote server could not resolve the path.".to_owned()),
+            _ => Err(UNEXPECTED_REPLY.into()),
+        }
+    }
+
+    fn opendir(&mut self, path: &str) -> Result<Vec<u8>, String> {
+        let mut payload = Vec::new();
+        put_str(&mut payload, path);
+        match self
+            .request(SSH_FXP_OPENDIR, payload)
+            .map_err(Fail::message)?
+        {
+            Reply::Handle(handle) => Ok(handle),
+            _ => Err(UNEXPECTED_REPLY.into()),
+        }
+    }
+
+    fn readdir_page(&mut self, handle: &[u8]) -> Result<Option<Vec<NameEntry>>, String> {
+        let mut payload = Vec::new();
+        put_bytes(&mut payload, handle);
+        match self.request(SSH_FXP_READDIR, payload) {
+            Ok(Reply::Name(entries)) => Ok(Some(entries)),
+            Ok(_) => Err(UNEXPECTED_REPLY.into()),
+            Err(Fail::Status(1, _)) => Ok(None),
+            Err(err) => Err(err.message()),
+        }
+    }
+
+    fn close_handle(&mut self, handle: &[u8]) -> Result<(), String> {
+        let mut payload = Vec::new();
+        put_bytes(&mut payload, handle);
+        match self
+            .request(SSH_FXP_CLOSE, payload)
+            .map_err(Fail::message)?
+        {
+            Reply::Ok => Ok(()),
+            _ => Err(UNEXPECTED_REPLY.into()),
+        }
+    }
+
+    fn open(&mut self, path: &str, flags: u32) -> Result<Vec<u8>, String> {
+        let mut payload = Vec::new();
+        put_str(&mut payload, path);
+        put_u32(&mut payload, flags);
+        put_u32(&mut payload, 0);
+        match self.request(SSH_FXP_OPEN, payload).map_err(Fail::message)? {
+            Reply::Handle(handle) => Ok(handle),
+            _ => Err(UNEXPECTED_REPLY.into()),
+        }
+    }
+
+    fn open_read(&mut self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        let mut payload = Vec::new();
+        put_str(&mut payload, path);
+        put_u32(&mut payload, OPEN_READ);
+        put_u32(&mut payload, 0);
+        match self.request(SSH_FXP_OPEN, payload) {
+            Ok(Reply::Handle(handle)) => Ok(Some(handle)),
+            Ok(_) => Err(UNEXPECTED_REPLY.into()),
+            Err(Fail::Status(2, _)) | Err(Fail::Status(10, _)) => Ok(None),
+            Err(err) => Err(err.message()),
+        }
+    }
+
+    fn read_chunk(
+        &mut self,
+        handle: &[u8],
+        offset: u64,
+        len: u32,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let mut payload = Vec::new();
+        put_bytes(&mut payload, handle);
+        put_u64(&mut payload, offset);
+        put_u32(&mut payload, len);
+        match self.request(SSH_FXP_READ, payload) {
+            Ok(Reply::Data(data)) if data.is_empty() => Ok(None),
+            Ok(Reply::Data(data)) => Ok(Some(data)),
+            Ok(_) => Err(UNEXPECTED_REPLY.into()),
+            Err(Fail::Status(1, _)) => Ok(None),
+            Err(err) => Err(err.message()),
+        }
+    }
+
+    fn write_chunk(&mut self, handle: &[u8], offset: u64, data: &[u8]) -> Result<(), String> {
+        let mut payload = Vec::with_capacity(handle.len() + 12 + data.len());
+        put_bytes(&mut payload, handle);
+        put_u64(&mut payload, offset);
+        put_bytes(&mut payload, data);
+        match self
+            .request(SSH_FXP_WRITE, payload)
+            .map_err(Fail::message)?
+        {
+            Reply::Ok => Ok(()),
+            _ => Err(UNEXPECTED_REPLY.into()),
+        }
+    }
+
+    fn stat_attrs(&mut self, path: &str) -> Result<Option<Attrs>, String> {
+        let mut payload = Vec::new();
+        put_str(&mut payload, path);
+        match self.request(SSH_FXP_STAT, payload) {
+            Ok(Reply::Attrs(attrs)) => Ok(Some(attrs)),
+            Ok(_) => Err(UNEXPECTED_REPLY.into()),
+            Err(Fail::Status(2, _)) | Err(Fail::Status(10, _)) => Ok(None),
+            Err(err) => Err(err.message()),
+        }
+    }
+
+    fn mkdir(&mut self, path: &str) -> Result<(), String> {
+        let mut payload = Vec::new();
+        put_str(&mut payload, path);
+        put_u32(&mut payload, 0);
+        match self
+            .request(SSH_FXP_MKDIR, payload)
+            .map_err(Fail::message)?
+        {
+            Reply::Ok => Ok(()),
+            _ => Err(UNEXPECTED_REPLY.into()),
+        }
+    }
+
+    fn remove_file(&mut self, path: &str) -> Result<(), String> {
+        let mut payload = Vec::new();
+        put_str(&mut payload, path);
+        match self
+            .request(SSH_FXP_REMOVE, payload)
+            .map_err(Fail::message)?
+        {
+            Reply::Ok => Ok(()),
+            _ => Err(UNEXPECTED_REPLY.into()),
+        }
+    }
+
+    fn rmdir(&mut self, path: &str) -> Result<(), String> {
+        let mut payload = Vec::new();
+        put_str(&mut payload, path);
+        match self
+            .request(SSH_FXP_RMDIR, payload)
+            .map_err(Fail::message)?
+        {
+            Reply::Ok => Ok(()),
+            _ => Err(UNEXPECTED_REPLY.into()),
+        }
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
+        let mut payload = Vec::new();
+        put_str(&mut payload, from);
+        put_str(&mut payload, to);
+        match self
+            .request(SSH_FXP_RENAME, payload)
+            .map_err(Fail::message)?
+        {
+            Reply::Ok => Ok(()),
+            _ => Err(UNEXPECTED_REPLY.into()),
+        }
+    }
+}
+
+fn spawn_pipe(
+    mut command: Command,
+    askpass: Option<Askpass>,
+    host: &str,
+) -> Result<Connection, String> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().map_err(|err| {
+        format!(
+            "Could not start the OpenSSH client for the file transfer channel to {host}. Check that ssh is installed and available. ({err})"
+        )
+    })?;
+    let stdin = match child.stdin.take() {
+        Some(stdin) => stdin,
+        None => {
+            let _ = child.kill();
+            return Err("Could not open the file transfer input pipe.".into());
+        }
+    };
+    let mut stdout = match child.stdout.take() {
+        Some(stdout) => stdout,
+        None => {
+            let _ = child.kill();
+            return Err("Could not open the file transfer output pipe.".into());
+        }
+    };
+    let mut stderr_pipe = match child.stderr.take() {
+        Some(stderr) => stderr,
+        None => {
+            let _ = child.kill();
+            return Err("Could not read the OpenSSH error output.".into());
+        }
+    };
+
+    let stderr = Arc::new(Mutex::new(String::new()));
+    let stderr_sink = Arc::clone(&stderr);
+    let stderr_thread = match thread::Builder::new()
+        .name("sftp-stderr".into())
+        .spawn(move || {
+            let mut buffer = [0u8; 4096];
+            loop {
+                match stderr_pipe.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(len) => {
+                        if let Ok(mut text) = stderr_sink.lock()
+                            && text.len() < STDERR_LIMIT
+                        {
+                            let take = len.min(STDERR_LIMIT - text.len());
+                            text.push_str(&String::from_utf8_lossy(&buffer[..take]));
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        }) {
+        Ok(handle) => handle,
+        Err(err) => {
+            let _ = child.kill();
+            return Err(format!("Could not start reading OpenSSH errors: {err}"));
+        }
+    };
+
+    let (sender, packets) = mpsc::channel();
+    let stdout_thread = match thread::Builder::new()
+        .name("sftp-reader".into())
+        .spawn(move || {
+            loop {
+                let mut header = [0u8; 4];
+                if stdout.read_exact(&mut header).is_err() {
+                    break;
+                }
+                let len = u32::from_be_bytes(header) as usize;
+                if len == 0 || len > MAX_PACKET {
+                    break;
+                }
+                let mut body = vec![0u8; len];
+                if stdout.read_exact(&mut body).is_err() {
+                    break;
+                }
+                if sender.send(body).is_err() {
+                    break;
+                }
+            }
+        }) {
+        Ok(handle) => handle,
+        Err(err) => {
+            let _ = child.kill();
+            return Err(format!(
+                "Could not start reading the file transfer channel: {err}"
+            ));
+        }
+    };
+
+    Ok(Connection {
+        child,
+        stdin,
+        packets,
+        stdout_thread: Some(stdout_thread),
+        stderr_thread: Some(stderr_thread),
+        stderr,
+        next_id: 0,
+        _askpass: askpass,
+    })
+}
+
+fn open_connection(
+    build: impl Fn(bool) -> Result<(Command, Option<Askpass>), String>,
+    host: &str,
+) -> Result<Connection, String> {
+    let (command, askpass) = build(false)?;
+    let mut connection = spawn_pipe(command, askpass, host)?;
+    match connection.handshake() {
+        Ok(()) => Ok(connection),
+        Err(first) => {
+            if first.contains(ssh::LEGACY_HOST_KEY_MARKER) {
+                diagnostics::info_message(
+                    "sftp",
+                    format!(
+                        "{host}: server offers only legacy host keys; retrying once with ssh-rsa"
+                    ),
+                );
+                let (command, askpass) = build(true)?;
+                let mut retry = spawn_pipe(command, askpass, host)?;
+                retry.handshake()?;
+                Ok(retry)
+            } else {
+                Err(first)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Application state
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct RemoteEdit {
+    connection_id: Uuid,
+    remote_path: String,
+    local_path: PathBuf,
+    original_path: PathBuf,
+    original_sha256: String,
+    temp_dir: PathBuf,
+    file_name: String,
+}
+
+#[derive(Default)]
+struct TransferState {
+    connections: HashMap<Uuid, Arc<Mutex<Connection>>>,
+    cancellations: HashMap<Uuid, Arc<AtomicBool>>,
+    edits: HashMap<Uuid, RemoteEdit>,
+}
+
+#[derive(Clone, Default)]
+pub struct Transfers {
+    inner: Arc<Mutex<TransferState>>,
+}
+
+impl Transfers {
+    fn connection(&self, connection_id: &str) -> Result<Arc<Mutex<Connection>>, String> {
+        let id = Uuid::parse_str(connection_id.trim())
+            .map_err(|_| "The file transfer connection was closed.".to_owned())?;
+        let state = self.inner.lock().map_err(|err| err.to_string())?;
+        state
+            .connections
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| "The file transfer connection was closed.".to_owned())
+    }
+
+    fn register_job(&self, job_id: &str) -> Result<(Uuid, Arc<AtomicBool>), String> {
+        let id = Uuid::parse_str(job_id.trim())
+            .map_err(|_| "The transfer job could not be started.".to_owned())?;
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut state = self.inner.lock().map_err(|err| err.to_string())?;
+        if state.cancellations.contains_key(&id) {
+            return Err("This transfer is already running.".into());
+        }
+        state.cancellations.insert(id, flag.clone());
+        Ok((id, flag))
+    }
+
+    fn finish_job(&self, id: Uuid) {
+        if let Ok(mut state) = self.inner.lock() {
+            state.cancellations.remove(&id);
+        }
+    }
+
+    /// Close every file transfer connection and clean up remote-edit folders
+    /// (called when the app window is destroyed).
+    pub fn close_all(&self) {
+        let (connections, edits) = match self.inner.lock() {
+            Ok(mut state) => {
+                for flag in state.cancellations.values() {
+                    flag.store(true, Ordering::Relaxed);
+                }
+                state.cancellations.clear();
+                (
+                    std::mem::take(&mut state.connections),
+                    std::mem::take(&mut state.edits),
+                )
+            }
+            Err(_) => return,
+        };
+        if !connections.is_empty() {
+            diagnostics::info_message(
+                "sftp",
+                format!(
+                    "Closing {} file transfer connection(s) because the window closed",
+                    connections.len()
+                ),
+            );
+        }
+        for connection in connections.into_values() {
+            if let Ok(mut connection) = connection.lock() {
+                connection.shutdown();
+            }
+        }
+        for edit in edits.into_values() {
+            let _ = fs::remove_dir_all(&edit.temp_dir);
+        }
+    }
+}
+
+struct JobGuard<'a> {
+    transfers: &'a Transfers,
+    id: Uuid,
+}
+
+impl Drop for JobGuard<'_> {
+    fn drop(&mut self) {
+        self.transfers.finish_job(self.id);
+    }
+}
+
+fn with_connection<T>(
+    connection: &Mutex<Connection>,
+    action: impl FnOnce(&mut Connection) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut guard = connection.lock().map_err(|err| err.to_string())?;
+    action(&mut guard)
+}
+
+// ---------------------------------------------------------------------------
+// Serialisable IPC types
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpConnection {
+    id: String,
+    home: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpEntry {
+    name: String,
+    kind: String,
+    size: u64,
+    modified: Option<u64>,
+    permissions: Option<u32>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpListing {
+    path: String,
+    entries: Vec<SftpEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpTransferOptions {
+    job_id: String,
+    #[serde(default)]
+    resume: bool,
+    #[serde(default)]
+    overwrite: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpTransferProgress {
+    event: String,
+    transferred: u64,
+    total: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpTransferResult {
+    status: String,
+    path: String,
+    size: u64,
+    sha256: String,
+    resumed_from: u64,
+    transferred: u64,
+    total: u64,
+}
+
+impl SftpTransferResult {
+    fn done(path: &str, total: u64, sha256: String, resumed_from: u64) -> Self {
+        Self {
+            status: "done".into(),
+            path: path.to_owned(),
+            size: total,
+            sha256,
+            resumed_from,
+            transferred: total,
+            total,
+        }
+    }
+
+    fn cancelled(path: &str, total: u64, resumed_from: u64, transferred: u64) -> Self {
+        Self {
+            status: "cancelled".into(),
+            path: path.to_owned(),
+            size: total,
+            sha256: String::new(),
+            resumed_from,
+            transferred,
+            total,
+        }
+    }
+
+    fn exists(path: &str, size: u64) -> Self {
+        Self {
+            status: "exists".into(),
+            path: path.to_owned(),
+            size,
+            sha256: String::new(),
+            resumed_from: 0,
+            transferred: 0,
+            total: 0,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteEditSession {
+    edit_id: String,
+    remote_path: String,
+    local_path: String,
+    file_name: String,
+    size: u64,
+    sha256: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteEditStatus {
+    local_changed: bool,
+    remote_changed: bool,
+    local_size: u64,
+    local_sha256: String,
+    remote_size: Option<u64>,
+    remote_sha256: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteEditDiff {
+    binary: bool,
+    lines: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteEditSaveResult {
+    status: String,
+    sha256: String,
+    size: u64,
+}
+
+fn send_progress(
+    channel: &Channel<SftpTransferProgress>,
+    event: &str,
+    transferred: u64,
+    total: u64,
+) {
+    let _ = channel.send(SftpTransferProgress {
+        event: event.to_owned(),
+        transferred,
+        total,
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Connection commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn sftp_connect(
+    app: tauri::AppHandle,
+    endpoint: Option<Endpoint>,
+    use_vault: bool,
+    profile_id: Option<Uuid>,
+) -> Result<SftpConnection, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        connect_blocking(app, endpoint, use_vault, profile_id)
+    })
+    .await
+    .map_err(|_| "Could not open the file transfer connection.".to_owned())?
+}
+
+fn connect_blocking(
+    app: tauri::AppHandle,
+    endpoint: Option<Endpoint>,
+    use_vault: bool,
+    profile_id: Option<Uuid>,
+) -> Result<SftpConnection, String> {
+    let mut endpoint = ssh::session_endpoint(use_vault, profile_id, endpoint, |profile| {
+        app.state::<crate::profiles::Profiles>()
+            .saved_endpoint(profile)
+    })?
+    .validated()
+    .map_err(|err| {
+        diagnostics::warn("sftp", &err);
+        err
+    })?;
+    let host = endpoint.host.clone();
+    diagnostics::info_message(
+        "sftp",
+        format!(
+            "Opening file transfer connection to {}@{}:{} (saved login: {})",
+            if endpoint.username.is_empty() {
+                "-"
+            } else {
+                &endpoint.username
+            },
+            endpoint.host,
+            endpoint.port.unwrap_or(22),
+            use_vault
+        ),
+    );
+    let kex = endpoint
+        .resolved_kex(crate::post_quantum::capabilities())
+        .map_err(|err| {
+            diagnostics::warn("sftp", &err);
+            err
+        })?;
+    let confirm = ssh::host_key_confirmation(app.clone(), host.clone(), "sftp");
+    let password = if use_vault {
+        let id = endpoint
+            .credential_id
+            .ok_or("This device no longer has a saved login.")?;
+        if endpoint.has_jump_host() {
+            return Err("Use a manual connection for a device with a jump host.".into());
+        }
+        let (username, password) =
+            app.state::<crate::vault::Vault>()
+                .resolve(id)
+                .map_err(|err| {
+                    diagnostics::warn("sftp", format!("Saved login for {}: {err}", endpoint.host));
+                    err
+                })?;
+        if !username.is_empty() {
+            endpoint.username = username;
+        }
+        if endpoint.username.is_empty() {
+            return Err("Enter an SSH username in the device or the saved login.".into());
+        }
+        password
+    } else {
+        if ssh::needs_ssh_username(SessionKind::Ssh, &endpoint.username) {
+            return Err("Enter an SSH username.".into());
+        }
+        // Manual connections never answer password prompts; an empty password
+        // can only match nothing, so the broker is used for the first-use host
+        // key confirmation alone.
+        Zeroizing::new(String::new())
+    };
+    let command_endpoint = endpoint.clone();
+    let command_confirm = Arc::clone(&confirm);
+    let build = move |legacy: bool| -> Result<(Command, Option<Askpass>), String> {
+        let mut command = command_endpoint.transfer_command(use_vault, legacy, kex.as_deref());
+        let broker = askpass::attach_process(
+            &mut command,
+            &command_endpoint.username,
+            &command_endpoint.host,
+            password.clone(),
+            Arc::clone(&command_confirm),
+        )?;
+        Ok((command, Some(broker)))
+    };
+    let mut connection = open_connection(build, &host).map_err(|err| {
+        diagnostics::warn("sftp", format!("{host}: {err}"));
+        err
+    })?;
+    let home = connection.realpath(".").map_err(|err| {
+        let message = format!("Could not read the remote home directory: {err}");
+        diagnostics::warn("sftp", format!("{host}: {message}"));
+        message
+    })?;
+    let id = Uuid::new_v4();
+    let transfers = app.state::<Transfers>().inner().clone();
+    transfers
+        .inner
+        .lock()
+        .map_err(|err| err.to_string())?
+        .connections
+        .insert(id, Arc::new(Mutex::new(connection)));
+    diagnostics::info_message(
+        "sftp",
+        format!(
+            "File transfer connection {} opened to {host}",
+            &id.simple().to_string()[..8]
+        ),
+    );
+    Ok(SftpConnection {
+        id: id.to_string(),
+        home,
+    })
+}
+
+#[tauri::command]
+pub async fn sftp_close(
+    state: tauri::State<'_, Transfers>,
+    connection_id: String,
+) -> Result<(), String> {
+    let transfers = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || close_blocking(&transfers, &connection_id))
+        .await
+        .map_err(|_| "The file transfer connection could not be closed.".to_owned())?
+}
+
+fn close_blocking(transfers: &Transfers, connection_id: &str) -> Result<(), String> {
+    let id = Uuid::parse_str(connection_id.trim())
+        .map_err(|_| "The file transfer connection was closed.".to_owned())?;
+    let (connection, edits) = {
+        let mut state = transfers.inner.lock().map_err(|err| err.to_string())?;
+        let connection = state.connections.remove(&id);
+        let edits: Vec<RemoteEdit> = state
+            .edits
+            .values()
+            .filter(|edit| edit.connection_id == id)
+            .cloned()
+            .collect();
+        state.edits.retain(|_, edit| edit.connection_id != id);
+        (connection, edits)
+    };
+    if let Some(connection) = connection {
+        if let Ok(mut connection) = connection.lock() {
+            connection.shutdown();
+        }
+        let short = &id.simple().to_string()[..8];
+        diagnostics::info_message("sftp", format!("File transfer connection {short} closed"));
+    }
+    for edit in edits {
+        let _ = fs::remove_dir_all(&edit.temp_dir);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn sftp_list(
+    state: tauri::State<'_, Transfers>,
+    connection_id: String,
+    path: String,
+) -> Result<SftpListing, String> {
+    let transfers = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || list_blocking(&transfers, &connection_id, &path))
+        .await
+        .map_err(|_| "The remote folder could not be read.".to_owned())?
+}
+
+fn list_blocking(
+    transfers: &Transfers,
+    connection_id: &str,
+    path: &str,
+) -> Result<SftpListing, String> {
+    let requested = if path.is_empty() { "." } else { path };
+    validate_remote_path(requested)?;
+    let connection = transfers.connection(connection_id)?;
+    let mut conn = connection.lock().map_err(|err| err.to_string())?;
+    let canonical = conn
+        .realpath(requested)
+        .map_err(|err| format!("Could not open the remote folder: {err}"))?;
+    let handle = conn
+        .opendir(&canonical)
+        .map_err(|err| format!("Could not list {canonical}: {err}"))?;
+    let read_result: Result<Vec<SftpEntry>, String> = (|| {
+        let mut entries = Vec::new();
+        while let Some(page) = conn.readdir_page(&handle)? {
+            for entry in page {
+                if entry.name == "." || entry.name == ".." {
+                    continue;
+                }
+                entries.push(to_entry(entry));
+            }
+        }
+        Ok(entries)
+    })();
+    let closed = conn.close_handle(&handle);
+    let entries = read_result?;
+    closed?;
+    Ok(SftpListing {
+        path: canonical,
+        entries,
+    })
+}
+
+fn to_entry(entry: NameEntry) -> SftpEntry {
+    let kind = match entry.attrs.permissions.map(|mode| mode & 0o170000) {
+        Some(0o040000) => "directory",
+        Some(0o100000) => "file",
+        Some(0o120000) => "symlink",
+        _ => "other",
+    };
+    SftpEntry {
+        name: entry.name,
+        kind: kind.to_owned(),
+        size: entry.attrs.size.unwrap_or(0),
+        modified: entry.attrs.mtime.map(u64::from),
+        permissions: entry.attrs.permissions,
+    }
+}
+
+#[tauri::command]
+pub async fn sftp_mkdir(
+    state: tauri::State<'_, Transfers>,
+    connection_id: String,
+    path: String,
+) -> Result<(), String> {
+    let transfers = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        validate_remote_path(&path)?;
+        let connection = transfers.connection(&connection_id)?;
+        with_connection(&connection, |conn| conn.mkdir(&path))
+            .map_err(|err| format!("Could not create the folder: {err}"))
+            .inspect_err(|err| diagnostics::warn("sftp", err))
+    })
+    .await
+    .map_err(|_| "The folder could not be created.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn sftp_rename(
+    state: tauri::State<'_, Transfers>,
+    connection_id: String,
+    from: String,
+    to: String,
+) -> Result<(), String> {
+    let transfers = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        validate_remote_path(&from)?;
+        validate_remote_path(&to)?;
+        let connection = transfers.connection(&connection_id)?;
+        with_connection(&connection, |conn| conn.rename(&from, &to))
+            .map_err(|err| format!("Could not rename the item: {err}"))
+            .inspect_err(|err| diagnostics::warn("sftp", err))
+    })
+    .await
+    .map_err(|_| "The item could not be renamed.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn sftp_remove(
+    state: tauri::State<'_, Transfers>,
+    connection_id: String,
+    path: String,
+) -> Result<(), String> {
+    let transfers = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        validate_remote_path(&path)?;
+        let connection = transfers.connection(&connection_id)?;
+        with_connection(&connection, |conn| conn.remove_file(&path))
+            .map_err(|err| format!("Could not delete the file: {err}"))
+            .inspect_err(|err| diagnostics::warn("sftp", err))
+    })
+    .await
+    .map_err(|_| "The file could not be deleted.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn sftp_rmdir(
+    state: tauri::State<'_, Transfers>,
+    connection_id: String,
+    path: String,
+) -> Result<(), String> {
+    let transfers = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        validate_remote_path(&path)?;
+        let connection = transfers.connection(&connection_id)?;
+        with_connection(&connection, |conn| conn.rmdir(&path))
+            .map_err(|err| format!("Could not delete the folder: {err}"))
+            .inspect_err(|err| diagnostics::warn("sftp", err))
+    })
+    .await
+    .map_err(|_| "The folder could not be deleted.".to_owned())?
+}
+
+// ---------------------------------------------------------------------------
+// Transfers
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn sftp_cancel_transfer(
+    state: tauri::State<'_, Transfers>,
+    job_id: String,
+) -> Result<(), String> {
+    let transfers = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(id) = Uuid::parse_str(job_id.trim()) else {
+            return Ok(());
+        };
+        let flag = transfers
+            .inner
+            .lock()
+            .map_err(|err| err.to_string())?
+            .cancellations
+            .get(&id)
+            .cloned();
+        if let Some(flag) = flag {
+            flag.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| "The transfer could not be cancelled.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn sftp_download(
+    state: tauri::State<'_, Transfers>,
+    connection_id: String,
+    remote_path: String,
+    local_path: String,
+    options: SftpTransferOptions,
+    progress: Channel<SftpTransferProgress>,
+) -> Result<SftpTransferResult, String> {
+    let transfers = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = download_blocking(
+            &transfers,
+            &connection_id,
+            &remote_path,
+            &local_path,
+            &options,
+            &progress,
+        );
+        if let Err(err) = &result {
+            diagnostics::warn("sftp", format!("Download failed: {err}"));
+        }
+        result
+    })
+    .await
+    .map_err(|_| "The download did not finish.".to_owned())?
+}
+
+fn remote_size(connection: &Mutex<Connection>, remote_path: &str) -> Result<u64, String> {
+    with_connection(connection, |conn| {
+        let attrs = conn
+            .stat_attrs(remote_path)
+            .map_err(|err| format!("Could not read the remote file {remote_path}: {err}"))?;
+        match attrs {
+            Some(attrs) => attrs
+                .size
+                .ok_or_else(|| "The remote server did not report the file size.".to_owned()),
+            None => Err(format!(
+                "Could not open the remote file {remote_path}: No such file or directory"
+            )),
+        }
+    })
+}
+
+fn download_blocking(
+    transfers: &Transfers,
+    connection_id: &str,
+    remote_path: &str,
+    local_path: &str,
+    options: &SftpTransferOptions,
+    progress: &Channel<SftpTransferProgress>,
+) -> Result<SftpTransferResult, String> {
+    validate_remote_path(remote_path)?;
+    let local = validate_local_path(local_path)?;
+    let connection = transfers.connection(connection_id)?;
+    let (job_id, cancel) = transfers.register_job(&options.job_id)?;
+    let _guard = JobGuard {
+        transfers,
+        id: job_id,
+    };
+
+    if let Ok(metadata) = fs::metadata(&local) {
+        if !options.overwrite {
+            let size = if metadata.is_file() {
+                metadata.len()
+            } else {
+                0
+            };
+            return Ok(SftpTransferResult::exists(local_path, size));
+        }
+        if metadata.is_dir() {
+            return Err("The local destination is a folder.".into());
+        }
+    }
+
+    let total = remote_size(&connection, remote_path)?;
+    let handle = with_connection(&connection, |conn| {
+        conn.open(remote_path, OPEN_READ)
+            .map_err(|err| format!("Could not open the remote file {remote_path}: {err}"))
+    })?;
+
+    let part_path = PathBuf::from(format!("{local_path}.part"));
+    let mut start = 0u64;
+    let mut part = if options.resume {
+        match OpenOptions::new().read(true).write(true).open(&part_path) {
+            Ok(file) => {
+                let len = file
+                    .metadata()
+                    .map_err(|err| format!("Could not read the partial download: {err}"))?
+                    .len();
+                if len > 0 && len <= total {
+                    start = len;
+                    file
+                } else {
+                    drop(file);
+                    OpenOptions::new()
+                        .create(true)
+                        .write(true)
+                        .truncate(true)
+                        .open(&part_path)
+                        .map_err(|err| format!("Could not open the download file: {err}"))?
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&part_path)
+                .map_err(|err| format!("Could not open the download file: {err}"))?,
+            Err(err) => return Err(format!("Could not open the download file: {err}")),
+        }
+    } else {
+        OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&part_path)
+            .map_err(|err| format!("Could not open the download file: {err}"))?
+    };
+
+    let mut hasher = Sha256::new();
+    if start > 0 {
+        let mut remaining = start;
+        let mut buffer = vec![0u8; CHUNK];
+        while remaining > 0 {
+            let want = remaining.min(CHUNK as u64) as usize;
+            let read = part
+                .read(&mut buffer[..want])
+                .map_err(|err| format!("Could not read the partial download: {err}"))?;
+            if read == 0 {
+                let _ = with_connection(&connection, |conn| conn.close_handle(&handle));
+                return Err("The partial download changed while it was being resumed.".into());
+            }
+            hasher.update(&buffer[..read]);
+            remaining -= read as u64;
+        }
+        part.seek(SeekFrom::Start(start))
+            .map_err(|err| format!("Could not open the download file: {err}"))?;
+    }
+
+    if cancel.load(Ordering::Relaxed) {
+        let _ = with_connection(&connection, |conn| conn.close_handle(&handle));
+        drop(part);
+        return Ok(SftpTransferResult::cancelled(
+            local_path, total, start, start,
+        ));
+    }
+    send_progress(progress, "progress", start, total);
+
+    let mut offset = start;
+    let mut last_emit = Instant::now();
+    let mut cancelled = false;
+    let mut short_read = false;
+    while offset < total {
+        if cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            break;
+        }
+        let want = (total - offset).min(CHUNK as u64) as u32;
+        let chunk = with_connection(&connection, |conn| conn.read_chunk(&handle, offset, want))?;
+        let Some(data) = chunk else {
+            short_read = true;
+            break;
+        };
+        if offset + data.len() as u64 > total {
+            let _ = with_connection(&connection, |conn| conn.close_handle(&handle));
+            return Err("The remote file changed while it was being downloaded.".into());
+        }
+        part.write_all(&data)
+            .map_err(|err| format!("Could not write {local_path}: {err}"))?;
+        hasher.update(&data);
+        offset += data.len() as u64;
+        if last_emit.elapsed() >= PROGRESS_INTERVAL {
+            send_progress(progress, "progress", offset, total);
+            last_emit = Instant::now();
+        }
+    }
+
+    if !cancelled && cancel.load(Ordering::Relaxed) {
+        cancelled = true;
+    }
+    if cancelled {
+        let _ = part.flush();
+        drop(part);
+        let _ = with_connection(&connection, |conn| conn.close_handle(&handle));
+        diagnostics::info_message(
+            "sftp",
+            format!("Download cancelled: {local_path} ({offset} of {total} bytes)"),
+        );
+        return Ok(SftpTransferResult::cancelled(
+            local_path, total, start, offset,
+        ));
+    }
+    if short_read && offset < total {
+        let _ = with_connection(&connection, |conn| conn.close_handle(&handle));
+        return Err(format!(
+            "The remote file ended before the expected {total} bytes."
+        ));
+    }
+
+    part.flush()
+        .map_err(|err| format!("Could not finish writing {local_path}: {err}"))?;
+    drop(part);
+    with_connection(&connection, |conn| conn.close_handle(&handle))?;
+
+    if let Ok(metadata) = fs::metadata(&local) {
+        if !options.overwrite {
+            return Ok(SftpTransferResult::exists(local_path, metadata.len()));
+        }
+        fs::remove_file(&local).map_err(|err| format!("Could not replace {local_path}: {err}"))?;
+    }
+    fs::rename(&part_path, &local).map_err(|err| format!("Could not save {local_path}: {err}"))?;
+
+    let sha256 = hex_encode(&hasher.finalize());
+    send_progress(progress, "done", total, total);
+    diagnostics::info_message(
+        "sftp",
+        format!("Download finished: {local_path} ({total} bytes)"),
+    );
+    Ok(SftpTransferResult::done(local_path, total, sha256, start))
+}
+
+#[tauri::command]
+pub async fn sftp_upload(
+    state: tauri::State<'_, Transfers>,
+    connection_id: String,
+    local_path: String,
+    remote_path: String,
+    options: SftpTransferOptions,
+    progress: Channel<SftpTransferProgress>,
+) -> Result<SftpTransferResult, String> {
+    let transfers = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = upload_blocking(
+            &transfers,
+            &connection_id,
+            &local_path,
+            &remote_path,
+            &options,
+            &progress,
+        );
+        if let Err(err) = &result {
+            diagnostics::warn("sftp", format!("Upload failed: {err}"));
+        }
+        result
+    })
+    .await
+    .map_err(|_| "The upload did not finish.".to_owned())?
+}
+
+fn upload_blocking(
+    transfers: &Transfers,
+    connection_id: &str,
+    local_path: &str,
+    remote_path: &str,
+    options: &SftpTransferOptions,
+    progress: &Channel<SftpTransferProgress>,
+) -> Result<SftpTransferResult, String> {
+    validate_remote_path(remote_path)?;
+    let local = validate_local_path(local_path)?;
+    let connection = transfers.connection(connection_id)?;
+    let (job_id, cancel) = transfers.register_job(&options.job_id)?;
+    let _guard = JobGuard {
+        transfers,
+        id: job_id,
+    };
+
+    let metadata =
+        fs::metadata(&local).map_err(|err| format!("Could not read the local file: {err}"))?;
+    if !metadata.is_file() {
+        return Err("The local path is not a regular file.".into());
+    }
+    let total = metadata.len();
+
+    let remote = with_connection(&connection, |conn| {
+        conn.stat_attrs(remote_path)
+            .map_err(|err| format!("Could not check the remote file {remote_path}: {err}"))
+    })?;
+    let remote_size = match remote {
+        Some(attrs) => Some(
+            attrs
+                .size
+                .ok_or_else(|| "The remote server did not report the file size.".to_owned())?,
+        ),
+        None => None,
+    };
+
+    let mut start = 0u64;
+    let mut flags = OPEN_WRITE | OPEN_CREAT;
+    if let Some(size) = remote_size {
+        // Resume continues a partial upload; an explicit overwrite restarts
+        // from the beginning so an unrelated existing file is replaced whole.
+        if options.resume && !options.overwrite && size > 0 && size < total {
+            start = size;
+        } else if !options.overwrite {
+            return Ok(SftpTransferResult::exists(remote_path, size));
+        } else {
+            flags |= OPEN_TRUNC;
+        }
+    }
+
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(SftpTransferResult::cancelled(
+            remote_path,
+            total,
+            start,
+            start,
+        ));
+    }
+    let handle = with_connection(&connection, |conn| {
+        conn.open(remote_path, flags).map_err(|err| {
+            format!("Could not open the remote file {remote_path} for writing: {err}")
+        })
+    })?;
+    let mut file =
+        File::open(&local).map_err(|err| format!("Could not open the local file: {err}"))?;
+    let mut hasher = Sha256::new();
+    if start > 0 {
+        let mut remaining = start;
+        let mut buffer = vec![0u8; CHUNK];
+        while remaining > 0 {
+            let want = remaining.min(CHUNK as u64) as usize;
+            let read = file
+                .read(&mut buffer[..want])
+                .map_err(|err| format!("Could not read the local file: {err}"))?;
+            if read == 0 {
+                let _ = with_connection(&connection, |conn| conn.close_handle(&handle));
+                return Err("The local file changed while it was being uploaded.".into());
+            }
+            hasher.update(&buffer[..read]);
+            remaining -= read as u64;
+        }
+    }
+
+    send_progress(progress, "progress", start, total);
+    let mut offset = start;
+    let mut last_emit = Instant::now();
+    let mut cancelled = false;
+    let upload_result: Result<(), String> = (|| {
+        let mut buffer = vec![0u8; CHUNK];
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                cancelled = true;
+                break;
+            }
+            let read = file
+                .read(&mut buffer)
+                .map_err(|err| format!("Could not read the local file: {err}"))?;
+            if read == 0 {
+                break;
+            }
+            if offset + read as u64 > total {
+                return Err("The local file changed while it was being uploaded.".into());
+            }
+            with_connection(&connection, |conn| {
+                conn.write_chunk(&handle, offset, &buffer[..read])
+            })?;
+            hasher.update(&buffer[..read]);
+            offset += read as u64;
+            if last_emit.elapsed() >= PROGRESS_INTERVAL {
+                send_progress(progress, "progress", offset, total);
+                last_emit = Instant::now();
+            }
+        }
+        Ok(())
+    })();
+    let closed = with_connection(&connection, |conn| conn.close_handle(&handle));
+    if let Err(err) = upload_result {
+        let _ = closed;
+        return Err(err);
+    }
+    closed?;
+    if !cancelled && cancel.load(Ordering::Relaxed) {
+        cancelled = true;
+    }
+    if cancelled {
+        diagnostics::info_message(
+            "sftp",
+            format!("Upload cancelled: {remote_path} ({offset} of {total} bytes)"),
+        );
+        return Ok(SftpTransferResult::cancelled(
+            remote_path,
+            total,
+            start,
+            offset,
+        ));
+    }
+    if offset != total {
+        return Err("The local file changed while it was being uploaded.".into());
+    }
+
+    let sha256 = hex_encode(&hasher.finalize());
+    send_progress(progress, "done", total, total);
+    diagnostics::info_message(
+        "sftp",
+        format!("Upload finished: {remote_path} ({total} bytes)"),
+    );
+    Ok(SftpTransferResult::done(remote_path, total, sha256, start))
+}
+
+// ---------------------------------------------------------------------------
+// Native dialogs and opener
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn sftp_pick_upload_files(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        let files = app.dialog().file().blocking_pick_files();
+        Ok(files
+            .map(|files| {
+                files
+                    .into_iter()
+                    .filter_map(|file| file.into_path().ok())
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default())
+    })
+    .await
+    .map_err(|_| "Could not open the file picker.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn sftp_pick_download_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        Ok(app
+            .dialog()
+            .file()
+            .blocking_pick_folder()
+            .and_then(|folder| folder.into_path().ok())
+            .map(|path| path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|_| "Could not open the folder picker.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn sftp_open_local_file(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Transfers>,
+    path: String,
+) -> Result<(), String> {
+    let transfers = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_opener::OpenerExt;
+        if path.is_empty() || path.chars().any(char::is_control) {
+            return Err("The file path is not valid.".into());
+        }
+        let canonical = fs::canonicalize(&path)
+            .map_err(|_| "The remote edit file is no longer available.".to_owned())?;
+        let edit_dirs: Vec<PathBuf> = {
+            let state = transfers.inner.lock().map_err(|err| err.to_string())?;
+            state
+                .edits
+                .values()
+                .map(|edit| edit.temp_dir.clone())
+                .collect()
+        };
+        let allowed = edit_dirs.iter().any(|dir| {
+            fs::canonicalize(dir)
+                .map(|canonical_dir| {
+                    canonical.starts_with(&canonical_dir) && canonical != canonical_dir
+                })
+                .unwrap_or(false)
+        });
+        if !allowed {
+            return Err("Only files opened for remote editing can be opened from here.".into());
+        }
+        app.opener()
+            .open_path(canonical.to_string_lossy().into_owned(), None::<&str>)
+            .map_err(|err| format!("Could not open the file: {err}"))
+    })
+    .await
+    .map_err(|_| "Could not open the file.".to_owned())?
+}
+
+// ---------------------------------------------------------------------------
+// Remote edit
+// ---------------------------------------------------------------------------
+
+fn lookup_edit(
+    transfers: &Transfers,
+    edit_id: &str,
+) -> Result<(Uuid, RemoteEdit, Arc<Mutex<Connection>>), String> {
+    let edit_uuid = Uuid::parse_str(edit_id.trim())
+        .map_err(|_| "The remote edit is no longer open.".to_owned())?;
+    let state = transfers.inner.lock().map_err(|err| err.to_string())?;
+    let edit = state
+        .edits
+        .get(&edit_uuid)
+        .cloned()
+        .ok_or_else(|| "The remote edit is no longer open.".to_owned())?;
+    let connection = state
+        .connections
+        .get(&edit.connection_id)
+        .cloned()
+        .ok_or_else(|| "The file transfer connection was closed.".to_owned())?;
+    Ok((edit_uuid, edit, connection))
+}
+
+fn file_sha256(path: &Path) -> Result<Option<(u64, String)>, String> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("Could not read the local file: {err}")),
+    };
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; CHUNK];
+    let mut total = 0u64;
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|err| format!("Could not read the local file: {err}"))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        total += read as u64;
+    }
+    Ok(Some((total, hex_encode(&hasher.finalize()))))
+}
+
+fn remote_sha256(
+    connection: &Mutex<Connection>,
+    remote_path: &str,
+) -> Result<Option<(u64, String)>, String> {
+    let Some(handle) = with_connection(connection, |conn| conn.open_read(remote_path))
+        .map_err(|err| format!("Could not read the remote file {remote_path}: {err}"))?
+    else {
+        return Ok(None);
+    };
+    let mut hasher = Sha256::new();
+    let mut offset = 0u64;
+    let result: Result<(), String> = (|| {
+        loop {
+            let Some(data) = with_connection(connection, |conn| {
+                conn.read_chunk(&handle, offset, CHUNK as u32)
+            })?
+            else {
+                break;
+            };
+            if data.is_empty() {
+                break;
+            }
+            hasher.update(&data);
+            offset += data.len() as u64;
+        }
+        Ok(())
+    })();
+    let closed = with_connection(connection, |conn| conn.close_handle(&handle));
+    result?;
+    closed?;
+    Ok(Some((offset, hex_encode(&hasher.finalize()))))
+}
+
+#[tauri::command]
+pub async fn sftp_start_remote_edit(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Transfers>,
+    connection_id: String,
+    remote_path: String,
+) -> Result<RemoteEditSession, String> {
+    let transfers = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        start_edit_blocking(&app, &transfers, &connection_id, &remote_path)
+    })
+    .await
+    .map_err(|_| "Could not open the remote file for editing.".to_owned())?
+}
+
+fn start_edit_blocking(
+    app: &tauri::AppHandle,
+    transfers: &Transfers,
+    connection_id: &str,
+    remote_path: &str,
+) -> Result<RemoteEditSession, String> {
+    validate_remote_path(remote_path)?;
+    let connection_uuid = Uuid::parse_str(connection_id.trim())
+        .map_err(|_| "The file transfer connection was closed.".to_owned())?;
+    let connection = transfers.connection(connection_id)?;
+    let canonical = with_connection(&connection, |conn| {
+        conn.realpath(remote_path)
+            .map_err(|err| format!("Could not open the remote file {remote_path}: {err}"))
+    })?;
+
+    let edit_id = Uuid::new_v4();
+    let cache_dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|err| format!("Could not prepare the edit folder: {err}"))?;
+    let temp_dir = cache_dir.join("remote-edits").join(edit_id.to_string());
+    let file_name = sanitize_file_name(&canonical);
+    let local_path = temp_dir.join(&file_name);
+    let original_dir = temp_dir.join("original");
+    let original_path = original_dir.join(&file_name);
+
+    let download = || -> Result<(u64, String), String> {
+        fs::create_dir_all(&original_dir)
+            .map_err(|err| format!("Could not create the edit folder: {err}"))?;
+        let mut local_file = File::create(&local_path)
+            .map_err(|err| format!("Could not create the local copy: {err}"))?;
+        let mut original_file = File::create(&original_path)
+            .map_err(|err| format!("Could not create the original copy: {err}"))?;
+        let handle = with_connection(&connection, |conn| {
+            conn.open(&canonical, OPEN_READ)
+                .map_err(|err| format!("Could not open the remote file: {err}"))
+        })?;
+        let mut hasher = Sha256::new();
+        let mut offset = 0u64;
+        let read_result: Result<(), String> = (|| {
+            loop {
+                let Some(data) = with_connection(&connection, |conn| {
+                    conn.read_chunk(&handle, offset, CHUNK as u32)
+                })?
+                else {
+                    break;
+                };
+                if data.is_empty() {
+                    break;
+                }
+                local_file
+                    .write_all(&data)
+                    .and_then(|_| original_file.write_all(&data))
+                    .map_err(|err| format!("Could not write the local copy: {err}"))?;
+                hasher.update(&data);
+                offset += data.len() as u64;
+            }
+            Ok(())
+        })();
+        let closed = with_connection(&connection, |conn| conn.close_handle(&handle));
+        local_file
+            .flush()
+            .map_err(|err| format!("Could not write the local copy: {err}"))?;
+        original_file
+            .flush()
+            .map_err(|err| format!("Could not write the original copy: {err}"))?;
+        read_result?;
+        closed?;
+        Ok((offset, hex_encode(&hasher.finalize())))
+    };
+    let (size, sha256) = match download() {
+        Ok(result) => result,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&temp_dir);
+            return Err(err);
+        }
+    };
+
+    let edit = RemoteEdit {
+        connection_id: connection_uuid,
+        remote_path: canonical.clone(),
+        local_path: local_path.clone(),
+        original_path,
+        original_sha256: sha256.clone(),
+        temp_dir,
+        file_name: file_name.clone(),
+    };
+    transfers
+        .inner
+        .lock()
+        .map_err(|err| err.to_string())?
+        .edits
+        .insert(edit_id, edit);
+    diagnostics::info_message(
+        "sftp",
+        format!("Remote edit opened for {canonical} ({size} bytes)"),
+    );
+    Ok(RemoteEditSession {
+        edit_id: edit_id.to_string(),
+        remote_path: canonical,
+        local_path: local_path.to_string_lossy().into_owned(),
+        file_name,
+        size,
+        sha256,
+    })
+}
+
+#[tauri::command]
+pub async fn sftp_remote_edit_status(
+    state: tauri::State<'_, Transfers>,
+    edit_id: String,
+) -> Result<RemoteEditStatus, String> {
+    let transfers = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || edit_status_blocking(&transfers, &edit_id))
+        .await
+        .map_err(|_| "Could not read the remote edit status.".to_owned())?
+}
+
+fn edit_status_blocking(transfers: &Transfers, edit_id: &str) -> Result<RemoteEditStatus, String> {
+    let (_, edit, connection) = lookup_edit(transfers, edit_id)?;
+    let (local_size, local_sha256, local_changed) = match file_sha256(&edit.local_path)? {
+        Some((size, sha)) => {
+            let changed = sha != edit.original_sha256;
+            (size, sha, changed)
+        }
+        None => (0, String::new(), true),
+    };
+    let (remote_size, remote_sha256, remote_changed) =
+        match remote_sha256(&connection, &edit.remote_path)? {
+            Some((size, sha)) => {
+                let changed = sha != edit.original_sha256;
+                (Some(size), Some(sha), changed)
+            }
+            None => (None, None, true),
+        };
+    Ok(RemoteEditStatus {
+        local_changed,
+        remote_changed,
+        local_size,
+        local_sha256,
+        remote_size,
+        remote_sha256,
+    })
+}
+
+#[tauri::command]
+pub async fn sftp_remote_edit_diff(
+    state: tauri::State<'_, Transfers>,
+    edit_id: String,
+) -> Result<RemoteEditDiff, String> {
+    let transfers = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_, edit, _) = lookup_edit(&transfers, &edit_id)?;
+        let original = fs::read(&edit.original_path)
+            .map_err(|err| format!("Could not read the original copy: {err}"))?;
+        let local = fs::read(&edit.local_path)
+            .map_err(|err| format!("Could not read the local file: {err}"))?;
+        Ok(line_diff(&original, &local))
+    })
+    .await
+    .map_err(|_| "Could not build the difference.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn sftp_save_remote_edit(
+    state: tauri::State<'_, Transfers>,
+    edit_id: String,
+    force: bool,
+) -> Result<RemoteEditSaveResult, String> {
+    let transfers = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = save_edit_blocking(&transfers, &edit_id, force);
+        if let Err(err) = &result {
+            diagnostics::warn("sftp", format!("Remote edit save failed: {err}"));
+        }
+        result
+    })
+    .await
+    .map_err(|_| "Could not save the remote file.".to_owned())?
+}
+
+fn save_edit_blocking(
+    transfers: &Transfers,
+    edit_id: &str,
+    force: bool,
+) -> Result<RemoteEditSaveResult, String> {
+    let (edit_uuid, edit, connection) = lookup_edit(transfers, edit_id)?;
+    if file_sha256(&edit.local_path)?.is_none() {
+        return Err("The local file is no longer available.".into());
+    }
+    if !force {
+        let current = remote_sha256(&connection, &edit.remote_path)?;
+        let unchanged = matches!(
+            current.as_ref(),
+            Some((_, sha)) if *sha == edit.original_sha256
+        );
+        if !unchanged {
+            diagnostics::info_message(
+                "sftp",
+                format!("Remote edit conflict for {}", edit.remote_path),
+            );
+            return Ok(RemoteEditSaveResult {
+                status: "conflict".into(),
+                sha256: String::new(),
+                size: 0,
+            });
+        }
+    }
+
+    let handle = with_connection(&connection, |conn| {
+        conn.open(&edit.remote_path, OPEN_WRITE | OPEN_CREAT | OPEN_TRUNC)
+            .map_err(|err| format!("Could not write the remote file: {err}"))
+    })?;
+    let mut file = File::open(&edit.local_path)
+        .map_err(|err| format!("Could not read the local file: {err}"))?;
+    let next_original = edit.temp_dir.join(format!("{}.new", edit.file_name));
+    let mut snapshot = File::create(&next_original)
+        .map_err(|err| format!("Could not update the original copy: {err}"))?;
+    let mut hasher = Sha256::new();
+    let mut offset = 0u64;
+    let upload_result: Result<(), String> = (|| {
+        let mut buffer = vec![0u8; CHUNK];
+        loop {
+            let read = file
+                .read(&mut buffer)
+                .map_err(|err| format!("Could not read the local file: {err}"))?;
+            if read == 0 {
+                break;
+            }
+            with_connection(&connection, |conn| {
+                conn.write_chunk(&handle, offset, &buffer[..read])
+            })?;
+            snapshot
+                .write_all(&buffer[..read])
+                .map_err(|err| format!("Could not update the original copy: {err}"))?;
+            hasher.update(&buffer[..read]);
+            offset += read as u64;
+        }
+        Ok(())
+    })();
+    let closed = with_connection(&connection, |conn| conn.close_handle(&handle));
+    snapshot
+        .flush()
+        .map_err(|err| format!("Could not update the original copy: {err}"))?;
+    drop(snapshot);
+    if let Err(err) = upload_result {
+        let _ = closed;
+        let _ = fs::remove_file(&next_original);
+        return Err(err);
+    }
+    if let Err(err) = closed {
+        let _ = fs::remove_file(&next_original);
+        return Err(err);
+    }
+    let sha256 = hex_encode(&hasher.finalize());
+    if edit.original_path.exists() {
+        fs::remove_file(&edit.original_path)
+            .map_err(|err| format!("Could not update the original copy: {err}"))?;
+    }
+    fs::rename(&next_original, &edit.original_path)
+        .map_err(|err| format!("Could not update the original copy: {err}"))?;
+    {
+        let mut state = transfers.inner.lock().map_err(|err| err.to_string())?;
+        if let Some(entry) = state.edits.get_mut(&edit_uuid) {
+            entry.original_sha256 = sha256.clone();
+        }
+    }
+    diagnostics::info_message(
+        "sftp",
+        format!("Remote edit saved to {} ({offset} bytes)", edit.remote_path),
+    );
+    Ok(RemoteEditSaveResult {
+        status: "saved".into(),
+        sha256,
+        size: offset,
+    })
+}
+
+#[tauri::command]
+pub async fn sftp_discard_remote_edit(
+    state: tauri::State<'_, Transfers>,
+    edit_id: String,
+) -> Result<(), String> {
+    let transfers = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(edit_uuid) = Uuid::parse_str(edit_id.trim()) else {
+            return Ok(());
+        };
+        let edit = transfers
+            .inner
+            .lock()
+            .map_err(|err| err.to_string())?
+            .edits
+            .remove(&edit_uuid);
+        if let Some(edit) = edit {
+            let _ = fs::remove_dir_all(&edit.temp_dir);
+            diagnostics::info_message(
+                "sftp",
+                format!("Remote edit discarded for {}", edit.remote_path),
+            );
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| "The remote edit could not be discarded.".to_owned())?
+}
+
+// ---------------------------------------------------------------------------
+// Line diff for remote edit
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Op {
+    Equal(usize, usize),
+    Delete(usize),
+    Insert(usize),
+}
+
+fn fallback_ops(old_len: usize, new_len: usize) -> Vec<Op> {
+    let mut ops: Vec<Op> = (0..old_len).map(Op::Delete).collect();
+    ops.extend((0..new_len).map(Op::Insert));
+    ops
+}
+
+fn diff_ops(old: &[&str], new: &[&str]) -> Vec<Op> {
+    let n = old.len() as isize;
+    let m = new.len() as isize;
+    if n == 0 {
+        return (0..new.len()).map(Op::Insert).collect();
+    }
+    if m == 0 {
+        return (0..old.len()).map(Op::Delete).collect();
+    }
+    let max_d = (n + m) as usize;
+    let cap = 4000usize;
+    let offset = max_d as isize;
+    let mut v = vec![0isize; 2 * max_d + 1];
+    let mut trace: Vec<Vec<isize>> = Vec::new();
+    let mut found = false;
+    for d in 0..=max_d {
+        if d > cap {
+            return fallback_ops(old.len(), new.len());
+        }
+        trace.push(v.clone());
+        let d_i = d as isize;
+        let mut k = -d_i;
+        while k <= d_i {
+            let idx = (k + offset) as usize;
+            let mut x = if k == -d_i
+                || (k != d_i && v[(k - 1 + offset) as usize] < v[(k + 1 + offset) as usize])
+            {
+                v[(k + 1 + offset) as usize]
+            } else {
+                v[(k - 1 + offset) as usize] + 1
+            };
+            let mut y = x - k;
+            while x < n && y < m && old[x as usize] == new[y as usize] {
+                x += 1;
+                y += 1;
+            }
+            v[idx] = x;
+            if x >= n && y >= m {
+                found = true;
+                break;
+            }
+            k += 2;
+        }
+        if found {
+            break;
+        }
+    }
+    if !found {
+        return fallback_ops(old.len(), new.len());
+    }
+
+    let mut ops = Vec::new();
+    let mut x = n;
+    let mut y = m;
+    let mut d = trace.len() as isize - 1;
+    while d >= 0 {
+        let snapshot = &trace[d as usize];
+        let k = x - y;
+        let prev_k = if k == -d
+            || (k != d && snapshot[(k - 1 + offset) as usize] < snapshot[(k + 1 + offset) as usize])
+        {
+            k + 1
+        } else {
+            k - 1
+        };
+        let prev_x = snapshot[(prev_k + offset) as usize];
+        let prev_y = prev_x - prev_k;
+        while x > prev_x && y > prev_y {
+            ops.push(Op::Equal((x - 1) as usize, (y - 1) as usize));
+            x -= 1;
+            y -= 1;
+        }
+        if d > 0 {
+            if x == prev_x {
+                ops.push(Op::Insert((y - 1) as usize));
+                y -= 1;
+            } else {
+                ops.push(Op::Delete((x - 1) as usize));
+                x -= 1;
+            }
+        }
+        d -= 1;
+    }
+    ops.reverse();
+    ops
+}
+
+struct DiffLine {
+    kind: char,
+    text: String,
+    old_before: usize,
+    new_before: usize,
+}
+
+fn line_diff(original: &[u8], local: &[u8]) -> RemoteEditDiff {
+    if original.contains(&0) || local.contains(&0) {
+        return RemoteEditDiff {
+            binary: true,
+            lines: Vec::new(),
+        };
+    }
+    let old_text = String::from_utf8_lossy(original);
+    let new_text = String::from_utf8_lossy(local);
+    let old_lines: Vec<&str> = old_text.lines().collect();
+    let new_lines: Vec<&str> = new_text.lines().collect();
+    let ops = diff_ops(&old_lines, &new_lines);
+
+    let mut lines: Vec<DiffLine> = Vec::new();
+    let mut old_before = 0usize;
+    let mut new_before = 0usize;
+    for op in &ops {
+        match *op {
+            Op::Equal(ai, _) => {
+                lines.push(DiffLine {
+                    kind: ' ',
+                    text: old_lines[ai].to_owned(),
+                    old_before,
+                    new_before,
+                });
+                old_before += 1;
+                new_before += 1;
+            }
+            Op::Delete(ai) => {
+                lines.push(DiffLine {
+                    kind: '-',
+                    text: old_lines[ai].to_owned(),
+                    old_before,
+                    new_before,
+                });
+                old_before += 1;
+            }
+            Op::Insert(bi) => {
+                lines.push(DiffLine {
+                    kind: '+',
+                    text: new_lines[bi].to_owned(),
+                    old_before,
+                    new_before,
+                });
+                new_before += 1;
+            }
+        }
+    }
+
+    let changes: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.kind != ' ')
+        .map(|(index, _)| index)
+        .collect();
+    if changes.is_empty() {
+        return RemoteEditDiff {
+            binary: false,
+            lines: Vec::new(),
+        };
+    }
+
+    let mut hunks: Vec<(usize, usize)> = Vec::new();
+    for &index in &changes {
+        let start = index.saturating_sub(DIFF_CONTEXT);
+        let end = (index + DIFF_CONTEXT).min(lines.len() - 1);
+        if let Some(last) = hunks.last_mut()
+            && start <= last.1 + 1
+        {
+            last.1 = last.1.max(end);
+            continue;
+        }
+        hunks.push((start, end));
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    for (start, end) in hunks {
+        let slice = &lines[start..=end];
+        let old_count = slice.iter().filter(|line| line.kind != '+').count();
+        let new_count = slice.iter().filter(|line| line.kind != '-').count();
+        let old_start = if old_count == 0 {
+            slice[0].old_before
+        } else {
+            slice[0].old_before + 1
+        };
+        let new_start = if new_count == 0 {
+            slice[0].new_before
+        } else {
+            slice[0].new_before + 1
+        };
+        out.push(format!(
+            "@@ -{old_start},{old_count} +{new_start},{new_count} @@"
+        ));
+        for line in slice {
+            out.push(format!("{}{}", line.kind, line.text));
+        }
+    }
+    if out.len() > MAX_DIFF_LINES {
+        out.truncate(MAX_DIFF_LINES);
+        out.push("... diff truncated ...".into());
+    }
+    RemoteEditDiff {
+        binary: false,
+        lines: out,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attrs_bytes(attrs: &Attrs) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut flags = 0u32;
+        if attrs.size.is_some() {
+            flags |= 0x1;
+        }
+        if attrs.permissions.is_some() {
+            flags |= 0x4;
+        }
+        if attrs.mtime.is_some() {
+            flags |= 0x8;
+        }
+        put_u32(&mut out, flags);
+        if let Some(size) = attrs.size {
+            put_u64(&mut out, size);
+        }
+        if let Some(permissions) = attrs.permissions {
+            put_u32(&mut out, permissions);
+        }
+        if let Some(mtime) = attrs.mtime {
+            put_u32(&mut out, 1);
+            put_u32(&mut out, mtime);
+        }
+        out
+    }
+
+    #[test]
+    fn frames_are_length_prefixed_with_type_byte() {
+        let mut payload = Vec::new();
+        put_str(&mut payload, "sftp");
+        let frame = encode_frame(SSH_FXP_INIT, &payload);
+        assert_eq!(&frame[..4], &(1 + payload.len() as u32).to_be_bytes());
+        assert_eq!(frame[4], SSH_FXP_INIT);
+        assert_eq!(&frame[5..9], &4u32.to_be_bytes());
+        assert_eq!(&frame[9..], b"sftp");
+
+        let mut init = Vec::new();
+        put_u32(&mut init, 3);
+        let frame = encode_frame(SSH_FXP_INIT, &init);
+        assert_eq!(frame, vec![0, 0, 0, 5, 1, 0, 0, 0, 3]);
+    }
+
+    #[test]
+    fn parses_name_entries_and_attributes() {
+        let mut payload = Vec::new();
+        put_u32(&mut payload, 7);
+        put_u32(&mut payload, 2);
+        put_str(&mut payload, "notes.txt");
+        put_str(&mut payload, "-rw-r--r-- 1 user group 42 Jan 1 notes.txt");
+        let file_attrs = Attrs {
+            size: Some(42),
+            permissions: Some(0o100644),
+            mtime: Some(1_700_000_000),
+        };
+        payload.extend(attrs_bytes(&file_attrs));
+        put_str(&mut payload, "docs");
+        put_str(&mut payload, "drwxr-xr-x 1 user group 4096 Jan 1 docs");
+        let dir_attrs = Attrs {
+            size: Some(4096),
+            permissions: Some(0o040755),
+            mtime: None,
+        };
+        payload.extend(attrs_bytes(&dir_attrs));
+
+        let (id, entries) = parse_name_payload(&payload).unwrap();
+        assert_eq!(id, 7);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].name, "notes.txt");
+        assert_eq!(entries[0].attrs, file_attrs);
+        assert_eq!(entries[1].name, "docs");
+        assert_eq!(entries[1].attrs, dir_attrs);
+
+        let file = to_entry(entries[0].clone());
+        assert_eq!(file.kind, "file");
+        assert_eq!(file.size, 42);
+        assert_eq!(file.modified, Some(1_700_000_000));
+        let dir = to_entry(entries[1].clone());
+        assert_eq!(dir.kind, "directory");
+        let unknown = to_entry(NameEntry {
+            name: "odd".into(),
+            attrs: Attrs::default(),
+        });
+        assert_eq!(unknown.kind, "other");
+        assert_eq!(unknown.size, 0);
+        let link = to_entry(NameEntry {
+            name: "link".into(),
+            attrs: Attrs {
+                size: None,
+                permissions: Some(0o120777),
+                mtime: None,
+            },
+        });
+        assert_eq!(link.kind, "symlink");
+    }
+
+    #[test]
+    fn attributes_skip_uid_gid_and_extended_entries() {
+        let mut out = Vec::new();
+        put_u32(&mut out, 0x1 | 0x2 | 0x4 | 0x8 | 0x10);
+        put_u64(&mut out, 1234);
+        put_u32(&mut out, 1000);
+        put_u32(&mut out, 1000);
+        put_u32(&mut out, 0o100640);
+        put_u32(&mut out, 111);
+        put_u32(&mut out, 222);
+        put_u32(&mut out, 2);
+        put_str(&mut out, "owner@example.com");
+        put_str(&mut out, "alice");
+        put_str(&mut out, "acl");
+        put_str(&mut out, "opaque");
+        let mut cursor = Cursor::new(&out);
+        let attrs = parse_attrs(&mut cursor).unwrap();
+        assert_eq!(
+            attrs,
+            Attrs {
+                size: Some(1234),
+                permissions: Some(0o100640),
+                mtime: Some(222),
+            }
+        );
+        assert_eq!(cursor.remaining(), 0);
+
+        let mut truncated = Cursor::new(&out[..10]);
+        assert!(parse_attrs(&mut truncated).is_err());
+    }
+
+    #[test]
+    fn status_codes_map_to_clear_messages() {
+        assert_eq!(status_message(2, ""), "No such file or directory");
+        assert_eq!(status_message(3, ""), "Permission denied");
+        assert_eq!(status_message(4, ""), "Failure");
+        assert_eq!(status_message(11, ""), "The remote file already exists");
+        assert_eq!(status_message(13, ""), "Directory not empty");
+
+        let mut payload = Vec::new();
+        put_u32(&mut payload, 9);
+        put_u32(&mut payload, 11);
+        put_str(&mut payload, "already there");
+        put_str(&mut payload, "en");
+        let status = parse_status_payload(&payload).unwrap();
+        assert_eq!(status.id, 9);
+        assert_eq!(status.code, 11);
+        assert_eq!(status.message, "already there");
+    }
+
+    #[test]
+    fn malformed_replies_are_rejected() {
+        assert!(Cursor::new(&[0, 0]).u32().is_err());
+        let mut short_name = Vec::new();
+        put_u32(&mut short_name, 1);
+        put_u32(&mut short_name, 1);
+        put_str(&mut short_name, "file");
+        assert!(parse_name_payload(&short_name).is_err());
+    }
+
+    #[test]
+    fn path_validation_rejects_control_characters() {
+        assert!(validate_remote_path("/srv/files").is_ok());
+        assert!(validate_remote_path("/srv/bad\nname").is_err());
+        assert!(validate_remote_path("").is_err());
+
+        assert!(validate_local_path("C:\\Users\\me\\Downloads\\file.txt").is_ok());
+        assert!(validate_local_path("file.txt").is_err());
+        assert!(validate_local_path("C:\\Users\\me\\bad\u{7}name.txt").is_err());
+        assert!(!valid_file_name(".."));
+        assert!(!valid_file_name("a/b"));
+        assert!(!valid_file_name("a:b"));
+        assert!(!valid_file_name("a\\b"));
+        assert!(valid_file_name("report-2026.txt"));
+    }
+
+    #[test]
+    fn sanitises_remote_file_names_for_local_use() {
+        assert_eq!(sanitize_file_name("/etc/nginx/nginx.conf"), "nginx.conf");
+        assert_eq!(sanitize_file_name("/tmp/a:b*c?.txt"), "a_b_c_.txt");
+        assert_eq!(sanitize_file_name("/tmp/dir/"), "dir");
+        assert_eq!(sanitize_file_name("/"), "file");
+        assert_eq!(sanitize_file_name("/tmp/.."), "file");
+        assert_eq!(sanitize_file_name("/tmp/CON"), "_CON");
+        assert_eq!(sanitize_file_name("/tmp/COM1.txt"), "_COM1.txt");
+        assert_eq!(sanitize_file_name("/tmp/CONSOLE"), "CONSOLE");
+        assert!(
+            !sanitize_file_name(&format!("/tmp/{}", "a".repeat(300)))
+                .chars()
+                .count()
+                > MAX_EDIT_NAME
+        );
+    }
+
+    #[test]
+    fn identical_files_produce_no_diff_lines() {
+        let diff = line_diff(b"a\nb\nc\n", b"a\nb\nc\n");
+        assert!(!diff.binary);
+        assert!(diff.lines.is_empty());
+    }
+
+    #[test]
+    fn binary_files_report_no_lines() {
+        let diff = line_diff(b"abc\0def", b"abc\0def");
+        assert!(diff.binary);
+        assert!(diff.lines.is_empty());
+        let diff = line_diff(b"plain text", b"has a nul\0byte");
+        assert!(diff.binary);
+    }
+
+    #[test]
+    fn line_diff_produces_unified_hunks() {
+        let old = "a\nb\nc\n";
+        let new = "a\nx\nc\n";
+        let diff = line_diff(old.as_bytes(), new.as_bytes());
+        assert!(!diff.binary);
+        assert_eq!(
+            diff.lines,
+            vec![
+                "@@ -1,3 +1,3 @@".to_string(),
+                " a".to_string(),
+                "-b".to_string(),
+                "+x".to_string(),
+                " c".to_string()
+            ]
+        );
+
+        let inserted = line_diff(b"a\n", b"x\na\n");
+        assert_eq!(
+            inserted.lines,
+            vec![
+                "@@ -1,1 +1,2 @@".to_string(),
+                "+x".to_string(),
+                " a".to_string()
+            ]
+        );
+
+        let deleted = line_diff(b"a\nb\n", b"a\n");
+        assert_eq!(
+            deleted.lines,
+            vec![
+                "@@ -1,2 +1,1 @@".to_string(),
+                " a".to_string(),
+                "-b".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn line_diff_uses_context_and_merges_nearby_changes() {
+        let old = (0..12)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut lines: Vec<String> = old.lines().map(str::to_owned).collect();
+        lines[9] = "changed 9".into();
+        let new = lines.join("\n");
+        let diff = line_diff(old.as_bytes(), new.as_bytes());
+        assert_eq!(diff.lines[0], "@@ -7,6 +7,6 @@");
+        assert!(diff.lines.contains(&"-line 9".to_string()));
+        assert!(diff.lines.contains(&"+changed 9".to_string()));
+        assert_eq!(diff.lines.last().map(String::as_str), Some(" line 11"));
+
+        let mut lines: Vec<String> = old.lines().map(str::to_owned).collect();
+        lines[5] = "changed 5".into();
+        let nearby = lines.join("\n");
+        let diff = line_diff(old.as_bytes(), nearby.as_bytes());
+        assert_eq!(
+            diff.lines
+                .iter()
+                .filter(|line| line.starts_with("@@"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn line_diff_truncates_large_outputs() {
+        let old = (0..2500)
+            .map(|i| format!("old line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let new = (0..2500)
+            .map(|i| format!("new line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let diff = line_diff(old.as_bytes(), new.as_bytes());
+        assert!(!diff.binary);
+        assert_eq!(diff.lines.len(), MAX_DIFF_LINES + 1);
+        assert_eq!(
+            diff.lines.last().map(String::as_str),
+            Some("... diff truncated ...")
+        );
+    }
+
+    #[test]
+    fn transfer_results_serialise_as_camel_case() {
+        let value =
+            serde_json::to_value(SftpTransferResult::done("/tmp/file", 10, "abc".into(), 4))
+                .unwrap();
+        assert_eq!(value["status"], "done");
+        assert_eq!(value["resumedFrom"], 4);
+        assert_eq!(value["transferred"], 10);
+        assert_eq!(value["total"], 10);
+        assert_eq!(value["sha256"], "abc");
+
+        let cancelled =
+            serde_json::to_value(SftpTransferResult::cancelled("/tmp/file", 100, 10, 40)).unwrap();
+        assert_eq!(cancelled["status"], "cancelled");
+        assert_eq!(cancelled["size"], 100);
+        assert_eq!(cancelled["sha256"], "");
+        assert_eq!(cancelled["transferred"], 40);
+
+        let exists = serde_json::to_value(SftpTransferResult::exists("/tmp/file", 7)).unwrap();
+        assert_eq!(exists["status"], "exists");
+        assert_eq!(exists["size"], 7);
+        assert_eq!(exists["total"], 0);
+
+        let listing = serde_json::to_value(SftpListing {
+            path: "/srv".into(),
+            entries: vec![SftpEntry {
+                name: "a".into(),
+                kind: "file".into(),
+                size: 1,
+                modified: Some(2),
+                permissions: Some(0o100644),
+            }],
+        })
+        .unwrap();
+        assert_eq!(listing["path"], "/srv");
+        assert_eq!(listing["entries"][0]["name"], "a");
+        assert_eq!(listing["entries"][0]["permissions"], 0o100644);
+
+        let progress = serde_json::to_value(SftpTransferProgress {
+            event: "progress".into(),
+            transferred: 5,
+            total: 10,
+        })
+        .unwrap();
+        assert_eq!(progress["transferred"], 5);
+        assert_eq!(progress["event"], "progress");
+
+        let options: SftpTransferOptions = serde_json::from_value(serde_json::json!({
+            "jobId": "x",
+            "resume": true,
+            "overwrite": false
+        }))
+        .unwrap();
+        assert_eq!(options.job_id, "x");
+        assert!(options.resume);
+        assert!(!options.overwrite);
+    }
+
+    #[test]
+    fn job_ids_must_be_fresh_uuids() {
+        let transfers = Transfers::default();
+        let id = Uuid::new_v4().to_string();
+        let (_, first) = transfers.register_job(&id).unwrap();
+        assert!(!first.load(Ordering::Relaxed));
+        assert!(
+            transfers.register_job(&id).is_err(),
+            "a duplicate job id is refused"
+        );
+        transfers.finish_job(Uuid::parse_str(&id).unwrap());
+        assert!(
+            transfers.register_job(&id).is_ok(),
+            "a finished id can be reused"
+        );
+        assert!(transfers.register_job("not-a-uuid").is_err());
+    }
+
+    #[test]
+    fn hex_encoding_is_lowercase() {
+        assert_eq!(hex_encode(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
+    }
+}

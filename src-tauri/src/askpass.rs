@@ -32,8 +32,69 @@ impl Drop for Askpass {
     }
 }
 
+/// The pieces of the environment an OpenSSH child needs to reach the askpass
+/// broker. Implemented for the portable-pty builder (terminal sessions) and
+/// the standard library command (the piped file transfer channel).
+trait Environment {
+    fn set_env(&mut self, key: &str, value: &str);
+    fn remove_env(&mut self, key: &str);
+}
+
+impl Environment for CommandBuilder {
+    fn set_env(&mut self, key: &str, value: &str) {
+        self.env(key, value);
+    }
+
+    fn remove_env(&mut self, key: &str) {
+        self.env_remove(key);
+    }
+}
+
+impl Environment for std::process::Command {
+    fn set_env(&mut self, key: &str, value: &str) {
+        self.env(key, value);
+    }
+
+    fn remove_env(&mut self, key: &str) {
+        self.env_remove(key);
+    }
+}
+
 pub fn attach(
     command: &mut CommandBuilder,
+    prompt_user: &str,
+    prompt_host: &str,
+    password: Zeroizing<String>,
+    confirm_host_key: HostKeyConfirmation,
+) -> Result<Askpass, String> {
+    attach_to(
+        command,
+        prompt_user,
+        prompt_host,
+        password,
+        confirm_host_key,
+    )
+}
+
+/// Attach the same askpass broker to a piped `ssh` child process.
+pub fn attach_process(
+    command: &mut std::process::Command,
+    prompt_user: &str,
+    prompt_host: &str,
+    password: Zeroizing<String>,
+    confirm_host_key: HostKeyConfirmation,
+) -> Result<Askpass, String> {
+    attach_to(
+        command,
+        prompt_user,
+        prompt_host,
+        password,
+        confirm_host_key,
+    )
+}
+
+fn attach_to<C: Environment>(
+    command: &mut C,
     prompt_user: &str,
     prompt_host: &str,
     password: Zeroizing<String>,
@@ -48,19 +109,21 @@ pub fn attach(
         .local_addr()
         .map_err(|_| "Could not open a local authentication channel.")?
         .port();
-    let executable =
-        std::env::current_exe().map_err(|_| "Could not locate the Sungrazer SSH password helper.")?;
+    let executable = std::env::current_exe()
+        .map_err(|_| "Could not locate the Sungrazer SSH password helper.")?
+        .to_string_lossy()
+        .into_owned();
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    command.env("SSH_ASKPASS", executable);
-    command.env("SSH_ASKPASS_REQUIRE", "force");
-    command.env_remove("SSH_ASKPASS_PROMPT");
-    command.env(PORT, port.to_string());
-    command.env(TOKEN, &token);
+    command.set_env("SSH_ASKPASS", &executable);
+    command.set_env("SSH_ASKPASS_REQUIRE", "force");
+    command.remove_env("SSH_ASKPASS_PROMPT");
+    command.set_env(PORT, &port.to_string());
+    command.set_env(TOKEN, &token);
     let expected = format!(
         "{prompt_user}@{}'s password:",
         prompt_host.to_ascii_lowercase()
     );
-    command.env(PROMPT, &expected);
+    command.set_env(PROMPT, &expected);
 
     crate::diagnostics::debug(
         "askpass",
