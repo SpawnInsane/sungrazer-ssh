@@ -11,7 +11,10 @@
   /* ------------------------------------------------------------ version badge + direct downloads */
   const REPO = "SpawnInsane/sungrazer-ssh";
   const CACHE_KEY = "sungrazer:latest-release:v3";
-  const FALLBACK = "v0.8.0";
+  // The deploy workflow stamps the latest stable tag into index.html before
+  // upload; reuse that prerendered badge as the fallback instead of keeping a
+  // second hard-coded copy here that goes stale between releases.
+  const FALLBACK = $("[data-version]")?.textContent?.trim() || "";
 
   // The release workflows stage version-less copies of each installer beside
   // the versioned files; the HTML fallback links use
