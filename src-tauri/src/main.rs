@@ -1,5 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// The agent core (policy, settings, transcript tap) is built ahead of the
+// Settings pane and agent dock that consume it.
+#[allow(dead_code)]
+mod agent;
+#[allow(dead_code)]
+mod agent_policy;
 mod askpass;
 mod cipher;
 mod cli;
