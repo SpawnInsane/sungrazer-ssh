@@ -51,12 +51,20 @@ jobs:
           cache: npm
           cache-dependency-path: docs-site/package-lock.json
 
+      - name: Test the website release stamping
+        run: node .github/scripts/stamp-site-release.test.cjs
+
       - name: Build the documentation site
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           npm ci --prefix docs-site
           npm run build --prefix docs-site
+
+      - name: Stamp the latest stable version into the site
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node .github/scripts/stamp-site-release.cjs
 
       - name: Check the website and docs output
         run: node .github/scripts/check-website.mjs
