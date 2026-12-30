@@ -111,6 +111,10 @@ Printed transcripts are written to a **private file in the app's own cache direc
 
 **What is NOT protected**: log files, terminal output (on unencrypted transports), and any data written to unencrypted sessions.
 
+## File transfer channel
+
+The **File transfer** pane runs the system OpenSSH client as `ssh -s <destination> sftp` with piped stdin and stdout carrying the binary SFTP v3 protocol; no PTY is used and no extra network listener is opened. Authentication follows the session rules: a saved login resolves its password from the operating system credential store, uses the same direct-password-only options as vault sessions (`ProxyJump=none`, no public-key or keyboard-interactive authentication), reuses the askpass broker with the host-key confirmation dialog, and refuses devices with a jump host; a manual connection uses its key, agent, or certificate with `BatchMode=yes`, so password and key-passphrase prompts are never answered on the transfer channel and a first-use host key is still confirmed in the app dialog. OpenSSH tries modern host keys first and retries at most once with legacy `ssh-rsa` under the same verification rules. Paths with control characters are rejected; local destinations come from the native file or folder picker and downloads are written to a `.part` file beside the chosen destination before being renamed into place; remote edits live in the app cache directory under `remote-edits/<id>/`, and the command that opens the local copy with the default application only accepts paths inside a live remote-edit directory. Saving a remote edit back overwrites the same remote path and is refused, asking the operator to confirm, when the remote file changed since it was opened. Diagnostics records connection and transfer outcomes, never file contents or passwords.
+
 ## Unprotected data
 
 - **Log files**: `logs/sungrazer.log` contains connection attempts, negotiated algorithms, and errors, but credential values are redacted. Raw session logs (operator-chosen) may contain sensitive text echoed by the remote host.

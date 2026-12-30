@@ -29,6 +29,7 @@ Terminal output is captured in a background thread (`ssh-output`), chunked into 
 |---|---|
 | **SSH** | System `ssh` binary on a PTY; `spawn_pty` in `src-tauri/src/ssh.rs` creates a PTY and launches the OpenSSH binary with arguments derived from `Endpoint` |
 | **SFTP** | System `sftp` binary on a PTY; same `start_session` path; port flag `-P` |
+| **File transfer** | System `ssh -s <destination> sftp` over pipes (no PTY) speaking SFTP v3; `src-tauri/src/sftp.rs` implements the client, transfer queue, and remote edits, threaded through `src/transfer-panel.ts` and `src/transfer-queue.ts` |
 | **Telnet** | RFC‑854 option negotiation via `TelnetCodec` (`src-tauri/src/telnet.rs`); bypasses OpenSSH entirely, driven by `start_network_session` over `TcpStream` |
 | **Raw TCP** | Plain byte pipe over `TcpStream`; bypasses OpenSSH, also via `start_network_session` |
 | **Serial** | `serial2` + native `tty` paths (`/dev/tty*` / `COM*`); `start_serial_session` in `src-tauri/src/ssh.rs` |
@@ -54,14 +55,16 @@ Terminal output is captured in a background thread (`ssh-output`), chunked into 
 | `src-tauri/src/sync_model.rs` / `sync_crypto.rs` | Sync document format (version 4; versions 1–3 remain readable), `includeCredentials`/`includeAgent` flags bound into the v3 wrap AAD, record kinds (device, credential, workspace, agent, tombstone), XChaCha20-Poly1305 sealing and Argon2id key wraps |
 | `src-tauri/src/sync_workspace.rs` | Workspace settings store (`workspace-sync.json`), fixed logical workspace keys, UTF-8 JSON validation up to 384 KiB |
 | `src-tauri/src/telnet.rs` | Telnet negotiation codec (`TelnetCodec`) for RFC‑854 option negotiation |
+| `src-tauri/src/sftp.rs` | File transfer channel: `ssh -s … sftp` over pipes, SFTP v3 client, browse/queue/edit IPC commands (`sftp_*`) |
 | `src-tauri/src/logging.rs` | Per-session log writers (`LogWriter`), stamped filenames, redacted credential values |
 | `src-tauri/src/updates.rs` | In-place signed releases: `manifest_endpoint()`, `check_for_update()`, `install_update()`, `restart_app()` |
 | `src/main.ts` / `src/workspace.ts` | Webview preferences in `localStorage` — `keys.settings` (`sungrazer-ssh-terminal-v1`), `keys.snapshots`, `keys.notes`, `keys.reopen`, `keys.defaults`, `keys.deviceLibrary`, `keys.sidebar`, `keys.appTheme`, `keys.appAccent`, `keys.ui`, `keys.keywords`, `keys.updates`, `keys.shortcuts`, `keys.customSchemes`, `keys.commands`, `keys.commandDock`, `keys.buttonBar`, `keys.commandHistory` |
 | `src/workspace-sync.ts` | Mirrors every syncable `localStorage` key to the backend `workspace-sync.json` store, hydrates before the UI reads settings, and applies remote workspace settings live; strips the local terminal `backgroundImage` and snapshot `credentialId` references and preserves each computer's local values on apply |
-| `src/desktop.ts` | Webview preferences in `localStorage`, `invoke` wrappers for `start_session`, `write_session`, `resize_session`, `close_session`, `set_session_logging` |
+| `src/desktop.ts` | Webview preferences in `localStorage`, `invoke` wrappers for `start_session`, `write_session`, `resize_session`, `close_session`, `set_session_logging`, and the `sftp_*` file transfer commands |
 | `src/mcp-settings.ts` | MCP Server settings section in the Settings rail (its own section immediately after AI Agent): enable checkbox, port (default 47125), Save MCP settings, status line, copy HTTP and stdio client config, regenerate token |
 | `src/markdown.ts` | Dependency-free sanitized Markdown renderer for AI agent replies (escaping, fences, lists, tables, blockquotes, emphasis, links restricted to http/https, images as links) |
 | `src-tauri/src/external_links.rs` | `open_external_url` command: validates an http/https link target and hands it to the system browser via the opener plugin |
+| `src/transfer-panel.ts` / `src/transfer-queue.ts` | File transfer pane UI bound to the active SSH/SFTP session, remote-edit polling and dialogs, and the pure transfer queue model |
 
 ## Session spawn, output, and input
 
