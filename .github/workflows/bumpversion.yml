@@ -250,18 +250,23 @@ jobs:
         with:
           key: ${{ secrets.RELEASE_GPG_KEY }}
 
-      - name: Reset develop release notes when unchanged
+      - name: Test the release-note resetter
+        run: node .github/scripts/reset-release-notes.test.cjs
+
+      - name: Reset the released notes on develop
         id: reset_notes
         run: |
+          cp body.md "$RUNNER_TEMP/released-body.md"
           git show origin/develop:body.md > "$RUNNER_TEMP/develop-body.md"
-          if ! cmp -s body.md "$RUNNER_TEMP/develop-body.md"; then
-            echo "develop/body.md changed after the release; preserving its newer notes."
+          node .github/scripts/reset-release-notes.cjs "$RUNNER_TEMP/released-body.md" "$RUNNER_TEMP/develop-body.md" > "$RUNNER_TEMP/next-body.md"
+          if cmp -s "$RUNNER_TEMP/next-body.md" "$RUNNER_TEMP/develop-body.md"; then
+            echo "develop/body.md has no notes from this release; nothing to reset."
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           git checkout -B develop origin/develop
-          printf '# Release notes\n' > body.md
+          cp "$RUNNER_TEMP/next-body.md" body.md
           git add body.md
           git commit -S --author="github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>" -m "chore: start next release notes"
           echo "changed=true" >> "$GITHUB_OUTPUT"
