@@ -11,13 +11,14 @@ use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, nativ
 use serde::{Deserialize, Serialize};
 use serial2::{CharSize, FlowControl, Parity, SerialPort, Settings, StopBits};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{Read, Write},
     net::{Ipv6Addr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
     path::Path,
     sync::{
-        Arc, Mutex, mpsc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -105,7 +106,9 @@ impl LogonActions {
         }
         for step in &self.expect_send {
             if step.expect.trim().is_empty() || step.expect.chars().count() > 200 {
-                return Err("Every logon step needs an expect string of up to 200 characters.".into());
+                return Err(
+                    "Every logon step needs an expect string of up to 200 characters.".into(),
+                );
             }
             if step.send.chars().count() > 4000
                 || step
@@ -263,7 +266,9 @@ impl TerminalPreferences {
         if self.font_family.as_ref().is_some_and(|family| {
             family.chars().count() > 120 || family.chars().any(char::is_control)
         }) {
-            return Err("Use a font family of at most 120 characters without control characters.".into());
+            return Err(
+                "Use a font family of at most 120 characters without control characters.".into(),
+            );
         }
         terminal_size(self.columns.unwrap_or(80), self.rows.unwrap_or(24))?;
         Ok(())
@@ -603,8 +608,7 @@ impl SshOptions {
         // Accept a comma-separated chain of trusted OpenSSH aliases; full proxy
         // syntax belongs in ssh_config.
         if !self.jump_host.is_empty()
-            && (self.jump_host.len() > 1024
-                || self.jump_host.split(',').any(|hop| !valid_hop(hop)))
+            && (self.jump_host.len() > 1024 || self.jump_host.split(',').any(|hop| !valid_hop(hop)))
         {
             return Err("Enter a hostname or OpenSSH alias for each jump host.".into());
         }
@@ -686,9 +690,7 @@ impl SshOptions {
                     ),
                 ]);
             }
-            if self.socks_port.is_some()
-                || self.tcp_forward.is_some()
-                || !self.forwards.is_empty()
+            if self.socks_port.is_some() || self.tcp_forward.is_some() || !self.forwards.is_empty()
             {
                 command.args(["-o", "ExitOnForwardFailure=yes"]);
             }
@@ -720,11 +722,268 @@ fn local_shell() -> CommandBuilder {
 
 type SessionLog = Arc<Mutex<Option<LogWriter>>>;
 
+/// Bounded in-memory copy of a session's terminal output. The ring lives only
+/// in memory for the life of the session and is never written to a log.
+const TRANSCRIPT_CAPACITY: usize = 256 * 1024;
+type SessionTranscript = Arc<Mutex<Transcript>>;
+
+#[derive(Default)]
+pub(crate) struct Transcript {
+    bytes: VecDeque<u8>,
+    written: u64,
+    last_output: Option<Instant>,
+}
+
+impl Transcript {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
+        self.push_at(bytes, Instant::now());
+    }
+
+    pub(crate) fn push_at(&mut self, bytes: &[u8], at: Instant) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.bytes.extend(bytes);
+        self.written += bytes.len() as u64;
+        let excess = self.bytes.len().saturating_sub(TRANSCRIPT_CAPACITY);
+        if excess > 0 {
+            self.bytes.drain(..excess);
+        }
+        self.last_output = Some(at);
+    }
+}
+
+/// Read-side helpers are consumed by the agent tools in a later phase; they are
+/// compiled and tested now, so silence dead-code warnings until then.
+#[allow(dead_code)]
+impl Transcript {
+    /// Total bytes ever appended: the end-of-stream sequence.
+    pub(crate) fn written(&self) -> u64 {
+        self.written
+    }
+
+    /// Sequence of the oldest byte still retained.
+    pub(crate) fn oldest(&self) -> u64 {
+        self.written - self.bytes.len() as u64
+    }
+
+    pub(crate) fn last_output(&self) -> Option<Instant> {
+        self.last_output
+    }
+
+    pub(crate) fn is_idle(&self, now: Instant, quiet: Duration) -> bool {
+        match self.last_output {
+            None => true,
+            Some(last) => now.saturating_duration_since(last) >= quiet,
+        }
+    }
+
+    /// Retained bytes from sequence `mark` to `written`.
+    pub(crate) fn slice_since(&self, mark: u64) -> TranscriptSlice {
+        if mark >= self.written {
+            return TranscriptSlice {
+                bytes: Vec::new(),
+                start: self.written,
+                end: self.written,
+                truncated: false,
+            };
+        }
+        let oldest = self.oldest();
+        let truncated = mark < oldest;
+        let start = mark.max(oldest);
+        let offset = (start - oldest) as usize;
+        TranscriptSlice {
+            bytes: self.bytes.iter().skip(offset).copied().collect(),
+            start,
+            end: self.written,
+            truncated,
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TranscriptSlice {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) start: u64,
+    pub(crate) end: u64,
+    pub(crate) truncated: bool,
+}
+
+#[allow(dead_code)]
+pub(crate) struct TranscriptTail {
+    pub(crate) text: String,
+    pub(crate) truncated: bool,
+}
+
+/// Turn raw terminal bytes into readable text: drop ANSI control sequences,
+/// decode UTF-8 lossily, and remove control characters other than tab and
+/// newline (CRLF becomes LF, a lone CR is dropped).
+#[allow(dead_code)]
+pub(crate) fn terminal_text(bytes: &[u8]) -> String {
+    fn strip_ansi(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] != 0x1b {
+                out.push(bytes[i]);
+                i += 1;
+                continue;
+            }
+            i += 1;
+            if i >= bytes.len() {
+                break;
+            }
+            match bytes[i] {
+                b'[' => {
+                    i += 1;
+                    while i < bytes.len() {
+                        let byte = bytes[i];
+                        if (0x40..=0x7e).contains(&byte) {
+                            i += 1;
+                            break;
+                        } else if (0x20..=0x3f).contains(&byte) {
+                            i += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                b']' => {
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == 0x07 {
+                            i += 1;
+                            break;
+                        }
+                        if bytes[i] == 0x1b {
+                            if i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                                i += 2;
+                                break;
+                            }
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+                b'P' | b'X' | b'^' | b'_' => {
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == 0x1b {
+                            if i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                                i += 2;
+                                break;
+                            }
+                            if i + 1 >= bytes.len() {
+                                i += 1;
+                                break;
+                            }
+                        }
+                        i += 1;
+                    }
+                }
+                0x20..=0x2f => {
+                    i += 1;
+                    while i < bytes.len() {
+                        let byte = bytes[i];
+                        if (0x20..=0x2f).contains(&byte) {
+                            i += 1;
+                        } else if (0x30..=0x7e).contains(&byte) {
+                            i += 1;
+                            break;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                0x30..=0x7e => i += 1,
+                _ => {}
+            }
+        }
+        out
+    }
+
+    let cleaned = strip_ansi(bytes);
+    let text = String::from_utf8_lossy(&cleaned);
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                    out.push('\n');
+                }
+            }
+            '\n' | '\t' => out.push(ch),
+            '\u{0}'..='\u{1f}' | '\u{7f}' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Return the last `max_lines` lines of the terminal text, capped to
+/// `max_bytes` UTF-8 bytes from the end. A cut mid-line drops everything up to
+/// and including the next newline so the result starts on a line boundary.
+#[allow(dead_code)]
+pub(crate) fn transcript_tail(bytes: &[u8], max_lines: usize, max_bytes: usize) -> TranscriptTail {
+    let text = terminal_text(bytes);
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if text.is_empty() || text.ends_with('\n') {
+        lines.pop();
+    }
+    let total = lines.len();
+    let mut truncated = false;
+    if max_lines == 0 {
+        if total > 0 {
+            truncated = true;
+        }
+        lines.clear();
+    } else if total > max_lines {
+        lines.drain(..total - max_lines);
+        truncated = true;
+    }
+    let mut tail = lines.join("\n");
+    if tail.len() > max_bytes {
+        truncated = true;
+        if max_bytes == 0 {
+            tail.clear();
+        } else {
+            let mut start = tail.len() - max_bytes;
+            while start < tail.len() && !tail.is_char_boundary(start) {
+                start += 1;
+            }
+            let kept = &tail[start..];
+            let cut_mid_line = start > 0 && tail.as_bytes()[start - 1] != b'\n';
+            let kept = if cut_mid_line {
+                match kept.find('\n') {
+                    Some(offset) => &kept[offset + 1..],
+                    None => kept,
+                }
+            } else {
+                kept
+            };
+            tail = kept.to_owned();
+        }
+    }
+    TranscriptTail {
+        text: tail,
+        truncated,
+    }
+}
+
 struct Session {
     master: Option<Box<dyn MasterPty + Send>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     stop: SessionStop,
     log: SessionLog,
+    #[allow(dead_code)]
+    transcript: SessionTranscript,
     host: String,
     telnet: Option<Arc<Mutex<TelnetCodec>>>,
     _askpass: Option<Askpass>,
@@ -773,7 +1032,10 @@ impl Sessions {
             if !sessions.is_empty() {
                 crate::diagnostics::info_message(
                     "ssh",
-                    format!("Closing {} session(s) because the window closed", sessions.len()),
+                    format!(
+                        "Closing {} session(s) because the window closed",
+                        sessions.len()
+                    ),
                 );
             }
             for (id, session) in sessions.iter_mut() {
@@ -807,11 +1069,19 @@ impl Sessions {
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum SessionEvent {
-    Output { data: String },
+    Output {
+        data: String,
+    },
     /// The algorithms this connection negotiated, once OpenSSH logs them.
-    Cipher { cipher: CipherInfo },
-    Exit { status: String },
-    LogError { message: String },
+    Cipher {
+        cipher: CipherInfo,
+    },
+    Exit {
+        status: String,
+    },
+    LogError {
+        message: String,
+    },
 }
 
 fn terminal_size(cols: u16, rows: u16) -> Result<PtySize, String> {
@@ -1071,7 +1341,10 @@ const LEGACY_PROBE_DEADLINE: Duration = Duration::from_secs(2);
 const LEGACY_PROBE_IDLE: Duration = Duration::from_millis(400);
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
 }
 
 fn spawn_pty(
@@ -1309,6 +1582,7 @@ fn start_process(
         ),
     );
     let log = SessionLog::default();
+    let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
     let killer = child.clone_killer();
     let writer = Arc::new(Mutex::new(writer));
     {
@@ -1320,6 +1594,7 @@ fn start_process(
                 writer: writer.clone(),
                 stop: SessionStop::Process(killer),
                 log: log.clone(),
+                transcript: transcript.clone(),
                 host: host.clone(),
                 telnet: None,
                 _askpass: askpass,
@@ -1333,37 +1608,45 @@ fn start_process(
 
     let pump_state = state.clone();
     let pump_log = log.clone();
+    let pump_transcript = transcript.clone();
     let pump_host = host.clone();
     let sink = output.clone();
-    let pump = thread::Builder::new().name("ssh-output".into()).spawn(move || {
-        let mut stream = DebugStream::new(verbose);
-        let mut forward = |bytes: &[u8]| {
-            let (visible, cipher) = stream.feed(bytes);
-            if let Some(cipher) = cipher {
-                crate::diagnostics::info_message(
-                    "ssh",
-                    format!(
-                        "{}: kex {}, host key {}, cipher {} / {}",
-                        pump_host, cipher.kex, cipher.host_key, cipher.client_to_server, cipher.server_to_client
-                    ),
-                );
-                let _ = sink.send(SessionEvent::Cipher { cipher });
+    let pump = thread::Builder::new()
+        .name("ssh-output".into())
+        .spawn(move || {
+            let mut stream = DebugStream::new(verbose);
+            let mut forward = |bytes: &[u8]| {
+                let (visible, cipher) = stream.feed(bytes);
+                if let Some(cipher) = cipher {
+                    crate::diagnostics::info_message(
+                        "ssh",
+                        format!(
+                            "{}: kex {}, host key {}, cipher {} / {}",
+                            pump_host,
+                            cipher.kex,
+                            cipher.host_key,
+                            cipher.client_to_server,
+                            cipher.server_to_client
+                        ),
+                    );
+                    let _ = sink.send(SessionEvent::Cipher { cipher });
+                }
+                if !visible.is_empty() && !send_output(&sink, &pump_log, &pump_transcript, &visible)
+                {
+                    let _ = pump_state.close(id);
+                    return false;
+                }
+                true
+            };
+            if !buffered.is_empty() && !forward(&buffered) {
+                return;
             }
-            if !visible.is_empty() && !send_output(&sink, &pump_log, &visible) {
-                let _ = pump_state.close(id);
-                return false;
+            while let Ok(Chunk::Data(bytes)) = chunks.recv() {
+                if !forward(&bytes) {
+                    break;
+                }
             }
-            true
-        };
-        if !buffered.is_empty() && !forward(&buffered) {
-            return;
-        }
-        while let Ok(Chunk::Data(bytes)) = chunks.recv() {
-            if !forward(&bytes) {
-                break;
-            }
-        }
-    });
+        });
     let pump = match pump {
         Ok(pump) => pump,
         Err(err) => {
@@ -1374,24 +1657,26 @@ fn start_process(
     };
 
     let waiter_state = state.clone();
-    let waiter = thread::Builder::new().name("ssh-exit".into()).spawn(move || {
-        let mut child = child;
-        let status = match child.wait() {
-            Ok(exit) => exit.to_string(),
-            Err(err) => format!("Could not read SSH exit status: {err}"),
-        };
-        // ConPTY can keep its output pipe open until the master closes.
-        waiter_state.remove(id);
-        let _ = pump.join();
-        crate::diagnostics::info_message(
-            "ssh",
-            format!(
-                "Session {} closed after {host} exited ({status})",
-                &id.simple().to_string()[..8]
-            ),
-        );
-        let _ = output.send(SessionEvent::Exit { status });
-    });
+    let waiter = thread::Builder::new()
+        .name("ssh-exit".into())
+        .spawn(move || {
+            let mut child = child;
+            let status = match child.wait() {
+                Ok(exit) => exit.to_string(),
+                Err(err) => format!("Could not read SSH exit status: {err}"),
+            };
+            // ConPTY can keep its output pipe open until the master closes.
+            waiter_state.remove(id);
+            let _ = pump.join();
+            crate::diagnostics::info_message(
+                "ssh",
+                format!(
+                    "Session {} closed after {host} exited ({status})",
+                    &id.simple().to_string()[..8]
+                ),
+            );
+            let _ = output.send(SessionEvent::Exit { status });
+        });
     if let Err(err) = waiter {
         let _ = state.close(id);
         state.remove(id);
@@ -1469,7 +1754,15 @@ impl DebugStream {
     }
 }
 
-fn send_output(channel: &Channel<SessionEvent>, log: &SessionLog, bytes: &[u8]) -> bool {
+fn send_output(
+    channel: &Channel<SessionEvent>,
+    log: &SessionLog,
+    transcript: &SessionTranscript,
+    bytes: &[u8],
+) -> bool {
+    if let Ok(mut transcript) = transcript.lock() {
+        transcript.push(bytes);
+    }
     if let Err(message) = log_output(log, bytes) {
         crate::diagnostics::warn("ssh", format!("Session transcript: {message}"));
         let _ = channel.send(SessionEvent::LogError { message });
@@ -1610,13 +1903,11 @@ pub fn start_serial_session(
         err
     })?;
     let host = format!("serial {}", options.port.trim());
-    crate::diagnostics::info_message(
-        "ssh",
-        format!("Opening {host} at {} baud", options.baud),
-    );
+    crate::diagnostics::info_message("ssh", format!("Opening {host} at {} baud", options.baud));
     let writer = port.try_clone().map_err(|err| err.to_string())?;
     let cancelled = Arc::new(AtomicBool::new(false));
     let log = SessionLog::default();
+    let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
     let id = Uuid::new_v4();
     sessions.insert(
         id,
@@ -1625,6 +1916,7 @@ pub fn start_serial_session(
             writer: Arc::new(Mutex::new(Box::new(writer))),
             stop: SessionStop::Serial(cancelled.clone()),
             log: log.clone(),
+            transcript: transcript.clone(),
             host: host.clone(),
             telnet: None,
             _askpass: None,
@@ -1647,7 +1939,7 @@ pub fn start_serial_session(
                 match port.read(&mut buffer) {
                     Ok(0) => break,
                     Ok(len) => {
-                        if !send_output(&output, &log, &buffer[..len]) {
+                        if !send_output(&output, &log, &transcript, &buffer[..len]) {
                             break;
                         }
                     }
@@ -1784,6 +2076,7 @@ pub fn start_network_session(
     }
     let id = Uuid::new_v4();
     let log = SessionLog::default();
+    let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
     let host = endpoint.host.clone();
     let writer: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(Box::new(raw_writer)));
     sessions.insert(
@@ -1793,6 +2086,7 @@ pub fn start_network_session(
             writer: writer.clone(),
             stop: SessionStop::Network(stream),
             log: log.clone(),
+            transcript: transcript.clone(),
             host: endpoint.host,
             telnet: codec.clone(),
             _askpass: None,
@@ -1845,7 +2139,8 @@ pub fn start_network_session(
                             }
                             None => buffer[..len].to_vec(),
                         };
-                        if !payload.is_empty() && !send_output(&output, &log, &payload) {
+                        if !payload.is_empty() && !send_output(&output, &log, &transcript, &payload)
+                        {
                             break;
                         }
                     }
@@ -2057,7 +2352,10 @@ pub fn close_session(state: tauri::State<'_, Sessions>, id: Uuid) -> Result<(), 
     let short = &id.simple().to_string()[..8];
     match state.close(id) {
         Ok(()) => {
-            crate::diagnostics::info_message("ssh", format!("Session {short} closed by the operator"));
+            crate::diagnostics::info_message(
+                "ssh",
+                format!("Session {short} closed by the operator"),
+            );
             Ok(())
         }
         Err(err) => {
@@ -2384,7 +2682,8 @@ mod tests {
         };
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));
-        let panicked = std::panic::catch_unwind(move || endpoint.command(SessionKind::Telnet)).is_err();
+        let panicked =
+            std::panic::catch_unwind(move || endpoint.command(SessionKind::Telnet)).is_err();
         std::panic::set_hook(hook);
         assert!(panicked);
         assert_eq!(resolve_address("127.0.0.1", 23).unwrap().port(), 23);
@@ -2406,7 +2705,8 @@ mod tests {
     fn the_trial_ignores_verbose_log_lines() {
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(Chunk::Data(
-            b"debug1: Reading configuration data\r\ndebug1: Connecting to router port 22.\r\n".to_vec(),
+            b"debug1: Reading configuration data\r\ndebug1: Connecting to router port 22.\r\n"
+                .to_vec(),
         ))
         .unwrap();
         tx.send(Chunk::Data(
@@ -2457,8 +2757,14 @@ mod tests {
                 .iter()
                 .any(|arg| arg.to_string_lossy().contains("HostKeyAlgorithms=+ssh-rsa"))
         };
-        assert!(!offers_legacy(false), "the first attempt must stay modern-only");
-        assert!(offers_legacy(true), "the retry must offer the legacy algorithms");
+        assert!(
+            !offers_legacy(false),
+            "the first attempt must stay modern-only"
+        );
+        assert!(
+            offers_legacy(true),
+            "the retry must offer the legacy algorithms"
+        );
     }
 
     #[test]
@@ -2513,9 +2819,8 @@ mod tests {
     #[test]
     fn hides_debug_lines_and_keeps_prompts() {
         let mut stream = DebugStream::new(true);
-        let (visible, cipher) = stream.feed(
-            b"debug1: Reading configuration data\r\nWelcome\r\nlogin as: ",
-        );
+        let (visible, cipher) =
+            stream.feed(b"debug1: Reading configuration data\r\nWelcome\r\nlogin as: ");
         assert_eq!(visible, b"Welcome\r\nlogin as: ".to_vec());
         assert!(cipher.is_none());
     }
@@ -2568,10 +2873,7 @@ mod tests {
     fn post_quantum_capabilities() -> SshCapabilities {
         SshCapabilities {
             version: "10.6p1".into(),
-            kex: vec![
-                "mlkem768x25519-sha256".into(),
-                "curve25519-sha256".into(),
-            ],
+            kex: vec!["mlkem768x25519-sha256".into(), "curve25519-sha256".into()],
             host_key_algorithms: vec!["ssh-ed25519".into()],
             post_quantum_kex: vec!["mlkem768x25519-sha256".into()],
             post_quantum_host_keys: Vec::new(),
@@ -2725,5 +3027,294 @@ mod tests {
             .unwrap();
         assert_eq!(selected.host, supplied.host);
         assert_eq!(selected.credential_id, None);
+    }
+}
+
+#[cfg(test)]
+mod transcript_tests {
+    use super::*;
+
+    #[test]
+    fn push_tracks_written_oldest_and_ignores_empty_input() {
+        let start = Instant::now();
+        let mut transcript = Transcript::new();
+        assert_eq!(transcript.written(), 0);
+        assert_eq!(transcript.oldest(), 0);
+        assert_eq!(transcript.last_output(), None);
+
+        transcript.push(b"");
+        assert_eq!(transcript.written(), 0);
+        assert_eq!(transcript.oldest(), 0);
+        assert_eq!(transcript.last_output(), None);
+
+        transcript.push_at(b"abc", start);
+        assert_eq!(transcript.written(), 3);
+        assert_eq!(transcript.oldest(), 0);
+        assert_eq!(transcript.last_output(), Some(start));
+
+        transcript.push_at(b"", start + Duration::from_secs(5));
+        assert_eq!(transcript.written(), 3);
+        assert_eq!(transcript.last_output(), Some(start));
+
+        transcript.push(b"");
+        assert_eq!(transcript.written(), 3);
+        assert_eq!(transcript.last_output(), Some(start));
+    }
+
+    #[test]
+    fn sequence_is_continuous_across_chunks() {
+        let start = Instant::now();
+        let mut transcript = Transcript::new();
+        transcript.push_at(b"hello", start);
+        transcript.push_at(b" world", start + Duration::from_millis(10));
+        transcript.push_at(b"!", start + Duration::from_millis(20));
+
+        assert_eq!(transcript.written(), 12);
+        assert_eq!(transcript.oldest(), 0);
+
+        let whole = transcript.slice_since(0);
+        assert_eq!(whole.bytes, b"hello world!".to_vec());
+        assert_eq!(whole.start, 0);
+        assert_eq!(whole.end, 12);
+        assert!(!whole.truncated);
+
+        let middle = transcript.slice_since(5);
+        assert_eq!(middle.bytes, b" world!".to_vec());
+        assert_eq!(middle.start, 5);
+        assert_eq!(middle.end, 12);
+        assert!(!middle.truncated);
+
+        let last_chunk = transcript.slice_since(11);
+        assert_eq!(last_chunk.bytes, b"!".to_vec());
+        assert_eq!(last_chunk.start, 11);
+        assert_eq!(last_chunk.end, 12);
+        assert!(!last_chunk.truncated);
+    }
+
+    #[test]
+    fn slice_since_handles_range_boundaries_and_future_marks() {
+        let start = Instant::now();
+        let mut transcript = Transcript::new();
+        transcript.push_at(b"abc", start);
+        transcript.push_at(b"def", start + Duration::from_millis(5));
+
+        let at_end = transcript.slice_since(transcript.written());
+        assert!(at_end.bytes.is_empty());
+        assert_eq!(at_end.start, 6);
+        assert_eq!(at_end.end, 6);
+        assert!(!at_end.truncated);
+
+        let future = transcript.slice_since(100);
+        assert!(future.bytes.is_empty());
+        assert_eq!(future.start, 6);
+        assert_eq!(future.end, 6);
+        assert!(!future.truncated);
+
+        let from_start = transcript.slice_since(0);
+        assert_eq!(from_start.start, transcript.oldest());
+        assert_eq!(from_start.end, transcript.written());
+        assert!(!from_start.truncated);
+    }
+
+    #[test]
+    fn ring_rollover_keeps_last_capacity_and_marks_truncation() {
+        let start = Instant::now();
+        let mut transcript = Transcript::new();
+        let big: Vec<u8> = (0..(TRANSCRIPT_CAPACITY + 5_000))
+            .map(|index| (index % 251) as u8)
+            .collect();
+        transcript.push_at(&big, start);
+
+        assert_eq!(transcript.written(), big.len() as u64);
+        assert_eq!(transcript.oldest(), 5_000);
+        let all = transcript.slice_since(0);
+        assert!(all.truncated);
+        assert_eq!(all.start, 5_000);
+        assert_eq!(all.end, big.len() as u64);
+        assert_eq!(all.bytes.len(), TRANSCRIPT_CAPACITY);
+        assert_eq!(all.bytes.as_slice(), &big[5_000..]);
+
+        let from_oldest = transcript.slice_since(transcript.oldest());
+        assert!(!from_oldest.truncated);
+        assert_eq!(from_oldest.bytes, all.bytes);
+
+        let before_oldest = transcript.slice_since(transcript.oldest() - 1);
+        assert!(before_oldest.truncated);
+        assert_eq!(before_oldest.start, transcript.oldest());
+        assert_eq!(before_oldest.bytes, all.bytes);
+
+        let at_end = transcript.slice_since(transcript.written());
+        assert!(at_end.bytes.is_empty());
+        assert_eq!(at_end.start, big.len() as u64);
+        assert_eq!(at_end.end, big.len() as u64);
+        assert!(!at_end.truncated);
+    }
+
+    #[test]
+    fn ring_rollover_across_chunks_retains_tail_bytes() {
+        let start = Instant::now();
+        let mut transcript = Transcript::new();
+        transcript.push_at(&vec![b'a'; TRANSCRIPT_CAPACITY], start);
+        transcript.push_at(b"bbb", start + Duration::from_millis(1));
+
+        assert_eq!(transcript.written(), (TRANSCRIPT_CAPACITY + 3) as u64);
+        assert_eq!(transcript.oldest(), 3);
+        let all = transcript.slice_since(0);
+        assert!(all.truncated);
+        assert_eq!(all.start, 3);
+        assert_eq!(all.end, (TRANSCRIPT_CAPACITY + 3) as u64);
+        assert_eq!(all.bytes.len(), TRANSCRIPT_CAPACITY);
+        assert!(
+            all.bytes[..TRANSCRIPT_CAPACITY - 3]
+                .iter()
+                .all(|&b| b == b'a')
+        );
+        assert_eq!(&all.bytes[TRANSCRIPT_CAPACITY - 3..], b"bbb");
+
+        let from_oldest = transcript.slice_since(3);
+        assert!(!from_oldest.truncated);
+        assert_eq!(from_oldest.bytes, all.bytes);
+    }
+
+    #[test]
+    fn idle_tracks_never_output_and_quiet_boundary() {
+        let start = Instant::now();
+        let quiet = Duration::from_millis(400);
+        let mut transcript = Transcript::new();
+        assert!(transcript.is_idle(start, quiet));
+        assert!(transcript.is_idle(start + Duration::from_secs(60), quiet));
+
+        transcript.push_at(b"x", start);
+        assert!(!transcript.is_idle(start + Duration::from_millis(399), quiet));
+        assert!(transcript.is_idle(start + Duration::from_millis(400), quiet));
+        assert!(transcript.is_idle(start + Duration::from_secs(10), quiet));
+
+        transcript.push_at(b"y", start + Duration::from_millis(1_000));
+        assert!(!transcript.is_idle(
+            start + Duration::from_millis(1_400) - Duration::from_millis(1),
+            quiet
+        ));
+        assert!(transcript.is_idle(start + Duration::from_millis(1_400), quiet));
+    }
+
+    #[test]
+    fn terminal_text_strips_csi_and_keeps_text() {
+        assert_eq!(
+            terminal_text(b"\x1b[31mred\x1b[0m \x1b[2J\x1b[3;5Hdone"),
+            "red done"
+        );
+        assert_eq!(terminal_text(b"\x1b[?25lvisible\x1b[?25h"), "visible");
+    }
+
+    #[test]
+    fn terminal_text_strips_osc_bel_and_st() {
+        assert_eq!(terminal_text(b"\x1b]0;window title\x07after"), "after");
+        assert_eq!(
+            terminal_text(b"\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\"),
+            "link"
+        );
+    }
+
+    #[test]
+    fn terminal_text_drops_unterminated_and_other_escapes() {
+        assert_eq!(terminal_text(b"prompt\x1b[38;5"), "prompt");
+        assert_eq!(terminal_text(b"prompt\x1b]0;title"), "prompt");
+        assert_eq!(terminal_text(b"a\x1bPfoo"), "a");
+        assert_eq!(terminal_text(b"a\x1bP1$r0m\x1b\\b"), "ab");
+        assert_eq!(
+            terminal_text(b"a\x1bXhidden\x1b\\b\x1b^pm\x1b\\c\x1b_apc\x1b\\d"),
+            "abcd"
+        );
+        assert_eq!(terminal_text(b"\x1b7saved\x1b8restored"), "savedrestored");
+        assert_eq!(terminal_text(b"\x1b(Bok"), "ok");
+        assert_eq!(terminal_text(b"tail\x1b"), "tail");
+    }
+
+    #[test]
+    fn terminal_text_normalizes_newlines_and_controls() {
+        assert_eq!(terminal_text(b"one\r\ntwo\r\n"), "one\ntwo\n");
+        assert_eq!(terminal_text(b"one\rtwo"), "onetwo");
+        assert_eq!(terminal_text(b"a\tb"), "a\tb");
+        assert_eq!(terminal_text(b"\x00\x01a\x07b\x08c\x0bd\x7fe\x1f"), "abcde");
+    }
+
+    #[test]
+    fn terminal_text_decodes_utf8_lossily() {
+        assert_eq!(terminal_text("héllo 世界".as_bytes()), "héllo 世界");
+        assert_eq!(terminal_text(b"ok\xffbad"), "ok\u{fffd}bad");
+        assert_eq!(terminal_text(b"\xc3"), "\u{fffd}");
+    }
+
+    #[test]
+    fn transcript_tail_enforces_line_cap_and_keeps_partial_tail() {
+        let capped = transcript_tail(b"one\ntwo\nthree\nfour", 2, 1024);
+        assert_eq!(capped.text, "three\nfour");
+        assert!(capped.truncated);
+
+        let partial = transcript_tail(b"one\ntwo\nthree", 2, 1024);
+        assert_eq!(partial.text, "two\nthree");
+        assert!(partial.truncated);
+
+        let trailing_newline = transcript_tail(b"one\ntwo\n", 10, 1024);
+        assert_eq!(trailing_newline.text, "one\ntwo");
+        assert!(!trailing_newline.truncated);
+
+        let capped_trailing = transcript_tail(b"one\ntwo\nthree\n", 2, 1024);
+        assert_eq!(capped_trailing.text, "two\nthree");
+        assert!(capped_trailing.truncated);
+    }
+
+    #[test]
+    fn transcript_tail_caps_bytes_on_char_boundaries() {
+        let aligned = transcript_tail("aa\néé".as_bytes(), 5, 4);
+        assert_eq!(aligned.text, "éé");
+        assert!(aligned.truncated);
+
+        let shifted = transcript_tail("ab\nééé".as_bytes(), 5, 5);
+        assert_eq!(shifted.text, "éé");
+        assert!(shifted.truncated);
+        assert!(shifted.text.len() <= 5);
+    }
+
+    #[test]
+    fn transcript_tail_starts_on_clean_line_after_byte_cut() {
+        let cut_mid_line = transcript_tail(b"alpha\nbeta\ngamma", 5, 9);
+        assert_eq!(cut_mid_line.text, "gamma");
+        assert!(cut_mid_line.truncated);
+
+        let cut_on_newline = transcript_tail(b"alpha\nbeta\ngamma", 5, 5);
+        assert_eq!(cut_on_newline.text, "gamma");
+        assert!(cut_on_newline.truncated);
+
+        let cut_including_newline = transcript_tail(b"alpha\nbeta\ngamma", 5, 6);
+        assert_eq!(cut_including_newline.text, "gamma");
+        assert!(cut_including_newline.truncated);
+    }
+
+    #[test]
+    fn transcript_tail_reports_no_truncation_under_limits() {
+        let full = transcript_tail(b"hello\nworld", 5, 100);
+        assert_eq!(full.text, "hello\nworld");
+        assert!(!full.truncated);
+
+        let empty = transcript_tail(b"", 5, 100);
+        assert_eq!(empty.text, "");
+        assert!(!empty.truncated);
+    }
+
+    #[test]
+    fn transcript_tail_combines_ansi_and_tail() {
+        let bytes = b"\x1b[32mok\x1b[0m\n\x1b]0;title\x07line2";
+        let full = transcript_tail(bytes, 5, 1024);
+        assert_eq!(full.text, "ok\nline2");
+        assert!(!full.truncated);
+
+        let last_line = transcript_tail(bytes, 1, 1024);
+        assert_eq!(last_line.text, "line2");
+        assert!(last_line.truncated);
+
+        let byte_capped = transcript_tail(bytes, 5, 5);
+        assert_eq!(byte_capped.text, "line2");
+        assert!(byte_capped.truncated);
     }
 }
