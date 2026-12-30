@@ -798,7 +798,7 @@
             <section class="settings-pane" id="settings-pane-sync" data-settings-pane="sync" aria-labelledby="settings-pane-sync-title">
               <header class="settings-pane-header">
                 <h3 id="settings-pane-sync-title">Sync</h3>
-                <p class="settings-pane-hint">Keep your devices and saved logins in step across computers, end-to-end encrypted.</p>
+                <p class="settings-pane-hint">Keep your devices, saved logins, and workspace settings in step across computers, end-to-end encrypted.</p>
               </header>
               <div class="settings-pane-body">
                 <p id="sync-setup-error" class="form-error" role="alert" hidden></p>
@@ -809,7 +809,7 @@
                     <button type="button" class="button primary" id="sync-now">Sync now</button>
                     <button type="button" class="button secondary" id="sync-disconnect">Disconnect</button>
                   </div>
-                  <p class="settings-note">Devices and saved logins stay on this computer after disconnecting; only syncing stops. The encrypted file at the sync location is left alone.</p>
+                  <p class="settings-note">Devices, saved logins, and workspace settings stay on this computer after disconnecting; only syncing stops. The encrypted file at the sync location is left alone.</p>
                 </div>
 
                 <form id="sync-setup-form" class="dialog-fields sync-form">
@@ -887,7 +887,7 @@
                       <input id="sync-join-passphrase" type="password" autocomplete="off">
                     </div>
                     <label class="settings-check"><input type="checkbox" id="sync-use-recovery-code"> Use the recovery code instead</label>
-                    <p class="settings-note">Joining adopts the synced library; devices that exist only on this computer are added to it, and a backup of the local library is saved first. Saved-login syncing must match the existing sync: tick Sync saved logins and passwords above if it already shares them.</p>
+                    <p class="settings-note">Joining adopts the synced library and workspace settings; devices and settings that exist only on this computer are added, and a backup of the local library and settings is saved first. Saved-login syncing must match the existing sync: tick Sync saved logins and passwords above if it already shares them.</p>
                   </div>
 
                   <div class="inline-controls">
@@ -1183,7 +1183,7 @@
     <dialog id="sync-disconnect-dialog" aria-labelledby="sync-disconnect-title">
       <header class="dialog-header"><h2 id="sync-disconnect-title">Disconnect sync?</h2></header>
       <div class="dialog-fields">
-        <p>This computer stops syncing and its sync key is removed. Devices and saved logins stay on this computer, and the encrypted file at the sync location is left alone.</p>
+        <p>This computer stops syncing and its sync key is removed. Devices, saved logins, and workspace settings stay on this computer, and the encrypted file at the sync location is left alone.</p>
       </div>
       <footer class="dialog-footer"><div class="dialog-actions">
         <button type="button" class="button secondary" id="sync-disconnect-cancel">Cancel</button>

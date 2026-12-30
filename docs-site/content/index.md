@@ -53,6 +53,7 @@ It is built with [Tauri 2](https://v2.tauri.app/), a Rust backend, and an [xterm
 | Encryption | Whatever your OpenSSH client negotiates; post-quantum hybrids (`mlkem768x25519-sha256`) can be preferred or required per device |
 | Credentials | Operating system credential store via `SSH_ASKPASS` (Keychain, Credential Manager, Secret Service) |
 | Backups | JSON, redacted by default; optional passphrase-encrypted saved logins |
+| Sync | End-to-end encrypted devices, saved logins, and workspace settings via cloud folder, WebDAV, or Sungrazer Sync |
 | Updates | Signed in-place updates verified against a key built into the app |
 | Stack | Tauri 2, Rust, TypeScript, xterm.js, OpenSSH client |
 | License | MPL-2.0 — see [TRADEMARK.md](https://github.com/SpawnInsane/sungrazer-ssh/blob/main/TRADEMARK.md) for the name and logo |

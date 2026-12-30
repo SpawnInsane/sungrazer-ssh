@@ -1,6 +1,7 @@
 import { emptyKeywordSet, regexSafetyError, type KeywordRule, type KeywordSet } from "./highlight";
 import { parseKeywordIni } from "./keyword-ini";
 import { keys, readStored } from "./workspace";
+import { noteWorkspaceSettingChanged } from "./workspace-sync";
 
 /** Keyword sets shared by every open terminal. */
 class KeywordStore {
@@ -18,6 +19,11 @@ class KeywordStore {
 
   save() {
     localStorage.setItem(keys.keywords, JSON.stringify(this.sets));
+    noteWorkspaceSettingChanged();
+  }
+
+  reload() {
+    this.loaded = null;
   }
 
   rules(): KeywordRule[] {
@@ -259,6 +265,10 @@ export function bindKeywordEditor() {
     open() {
       clear();
       importStatus.textContent = "";
+      render();
+    },
+    refresh() {
+      if (editing && !keywords.sets.some((entry) => entry.id === editing)) clear();
       render();
     },
   };

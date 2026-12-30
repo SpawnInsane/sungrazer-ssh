@@ -82,6 +82,10 @@ export const keys = {
   updates: "sungrazer-ssh-updates-v1",
   shortcuts: "sungrazer-ssh-shortcuts-v1",
   customSchemes: "sungrazer-ssh-custom-schemes-v1",
+  commands: "sungrazer-ssh-commands-v1",
+  commandDock: "sungrazer-ssh-command-dock-v1",
+  buttonBar: "sungrazer-ssh-button-bar-v1",
+  commandHistory: "sungrazer-ssh-command-history-v1",
 };
 
 export function readStored<T>(key: string, initial: T): T {

@@ -54,6 +54,8 @@ export interface CommandDockHandle {
   unminimize(): void;
   toggle(): void;
   focusFilter(): void;
+  /** Re-read synced commands and panel state. */
+  reload(): void;
   readonly isOpen: boolean;
 }
 
@@ -1304,6 +1306,18 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
   render();
   refreshControls();
 
+  function reload(): void {
+    commands = readCommands();
+    state = readCommandState();
+    selection = null;
+    if (editing && !commands.some((command) => command.id === editing?.id)) editing = null;
+    updateFolderOptions();
+    applyVisibility();
+    applyWidth();
+    render();
+    refreshControls();
+  }
+
   return {
     open,
     hide,
@@ -1311,6 +1325,7 @@ export function bindCommandDock(actions: CommandDockActions): CommandDockHandle 
     unminimize,
     toggle,
     focusFilter,
+    reload,
     get isOpen() {
       return state.visible;
     },

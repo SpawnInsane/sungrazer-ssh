@@ -1,4 +1,5 @@
 import { keys, readStored } from "./workspace";
+import { noteWorkspaceSettingChanged } from "./workspace-sync";
 
 export const SIDEBAR_MIN_WIDTH = 180;
 export const SIDEBAR_MAX_WIDTH = 560;
@@ -30,6 +31,8 @@ export function parseLayout(value: unknown): SidebarLayout {
 export interface SidebarHandle {
   /** Collapse or expand the sidebar without needing a pointer. */
   toggle(): void;
+  /** Re-read synced layout settings and apply them. */
+  reload(): void;
 }
 
 export function bindSidebarLayout(): SidebarHandle | null {
@@ -50,7 +53,10 @@ export function bindSidebarLayout(): SidebarHandle | null {
   const layout = parseLayout(readStored<unknown>(keys.sidebar, null));
   if (layout.width !== null) layout.width = clampWidth(layout.width, window.innerWidth);
 
-  const persist = () => localStorage.setItem(keys.sidebar, JSON.stringify(layout));
+  const persist = () => {
+    localStorage.setItem(keys.sidebar, JSON.stringify(layout));
+    noteWorkspaceSettingChanged();
+  };
 
   function applyWidth() {
     if (layout.width === null) {
@@ -170,6 +176,16 @@ export function bindSidebarLayout(): SidebarHandle | null {
       persist();
       if (layout.collapsed) expand.focus();
       else collapse.focus();
+    },
+    reload() {
+      const next = parseLayout(readStored<unknown>(keys.sidebar, null));
+      if (next.width !== null) next.width = clampWidth(next.width, window.innerWidth);
+      layout.width = next.width;
+      layout.collapsed = next.collapsed;
+      layout.compact = next.compact;
+      applyWidth();
+      applyCollapsed();
+      applyCompact();
     },
   };
 }

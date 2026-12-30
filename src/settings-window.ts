@@ -184,8 +184,8 @@ export const settingsSections: SettingsSection[] = [
     label: "Sync",
     group: "Data",
     icon: "refresh",
-    hint: "Keep your devices and saved logins in step across computers, end-to-end encrypted. Cloud folder and WebDAV sync are free; the $5/month relay only covers its running costs.",
-    terms: ["sync", "devices", "cloud", "webdav", "relay", "subscription", "backup", "passphrase", "encrypted", "multiple computers", "free", "price", "cost", "operating costs", "account key", "recover", "lost key", "reset key", "billing", "cancel subscription", "invoice"],
+    hint: "Keep your devices, saved logins, and workspace settings — terminal preferences, appearance, commands, shortcuts, snapshots, notes, and layouts — in step across computers, end-to-end encrypted. Cloud folder and WebDAV sync are free; the $5/month relay only covers its running costs.",
+    terms: ["sync", "devices", "logins", "settings", "workspace", "preferences", "appearance", "commands", "shortcuts", "snapshots", "notes", "layout", "cloud", "webdav", "relay", "subscription", "backup", "passphrase", "encrypted", "multiple computers", "free", "price", "cost", "operating costs", "account key", "recover", "lost key", "reset key", "billing", "cancel subscription", "invoice"],
     items: [
       { anchor: "sync-provider", label: "Sync with", terms: ["provider", "cloud", "folder", "webdav", "relay", "subscription"] },
       { anchor: "sync-folder", label: "Folder", terms: ["cloud", "folder", "browse"] },

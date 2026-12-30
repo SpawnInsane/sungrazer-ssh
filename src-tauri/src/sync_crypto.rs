@@ -35,8 +35,9 @@ const MAX_PARALLELISM: u32 = 8;
 const LEGACY_KEY_AAD: &str = "sungrazer-sync-key-v1";
 const LEGACY_RECOVERY_AAD: &str = "sungrazer-sync-recovery-v1";
 
-/// Version-2 envelopes bind whether saved logins travel with the sync into the
-/// key-encryption wrap, so a storage operator cannot flip the document flag.
+/// Version-2 and version-3 envelopes bind whether saved logins travel with the
+/// sync into the key-encryption wrap, so a storage operator cannot flip the
+/// document flag. Version 3 adds workspace records without changing the wrap.
 fn key_aad(include_credentials: bool) -> String {
     format!(
         "sungrazer-sync-key-v2|credentials={}",
@@ -53,10 +54,10 @@ fn recovery_aad(include_credentials: bool) -> String {
 
 fn wrapping_aad(version: u32, include_credentials: bool, recovery: bool) -> Result<String, String> {
     match version {
-        // Version 2 must decrypt under the flag-bound AAD only: a tampered
-        // flag fails here, and a version-2 envelope downgraded to version 1
-        // is rejected because version 1 only accepts the legacy AAD.
-        2 => Ok(if recovery {
+        // Versions 2 and 3 must decrypt under the flag-bound AAD only: a
+        // tampered flag fails here, and an envelope downgraded to version 1 is
+        // rejected because version 1 only accepts the legacy AAD.
+        2 | 3 => Ok(if recovery {
             recovery_aad(include_credentials)
         } else {
             key_aad(include_credentials)
@@ -383,8 +384,8 @@ fn build_envelope_with_aads(
 }
 
 /// Unwrap the data key with the sync passphrase. `version` and
-/// `include_credentials` come from the decoded document: version 2 requires
-/// the flag-bound AAD, while version 1 uses the legacy constant AAD.
+/// `include_credentials` come from the decoded document: versions 2 and 3
+/// require the flag-bound AAD, while version 1 uses the legacy constant AAD.
 pub fn unlock_envelope(
     envelope: &SyncEnvelope,
     passphrase: &str,
@@ -405,8 +406,8 @@ pub fn unlock_envelope(
 }
 
 /// Unwrap the data key with the recovery code shown when the sync was created.
-/// As with the passphrase path, version 2 binds the saved-login flag into the
-/// AAD and version 1 uses the legacy constant AAD.
+/// As with the passphrase path, versions 2 and 3 bind the saved-login flag into
+/// the AAD and version 1 uses the legacy constant AAD.
 pub fn unlock_envelope_with_recovery(
     envelope: &SyncEnvelope,
     recovery_code: &str,
@@ -524,24 +525,59 @@ mod tests {
     }
 
     #[test]
-    fn version_two_envelope_binds_the_saved_login_flag() {
+    fn version_three_envelope_uses_the_flag_bound_aad_and_rejects_other_versions() {
         let (key, envelope, recovery) =
             create_envelope_with("correct horse battery", 8, 1, 1, true).unwrap();
+        assert_eq!(wrapping_aad(3, true, false).unwrap(), key_aad(true));
+        assert_eq!(wrapping_aad(3, true, true).unwrap(), recovery_aad(true));
+        assert_eq!(
+            unlock_envelope(&envelope, "correct horse battery", 3, true)
+                .unwrap()
+                .expose(),
+            key.expose()
+        );
+        assert_eq!(
+            unlock_envelope_with_recovery(&envelope, &recovery, 3, true)
+                .unwrap()
+                .expose(),
+            key.expose()
+        );
+        // The same envelope unlocks as legacy version 2 under the same AAD.
         assert_eq!(
             unlock_envelope(&envelope, "correct horse battery", 2, true)
                 .unwrap()
                 .expose(),
             key.expose()
         );
-        assert_eq!(
-            unlock_envelope_with_recovery(&envelope, &recovery, 2, true)
-                .unwrap()
-                .expose(),
-            key.expose()
-        );
-        // Flipping the flag after creation must fail for both key wraps.
-        assert!(unlock_envelope(&envelope, "correct horse battery", 2, false).is_err());
-        assert!(unlock_envelope_with_recovery(&envelope, &recovery, 2, false).is_err());
+        // Flipping the flag or using an unsupported version still fails.
+        assert!(unlock_envelope(&envelope, "correct horse battery", 3, false).is_err());
+        assert!(unlock_envelope_with_recovery(&envelope, &recovery, 3, false).is_err());
+        assert!(unlock_envelope(&envelope, "correct horse battery", 4, true).is_err());
+        assert!(wrapping_aad(4, true, false).is_err());
+        assert!(wrapping_aad(0, false, false).is_err());
+    }
+
+    #[test]
+    fn flag_bound_envelope_binds_the_saved_login_flag_for_versions_two_and_three() {
+        let (key, envelope, recovery) =
+            create_envelope_with("correct horse battery", 8, 1, 1, true).unwrap();
+        for version in [2, 3] {
+            assert_eq!(
+                unlock_envelope(&envelope, "correct horse battery", version, true)
+                    .unwrap()
+                    .expose(),
+                key.expose()
+            );
+            assert_eq!(
+                unlock_envelope_with_recovery(&envelope, &recovery, version, true)
+                    .unwrap()
+                    .expose(),
+                key.expose()
+            );
+            // Flipping the flag after creation must fail for both key wraps.
+            assert!(unlock_envelope(&envelope, "correct horse battery", version, false).is_err());
+            assert!(unlock_envelope_with_recovery(&envelope, &recovery, version, false).is_err());
+        }
         // Downgrading the document to version 1 must not unlock either.
         assert!(unlock_envelope(&envelope, "correct horse battery", 1, true).is_err());
         assert!(unlock_envelope_with_recovery(&envelope, &recovery, 1, true).is_err());
@@ -563,8 +599,13 @@ mod tests {
                 .expose(),
             key.expose()
         );
-        // A legacy envelope cannot masquerade as a version-2 document.
-        assert!(unlock_envelope(&envelope, "correct horse battery", 2, false).is_err());
-        assert!(unlock_envelope_with_recovery(&envelope, &recovery, 2, false).is_err());
+        // A legacy envelope cannot masquerade as a version-2 or version-3
+        // document.
+        for version in [2, 3] {
+            assert!(unlock_envelope(&envelope, "correct horse battery", version, false).is_err());
+            assert!(
+                unlock_envelope_with_recovery(&envelope, &recovery, version, false).is_err()
+            );
+        }
     }
 }

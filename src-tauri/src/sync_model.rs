@@ -17,20 +17,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const DOCUMENT_FORMAT: &str = "sungrazer-sync";
-/// Version 2 binds `includeCredentials` into the data-key wrap AAD.
-pub const DOCUMENT_VERSION: u32 = 2;
+/// Version 3 adds workspace settings records. It keeps the version-2
+/// flag-bound data-key wrap AAD.
+pub const DOCUMENT_VERSION: u32 = 3;
 /// Version 1 documents are still readable; their saved-login flag is
 /// unauthenticated and must be confirmed explicitly by the joining operator.
+/// Version 2 documents also remain readable under the flag-bound AAD.
 pub const LEGACY_DOCUMENT_VERSION: u32 = 1;
 pub const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
 pub const MAX_RECORDS: usize = 5000;
-pub const MAX_RECORD_CIPHERTEXT_BYTES: usize = 64 * 1024;
+pub const MAX_RECORD_CIPHERTEXT_BYTES: usize = 512 * 1024;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum RecordKind {
     Device,
     Credential,
+    Workspace,
 }
 
 impl RecordKind {
@@ -38,6 +41,7 @@ impl RecordKind {
         match self {
             RecordKind::Device => "device",
             RecordKind::Credential => "credential",
+            RecordKind::Workspace => "workspace",
         }
     }
 
@@ -45,6 +49,7 @@ impl RecordKind {
         match text {
             "device" => Some(RecordKind::Device),
             "credential" => Some(RecordKind::Credential),
+            "workspace" => Some(RecordKind::Workspace),
             _ => None,
         }
     }
@@ -1014,6 +1019,29 @@ mod tests {
     }
 
     #[test]
+    fn workspace_record_kind_uses_its_wire_name() {
+        assert_eq!(
+            serde_json::to_string(&RecordKind::Workspace).unwrap(),
+            "\"workspace\""
+        );
+        assert_eq!(
+            serde_json::from_str::<RecordKind>("\"workspace\"").unwrap(),
+            RecordKind::Workspace
+        );
+        assert_eq!(RecordKind::Workspace.as_str(), "workspace");
+        assert_eq!(RecordKind::parse("workspace"), Some(RecordKind::Workspace));
+        let id = Uuid::new_v4().to_string();
+        assert_eq!(
+            record_key(RecordKind::Workspace, &id),
+            format!("workspace:{id}")
+        );
+        assert_eq!(
+            split_record_key(&format!("workspace:{id}")),
+            Some((RecordKind::Workspace, id.as_str()))
+        );
+    }
+
+    #[test]
     fn document_round_trips_and_rejects_malformed_input() {
         let (key, envelope) = crypto();
         let (map_key, record) = one_local();
@@ -1037,13 +1065,15 @@ mod tests {
         assert!(decode_document(b"not json").is_err());
         assert!(decode_document(&vec![b' '; MAX_DOCUMENT_BYTES + 1]).is_err());
 
-        // Version 1 documents remain readable, while unsupported versions
-        // (including a version-2 document downgraded to 1 is rejected by the
-        // key unwrap, not by parsing) are still refused.
-        let mut legacy = document.clone();
-        legacy.version = LEGACY_DOCUMENT_VERSION;
-        let legacy_bytes = encode_document(&legacy).unwrap();
-        assert_eq!(decode_document(&legacy_bytes).unwrap().version, 1);
+        // Versions 1, 2 and 3 documents remain readable, while version 4 is
+        // refused. (A version-2 envelope downgraded to 1 is rejected by the
+        // key unwrap, not by parsing.)
+        for version in [LEGACY_DOCUMENT_VERSION, 2, DOCUMENT_VERSION] {
+            let mut readable = document.clone();
+            readable.version = version;
+            let bytes = encode_document(&readable).unwrap();
+            assert_eq!(decode_document(&bytes).unwrap().version, version);
+        }
         let mut future = document.clone();
         future.version = DOCUMENT_VERSION + 1;
         assert!(encode_document(&future).is_err());

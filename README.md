@@ -115,10 +115,11 @@ platform requirements.
   Credential Manager, or Secret Service. Device backups omit them by default;
   an export can include them only when protected with a passphrase you choose.
   See [Credentials](#credentials).
-- **End-to-end encrypted sync.** Keep devices and saved logins in step across
-  computers with a free sync file in your cloud folder or a free WebDAV server,
-  or the $5/month Sungrazer Sync subscription. Everything is encrypted before
-  it leaves your computer. See [Sync across computers](#sync-across-computers).
+- **End-to-end encrypted sync.** Keep devices, saved logins, and all workspace
+  settings and data in step across computers with a free sync file in your
+  cloud folder or a free WebDAV server, or the $5/month Sungrazer Sync
+  subscription. Everything is encrypted before it leaves your computer. See
+  [Sync across computers](#sync-across-computers).
 - **Migration from another SSH client.** One import carries over folders,
   transports, jump hosts, identity paths, and the saved logins themselves — each
   password decrypted once and written straight to the vault.
@@ -234,7 +235,8 @@ then press the replacement chord. **Backspace** clears the binding, **Esc**
 cancels, and **+** adds another binding to the same action. A chord that another
 action already uses moves to the action you are editing, so two commands never
 fire together. **Reset** restores one action and **Reset all** restores every
-default. Bindings are stored on this device.
+default. Bindings are stored in the local workspace settings and sync when Sync
+is on.
 
 Shortcuts stay out of the way while you type: copy, paste, and select-all keep
 their normal behaviour in text fields, and a modal dialog owns the keyboard
@@ -484,7 +486,7 @@ The status bar shows how the session you are viewing is protected.
   press **Alt+J** to open the panel; the header's minimize button collapses it
   back to the rail. Drag its left edge to resize it, or focus the separator and
   use the arrow keys; double-click or press **Enter** to reset it. Width and
-  open state are remembered on this device.
+  open state are remembered and sync with the rest of the workspace settings.
 - The toolbar has Send, New command, Cut, Copy, Paste, Delete, Properties, and
   New folder. The tree shows nested folders and commands with optional coloured
   terminal icons, and empty folders persist. Top-level commands come first,
@@ -535,8 +537,8 @@ The status bar shows how the session you are viewing is protected.
   backups (version 2; version 1 command backups still import). Backups include
   folders, function, detail, arguments, credential field choice, icon colour,
   description, and Append Enter; Credentials commands store only the saved-login
-  id, never a password. Commands and panel state are stored on this device and
-  are not synced.
+  id, never a password. Commands and panel state sync with the rest of the
+  workspace settings when Sync is on, and local JSON backups remain available.
 - **Button bar** holds reusable buttons that send text to a chosen scope. Add,
   edit, or remove buttons from the button bar editor; Button Bar Function
   commands can show, hide, or toggle the bar.
@@ -627,10 +629,10 @@ manually** or **Express connect** without a saved login.
 
 ## Sync across computers
 
-Open **Settings → Sync** to keep the device library, and optionally the saved
-logins, in step across computers. Sync is off until you set it up and every
-record is encrypted on your computer before it is uploaded. Choose one of three
-providers:
+Open **Settings → Sync** to keep the device library, optionally the saved
+logins, and all workspace settings and data in step across computers. Sync is
+off until you set it up and every record is encrypted on your computer before
+it is uploaded. Choose one of three providers:
 
 | Provider | Cost | What it needs |
 | --- | --- | --- |
@@ -651,31 +653,74 @@ the next computer, choose **Join an existing sync** at the same location and
 enter the passphrase, or the recovery code. Select **Sync now** to exchange
 changes; a ring-style progress window shows the current stage (checking the
 location, syncing records, uploading, finishing) and the pane shows the last
-result and how many records moved. Setting up a sync shows the same progress
-window while keys are prepared or unlocked and records are exchanged. While
-Sungrazer SSH is open it also checks the sync location about every two
-minutes and refreshes the device list when another computer's changes arrive.
+result and how many records moved. The status line also shows **Workspace
+settings and data: synced**. Setting up a sync shows the same progress window
+while keys are prepared or unlocked and records are exchanged. While Sungrazer
+SSH is open it also checks the sync location about every two minutes, refreshes
+the device list, and applies another computer's workspace settings live to the
+open window when changes arrive.
 
 After checkout, the Stripe success page only carries the Checkout session id; the account key is revealed only through the one-time claim link emailed to the address used at checkout (the link works once and includes a separate emailed claim token, so the session id alone cannot claim the key).
 
 Lost the Sungrazer Sync account key? Enter the email used at checkout at `https://sync.sungrazer.dev/recover.html` and follow the one-time link emailed from `noreply@sungrazer.dev`. It issues a new account key and stops the old one from working; the encrypted sync file and your sync passphrase or recovery code are unchanged, so you still need that passphrase or recovery code to decrypt the library on the new key. To manage or cancel the subscription, update the payment card, or view invoices, open `https://billing.sungrazer.dev/billing.html` and enter the account key, or sign in with your checkout email using Stripe's [billing login link](https://billing.stripe.com/p/login/eVqdR9gGU7g1gVn0sH1Jm00).
 
-Each device and login is a separate encrypted record. A change made on one
-computer is pushed and pulled on the next sync; when the same record changed on
-two computers, the edit already in the sync file wins and the local losing edit
-is kept encrypted under `sync/conflicts/` in the app data folder. Deleting a
-device or login removes it
-from the other computers. Before remote changes are applied, copies of
-`profiles.json` and `credentials.json` are saved under `sync/backups/`.
+Each device, login, and workspace setting is a separate encrypted record in the
+same sync document. A change made on one computer is pushed and pulled on the
+next sync; when the same record changed on two computers, the edit already in
+the sync file wins and the local losing edit is kept encrypted under
+`sync/conflicts/` in the app data folder. Deleting a device or login removes it
+from the other computers; deleting a synced workspace setting (for example
+resetting connection defaults) syncs a tombstone so the deletion reaches the
+other computers too. Before remote changes are applied, copies of
+`profiles.json`, `credentials.json`, and `workspace-sync.json` are saved under
+`sync/backups/` (the ten newest are kept).
 
-Not synced: the device rail's folder order and collapsed state, the Command
-Manager commands and panel layout, keyword sets, shortcuts, connection
-defaults, terminal appearance, snapshots, logs, `known_hosts`, the diagnostic
-log, and whether logon automation is enabled. **Disconnect** stops
-syncing on that computer and removes its sync key while keeping the local
-device library and saved logins. Losing both the passphrase and the recovery
-code is unrecoverable; no key is stored on the server. The
-[security model](SECURITY.md) describes the encryption and transport checks.
+The sync document is version 3. Versions 1 and 2 remain readable; older clients
+cannot read a version-3 document. The limits stay at 1 MiB total and 5,000
+records, and each workspace asset is stored as valid JSON text up to 384 KiB.
+
+Workspace settings and data synced as their own encrypted records:
+
+- Terminal preferences — theme, font, cursor, contrast floor, padding, scroll
+  behaviour, paste confirmation, reopen preference, and background opacity,
+  blur, dim, and fit — everything except the background image.
+- Workspace snapshots (session descriptors and layout; saved-login references
+  are stripped and stay local), scratchpad notes, and connection defaults.
+- Device-library folder list, order, collapsed state, and the sidebar layout
+  (width, compact, and minimized state).
+- App theme, accent colour, and UI font, line height, and density.
+- Keyword highlighting sets, update-check preferences, keyboard shortcuts, and
+  custom terminal colour schemes.
+- Command Dock commands and panel state (folders, collapsed, width,
+  visibility), the button bar, and Command window history.
+
+While the app runs, the webview mirrors each synced workspace asset into a
+local backend store (`workspace-sync.json` in the app data directory) and
+hydrates settings from that store on startup before the UI reads them. Local
+setting changes are written to the store, and the next background sync or
+**Sync now** includes them. When another computer's settings arrive they are
+applied live to the open window: theme, terminal appearance, shortcuts, keyword
+sets, Command Dock, snapshots, notes, connection defaults, device-rail order,
+sidebar, update preferences, command history, and button bar. A computer's own
+terminal background image is preserved when remote terminal preferences are
+applied. `workspace-sync.json` is local plaintext app data at the same trust
+level as the browser storage it mirrors; it is never uploaded in plaintext.
+
+Not synced and kept on this computer: session logs, the diagnostic log, the
+OpenSSH `known_hosts` file, saved-login references in devices and workspace
+snapshots (a snapshot's session `credentialId` is stripped before syncing and
+each computer's local snapshot binding is preserved when remote snapshots are
+applied), whether per-device logon automation is enabled, open tab and
+startup-tab (`reopen`) state, and the terminal background image (up to 1.5 MB,
+while each synced workspace asset is capped at 384 KiB). Synced Command Dock
+entries can carry Run Script, Launch Application, or Credentials references,
+but they remain operator-initiated actions and never run automatically, and
+settings arriving from another computer cannot arm logon automation.
+**Disconnect** stops syncing on that computer and removes its sync key while
+keeping the local device library, saved logins, and workspace settings. Losing
+both the passphrase and the recovery code is unrecoverable; no key is stored
+on the server. The [security model](SECURITY.md) describes the encryption and
+transport checks.
 
 ## Legacy host keys
 

@@ -195,6 +195,7 @@ describe("sync settings helpers", () => {
     expect(lines).toContain("https://sync.sungrazer.dev");
     expect(lines).toContain("Device: Laptop");
     expect(lines).toContain("Saved logins sync: yes");
+    expect(lines).toContain("Workspace settings and data: synced");
     expect(lines.at(-1)).toContain("Last sync: 2026-01-02T03:04:05Z");
     expect(lines.at(-1)).toContain("Synced: 2 pulled, 1 pushed");
 

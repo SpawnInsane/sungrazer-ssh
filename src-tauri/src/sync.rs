@@ -13,6 +13,9 @@ use crate::sync_model::{
     MergeOutcome, RecordKind, SyncDocument, SyncState, SyncedRecord,
 };
 use crate::sync_transport::{self, Fetched, ProviderConfig, TransportError};
+use crate::sync_workspace::{
+    WORKSPACE_FILE, WorkspaceSnapshot, WorkspaceStore, WorkspaceValueChange,
+};
 use crate::vault::{CredentialScope, SyncVaultEntry, Vault};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -44,14 +47,18 @@ pub struct SyncManager {
     /// Sync working directory (config, state, encrypted backups/conflicts).
     directory: PathBuf,
     lock: Mutex<()>,
+    /// Workspace settings synced as `workspace` records.
+    workspace: WorkspaceStore,
 }
 
 impl SyncManager {
     pub fn new(base: PathBuf) -> Self {
+        let workspace = WorkspaceStore::new(&base);
         Self {
             directory: base.join("sync"),
             base,
             lock: Mutex::new(()),
+            workspace,
         }
     }
 }
@@ -579,8 +586,10 @@ fn credentials_payload(
         .map_err(|_| "Could not prepare a saved login for sync.".to_string())
 }
 
-/// Build the local record map from the device library and credential vault.
+/// Build the local record map from the device library, credential vault and
+/// workspace settings store.
 fn local_records(
+    manager: &SyncManager,
     profiles: &Profiles,
     vault: &Vault,
     include_credentials: bool,
@@ -595,11 +604,16 @@ fn local_records(
         let record = LocalRecord::new(RecordKind::Credential, &entry.id.to_string(), payload);
         records.insert(record.key(), record);
     }
+    for record in manager.workspace.sync_records()? {
+        records.insert(record.key(), record);
+    }
     Ok(records)
 }
 
-/// Apply decrypted remote changes to the device library and credential vault.
+/// Apply decrypted remote changes to the device library, credential vault and
+/// workspace settings store.
 fn apply_local_changes(
+    manager: &SyncManager,
     profiles: &Profiles,
     vault: &Vault,
     changes: Vec<LocalChange>,
@@ -608,6 +622,8 @@ fn apply_local_changes(
     let mut device_deletes = Vec::new();
     let mut login_upserts: Vec<SyncVaultEntry> = Vec::new();
     let mut login_deletes = Vec::new();
+    let mut workspace_upserts = Vec::new();
+    let mut workspace_deletes = Vec::new();
     for change in changes {
         let id = Uuid::parse_str(&change.id)
             .map_err(|_| "A synced record has an invalid identifier.".to_string())?;
@@ -629,12 +645,17 @@ fn apply_local_changes(
                 });
             }
             (RecordKind::Credential, None) => login_deletes.push(id),
+            (RecordKind::Workspace, Some(payload)) => workspace_upserts.push((id, payload)),
+            (RecordKind::Workspace, None) => workspace_deletes.push(id),
         }
     }
     profiles.apply_sync(device_upserts, device_deletes)?;
     let referenced = profiles.referenced_credentials()?;
     login_deletes.retain(|id| !referenced.contains(id));
     vault.apply_sync(login_upserts, login_deletes)?;
+    manager
+        .workspace
+        .apply_sync(workspace_upserts, workspace_deletes)?;
     Ok(())
 }
 
@@ -660,9 +681,8 @@ fn prune_entries(directory: &Path, keep: usize) {
 /// Copy the local library stores before remote changes are applied, keeping
 /// the ten most recent snapshots under `sync/backups/`.
 fn backup_local_library(manager: &SyncManager) -> Result<Option<PathBuf>, String> {
-    let profiles = manager.base.join("profiles.json");
-    let credentials = manager.base.join("credentials.json");
-    if !profiles.exists() && !credentials.exists() {
+    let files = ["profiles.json", "credentials.json", WORKSPACE_FILE];
+    if !files.iter().any(|name| manager.base.join(name).exists()) {
         return Ok(None);
     }
     let root = manager.directory.join(BACKUP_DIR);
@@ -675,9 +695,10 @@ fn backup_local_library(manager: &SyncManager) -> Result<Option<PathBuf>, String
         suffix += 1;
     }
     fs::create_dir_all(&directory).map_err(|_| "Could not create the sync backup folder.".to_string())?;
-    for (name, source) in [("profiles.json", &profiles), ("credentials.json", &credentials)] {
+    for name in files {
+        let source = manager.base.join(name);
         if source.exists() {
-            fs::copy(source, directory.join(name))
+            fs::copy(&source, directory.join(name))
                 .map_err(|_| "Could not back up the local library before syncing.".to_string())?;
         }
     }
@@ -685,10 +706,11 @@ fn backup_local_library(manager: &SyncManager) -> Result<Option<PathBuf>, String
     Ok(Some(directory))
 }
 
-/// Put `profiles.json` and `credentials.json` back exactly as they were before
-/// a failed setup attempt, removing files that did not exist yet.
+/// Put `profiles.json`, `credentials.json` and `workspace-sync.json` back
+/// exactly as they were before a failed setup attempt, removing files that did
+/// not exist yet.
 fn restore_local_library(manager: &SyncManager, backup: Option<&Path>) -> Result<(), String> {
-    for name in ["profiles.json", "credentials.json"] {
+    for name in ["profiles.json", "credentials.json", WORKSPACE_FILE] {
         let target = manager.base.join(name);
         let source = backup.map(|directory| directory.join(name));
         match source {
@@ -839,7 +861,7 @@ fn run_sync_loop_with_backend(
                     .into(),
             );
         }
-        let local = local_records(profiles, vault, config.include_credentials)?;
+        let local = local_records(manager, profiles, vault, config.include_credentials)?;
         let mut working_state = state.clone();
         let now = sync_model::now_ms();
         let MergeOutcome {
@@ -869,6 +891,9 @@ fn run_sync_loop_with_backend(
             // that only pulled remote changes (or found nothing) leaves the
             // remote document untouched, saving a request and a D1 write.
             document.records = records;
+            // Uploading rewrites an older version-2 document as the current
+            // version so joining a v2 sync upgrades it once settings change.
+            document.version = DOCUMENT_VERSION;
             let bytes = sync_model::encode_document(&document)?;
             report_progress(progress, "uploading", 0, 1);
             match transport.store(
@@ -890,7 +915,7 @@ fn run_sync_loop_with_backend(
         } else {
             backup_local_library(manager)?
         };
-        if let Err(error) = apply_local_changes(profiles, vault, local_changes) {
+        if let Err(error) = apply_local_changes(manager, profiles, vault, local_changes) {
             // A partial apply (profiles written, vault rejected a login) must
             // not leave the library ahead of the saved sync state: put the
             // pre-apply snapshot back so the next sync starts from it. If the
@@ -1030,7 +1055,7 @@ fn create_sync_with_backend_and_transport(
         records: BTreeMap::new(),
     };
     let mut state = SyncState::new(Uuid::new_v4().to_string());
-    let local = local_records(profiles, vault, include_credentials)?;
+    let local = local_records(manager, profiles, vault, include_credentials)?;
     let now = sync_model::now_ms();
     let MergeOutcome {
         records,
@@ -1120,7 +1145,7 @@ fn create_sync_with_backend_and_transport(
         let result = (|| -> Result<(), String> {
             save_state(manager, &state)?;
             save_config(manager, &config)?;
-            apply_local_changes(profiles, vault, local_changes)?;
+            apply_local_changes(manager, profiles, vault, local_changes)?;
             Ok(())
         })();
         if result.is_err() {
@@ -1246,7 +1271,7 @@ fn join_sync_with_backend_and_transport(
     };
     report_progress(progress, "unlocking", 1, 1);
     // Never adopt the document's saved-login flag silently. The operator's
-    // explicit choice must match the existing sync; on version-2 documents the
+    // explicit choice must match the existing sync; on versions 2 and 3 the
     // flag is authenticated by the key wrap above, while on legacy version-1
     // documents this confirmation is the protection against a flipped flag.
     if request.include_credentials != document.include_credentials {
@@ -1314,7 +1339,7 @@ fn join_sync_with_backend_and_transport(
         store_secrets_with(backend, &config, &key, &secret)?;
         save_state(manager, &state)?;
         save_config(manager, &config)?;
-        apply_local_changes(profiles, vault, changes)?;
+        apply_local_changes(manager, profiles, vault, changes)?;
         Ok(())
     })();
     if let Err(error) = finish {
@@ -1571,6 +1596,43 @@ pub async fn sync_disconnect(app: tauri::AppHandle) -> Result<SyncStatus, String
     })
     .await
     .map_err(|_| "Could not stop sync.".to_string())?
+}
+
+#[tauri::command]
+pub fn workspace_sync_bootstrap(
+    manager: State<'_, SyncManager>,
+    local: BTreeMap<String, String>,
+) -> Result<WorkspaceSnapshot, String> {
+    let _guard = manager
+        .lock
+        .lock()
+        .map_err(|_| "Could not lock sync.".to_string())?;
+    manager.workspace.bootstrap(local)
+}
+
+#[tauri::command]
+pub fn workspace_sync_update(
+    manager: State<'_, SyncManager>,
+    changes: Vec<WorkspaceValueChange>,
+) -> Result<(), String> {
+    // Serialize with a sync run so a local change cannot land between the
+    // run's local snapshot and a remote workspace apply.
+    let _guard = manager
+        .lock
+        .lock()
+        .map_err(|_| "Could not lock sync.".to_string())?;
+    manager.workspace.update(changes)
+}
+
+#[tauri::command]
+pub fn workspace_sync_snapshot(
+    manager: State<'_, SyncManager>,
+) -> Result<WorkspaceSnapshot, String> {
+    let _guard = manager
+        .lock
+        .lock()
+        .map_err(|_| "Could not lock sync.".to_string())?;
+    manager.workspace.snapshot()
 }
 
 #[cfg(test)]
@@ -2305,7 +2367,7 @@ mod tests {
     }
 
     #[test]
-    fn join_rejects_a_version_two_document_with_a_flipped_saved_login_flag() {
+    fn join_rejects_a_current_document_with_a_flipped_saved_login_flag() {
         let directory = tempfile::tempdir().unwrap();
         let folder = directory.path().join("cloud");
         fs::create_dir_all(&folder).unwrap();
@@ -2349,13 +2411,13 @@ mod tests {
             assert!(error.contains(expected), "unexpected error: {error}");
             assert!(
                 load_config(&manager).unwrap().is_none(),
-                "a tampered version-2 document must not configure sync"
+                "a tampered document must not configure sync"
             );
         }
     }
 
     #[test]
-    fn version_two_join_requires_a_matching_saved_login_choice() {
+    fn current_document_join_requires_a_matching_saved_login_choice() {
         let directory = tempfile::tempdir().unwrap();
         let folder = directory.path().join("cloud");
         fs::create_dir_all(&folder).unwrap();
@@ -2903,6 +2965,14 @@ mod tests {
             .apply_sync(vec![(local_id, local_payload)], vec![])
             .unwrap();
         let before_profiles = fs::read(base.join("profiles.json")).unwrap();
+        manager
+            .workspace
+            .bootstrap(BTreeMap::from([(
+                "terminal".to_string(),
+                r#"{"theme":"dark"}"#.to_string(),
+            )]))
+            .unwrap();
+        let before_workspace = fs::read(base.join(WORKSPACE_FILE)).unwrap();
 
         let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
         let remote_device_id = Uuid::new_v4();
@@ -2987,6 +3057,179 @@ mod tests {
             fs::read(base.join("profiles.json")).unwrap(),
             before_profiles,
             "a failed apply restores the local library snapshot taken before it"
+        );
+        assert_eq!(
+            fs::read(base.join(WORKSPACE_FILE)).unwrap(),
+            before_workspace,
+            "a failed apply also restores workspace-sync.json"
+        );
+    }
+
+    #[test]
+    fn workspace_settings_sync_between_two_devices() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cloud");
+        fs::create_dir_all(&folder).unwrap();
+        let base_a = directory.path().join("a");
+        let base_b = directory.path().join("b");
+        fs::create_dir_all(&base_a).unwrap();
+        fs::create_dir_all(&base_b).unwrap();
+        let manager_a = SyncManager::new(base_a.clone());
+        let manager_b = SyncManager::new(base_b.clone());
+        let profiles_a = Profiles::new(base_a.clone());
+        let vault_a = Vault::new(base_a);
+        let profiles_b = Profiles::new(base_b.clone());
+        let vault_b = Vault::new(base_b.clone());
+        let provider = ProviderConfig {
+            provider: "folder".into(),
+            folder: Some(folder.to_string_lossy().to_string()),
+            webdav_url: None,
+            relay_url: None,
+            username: None,
+        };
+        let config_a = SyncConfig {
+            provider: provider.clone(),
+            device_name: "A".into(),
+            include_credentials: false,
+        };
+        let config_b = SyncConfig {
+            provider,
+            device_name: "B".into(),
+            include_credentials: false,
+        };
+        let (key, envelope, _) =
+            create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
+        let empty = SyncDocument {
+            format: DOCUMENT_FORMAT.to_string(),
+            version: DOCUMENT_VERSION,
+            include_credentials: false,
+            envelope,
+            records: BTreeMap::new(),
+        };
+        let bytes = sync_model::encode_document(&empty).unwrap();
+        tauri::async_runtime::block_on(sync_transport::store(
+            &config_a.provider,
+            None,
+            &bytes,
+            None,
+        ))
+        .unwrap();
+
+        manager_a
+            .workspace
+            .bootstrap(BTreeMap::from([(
+                "terminal".to_string(),
+                r#"{"theme":"dark"}"#.to_string(),
+            )]))
+            .unwrap();
+        let first_a = run_sync_loop(
+            &manager_a,
+            &profiles_a,
+            &vault_a,
+            config_a.clone(),
+            SyncState::new(Uuid::new_v4().to_string()),
+            &key,
+        )
+        .unwrap();
+        assert_eq!(first_a.pushed, 1);
+        assert_eq!(first_a.pulled, 0);
+
+        let first_b = run_sync_loop(
+            &manager_b,
+            &profiles_b,
+            &vault_b,
+            config_b.clone(),
+            SyncState::new(Uuid::new_v4().to_string()),
+            &key,
+        )
+        .unwrap();
+        assert_eq!(first_b.pulled, 1);
+        assert_eq!(first_b.pushed, 0);
+        let snapshot_b = manager_b.workspace.snapshot().unwrap();
+        assert_eq!(snapshot_b.managed, vec!["terminal"]);
+        assert_eq!(snapshot_b.values["terminal"], r#"{"theme":"dark"}"#);
+        let persisted: serde_json::Value =
+            serde_json::from_slice(&fs::read(base_b.join(WORKSPACE_FILE)).unwrap()).unwrap();
+        assert_eq!(persisted["values"]["terminal"], r#"{"theme":"dark"}"#);
+
+        // A later setting change on device A reaches device B.
+        manager_a
+            .workspace
+            .update(vec![WorkspaceValueChange {
+                key: "terminal".into(),
+                value: Some(r#"{"theme":"light"}"#.into()),
+            }])
+            .unwrap();
+        let updated_a = run_sync_loop(
+            &manager_a,
+            &profiles_a,
+            &vault_a,
+            config_a,
+            load_state(&manager_a).unwrap().unwrap(),
+            &key,
+        )
+        .unwrap();
+        assert_eq!(updated_a.pushed, 1);
+        let updated_b = run_sync_loop(
+            &manager_b,
+            &profiles_b,
+            &vault_b,
+            config_b,
+            load_state(&manager_b).unwrap().unwrap(),
+            &key,
+        )
+        .unwrap();
+        assert_eq!(updated_b.pulled, 1);
+        assert_eq!(
+            manager_b.workspace.snapshot().unwrap().values["terminal"],
+            r#"{"theme":"light"}"#
+        );
+    }
+
+    #[test]
+    fn legacy_version_two_document_unlocks_and_upgrades_to_version_three() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cloud");
+        fs::create_dir_all(&folder).unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base);
+        manager
+            .workspace
+            .bootstrap(BTreeMap::from([(
+                "terminal".to_string(),
+                r#"{"theme":"dark"}"#.to_string(),
+            )]))
+            .unwrap();
+        let (_key, envelope, _) =
+            create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
+        let legacy = SyncDocument {
+            format: DOCUMENT_FORMAT.to_string(),
+            version: 2,
+            include_credentials: false,
+            envelope,
+            records: BTreeMap::new(),
+        };
+        let transport = MemoryTransport::new();
+        *transport.stored.borrow_mut() = Some(sync_model::encode_document(&legacy).unwrap());
+        let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let join = join_request(&folder, "correct horse battery", false);
+        let result = join_sync_with_backend_and_transport(
+            &manager, &profiles, &vault, &join, None, &backend, &transport,
+        )
+        .unwrap();
+        assert!(result.run.status.configured);
+        let stored = transport.stored.borrow().clone().unwrap();
+        let document = sync_model::decode_document(&stored).unwrap();
+        assert_eq!(document.version, DOCUMENT_VERSION);
+        assert_eq!(document.version, 3);
+        let workspace_id = crate::sync_workspace::workspace_uuid("terminal").to_string();
+        assert!(document.records.contains_key(&format!("workspace:{workspace_id}")));
+        assert_eq!(
+            manager.workspace.snapshot().unwrap().values["terminal"],
+            r#"{"theme":"dark"}"#
         );
     }
 

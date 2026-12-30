@@ -1,4 +1,5 @@
-import { readStored } from "./workspace";
+import { keys, readStored } from "./workspace";
+import { noteWorkspaceSettingChanged } from "./workspace-sync";
 
 export type SendScope = "active" | "visible" | "all";
 
@@ -8,7 +9,7 @@ export interface CommandWindowActions {
   count(scope: SendScope): number;
 }
 
-const historyKey = "sungrazer-ssh-command-history-v1";
+const historyKey = keys.commandHistory;
 const MAX_HISTORY = 50;
 
 export function bindCommandWindow(actions: CommandWindowActions) {
@@ -25,6 +26,7 @@ export function bindCommandWindow(actions: CommandWindowActions) {
   function persist() {
     try {
       localStorage.setItem(historyKey, JSON.stringify(history.slice(0, MAX_HISTORY)));
+      noteWorkspaceSettingChanged();
     } catch {
       status.textContent = "Could not save command history.";
     }
@@ -106,8 +108,14 @@ export function bindCommandWindow(actions: CommandWindowActions) {
     input.focus();
   }
 
+  function reload() {
+    history = readStored<string[]>(historyKey, []).slice(0, MAX_HISTORY);
+    renderHistory();
+  }
+
   return {
     toggle,
+    reload,
     insert(text: string, scope?: SendScope) {
       if (scope) {
         target.value = scope;
