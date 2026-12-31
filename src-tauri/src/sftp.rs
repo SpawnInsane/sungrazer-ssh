@@ -1381,6 +1381,9 @@ fn connect_blocking(
     })?;
     let host = endpoint.host.clone();
     let transfers = app.state::<Transfers>().inner().clone();
+    // A new connection starts with a clean in-memory prompt cache so answers
+    // from an earlier device or sign-in cannot be reused silently.
+    transfers.clear_prompts();
     diagnostics::info_message(
         "sftp",
         format!(
