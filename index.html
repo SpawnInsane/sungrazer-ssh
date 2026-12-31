@@ -937,7 +937,9 @@
                   <div class="inline-controls">
                     <button type="button" class="button primary" id="sync-now">Sync now</button>
                     <button type="button" class="button secondary" id="sync-disconnect">Disconnect</button>
+                    <button type="button" class="button secondary" id="sync-mfa-status-setup" hidden>Set up MFA</button>
                   </div>
+                  <p class="settings-note" id="sync-mfa-status-note" hidden></p>
                   <p class="settings-note">Devices, saved logins, AI agent settings, and workspace settings stay on this computer after disconnecting; only syncing stops. The encrypted file at the sync location is left alone.</p>
                 </div>
 
@@ -978,6 +980,11 @@
                   <div id="sync-field-relay-key" class="settings-field">
                     <label for="sync-relay-key">Account key</label>
                     <input id="sync-relay-key" type="password" autocomplete="off" spellcheck="false">
+                    <div class="inline-controls sync-mfa-actions">
+                      <button type="button" class="button secondary" id="sync-mfa-setup">Set up MFA</button>
+                      <button type="button" class="button secondary" id="sync-mfa-signin">Sign in with MFA</button>
+                    </div>
+                    <p class="settings-note" id="sync-mfa-auth-note" hidden></p>
                     <p class="settings-note">The $5/month subscription only covers the cost of running the Sungrazer Sync relay; the cloud-folder and WebDAV options are free. The server stores only the encrypted file and your subscription status.</p>
                     <p class="settings-note" id="sync-recovery-hint">Lost the account key? Enter your checkout email at <code>https://sync.sungrazer.dev/recover.html</code> to have a one-time link emailed from noreply@sungrazer.dev and issue a new key; the old key stops working.</p>
                     <p class="settings-note" id="sync-billing-hint">Manage or cancel the subscription, update the card, or view invoices at <code>https://billing.sungrazer.dev/billing.html</code> with your account key, or sign in with your checkout email at <code>https://billing.stripe.com/p/login/eVqdR9gGU7g1gVn0sH1Jm00</code>.</p>
@@ -1474,6 +1481,56 @@
       <footer class="dialog-footer"><div class="dialog-actions">
         <button type="button" class="button secondary" id="sync-copy-recovery-code">Copy code</button>
         <button type="button" class="button primary" id="sync-recovery-code-done">Done</button>
+      </div></footer>
+    </dialog>
+    <dialog id="sync-mfa-dialog" class="sync-mfa-dialog" aria-labelledby="sync-mfa-title">
+      <header class="dialog-header"><h2 id="sync-mfa-title">Set up MFA</h2></header>
+      <div class="dialog-fields">
+        <p id="sync-mfa-error" class="form-error" role="alert" hidden></p>
+        <div id="sync-mfa-account-step" class="sync-mfa-step">
+          <p>Enter your Sungrazer Sync account key. It is used only for these MFA requests and is not saved by this dialog.</p>
+          <label>Account key<input id="sync-mfa-account-key" type="password" autocomplete="off" spellcheck="false"></label>
+          <div class="inline-controls">
+            <button type="button" class="button primary" id="sync-mfa-account-submit">Send email code</button>
+          </div>
+        </div>
+        <div id="sync-mfa-email-step" class="sync-mfa-step" hidden>
+          <p>The sync server emailed a confirmation code to the account email. Enter it to continue.</p>
+          <label>Email confirmation code<input id="sync-mfa-email-token" type="text" autocomplete="off" spellcheck="false"></label>
+          <div class="inline-controls">
+            <button type="button" class="button primary" id="sync-mfa-email-submit">Continue</button>
+          </div>
+        </div>
+        <div id="sync-mfa-qr-step" class="sync-mfa-step" hidden>
+          <p>Scan this QR code with your authenticator app on this computer, or enter the key below by hand.</p>
+          <div id="sync-mfa-qr" class="sync-mfa-qr" role="img" aria-label="QR code for the authenticator app"></div>
+          <p class="settings-note">Can't scan it? Enter this key in the app:</p>
+          <code id="sync-mfa-manual-key" class="sync-mfa-manual-key"></code>
+          <label>Authentication code<input id="sync-mfa-enroll-code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" spellcheck="false"></label>
+          <div class="inline-controls">
+            <button type="button" class="button primary" id="sync-mfa-confirm">Turn on MFA</button>
+          </div>
+        </div>
+        <div id="sync-mfa-verify-step" class="sync-mfa-step" hidden>
+          <p>Enter a code from your authenticator app to authorize this computer.</p>
+          <label><span id="sync-mfa-verify-code-label">Authentication code</span><input id="sync-mfa-verify-code" type="text" autocomplete="one-time-code" spellcheck="false"></label>
+          <label class="checkbox-line"><input type="checkbox" id="sync-mfa-use-recovery"> Use a recovery code instead</label>
+          <div class="inline-controls">
+            <button type="button" class="button primary" id="sync-mfa-verify-submit">Sign in</button>
+          </div>
+        </div>
+        <div id="sync-mfa-recovery-step" class="sync-mfa-step" hidden>
+          <p id="sync-mfa-recovery-intro"></p>
+          <p class="settings-note">Keep them somewhere safe.</p>
+          <pre id="sync-mfa-recovery-codes" class="sync-mfa-recovery-codes" aria-label="Recovery codes"></pre>
+          <label class="checkbox-line"><input type="checkbox" id="sync-mfa-recovery-ack"> I have saved these recovery codes</label>
+          <div class="inline-controls">
+            <button type="button" class="button primary" id="sync-mfa-recovery-done" disabled>Continue to sign in</button>
+          </div>
+        </div>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" id="sync-mfa-cancel">Cancel</button>
       </div></footer>
     </dialog>
     <script type="module" src="/src/main.ts"></script>

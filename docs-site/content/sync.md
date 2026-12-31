@@ -51,6 +51,33 @@ Not synced and kept on each computer: session logs, the diagnostic log, the diag
 3. Tick **Sync saved logins and passwords** and **Sync AI agent settings and API keys** to match the existing sync: each was fixed when the sync was created and the key envelope authenticates both, so the join refuses to continue when either choice does not match — tick or untick the boxes to match. The saved-login and AI agent choices are independent. This explicit confirmation also protects computers joining an older version-1 sync file, where the saved-login flag was not yet authenticated.
 4. Select **Set up sync**. The new computer adopts the synced library and settings: devices, logins, and workspace settings from the sync replace local copies with the same id, and devices and settings that exist only on the new computer are added to the sync. A copy of the local `profiles.json`, `credentials.json`, and `workspace-sync.json` is saved under `sync/backups/` before anything is replaced.
 
+## Authenticator-app MFA for Sungrazer Sync
+
+Authenticator-app MFA applies to the **Sungrazer Sync** relay only; cloud-folder and WebDAV sync are unchanged and never ask for an account key. Enrollment is staged behind its own server switches, both off by default: the relay must have both `MFA_ENABLED` and `MFA_ENROLLMENT_ENABLED` enabled before the enrollment flow works, and production keeps both off until phase 4. Where it is not enabled, **Set up MFA** reports that MFA is not available. No web page is used: the desktop app makes the enrollment requests directly.
+
+### Turn on MFA
+
+1. In **Settings → Sync → Sungrazer Sync**, select **Set up MFA**. If an account key is typed in the field it is carried into the dialog; otherwise enter the account key there. The dialog uses it only for these MFA requests and does not save it.
+2. Select **Send email code**. The relay emails a one-time confirmation code to the account address on file; enter it and select **Continue**. Starting setup again supersedes any earlier pending enrollment.
+3. Scan the QR code with your authenticator app, or enter the manual key shown below it. The QR code is rendered on this computer; no network request fetches it. Enter the six-digit authentication code and select **Turn on MFA**.
+4. Save the ten single-use recovery codes shown next. They are displayed once and not stored by the app or server. Tick **I have saved these recovery codes** to continue.
+
+Turning on MFA does not sign this computer in: confirmation never issues a device credential. After you acknowledge the recovery codes, select **Continue to sign in** and complete the sign-in step below with a fresh authenticator code, then create or join the sync using that authorization instead of the account key.
+
+### Sign in with MFA
+
+Select **Sign in with MFA** in **Settings → Sync → Sungrazer Sync** (or continue automatically after setting up MFA). Enter the account key when asked to start a short-lived sign-in challenge, then enter a code from the authenticator app and a device name for this computer. Tick **Use a recovery code instead** to enter one of the ten recovery codes if the authenticator app is unavailable. On success the dialog closes and the account-key field is cleared; a note confirms the authorization will be used for the next setup.
+
+The authorization is kept in memory for this session only, is single-use, expires after five minutes, and is accepted only by the production Sungrazer Sync relay (`https://sync.sungrazer.dev`). Switching provider or typing an account key clears it. Choose **Create a new sync** or **Join an existing sync**, fill in the passphrase or sync recovery code as usual, and select **Set up sync**; the computer's authorized device token is stored in the operating system credential store in place of the account key. You can repeat **Sign in with MFA** to authorize another computer or again after disconnecting.
+
+### Already connected with the account key
+
+Once a factor is active, the relay rejects the account key for syncing. A computer that was already connected with its account key does not move over on its own: after you finish setting up MFA, the dialog says MFA is on and asks you to reconnect. Select **Disconnect**, then set up sync again at the same location with your passphrase or recovery code and choose **Sign in with MFA** to authorize this computer. Your local devices, logins, and settings are kept through disconnecting, and the encrypted file at the sync location is untouched.
+
+### Recovery codes are separate
+
+The ten MFA recovery codes only authorize a device sign-in when the authenticator app is unavailable; each works once. They are not the sync recovery code: the sync recovery code wraps the sync key at creation and is what lets you join or recover encrypted data without the passphrase. MFA recovery codes never decrypt workspace data, and the sync recovery code cannot be used in place of an authenticator or MFA recovery code for sign-in. Keep both sets of codes somewhere safe — losing the passphrase and the sync recovery code is still unrecoverable, and losing both the authenticator app and the ten MFA recovery codes leaves you unable to sign in to Sungrazer Sync.
+
 ## Running a sync
 
 Select **Sync now** in **Settings → Sync** to exchange changes at once; a ring-style progress window shows the current stage (checking the location, syncing records, uploading, finishing), and the status line shows when the last sync ran, that **Workspace settings and data: synced**, and how many records were pulled and pushed. Setting up a sync shows the same progress window while keys are prepared or unlocked and records are exchanged. While Sungrazer SSH is open it also syncs in the background shortly after start and about every two minutes after that, refreshing the device list and applying another computer's workspace settings live to the open window when changes arrive. Sync sends the difference only: records unchanged since the last sync are not rewritten.

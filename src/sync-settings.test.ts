@@ -12,7 +12,7 @@ import {
   type SyncFormValues,
   type SyncSettingsDeps,
 } from "./sync-settings";
-import type { SyncStatus } from "./desktop";
+import type { SyncMfaRequest, SyncMfaResponse, SyncStatus } from "./desktop";
 
 const base: SyncFormValues = {
   provider: "folder",
@@ -30,6 +30,7 @@ const base: SyncFormValues = {
   includeCredentials: false,
   includeAgent: false,
   useRecoveryCode: false,
+  authorizationId: "",
 };
 
 describe("sync settings helpers", () => {
@@ -148,6 +149,56 @@ describe("sync settings helpers", () => {
       username: null,
       folder: null,
     });
+  });
+
+  it("sends a short-lived MFA authorization instead of the relay account key", () => {
+    const relay = assembleSyncSetup({
+      ...base,
+      provider: "relay",
+      relayKey: "stale-account-key",
+      authorizationId: "  authorization-123  ",
+    });
+    expect(relay).toMatchObject({
+      provider: "relay",
+      relayUrl: "https://sync.sungrazer.dev",
+      secret: null,
+      authorizationId: "authorization-123",
+    });
+    expect(validateSyncForm({ ...base, provider: "relay", relayKey: "", authorizationId: "authorization-123" })).toBeNull();
+    expect(validateSyncForm({ ...base, provider: "relay", relayKey: "" })).toContain("account key");
+
+    const folder = assembleSyncSetup({
+      ...base,
+      provider: "folder",
+      folder: "/home/me/Sync",
+      authorizationId: "stale-authorization",
+    });
+    expect(folder).not.toHaveProperty("authorizationId");
+    const webdav = assembleSyncSetup({
+      ...base,
+      provider: "webdav",
+      webdavUrl: "https://cloud.example/dav/",
+      username: "alice",
+      secret: "webdav-password",
+      authorizationId: "stale-authorization",
+    });
+    expect(webdav).not.toHaveProperty("authorizationId");
+    expect(webdav.secret).toBe("webdav-password");
+
+    const customRelay = {
+      ...base,
+      provider: "relay" as const,
+      relayUrl: "https://sync.example",
+      relayKey: "",
+      authorizationId: "stale-authorization",
+    };
+    expect(validateSyncForm(customRelay)).toContain("account key");
+    const customSetup = assembleSyncSetup({
+      ...customRelay,
+      relayKey: "custom-account-key",
+    });
+    expect(customSetup).not.toHaveProperty("authorizationId");
+    expect(customSetup.secret).toBe("custom-account-key");
   });
 
   it("joins with the join passphrase and sends the operator's saved-login and AI agent choices", () => {
@@ -277,6 +328,36 @@ const syncElementIds = [
   "sync-field-include-agent",
   "sync-field-join-passphrase",
   "sync-join-only-note",
+  "sync-mfa-setup",
+  "sync-mfa-signin",
+  "sync-mfa-status-setup",
+  "sync-mfa-status-note",
+  "sync-mfa-auth-note",
+  "sync-mfa-dialog",
+  "sync-mfa-title",
+  "sync-mfa-error",
+  "sync-mfa-account-step",
+  "sync-mfa-account-key",
+  "sync-mfa-account-submit",
+  "sync-mfa-email-step",
+  "sync-mfa-email-token",
+  "sync-mfa-email-submit",
+  "sync-mfa-qr-step",
+  "sync-mfa-qr",
+  "sync-mfa-manual-key",
+  "sync-mfa-enroll-code",
+  "sync-mfa-confirm",
+  "sync-mfa-verify-step",
+  "sync-mfa-verify-code-label",
+  "sync-mfa-verify-code",
+  "sync-mfa-use-recovery",
+  "sync-mfa-verify-submit",
+  "sync-mfa-recovery-step",
+  "sync-mfa-recovery-intro",
+  "sync-mfa-recovery-codes",
+  "sync-mfa-recovery-ack",
+  "sync-mfa-recovery-done",
+  "sync-mfa-cancel",
 ];
 
 class FakeElement {
@@ -285,6 +366,8 @@ class FakeElement {
   value = "";
   checked = false;
   open = false;
+  disabled = false;
+  innerHTML = "";
   listeners = new Map<string, Array<(event: unknown) => unknown>>();
 
   constructor(readonly id: string) {}
@@ -324,11 +407,13 @@ function installSyncDom(omitId?: string): Map<string, FakeElement> {
   return elements;
 }
 
-function status(configured: boolean): SyncStatus {
+function status(configured: boolean, provider: SyncStatus["provider"] = configured ? "folder" : null): SyncStatus {
+  const target =
+    provider === "relay" ? "https://sync.sungrazer.dev" : "/home/me/Sync";
   return {
     configured,
-    provider: configured ? "folder" : null,
-    target: configured ? "/home/me/Sync" : "",
+    provider,
+    target: configured ? target : "",
     username: null,
     deviceName: configured ? "Laptop" : "",
     includeCredentials: false,
@@ -350,6 +435,8 @@ function testDeps(overrides: Partial<SyncSettingsDeps> = {}): SyncSettingsDeps {
     }),
     syncNow: async () => ({ status: status(true), pulled: 0, pushed: 0, conflicts: 0 }),
     syncDisconnect: async () => status(false),
+    syncMfa: async () => ({ enrollmentId: "enrollment-default" }),
+    renderMfaQr: async (uri) => `<svg data-uri="${uri}"></svg>`,
     ...overrides,
   };
 }
@@ -598,5 +685,396 @@ describe("sync settings binding", () => {
     expect(summary).toContain("Device: Laptop");
     expect(applied).toBe(1);
     expect(elements.get("sync-setup-error")!.hidden).toBe(true);
+  });
+
+  function relayDeps(
+    elements: Map<string, FakeElement>,
+    requests: SyncMfaRequest[],
+    options: { configured?: boolean; confirmedStatus?: boolean } = {},
+  ): SyncSettingsDeps {
+    const configured = options.configured ?? false;
+    const confirmedStatus = options.confirmedStatus ?? true;
+    return testDeps({
+      syncStatus: async () => status(configured, configured ? "relay" : null),
+      syncSetup: async () => ({
+        status: status(confirmedStatus),
+        pulled: 0,
+        pushed: 0,
+        conflicts: 0,
+        recoveryCode: null,
+      }),
+      syncMfa: async (request): Promise<SyncMfaResponse> => {
+        requests.push(request);
+        switch (request.action) {
+          case "start":
+            return { enrollmentId: "enrollment-demo-1" };
+          case "email":
+            return { secret: "JBSWY3DPEHPK3PXP" };
+          case "confirm":
+            return {
+              recoveryCodes: [
+                "DEMO-0001", "DEMO-0002", "DEMO-0003", "DEMO-0004", "DEMO-0005",
+                "DEMO-0006", "DEMO-0007", "DEMO-0008", "DEMO-0009", "DEMO-0010",
+              ],
+            };
+          case "login":
+            return { challenge: "challenge-demo-1", expiresAt: 1_900_000_000 };
+          case "verify":
+            return { authorizationId: "authorization-demo-1" };
+        }
+      },
+    });
+  }
+
+  async function chooseRelay(elements: Map<string, FakeElement>): Promise<void> {
+    elements.get("sync-provider")!.value = "relay";
+    await elements.get("sync-provider")!.dispatch("change");
+  }
+
+  function fillRelayCreate(elements: Map<string, FakeElement>): void {
+    elements.get("sync-relay-key")!.value = "demo-account-key";
+    elements.get("sync-device-name")!.value = "Demo Laptop";
+    elements.get("sync-passphrase")!.value = "correct horse battery";
+    elements.get("sync-passphrase-confirm")!.value = "correct horse battery";
+  }
+
+  async function enrollToQr(
+    elements: Map<string, FakeElement>,
+    requests: SyncMfaRequest[],
+  ): Promise<void> {
+    await elements.get("sync-mfa-setup")!.dispatch("click");
+    expect(elements.get("sync-mfa-dialog")!.open).toBe(true);
+    expect(elements.get("sync-mfa-email-step")!.hidden).toBe(false);
+    elements.get("sync-mfa-email-token")!.value = "email-token-demo";
+    await elements.get("sync-mfa-email-submit")!.dispatch("click");
+    expect(elements.get("sync-mfa-qr-step")!.hidden).toBe(false);
+    expect(requests.map((request) => request.action)).toEqual(["start", "email"]);
+  }
+
+  async function enrollToRecovery(
+    elements: Map<string, FakeElement>,
+    requests: SyncMfaRequest[],
+  ): Promise<void> {
+    await enrollToQr(elements, requests);
+    elements.get("sync-mfa-enroll-code")!.value = "123456";
+    await elements.get("sync-mfa-confirm")!.dispatch("click");
+    expect(elements.get("sync-mfa-recovery-step")!.hidden).toBe(false);
+    expect(requests.map((request) => request.action)).toEqual(["start", "email", "confirm"]);
+  }
+
+  it("enrolls an authenticator with exact payloads, a local QR, manual key and fresh-code sign-in", async () => {
+    const elements = installSyncDom();
+    const requests: SyncMfaRequest[] = [];
+    bindSyncSettings(relayDeps(elements, requests));
+    await chooseRelay(elements);
+    fillRelayCreate(elements);
+    await enrollToQr(elements, requests);
+
+    expect(requests).toEqual([
+      { action: "start", accountKey: "demo-account-key" },
+      {
+        action: "email",
+        accountKey: "demo-account-key",
+        enrollmentId: "enrollment-demo-1",
+        token: "email-token-demo",
+      },
+    ]);
+    expect(elements.get("sync-mfa-qr")!.innerHTML).toContain("data-uri=\"otpauth://totp/");
+    expect(elements.get("sync-mfa-qr")!.innerHTML).toContain("JBSWY3DPEHPK3PXP");
+    expect(elements.get("sync-mfa-manual-key")!.textContent).toBe("JBSWY3DPEHPK3PXP");
+
+    elements.get("sync-mfa-enroll-code")!.value = "123456";
+    await elements.get("sync-mfa-confirm")!.dispatch("click");
+    expect(requests[2]).toEqual({
+      action: "confirm",
+      accountKey: "demo-account-key",
+      enrollmentId: "enrollment-demo-1",
+      code: "123456",
+    });
+    expect(elements.get("sync-mfa-recovery-step")!.hidden).toBe(false);
+    const codes = elements.get("sync-mfa-recovery-codes")!.textContent;
+    for (let index = 1; index <= 10; index += 1) {
+      expect(codes).toContain(`DEMO-00${String(index).padStart(2, "0")}`);
+    }
+    const intro = elements.get("sync-mfa-recovery-intro")!.textContent;
+    expect(intro).toContain("shown once");
+    expect(intro).toContain("fresh");
+    expect(elements.get("sync-mfa-recovery-done")!.disabled).toBe(true);
+    await elements.get("sync-mfa-recovery-done")!.dispatch("click");
+    expect(requests).toHaveLength(3);
+
+    elements.get("sync-mfa-recovery-ack")!.checked = true;
+    await elements.get("sync-mfa-recovery-ack")!.dispatch("change");
+    expect(elements.get("sync-mfa-recovery-done")!.disabled).toBe(false);
+    expect(elements.get("sync-mfa-recovery-done")!.textContent).toBe("Continue to sign in");
+    await elements.get("sync-mfa-recovery-done")!.dispatch("click");
+    expect(requests[3]).toEqual({ action: "login", accountKey: "demo-account-key" });
+    expect(elements.get("sync-mfa-verify-step")!.hidden).toBe(false);
+    expect(elements.get("sync-mfa-recovery-codes")!.textContent).toBe("");
+
+    elements.get("sync-mfa-verify-code")!.value = "654321";
+    await elements.get("sync-mfa-verify-submit")!.dispatch("click");
+    expect(requests[4]).toEqual({
+      action: "verify",
+      challenge: "challenge-demo-1",
+      code: "654321",
+      kind: "totp",
+      name: "Demo Laptop",
+    });
+    expect(elements.get("sync-mfa-dialog")!.open).toBe(false);
+    expect(elements.get("sync-mfa-auth-note")!.hidden).toBe(false);
+    expect(elements.get("sync-relay-key")!.value).toBe("");
+
+    await submitForm(elements);
+    expect(requests).toHaveLength(5);
+  });
+
+  it("submits sync setup with the MFA authorizationId and no account key", async () => {
+    const elements = installSyncDom();
+    const requests: SyncMfaRequest[] = [];
+    let setupRequest: Record<string, unknown> | null = null;
+    bindSyncSettings(testDeps({
+      ...relayDeps(elements, requests),
+      syncSetup: async (request) => {
+        setupRequest = request as unknown as Record<string, unknown>;
+        return {
+          status: status(true, "relay"),
+          pulled: 0,
+          pushed: 0,
+          conflicts: 0,
+          recoveryCode: null,
+        };
+      },
+    }));
+    await chooseRelay(elements);
+    fillRelayCreate(elements);
+    await enrollToQr(elements, requests);
+    elements.get("sync-mfa-enroll-code")!.value = "123456";
+    await elements.get("sync-mfa-confirm")!.dispatch("click");
+    elements.get("sync-mfa-recovery-ack")!.checked = true;
+    await elements.get("sync-mfa-recovery-ack")!.dispatch("change");
+    await elements.get("sync-mfa-recovery-done")!.dispatch("click");
+    elements.get("sync-mfa-verify-code")!.value = "654321";
+    await elements.get("sync-mfa-verify-submit")!.dispatch("click");
+
+    await submitForm(elements);
+    expect(setupRequest).toMatchObject({
+      action: "create",
+      provider: "relay",
+      relayUrl: "https://sync.sungrazer.dev",
+      secret: null,
+      authorizationId: "authorization-demo-1",
+    });
+    expect(setupRequest!.secret).toBeNull();
+    expect(elements.get("sync-mfa-auth-note")!.hidden).toBe(true);
+    expect(elements.get("sync-setup-error")!.hidden).toBe(true);
+  });
+
+  it("signs in with MFA using a recovery code and sends only verify fields on verify", async () => {
+    const elements = installSyncDom();
+    const requests: SyncMfaRequest[] = [];
+    bindSyncSettings(relayDeps(elements, requests));
+    await chooseRelay(elements);
+    fillRelayCreate(elements);
+
+    await elements.get("sync-mfa-signin")!.dispatch("click");
+    expect(requests).toEqual([{ action: "login", accountKey: "demo-account-key" }]);
+    expect(elements.get("sync-mfa-verify-step")!.hidden).toBe(false);
+    expect(elements.get("sync-mfa-dialog")!.open).toBe(true);
+
+    elements.get("sync-mfa-use-recovery")!.checked = true;
+    await elements.get("sync-mfa-use-recovery")!.dispatch("change");
+    expect(elements.get("sync-mfa-verify-code-label")!.textContent).toBe("Recovery code");
+    elements.get("sync-mfa-verify-code")!.value = "DEMO-1234-5678";
+    await elements.get("sync-mfa-verify-submit")!.dispatch("click");
+    expect(requests[1]).toEqual({
+      action: "verify",
+      challenge: "challenge-demo-1",
+      code: "DEMO-1234-5678",
+      kind: "recovery",
+      name: "Demo Laptop",
+    });
+    expect(Object.keys(requests[1]).sort()).toEqual(["action", "challenge", "code", "kind", "name"]);
+    expect(elements.get("sync-mfa-dialog")!.open).toBe(false);
+    expect(elements.get("sync-mfa-auth-note")!.hidden).toBe(false);
+  });
+
+  it("cancels enrollment and sign-in, clears transient state and never auto-copies or persists codes", async () => {
+    const elements = installSyncDom();
+    const requests: SyncMfaRequest[] = [];
+    const writes: string[] = [];
+    const originalLocalStorage = (globalThis as unknown as { localStorage?: unknown }).localStorage;
+    const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    (globalThis as unknown as { localStorage: unknown }).localStorage = {
+      setItem: (key: string) => { writes.push(key); },
+    };
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        clipboard: { writeText: (text: string) => { writes.push(text); return Promise.resolve(); } },
+      },
+    });
+    try {
+      bindSyncSettings(relayDeps(elements, requests));
+      await chooseRelay(elements);
+      fillRelayCreate(elements);
+      await enrollToQr(elements, requests);
+      expect(elements.get("sync-mfa-manual-key")!.textContent).toBe("JBSWY3DPEHPK3PXP");
+      await elements.get("sync-mfa-cancel")!.dispatch("click");
+      expect(elements.get("sync-mfa-dialog")!.open).toBe(false);
+      expect(elements.get("sync-mfa-qr")!.innerHTML).toBe("");
+      expect(elements.get("sync-mfa-manual-key")!.textContent).toBe("");
+      expect(elements.get("sync-mfa-email-token")!.value).toBe("");
+      expect(elements.get("sync-mfa-enroll-code")!.value).toBe("");
+      expect(elements.get("sync-mfa-account-key")!.value).toBe("");
+      expect(elements.get("sync-mfa-recovery-codes")!.textContent).toBe("");
+
+      elements.get("sync-mfa-email-token")!.value = "stale-token";
+      await elements.get("sync-mfa-signin")!.dispatch("click");
+      expect(requests.at(-1)).toEqual({ action: "login", accountKey: "demo-account-key" });
+      await elements.get("sync-mfa-cancel")!.dispatch("click");
+      expect(elements.get("sync-mfa-verify-code")!.value).toBe("");
+      expect(elements.get("sync-mfa-use-recovery")!.checked).toBe(false);
+      expect(elements.get("sync-mfa-auth-note")!.hidden).toBe(true);
+      expect(writes).toEqual([]);
+    } finally {
+      (globalThis as unknown as { localStorage?: unknown }).localStorage = originalLocalStorage;
+      if (navigatorDescriptor) Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
+      else delete (globalThis as unknown as { navigator?: unknown }).navigator;
+    }
+  });
+
+  it("enrolls MFA on an already-connected relay account and explains reauthorization", async () => {
+    const elements = installSyncDom();
+    const requests: SyncMfaRequest[] = [];
+    const deps = testDeps({
+      ...relayDeps(elements, requests, { configured: true }),
+      syncMfa: async (request): Promise<SyncMfaResponse> => {
+        requests.push(request);
+        switch (request.action) {
+          case "start": return { enrollmentId: "enrollment-connected" };
+          case "email": return { secret: "JBSWY3DPEHPK3PXP" };
+          case "confirm": return { recoveryCodes: Array.from({ length: 10 }, (_, index) => `DEMO-${index + 1}`) };
+          case "login": return { challenge: "challenge-connected", expiresAt: 1_900_000_000 };
+          case "verify": return { authorizationId: "authorization-connected" };
+        }
+      },
+    });
+    const settings = bindSyncSettings(deps);
+    await settings.refresh();
+    expect(elements.get("sync-status-area")!.hidden).toBe(false);
+    expect(elements.get("sync-setup-form")!.hidden).toBe(true);
+    expect(elements.get("sync-mfa-status-setup")!.hidden).toBe(false);
+
+    await elements.get("sync-mfa-status-setup")!.dispatch("click");
+    expect(elements.get("sync-mfa-dialog")!.open).toBe(true);
+    expect(elements.get("sync-mfa-account-step")!.hidden).toBe(false);
+    expect(elements.get("sync-mfa-account-key")!.value).toBe("");
+    await elements.get("sync-mfa-account-submit")!.dispatch("click");
+    expect(requests).toEqual([]);
+    expect(elements.get("sync-mfa-error")!.textContent).toContain("account key");
+
+    elements.get("sync-mfa-account-key")!.value = "connected-account-key";
+    await elements.get("sync-mfa-account-submit")!.dispatch("click");
+    expect(requests[0]).toEqual({ action: "start", accountKey: "connected-account-key" });
+    expect(elements.get("sync-mfa-email-step")!.hidden).toBe(false);
+    elements.get("sync-mfa-email-token")!.value = "connected-email-token";
+    await elements.get("sync-mfa-email-submit")!.dispatch("click");
+    expect(requests[1]).toEqual({
+      action: "email",
+      accountKey: "connected-account-key",
+      enrollmentId: "enrollment-connected",
+      token: "connected-email-token",
+    });
+    elements.get("sync-mfa-enroll-code")!.value = "123456";
+    await elements.get("sync-mfa-confirm")!.dispatch("click");
+    expect(requests[2]).toEqual({
+      action: "confirm",
+      accountKey: "connected-account-key",
+      enrollmentId: "enrollment-connected",
+      code: "123456",
+    });
+    expect(elements.get("sync-mfa-recovery-done")!.textContent).toBe("Done");
+    const intro = elements.get("sync-mfa-recovery-intro")!.textContent;
+    expect(intro).toContain("disconnect");
+    expect(intro).toContain("Sign in with MFA");
+    elements.get("sync-mfa-recovery-ack")!.checked = true;
+    await elements.get("sync-mfa-recovery-ack")!.dispatch("change");
+    await elements.get("sync-mfa-recovery-done")!.dispatch("click");
+    expect(requests).toHaveLength(3);
+    expect(elements.get("sync-mfa-dialog")!.open).toBe(false);
+    expect(elements.get("sync-status-area")!.hidden).toBe(false);
+    expect(elements.get("sync-setup-form")!.hidden).toBe(true);
+    expect(elements.get("sync-mfa-status-note")!.hidden).toBe(false);
+    expect(elements.get("sync-mfa-status-note")!.textContent).toContain("Disconnect sync");
+  });
+
+  it("shows Set up MFA in the status area only for a connected hosted relay", async () => {
+    const folderElements = installSyncDom();
+    const folderDeps = testDeps({
+      syncStatus: async () => status(true, "folder"),
+    });
+    const folderSettings = bindSyncSettings(folderDeps);
+    await folderSettings.refresh();
+    expect(folderElements.get("sync-mfa-status-setup")!.hidden).toBe(true);
+  });
+
+  it("rejects a login challenge whose expiresAt is not a number", async () => {
+    const elements = installSyncDom();
+    const requests: SyncMfaRequest[] = [];
+    bindSyncSettings(testDeps({
+      ...relayDeps(elements, requests),
+      syncMfa: async (request): Promise<SyncMfaResponse> => {
+        requests.push(request);
+        return {
+          challenge: "challenge-demo-1",
+          expiresAt: "1900000000",
+        } as unknown as SyncMfaResponse;
+      },
+    }));
+    await chooseRelay(elements);
+    fillRelayCreate(elements);
+    await elements.get("sync-mfa-signin")!.dispatch("click");
+    expect(elements.get("sync-mfa-error")!.hidden).toBe(false);
+    expect(elements.get("sync-mfa-error")!.textContent).toContain("unexpected response");
+    expect(elements.get("sync-mfa-verify-step")!.hidden).toBe(true);
+  });
+
+  it("offers MFA only for the hosted relay and clears stale authorization when the URL changes", async () => {
+    const elements = installSyncDom();
+    const requests: SyncMfaRequest[] = [];
+    bindSyncSettings(relayDeps(elements, requests));
+    await chooseRelay(elements);
+    expect(elements.get("sync-mfa-setup")!.hidden).toBe(false);
+    expect(elements.get("sync-mfa-signin")!.hidden).toBe(false);
+
+    fillRelayCreate(elements);
+    await elements.get("sync-mfa-signin")!.dispatch("click");
+    elements.get("sync-mfa-verify-code")!.value = "123456";
+    await elements.get("sync-mfa-verify-submit")!.dispatch("click");
+    expect(elements.get("sync-mfa-auth-note")!.hidden).toBe(false);
+
+    elements.get("sync-relay-url")!.value = "https://sync.example";
+    await elements.get("sync-relay-url")!.dispatch("input");
+    expect(elements.get("sync-mfa-setup")!.hidden).toBe(true);
+    expect(elements.get("sync-mfa-signin")!.hidden).toBe(true);
+    expect(elements.get("sync-mfa-auth-note")!.hidden).toBe(true);
+
+    const customElements = installSyncDom();
+    const customSettings = bindSyncSettings(testDeps({
+      syncStatus: async () => ({
+        ...status(true, "relay"),
+        target: "https://sync.example",
+      }),
+    }));
+    await customSettings.refresh();
+    expect(customElements.get("sync-mfa-status-setup")!.hidden).toBe(true);
+
+    const hostedElements = installSyncDom();
+    const hostedSettings = bindSyncSettings(testDeps({
+      syncStatus: async () => status(true, "relay"),
+    }));
+    await hostedSettings.refresh();
+    expect(hostedElements.get("sync-mfa-status-setup")!.hidden).toBe(false);
   });
 });

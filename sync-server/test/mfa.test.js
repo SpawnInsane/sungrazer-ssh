@@ -51,6 +51,7 @@ function makeClock(start = DEFAULT_NOW) {
 function baseEnv(overrides = {}) {
   return {
     MFA_ENABLED: 'true',
+    MFA_ENROLLMENT_ENABLED: 'true',
     MFA_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
     MFA_ENROLLMENT_TTL_SECONDS: '600',
     MFA_EMAIL_CHALLENGE_TTL_SECONDS: '300',

@@ -29,3 +29,6 @@
 - Folder keyword assignments are saved at their new paths only after a move or rename succeeds.
 - Prepared Sync for authenticator apps and single-use recovery codes. Enrollment is not yet available, and existing account keys still work as before.
 - Added server support for authorizing individual Sync devices and revoking access without interrupting other devices. Desktop setup is not yet available.
+- Sungrazer Sync accounts can now turn on authenticator-app MFA from Settings → Sync: enter the account key, confirm the code emailed to the account address, scan a QR code rendered on the computer, verify a six-digit code, and save ten one-time recovery codes. Enrollment is staged behind two separate server switches that stay off by default, with no production launch until phase 4; cloud-folder and WebDAV sync are unchanged.
+- After turning on MFA, sign in with an authenticator or recovery code to authorize the computer, then create or join the sync using that authorization instead of the account key. A computer already synced with its account key is told to disconnect and set up sync again with Sign in with MFA once MFA is active.
+- MFA recovery codes only authorize a sign-in and are separate from the sync recovery code, which still wraps the sync key and is needed to decrypt workspace data.

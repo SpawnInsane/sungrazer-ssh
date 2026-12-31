@@ -86,6 +86,7 @@
   --welcome-glow: #102e2c;
   --dot: #8192a5;
   --code-bg: #162233;
+  --qr-bg: #ffffff;
   --focus-ring: #6be6b7;
   --command-color-red: #ff9c9c;
   --command-color-orange: #ffbe7d;
@@ -165,6 +166,7 @@
   --welcome-glow: rgba(12, 107, 82, .18);
   --dot: #7b8ea3;
   --code-bg: #e8eef6;
+  --qr-bg: #ffffff;
   --focus-ring: #0c6b52;
   --command-color-red: #b42318;
   --command-color-orange: #a84a00;
@@ -1546,6 +1548,7 @@ dialog::backdrop { background: var(--backdrop); }
 #sync-status-area { display: grid; gap: 12px; }
 .sync-status-summary { margin: 0; font-size: 13px; line-height: 1.5; white-space: pre-line; }
 .sync-field-group { display: grid; gap: 10px; }
+.sync-mfa-actions { margin-top: 0; }
 .sync-action-group {
   display: grid;
   gap: 7px;
@@ -1558,6 +1561,38 @@ dialog::backdrop { background: var(--backdrop); }
 .sync-action-group .settings-check { font-weight: 500; }
 .sync-form .settings-field .inline-controls { margin-top: 0; }
 #sync-recovery-code-value { font-variant-numeric: tabular-nums; letter-spacing: 0.03em; }
+.sync-mfa-dialog { width: min(500px, calc(100vw - 32px)); }
+.sync-mfa-dialog .button:disabled { opacity: .5; cursor: default; }
+.sync-mfa-step { display: grid; gap: 12px; }
+.sync-mfa-step[hidden] { display: none; }
+.sync-mfa-step > p { margin: 0; color: var(--text-soft); font-size: 13px; line-height: 1.5; }
+.sync-mfa-qr { display: flex; justify-content: center; }
+.sync-mfa-qr svg { width: 210px; height: 210px; padding: 8px; background: var(--qr-bg); border-radius: 8px; }
+.sync-mfa-manual-key {
+  display: block;
+  padding: 9px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--field);
+  color: var(--text-strong);
+  font: 13px/1.4 ui-monospace, monospace;
+  letter-spacing: 0.08em;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.sync-mfa-recovery-codes {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--field);
+  color: var(--text-strong);
+  font: 12.5px/1.65 ui-monospace, monospace;
+  letter-spacing: 0.05em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
 /* AI agent settings pane */
 .agent-egress-notice {
   margin: 0;

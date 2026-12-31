@@ -9,6 +9,7 @@
 use crate::agent::{AgentStore, ProviderProfile};
 use crate::profiles::Profiles;
 use crate::sync_crypto::{self, SyncKey};
+use crate::sync_mfa::MfaManager;
 use crate::sync_model::{
     self, ConflictArchive, DOCUMENT_FORMAT, DOCUMENT_VERSION, LocalChange, LocalRecord,
     MergeOutcome, RecordKind, SyncDocument, SyncState, SyncedRecord,
@@ -98,7 +99,7 @@ pub struct SyncStatus {
     last_result: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncSetupRequest {
     action: String,
@@ -111,6 +112,8 @@ pub struct SyncSetupRequest {
     username: Option<String>,
     #[serde(default)]
     secret: Option<String>,
+    #[serde(default)]
+    authorization_id: Option<String>,
     #[serde(default)]
     relay_url: Option<String>,
     passphrase: String,
@@ -593,11 +596,7 @@ fn build_provider(
                 .as_deref()
                 .map(str::trim)
                 .filter(|value| !value.is_empty());
-            let endpoint = sync_transport::relay_endpoint(relay, "/v1/doc")?;
-            let base = endpoint
-                .strip_suffix("/v1/doc")
-                .unwrap_or(sync_transport::DEFAULT_RELAY_URL)
-                .to_string();
+            let base = relay_base(relay)?;
             let token = validate_provider_secret(secret, "Enter the Sungrazer Sync account key.")?;
             Ok((
                 ProviderConfig {
@@ -612,6 +611,60 @@ fn build_provider(
         }
         _ => Err("Choose one of the sync providers.".into()),
     }
+}
+
+fn relay_base(relay_url: Option<&str>) -> Result<String, String> {
+    let endpoint = sync_transport::relay_endpoint(relay_url, "/v1/doc")?;
+    Ok(endpoint
+        .strip_suffix("/v1/doc")
+        .unwrap_or(sync_transport::DEFAULT_RELAY_URL)
+        .to_string())
+}
+
+/// Resolve an optional MFA sign-in handle into the relay token for a normal
+/// setup request. A handle is single-use, bound to the production relay and
+/// never falls back to an account key supplied in the same request.
+fn apply_setup_authorization(
+    request: &SyncSetupRequest,
+    mfa: &MfaManager,
+) -> Result<SyncSetupRequest, String> {
+    let Some(authorization_id) = request
+        .authorization_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(request.clone());
+    };
+    if authorization_id.len() > 256 || authorization_id.chars().any(char::is_control) {
+        return Err("The MFA sign-in handle is not valid. Sign in with MFA again.".into());
+    }
+    if request.provider.trim() != "relay" {
+        return Err("MFA sign-in can only be used with the Sungrazer Sync server.".into());
+    }
+    let base = relay_base(
+        request
+            .relay_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty()),
+    )?;
+    if base != sync_transport::DEFAULT_RELAY_URL {
+        return Err("MFA sign-in can only be used with the Sungrazer Sync server.".into());
+    }
+    if request
+        .secret
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        return Err("Use either the account key or MFA sign-in, not both.".into());
+    }
+    let token = mfa.take_authorization(authorization_id, &base)?;
+    let mut authorized = request.clone();
+    authorized.secret = Some(token.to_string());
+    authorized.authorization_id = None;
+    authorized.relay_url = Some(sync_transport::DEFAULT_RELAY_URL.to_string());
+    Ok(authorized)
 }
 
 /// Load the provider secret from the credential store.
@@ -1865,6 +1918,7 @@ fn setup_sync(
     profiles: &Profiles,
     vault: &Vault,
     request: SyncSetupRequest,
+    mfa: &MfaManager,
     progress: Option<ProgressCallback<'_>>,
 ) -> Result<SyncSetupResult, String> {
     let _guard = manager
@@ -1885,6 +1939,7 @@ fn setup_sync(
                 .to_string(),
         );
     }
+    let request = apply_setup_authorization(&request, mfa)?;
     match request.action.trim() {
         "create" => create_sync(manager, profiles, vault, &request, progress),
         "join" => join_sync(manager, profiles, vault, &request, progress),
@@ -2056,7 +2111,8 @@ pub async fn sync_setup(
             let manager = app.state::<SyncManager>();
             let profiles = app.state::<Profiles>();
             let vault = app.state::<Vault>();
-            setup_sync(&manager, &profiles, &vault, request, Some(&progress))
+            let mfa = app.state::<MfaManager>().inner().clone();
+            setup_sync(&manager, &profiles, &vault, request, &mfa, Some(&progress))
         };
         if let Err(error) = &result {
             let manager = app.state::<SyncManager>();
@@ -2180,6 +2236,7 @@ mod tests {
             webdav_url: None,
             username: None,
             secret: None,
+            authorization_id: None,
             relay_url: None,
             passphrase: "correct horse battery".into(),
             use_recovery_code: false,
@@ -2202,6 +2259,121 @@ mod tests {
             .to_zoned_datetime(jiff::tz::TimeZone::posix("MST7").unwrap())
             .unwrap();
         assert_eq!(stamp_at(&millis), "20261226T030405.120");
+    }
+
+    #[test]
+    fn setup_authorization_uses_one_use_relay_token_and_rejects_other_endpoints() {
+        let mfa = MfaManager::new();
+        let authorization_id =
+            mfa.store_authorization("device-token", sync_transport::DEFAULT_RELAY_URL);
+        let mut relay = request("relay");
+        relay.authorization_id = Some(authorization_id.clone());
+        relay.secret = None;
+        let resolved = apply_setup_authorization(&relay, &mfa).unwrap();
+        assert_eq!(resolved.secret.as_deref(), Some("device-token"));
+        assert_eq!(resolved.authorization_id, None);
+        assert_eq!(
+            resolved.relay_url.as_deref(),
+            Some(sync_transport::DEFAULT_RELAY_URL)
+        );
+        let reused = apply_setup_authorization(&relay, &mfa).unwrap_err();
+        assert!(reused.contains("expired or was already used"), "{reused}");
+
+        let mut both = request("relay");
+        both.authorization_id = Some(
+            mfa.store_authorization("unused-token", sync_transport::DEFAULT_RELAY_URL),
+        );
+        both.secret = Some("account-key".into());
+        let error = apply_setup_authorization(&both, &mfa).unwrap_err();
+        assert!(error.contains("either the account key or MFA sign-in"), "{error}");
+
+        let mut custom = request("relay");
+        custom.authorization_id = Some(
+            mfa.store_authorization("custom-token", sync_transport::DEFAULT_RELAY_URL),
+        );
+        custom.relay_url = Some("http://localhost:8787/".into());
+        let error = apply_setup_authorization(&custom, &mfa).unwrap_err();
+        assert!(error.contains("only be used with the Sungrazer Sync server"), "{error}");
+
+        let mut webdav = request("webdav");
+        webdav.authorization_id = Some(
+            mfa.store_authorization("webdav-token", sync_transport::DEFAULT_RELAY_URL),
+        );
+        let error = apply_setup_authorization(&webdav, &mfa).unwrap_err();
+        assert!(error.contains("only be used with the Sungrazer Sync server"), "{error}");
+    }
+
+    #[test]
+    fn mfa_authorization_token_is_stored_as_relay_token_and_rolled_back_on_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let mfa = MfaManager::new();
+
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base);
+        let mut create = request("relay");
+        create.authorization_id = Some(
+            mfa.store_authorization("device-token", sync_transport::DEFAULT_RELAY_URL),
+        );
+        create.secret = None;
+        let authorized = apply_setup_authorization(&create, &mfa).unwrap();
+        let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let transport = FakeTransport::new(None, None);
+        let created = create_sync_with_backend_and_transport(
+            &manager, &profiles, &vault, &authorized, None, &backend, &transport,
+        )
+        .unwrap();
+        assert!(created.recovery_code.is_some());
+        let stored = backend.0.borrow();
+        assert_eq!(
+            stored.get(KEY_RELAY_TOKEN).map(String::as_str),
+            Some("device-token"),
+            "the MFA device token becomes the relay credential"
+        );
+        assert!(!stored.contains_key(KEY_WEBDAV_PASSWORD));
+        assert!(stored.contains_key(KEY_DATA_KEY));
+        drop(stored);
+        let config = load_config(&manager).unwrap().unwrap();
+        assert_eq!(config.provider.provider, "relay");
+        assert_eq!(
+            config.provider.relay_url.as_deref(),
+            Some(sync_transport::DEFAULT_RELAY_URL)
+        );
+
+        let base_b = directory.path().join("b");
+        fs::create_dir_all(&base_b).unwrap();
+        let manager_b = SyncManager::new(base_b.clone());
+        let profiles_b = Profiles::new(base_b.clone());
+        let vault_b = Vault::new(base_b);
+        let mut failing = request("relay");
+        failing.authorization_id = Some(
+            mfa.store_authorization("new-device-token", sync_transport::DEFAULT_RELAY_URL),
+        );
+        failing.secret = None;
+        let authorized = apply_setup_authorization(&failing, &mfa).unwrap();
+        let backend_b = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::from([
+            (KEY_DATA_KEY.to_string(), "old-key".to_string()),
+            (KEY_RELAY_TOKEN.to_string(), "old-device-token".to_string()),
+        ])));
+        let transport_b = FakeTransport::new(None, Some("upload failed"));
+        let error = create_sync_with_backend_and_transport(
+            &manager_b, &profiles_b, &vault_b, &authorized, None, &backend_b, &transport_b,
+        )
+        .unwrap_err();
+        assert!(error.contains("upload failed"), "unexpected error: {error}");
+        let stored = backend_b.0.borrow();
+        assert_eq!(
+            stored.get(KEY_DATA_KEY).map(String::as_str),
+            Some("old-key")
+        );
+        assert_eq!(
+            stored.get(KEY_RELAY_TOKEN).map(String::as_str),
+            Some("old-device-token"),
+            "a failed upload restores the previous relay credential"
+        );
+        assert!(load_config(&manager_b).unwrap().is_none());
     }
 
     #[test]

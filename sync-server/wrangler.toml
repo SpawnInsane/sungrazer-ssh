@@ -14,8 +14,12 @@ database_id = "21407bdd-6d19-44d9-a295-83be16436380"
 PUBLIC_URL = "https://sync.sungrazer.dev"
 # MFA stays off by default. Even when it is off, accounts with an active MFA
 # factor reject their account key on /v1/doc and must use an authorized device
-# token. Public enrollment is not available yet. Set to "true" only with
-# MFA_ENCRYPTION_KEY (32 random bytes, base64url) stored as a Worker secret.
+# token. Set to "true" only with MFA_ENCRYPTION_KEY (32 random bytes,
+# base64url) stored as a Worker secret.
 MFA_ENABLED = "false"
+# Public MFA enrollment is a separate switch: it requires both MFA_ENABLED and
+# MFA_ENROLLMENT_ENABLED to be exactly "true". Keep this off until enrollment
+# is ready to accept traffic.
+MFA_ENROLLMENT_ENABLED = "false"
 STRIPE_PRICE_ID = "price_1UqIvYGG0GgBzHzY2Q30IgJU"
 STRIPE_PORTAL_CONFIGURATION_ID = "bpc_1UqJCJGG0GgBzHzYlyGFRLon"

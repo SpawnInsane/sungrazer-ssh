@@ -31,6 +31,7 @@ mod sftp;
 mod ssh;
 mod sync;
 mod sync_crypto;
+mod sync_mfa;
 mod sync_model;
 mod sync_transport;
 mod sync_workspace;
@@ -72,6 +73,7 @@ fn main() {
         .manage(ssh::Sessions::default())
         .manage(sftp::Transfers::default())
         .manage(session_login::LoginPrompts::default())
+        .manage(sync_mfa::MfaManager::new())
         .setup(|app| {
             let directory = app.path().app_data_dir()?;
             // Diagnostics come first so a failure in the steps below is on
@@ -161,6 +163,7 @@ fn main() {
             mcp::mcp_approve,
             sync::sync_status,
             sync::sync_setup,
+            sync_mfa::sync_mfa,
             sync::sync_now,
             sync::sync_disconnect,
             sync::sync_pick_folder,

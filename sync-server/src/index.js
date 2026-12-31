@@ -1143,13 +1143,24 @@ export function createWorker(config = {}) {
     return jsonResponse(200, { url: session.url });
   }
 
-  async function readSmallJsonBody(request) {
-    if (request.headers.get('Content-Length') && Number(request.headers.get('Content-Length')) > 4096) {
+  async function readSmallJsonBody(request, { allowEmpty = false } = {}) {
+    const declared = request.headers.get('Content-Length');
+    if (declared && Number(declared) > 4096) {
       return { error: jsonNoStore(413, { error: 'payload too large' }) };
     }
+    let text;
+    try {
+      text = await request.text();
+    } catch {
+      return { error: jsonNoStore(400, { error: 'invalid body' }) };
+    }
+    if (text.length > 4096) {
+      return { error: jsonNoStore(413, { error: 'payload too large' }) };
+    }
+    if (allowEmpty && text.trim() === '') return { body: {} };
     let body;
     try {
-      body = await request.json();
+      body = JSON.parse(text);
     } catch {
       return { error: jsonNoStore(400, { error: 'invalid JSON' }) };
     }
@@ -1237,6 +1248,79 @@ export function createWorker(config = {}) {
     }
   }
 
+  // Enrollment requests are authenticated with the account key only. The
+  // feature flags are checked before any body is parsed, so a closed
+  // deployment answers 403 deterministically and never touches pending state.
+  async function authenticateEnrollment(request) {
+    const auth = await authenticateAccount(request);
+    if (auth.error) return { error: jsonNoStore(401, { error: 'unauthorized' }) };
+    try {
+      mfa.assertEnrollmentEnabled();
+    } catch (error) {
+      return { error: mfaErrorResponse(error) };
+    }
+    return { account: auth.account };
+  }
+
+  async function handleAuthEnrollStart(request) {
+    if (request.method !== 'POST') return jsonNoStore(405, { error: 'method not allowed' });
+    const auth = await authenticateEnrollment(request);
+    if (auth.error) return auth.error;
+    const parsed = await readSmallJsonBody(request, { allowEmpty: true });
+    if (parsed.error) return parsed.error;
+    try {
+      const result = await mfa.beginEnrollment({
+        account: auth.account,
+        ip: clientIp(request)
+      });
+      // The authenticator secret is only released by /v1/auth/enroll/email
+      // after the emailed confirmation code is exchanged.
+      return jsonNoStore(200, { enrollmentId: result.enrollmentId });
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+  }
+
+  async function handleAuthEnrollEmail(request) {
+    if (request.method !== 'POST') return jsonNoStore(405, { error: 'method not allowed' });
+    const auth = await authenticateEnrollment(request);
+    if (auth.error) return auth.error;
+    const parsed = await readSmallJsonBody(request);
+    if (parsed.error) return parsed.error;
+    try {
+      const result = await mfa.verifyEmailChallenge({
+        account: auth.account,
+        enrollmentId: parsed.body.enrollmentId,
+        token: parsed.body.token,
+        ip: clientIp(request)
+      });
+      return jsonNoStore(200, { secret: result.secret });
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+  }
+
+  async function handleAuthEnrollConfirm(request) {
+    if (request.method !== 'POST') return jsonNoStore(405, { error: 'method not allowed' });
+    const auth = await authenticateEnrollment(request);
+    if (auth.error) return auth.error;
+    const parsed = await readSmallJsonBody(request);
+    if (parsed.error) return parsed.error;
+    try {
+      const result = await mfa.confirmEnrollment({
+        account: auth.account,
+        enrollmentId: parsed.body.enrollmentId,
+        code: parsed.body.code,
+        ip: clientIp(request)
+      });
+      // Confirmation never signs the caller in; the response only carries the
+      // one-time recovery codes.
+      return jsonNoStore(200, { recoveryCodes: result.recoveryCodes });
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+  }
+
   async function route(request, url) {
     const path = url.pathname;
 
@@ -1244,6 +1328,9 @@ export function createWorker(config = {}) {
     if (path === '/v1/doc') return handleDoc(request);
     if (path === '/v1/auth/login') return handleAuthLogin(request);
     if (path === '/v1/auth/login/verify') return handleAuthVerify(request);
+    if (path === '/v1/auth/enroll/start') return handleAuthEnrollStart(request);
+    if (path === '/v1/auth/enroll/email') return handleAuthEnrollEmail(request);
+    if (path === '/v1/auth/enroll/confirm') return handleAuthEnrollConfirm(request);
     if (path === '/v1/auth/devices') return handleAuthDevices(request);
     if (path === '/v1/auth/devices/revoke') return handleAuthRevoke(request);
     if (path === '/v1/auth/logout') return handleAuthLogout(request);

@@ -3566,6 +3566,7 @@ const syncSettings = bindSyncSettings({
     await flushWorkspaceSettingChanges();
     return runSyncWithProgress("Setting up sync", () => desktop.syncSetup(request));
   },
+  syncMfa: (request) => desktop.syncMfa(request),
   syncNow: async () => {
     await flushWorkspaceSettingChanges();
     return runSyncWithProgress("Syncing", () => desktop.syncNow());

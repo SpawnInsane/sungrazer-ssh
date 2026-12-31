@@ -388,6 +388,21 @@ changed `agent.md` policy waits in **Settings → AI Agent**. Local backups of
 Losing both passphrase and recovery code is unrecoverable. **Disconnect**
 removes sync keys while keeping the local library, logins, and settings.
 
+Sungrazer Sync accounts can also enable authenticator-app MFA where the relay
+turns it on. In **Settings → Sync**, **Set up MFA** asks for the account key,
+emails a confirmation code to the account address, renders a QR code locally
+(plus a manual key), verifies a six-digit code, and shows ten one-time recovery
+codes once. Confirmation does not sign the computer in: use **Sign in with MFA**
+with an authenticator or recovery code to authorize it, then create or join the
+sync with that authorization instead of the account key. The authorization is
+kept in memory, is single-use, expires after five minutes, and only works with
+the Sungrazer Sync server. MFA applies to Sungrazer Sync only; cloud-folder and
+WebDAV sync are unchanged. If this computer is already connected with the
+account key when MFA is turned on, the relay stops accepting that key for sync:
+disconnect sync, then set up sync again and choose **Sign in with MFA**. MFA
+recovery codes only authorize a sign-in; they are separate from the sync
+recovery code and cannot decrypt data.
+
 See the [sync guide](https://docs.sungrazer.dev/sync) and
 [SECURITY.md](SECURITY.md) for the encryption and merge details.
 

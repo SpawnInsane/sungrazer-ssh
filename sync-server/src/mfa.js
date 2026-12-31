@@ -1,10 +1,11 @@
-// Phase 1 internal MFA service. There are intentionally no HTTP routes here:
-// callers must authenticate the account before invoking these methods, and
-// public enrollment waits for the device-authorization flow in Phase 2.
+// Internal MFA service. Callers must authenticate the account before invoking
+// these methods; HTTP routes live in index.js.
 //
 // Every method fails closed unless MFA_ENABLED is exactly 'true' and
-// MFA_ENCRYPTION_KEY is a canonical 32-byte base64url key. Secrets and tokens
-// are never logged or returned in errors; they are stored sealed or hashed.
+// MFA_ENCRYPTION_KEY is a canonical 32-byte base64url key. Enrollment methods
+// additionally require MFA_ENROLLMENT_ENABLED to be exactly 'true'. Secrets
+// and tokens are never logged or returned in errors; they are stored sealed
+// or hashed.
 
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -143,6 +144,20 @@ export function createMfaService(config = {}) {
     return env.MFA_ENCRYPTION_KEY;
   }
 
+  // Enrollment is a separate switch from login/verification so operators can
+  // keep MFA login on while public enrollment stays closed (or turn both off).
+  function requireEnrollmentReady() {
+    const key = requireReady();
+    if (env.MFA_ENROLLMENT_ENABLED !== 'true') {
+      throw new MfaError('mfa_enrollment_disabled', 'MFA enrollment is disabled', 403);
+    }
+    return key;
+  }
+
+  function assertEnrollmentEnabled() {
+    requireEnrollmentReady();
+  }
+
   async function resolveAccount(account) {
     const id = typeof account === 'string'
       ? account
@@ -229,7 +244,7 @@ export function createMfaService(config = {}) {
   }
 
   async function beginEnrollment({ account, ip } = {}) {
-    const key = requireReady();
+    const key = requireEnrollmentReady();
     const stored = await resolveAccount(account);
     const recipient = typeof stored.email === 'string' ? stored.email.trim() : '';
     if (!recipient || recipient.length > 254 || /\s/.test(recipient)) {
@@ -300,7 +315,7 @@ export function createMfaService(config = {}) {
   }
 
   async function verifyEmailChallenge({ account, enrollmentId, token, ip } = {}) {
-    requireReady();
+    const key = requireEnrollmentReady();
     const stored = await resolveAccount(account);
     if (
       typeof enrollmentId !== 'string' || enrollmentId.length === 0 || enrollmentId.length > 128 ||
@@ -337,11 +352,14 @@ export function createMfaService(config = {}) {
     if (!updated) {
       throw new MfaError('enrollment_expired', 'Enrollment has expired', 410);
     }
-    return { verified: true, enrollmentId: factor.id, expiresAt: updated.expiresAt };
+    // The authenticator secret is only revealed after the emailed one-time
+    // token is exchanged, so a pending enrollment alone leaks no secret.
+    const secret = await decryptFactorSecret(key, stored.id, updated);
+    return { verified: true, enrollmentId: factor.id, expiresAt: updated.expiresAt, secret };
   }
 
   async function confirmEnrollment({ account, enrollmentId, code, ip } = {}) {
-    const key = requireReady();
+    const key = requireEnrollmentReady();
     const stored = await resolveAccount(account);
     if (typeof enrollmentId !== 'string' || enrollmentId.length === 0 || enrollmentId.length > 128) {
       throw new MfaError('invalid_request', 'Enrollment id is required', 400);
@@ -621,6 +639,7 @@ export function createMfaService(config = {}) {
 
   return {
     getStatus,
+    assertEnrollmentEnabled,
     beginEnrollment,
     verifyEmailChallenge,
     confirmEnrollment,

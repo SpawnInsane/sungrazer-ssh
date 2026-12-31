@@ -56,6 +56,7 @@ function baseEnv(overrides = {}) {
   return {
     PUBLIC_URL: 'https://example.com',
     MFA_ENABLED: 'true',
+    MFA_ENROLLMENT_ENABLED: 'true',
     MFA_ENCRYPTION_KEY: randomBytes(32).toString('base64url'),
     MFA_ENROLLMENT_TTL_SECONDS: '600',
     MFA_EMAIL_CHALLENGE_TTL_SECONDS: '300',
@@ -717,7 +718,7 @@ for (const backend of BACKENDS) {
     assert.deepEqual(await (await ctx.worker(docRequest(device.deviceToken))).json(), { state: 'saved' });
   });
 
-  test(`${backend}: non-MFA accounts remain compatible with MFA enabled and no public enrollment exists`, async () => {
+  test(`${backend}: non-MFA accounts remain compatible with MFA enabled and unrelated MFA paths stay unexposed`, async () => {
     const ctx = setup(backend);
     const plain = await addAccount(ctx.storage, { id: 'acct_compat', key: 'compat-key' });
 
