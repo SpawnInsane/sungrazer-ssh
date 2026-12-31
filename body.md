@@ -1,4 +1,5 @@
 # Release notes
+- On Windows, resizing the app window with an open session now redraws terminal text cleanly instead of skipping or rearranging characters in earlier commands and output.
 - Release notes for a new release no longer repeat bullets from an earlier release when other pull requests merged into `develop` while that release was building.
 - End-to-end encrypted sync now carries all workspace settings and data — terminal preferences, workspace snapshots, scratchpad notes, connection defaults, device-library and sidebar layout, app theme and UI appearance, keyword sets, update preferences, keyboard shortcuts, custom terminal colour schemes, Command Dock commands and panel state, the button bar, and Command window history — and applies remote changes live to open windows. The terminal background image, session and diagnostic logs, `known_hosts`, saved-login bindings, local automation state, and open-tab startup state remain local-only.
 - The website's What's new section and the documentation changelog show only the release notes written for each release, without the auto-generated commit and pull-request list.

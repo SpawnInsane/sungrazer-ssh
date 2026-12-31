@@ -440,6 +440,12 @@ export async function sshCapabilities(): Promise<SshCapabilities | null> {
   return invoke("ssh_capabilities");
 }
 
+/** The host's Windows build number, or null on other platforms. */
+export function windowsBuildNumber(): Promise<number | null> {
+  if (!isTauri()) return Promise.resolve(null);
+  return invoke("windows_build_number");
+}
+
 export async function validateEndpoint(endpoint: Endpoint): Promise<Endpoint> {
   if (isTauri()) return invoke("validate_endpoint", { endpoint });
   if (endpoint.username.startsWith("-") || !/^[a-z0-9_.@-]*$/i.test(endpoint.username)) {

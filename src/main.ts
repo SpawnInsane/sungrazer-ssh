@@ -78,6 +78,8 @@ import {
   type BackgroundFit, type TerminalBackground,
 } from "./terminal-background";
 import { DEFAULT_BRIGHT_BOLD, DEFAULT_MINIMUM_CONTRAST_RATIO, colourSchemes } from "./terminal-schemes";
+import { conptyCompatibility, sessionUsesConpty, type ConptyCompatibility } from "./terminal-platform";
+import { beginConptyResize, finishConptyResize } from "./conpty-resize";
 import {
   createCustomScheme, EDITABLE_SLOTS, importScheme, isKnownScheme, MAX_CUSTOM_SCHEMES, mergeCustomSchemes, parseCustomSchemes,
   resetSchemeSlot, resolveSchemeWithCustom, schemeShareJson, setSchemeSlot, type CustomScheme, type EditableSlot,
@@ -87,6 +89,14 @@ import {
 // falls back to the local values when this is a browser preview or no sync is
 // configured, so the rest of startup is unchanged.
 await hydrateWorkspaceSettings();
+
+// ConPTY (the Windows pseudoconsole used by PTY-backed sessions) reflows and
+// repaints its own screen when the window resizes. Tell xterm.js so its reflow
+// and scrollback handling match instead of disagreeing with that repaint; null
+// on other platforms.
+const windowsPty: ConptyCompatibility | undefined = conptyCompatibility(
+  await desktop.windowsBuildNumber().catch(() => null),
+);
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 for (const item of document.querySelectorAll<HTMLElement>("[data-icon]")) {
@@ -830,18 +840,29 @@ function fitTerminals(focus = false) {
     if (session.pane.hidden) continue;
     const { columns, rows } = session.endpoint?.terminal ?? {};
     if (columns == null && rows == null) {
-      session.fit.fit();
+      resizeSessionTerminal(session, () => session.fit.fit());
     } else {
       const fitted = session.fit.proposeDimensions();
       const nextCols = columns ?? (fitted ? Math.min(fitted.cols, 1000) : session.terminal.cols);
       const nextRows = rows ?? (fitted ? Math.min(fitted.rows, 500) : session.terminal.rows);
       if (Number.isInteger(nextCols) && Number.isInteger(nextRows)
         && (nextCols !== session.terminal.cols || nextRows !== session.terminal.rows)) {
-        session.terminal.resize(nextCols, nextRows);
+        resizeSessionTerminal(session, () => session.terminal.resize(nextCols, nextRows));
       }
     }
   }
   if (focus) active?.terminal.focus();
+}
+
+/** Resize a terminal while keeping ConPTY's repaint aligned with xterm's reflow. */
+function resizeSessionTerminal(session: Session, resize: () => void) {
+  const guard = beginConptyResize(session.terminal);
+  resize();
+  finishConptyResize(
+    session.terminal,
+    guard,
+    session.highlight.atBoundary() ? (data) => session.terminal.write(data) : null,
+  );
 }
 
 function queueInput(session: Session, bytes: Uint8Array) {
@@ -993,6 +1014,7 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
     ...terminalOptions(endpoint),
     cols: columns ?? 80,
     rows: rows ?? 24,
+    ...(windowsPty && sessionUsesConpty(kind) ? { windowsPty } : {}),
     allowProposedApi: true, // xterm's search addon uses terminal decorations.
   });
   const fit = new FitAddon();

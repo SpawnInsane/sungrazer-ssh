@@ -10,6 +10,7 @@ mod diagnostics;
 mod exports;
 mod known_hosts;
 mod logging;
+mod platform;
 mod post_quantum;
 mod profiles;
 mod settings_export;
@@ -113,6 +114,7 @@ fn main() {
             known_hosts::list_known_hosts,
             known_hosts::remove_known_host,
             post_quantum::ssh_capabilities,
+            platform::windows_build_number,
             ssh::validate_endpoint,
             ssh::start_session,
             ssh::start_network_session,
