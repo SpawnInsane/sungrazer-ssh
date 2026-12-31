@@ -20,7 +20,7 @@ Sungrazer SSH is a Tauri 2 desktop client for SSH, SFTP, Telnet, raw TCP, and se
 
 | Path | Purpose |
 |---|---|
-| `docs-site/content/` | Published Markdown pages (ai-agents.md, architecture.md, changelog.md, contributing.md, cli.md, devices.md, getting-started.md, index.md, security.md, sessions.md, troubleshooting.md) |
+| `docs-site/content/` | Published Markdown pages (agent.md, ai-agents.md, architecture.md, changelog.md, contributing.md, cli.md, devices.md, getting-started.md, index.md, security.md, sessions.md, troubleshooting.md) |
 | `src/` | TypeScript frontend source + `*.test.ts` unit tests |
 | `src-tauri/` | Rust backend (Cargo.toml, cli.rs, vault.rs, ssh.rs, diagnostics.rs, etc.) |
 | `.github/workflows/` | CI: `ai-review.yml`, `branch-flow.yml`, `build-installers.yml`, `bumpversion.yml`, `codeql.yml`, `deploy-website.yml`, `pre-release.yml`, `sync-release-version.yml`, `website.yml` |
@@ -143,6 +143,7 @@ Filters match a device name, folder path, or `folder/name` and support `*` (any 
 - [Command-line reference](cli.md) — headless export and import switches
 - [Device library](devices.md) — folders, import/export, credentials, connection defaults, key exchange
 - [Sessions & Tabs](sessions.md) — tabs, layouts, snapshots, command window, logging, keyword highlighting, known hosts, logon automation, terminal emulations
+- [AI agent](agent.md) — provider profiles, agent.md policy and instructions, autonomy modes, and the read-only agent dock
 - [Getting started](getting-started.md) — install, add first devices, connect, workspace layout
 - [Troubleshooting](troubleshooting.md) — common fixes grounded in code and README
 - [Contributing](contributing.md) — branch flow, commit signing, release-note rules, CI workflows, how to report issues

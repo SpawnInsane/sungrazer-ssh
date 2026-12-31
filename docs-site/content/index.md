@@ -28,6 +28,10 @@ It is built with [Tauri 2](https://v2.tauri.app/), a Rust backend, and an [xterm
     <strong>Security model</strong>
     <span>Credential vault, export encryption, host keys, post-quantum key exchange, signed updates.</span>
   </a>
+  <a class="doc-card" href="agent">
+    <strong>AI agent</strong>
+    <span>Provider profiles, the agent.md policy and instructions file, autonomy badge, and the read-only agent dock.</span>
+  </a>
   <a class="doc-card" href="architecture">
     <strong>Architecture</strong>
     <span>How the frontend, Rust backend, IPC surface, and on-disk data fit together.</span>

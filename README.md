@@ -53,6 +53,7 @@ backend is Rust with Tauri 2 and the terminal front end is xterm.js.
 - [Terminal emulation](#terminal-emulation)
 - [Credentials](#credentials)
 - [Sync across computers](#sync-across-computers)
+- [AI agent](#ai-agent)
 - [Legacy host keys](#legacy-host-keys)
 - [Post-quantum key exchange](#post-quantum-key-exchange)
 - [Updates](#updates)
@@ -146,7 +147,7 @@ The workspace header carries a **gear** button, a **Tools** menu, and a **Find**
 button. The gear opens a Settings window with a scrollable list of sections and a
 search field pinned at the top of that list; the sections are Terminal,
 Keyboard shortcuts, Connection defaults, Command Dock, Keyword highlighting,
-Credential vault, Known hosts, Sync, Import and export, Diagnostics, and Updates. Open it with the gear button or
+Credential vault, Known hosts, Sync, AI agent, Import and export, Diagnostics, and Updates. Open it with the gear button or
 **Ctrl+,**; terminal settings apply immediately. **Tools** holds the actions that
 work on the current workspace: local shells, serial consoles, the command
 window, the byte inspector, the input composer, session logs, transcripts, and
@@ -734,6 +735,44 @@ keeping the local device library, saved logins, and workspace settings. Losing
 both the passphrase and the recovery code is unrecoverable; no key is stored
 on the server. The [security model](SECURITY.md) describes the encryption and
 transport checks.
+
+## AI agent
+
+Open **Settings → AI agent** to configure an optional assistant that works
+alongside an open SSH session.
+
+- **Providers.** Add a provider profile with a label, profile type (**Chat
+  completions**, **Messages**, or **Custom endpoint**), base URL, and model.
+  **Fetch models** queries the endpoint's model list, **Test connection** sends
+  one minimal request, and **Set active** chooses the profile the agent uses.
+  The API key is saved to the operating system credential store under the
+  agent service, is write-only from the settings pane and is never shown again
+  after saving; **Clear key** removes it and **Delete** removes the profile.
+- **Instructions.** The instructions file `agent.md` lives in the app config
+  directory beside `agent.json`. Create a template, open the file, or edit it
+  in Settings and select **Save instructions**. Its frontmatter is a policy the
+  Rust backend validates fail-closed: `version: 1`, `autonomy` (`read-only`,
+  `confirm`, or `auto`), `tools`, and `commands` with `allow`, `ask`, and `deny`
+  glob-command patterns. A command matching any `deny` pattern is refused even
+  when an `allow` pattern also matches. The Markdown body is guidance for the
+  model.
+- **Agent dock.** Open the dock from the workspace header. It attaches to the
+  open SSH tab only on an explicit action — sending the first message or
+  choosing **Attach to active tab** — and starting an attachment begins a fresh
+  conversation. The dock shows the policy autonomy badge and a card for each
+  tool call, and **Stop** cancels the current turn. Switching tabs does not
+  retarget the conversation; closing the attached session ends it, and
+  conversations are kept in memory only.
+- **Current scope is read-only.** The only tool exposed in this version is
+  `read_terminal`, which returns recent output from the attached session.
+  Commands, approvals, and `run_command` are not available yet; any other tool
+  request is refused in Rust.
+
+Using the agent sends your messages, the `agent.md` instructions, and terminal
+output returned by `read_terminal` from the Rust backend to the provider
+endpoint you configured. Do not put credentials in `agent.md`. The
+[AI agent guide](https://docs.sungrazer.dev/agent) covers autonomy modes,
+matching rules, and the dock in more detail.
 
 ## Legacy host keys
 
