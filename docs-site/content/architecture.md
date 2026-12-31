@@ -56,6 +56,7 @@ Terminal output is captured in a background thread (`ssh-output`), chunked into 
 | `src-tauri/src/sync_workspace.rs` | Workspace settings store (`workspace-sync.json`), fixed logical workspace keys, UTF-8 JSON validation up to 384 KiB |
 | `src-tauri/src/telnet.rs` | Telnet negotiation codec (`TelnetCodec`) for RFC‑854 option negotiation |
 | `src-tauri/src/sftp.rs` | File transfer channel: `ssh -s … sftp` over pipes, SFTP v3 client, browse/queue/edit IPC commands (`sftp_*`) |
+| `src-tauri/capabilities/default.json` | Main-window Tauri capability: Tauri event listen/unlisten only (transfer sign-in prompts and sync progress) |
 | `src-tauri/src/logging.rs` | Per-session log writers (`LogWriter`), stamped filenames, redacted credential values |
 | `src-tauri/src/updates.rs` | In-place signed releases: `manifest_endpoint()`, `check_for_update()`, `install_update()`, `restart_app()` |
 | `src/main.ts` / `src/workspace.ts` | Webview preferences in `localStorage` — `keys.settings` (`sungrazer-ssh-terminal-v1`), `keys.snapshots`, `keys.notes`, `keys.reopen`, `keys.defaults`, `keys.deviceLibrary`, `keys.sidebar`, `keys.appTheme`, `keys.appAccent`, `keys.ui`, `keys.keywords`, `keys.updates`, `keys.shortcuts`, `keys.customSchemes`, `keys.commands`, `keys.commandDock`, `keys.buttonBar`, `keys.commandHistory` |

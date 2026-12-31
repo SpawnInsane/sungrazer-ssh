@@ -12,3 +12,4 @@
 - An optional MCP server in Settings → MCP Server lets an external AI agent harness use the app's terminal tools on open SSH sessions over a loopback connection, with the same agent.md policy and approval cards; `sungrazer-ssh --mcp` bridges stdio clients. The server is off by default and requires its own bearer token.
 - Added a File transfer pane for SSH and SFTP sessions: browse remote folders, queue uploads and downloads with progress, cancel, resume, and retry, and edit remote files locally with a diff and checksum-verified save-back.
 - File transfer now signs in manual SSH and SFTP sessions: password, key-passphrase, and keyboard-interactive/MFA prompts appear in an in-app dialog instead of failing with Permission denied.
+- The File transfer sign-in prompt now reaches the desktop window, and workspace sync progress events are delivered again: the main window is granted Tauri event listening only.
