@@ -67,8 +67,7 @@ impl ProfileFields {
     /// Whether two profiles describe the same connection target, so a local
     /// saved-login binding can stay attached across an update.
     fn same_connection_target(&self, other: &Self) -> bool {
-        self.protocol == other.protocol
-            && self.endpoint.same_connection_target(&other.endpoint)
+        self.protocol == other.protocol && self.endpoint.same_connection_target(&other.endpoint)
     }
 
     /// Adopt synced logon automation without letting the record arm it on this
@@ -386,7 +385,12 @@ impl Profiles {
                 if ids.is_empty() {
                     return Err("Select at least one device to export.".into());
                 }
-                if all.iter().filter(|profile| ids.contains(&profile.id)).count() != ids.len() {
+                if all
+                    .iter()
+                    .filter(|profile| ids.contains(&profile.id))
+                    .count()
+                    != ids.len()
+                {
                     return Err(
                         "One or more selected devices no longer exist. Refresh the device list and try again."
                             .into(),
@@ -462,13 +466,20 @@ impl Profiles {
     }
 
     /// Import the devices of a version-1 backup. Version-2 backups carry
-    /// encrypted saved logins that only the desktop app can decrypt, so the CLI
-    /// rejects them instead of silently dropping the credentials.
+    /// encrypted saved logins and version-3 backups may also carry encrypted AI
+    /// agent settings; only the desktop app can decrypt those, so the CLI
+    /// rejects them instead of silently dropping the encrypted blocks.
     /// Returns `(added, skipped)`.
     pub fn import_backup(&self, path: &Path) -> Result<(usize, usize), String> {
         let bytes = fs::read(path).map_err(|err| format!("Could not read the backup: {err}"))?;
         let backup: Backup = serde_json::from_slice(&bytes)
             .map_err(|_| "Choose a Sungrazer SSH device backup.".to_string())?;
+        if backup.version == 3 {
+            return Err(
+                "This backup includes AI agent settings or saved logins that only the Sungrazer SSH desktop app can restore. Import it in the desktop app."
+                    .into(),
+            );
+        }
         if backup.version == 2 {
             return Err(
                 "This backup includes saved logins. Import it in the Sungrazer SSH desktop app so it can ask for the backup passphrase."
@@ -573,8 +584,7 @@ impl Profiles {
                 // was using only while the connection target stays the same, so
                 // a remote edit cannot redirect the stored password elsewhere.
                 if existing.fields.same_connection_target(&profile.fields) {
-                    profile.fields.endpoint.credential_id =
-                        existing.fields.endpoint.credential_id;
+                    profile.fields.endpoint.credential_id = existing.fields.endpoint.credential_id;
                 }
                 if existing.fields != profile.fields {
                     existing.fields = profile.fields;
@@ -1002,7 +1012,9 @@ mod tests {
             "id": other, "name": "Edge", "group": "", "host": "10.0.0.9", "username": "netops"
         }))
         .unwrap();
-        store.apply_sync(vec![(other, other_payload)], vec![]).unwrap();
+        store
+            .apply_sync(vec![(other, other_payload)], vec![])
+            .unwrap();
         store.apply_sync(vec![], vec![id]).unwrap();
         let snapshot = store.sync_snapshot().unwrap();
         assert_eq!(snapshot.len(), 1);
@@ -1273,10 +1285,7 @@ mod tests {
         // operator's local enable decision, even if the remote payload is armed.
         store
             .apply_sync(
-                vec![(
-                    id,
-                    device(id, "Core renamed", "10.0.0.1", &initial_logon),
-                )],
+                vec![(id, device(id, "Core renamed", "10.0.0.1", &initial_logon))],
                 vec![],
             )
             .unwrap();
@@ -1347,9 +1356,7 @@ mod tests {
             "username": "operator", "port": 2222, "protocol": "ssh"
         }))
         .unwrap();
-        store
-            .apply_sync(vec![(id, without_logon)], vec![])
-            .unwrap();
+        store.apply_sync(vec![(id, without_logon)], vec![]).unwrap();
         assert!(
             !store.read().unwrap()[0]
                 .fields
@@ -1447,12 +1454,9 @@ mod tests {
         assert_eq!(moved[1].fields.group, "Network/Sites/Routers");
         assert_eq!(moved[1].id, profiles[1].id);
         assert!(delete_folders(&store, vec!["/".into()], vec![]).is_err());
-        assert!(delete_folders(
-            &store,
-            vec!["Network / Sites".into()],
-            vec![profiles[0].id]
-        )
-        .is_err());
+        assert!(
+            delete_folders(&store, vec!["Network / Sites".into()], vec![profiles[0].id]).is_err()
+        );
         assert_eq!(store.read().unwrap().len(), 4);
         let remaining = delete_folders(
             &store,
@@ -1640,16 +1644,67 @@ mod tests {
         let redacted = store.export_devices(None, true).unwrap();
         assert!(redacted[0].fields.get("username").is_none());
         assert!(redacted[0].fields["options"].get("identityFile").is_none());
-        assert!(redacted[0].fields["options"].get("certificateFile").is_none());
+        assert!(
+            redacted[0].fields["options"]
+                .get("certificateFile")
+                .is_none()
+        );
         assert!(redacted[0].fields["options"].get("jumpHost").is_none());
         assert_eq!(redacted[0].fields["options"]["compression"], true);
 
-        assert!(store.export_devices(Some(&HashSet::from([id])), false).is_ok());
+        assert!(
+            store
+                .export_devices(Some(&HashSet::from([id])), false)
+                .is_ok()
+        );
         assert!(store.export_devices(Some(&HashSet::new()), false).is_err());
         assert!(
             store
                 .export_devices(Some(&HashSet::from([Uuid::new_v4()])), false)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn backup_import_rejects_version_three_with_a_desktop_app_hint() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let path = directory.path().join("backup.json");
+        fs::write(
+            &path,
+            r#"{
+                "version": 3,
+                "devices": [
+                    {"name": "Core", "group": "Lab", "host": "core.example", "username": "", "credentialKey": "backup:login:1"}
+                ],
+                "agent": {"format": "sungrazer-agent", "version": 1}
+            }"#,
+        )
+        .unwrap();
+        let error = store.import_backup(&path).unwrap_err();
+        assert!(
+            error.contains("AI agent settings"),
+            "error explains why: {error}"
+        );
+        assert!(
+            error.contains("desktop app"),
+            "error points to the desktop app: {error}"
+        );
+        assert!(store.summarize().unwrap().is_empty());
+    }
+
+    #[test]
+    fn backup_import_rejects_unknown_versions_other_than_one_two_or_three() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let path = directory.path().join("backup.json");
+        fs::write(&path, r#"{"version": 4, "devices": []}"#).unwrap();
+        let error = store.import_backup(&path).unwrap_err();
+        assert_eq!(
+            error,
+            "Choose a Sungrazer SSH device backup with version 1."
+        );
+        fs::write(&path, "not json").unwrap();
+        assert!(store.import_backup(&path).is_err());
     }
 }
