@@ -1,6 +1,6 @@
 ---
 title: AI agent
-description: Configure model provider profiles, write the agent.md instructions and policy file, and use the agent dock to read terminal output and run policy-checked commands with approval cards.
+description: Configure model provider profiles, write the agent.md instructions and policy file, use the agent dock to read terminal output and run policy-checked commands with approval cards, and optionally include agent settings in sync and encrypted backups.
 order: 36
 section: Guide
 ---
@@ -31,7 +31,7 @@ Open **Settings → AI agent**. A provider profile holds a label, a profile type
 - **Fetch models** queries the endpoint's model list into the model field when the profile type supports it. **Test connection** sends one minimal request and reports the result.
 - **Save provider** stores the profile in `agent.json` beside the other app config as non-secret metadata: profile id, label, protocol schema, base URL, and model.
 - **Set active** chooses the profile the agent uses. **Delete** removes a profile and its saved key.
-- The **API key** is written to the operating system credential store under the dedicated agent service and is write-only from the page: it is never shown again after saving and never appears in `agent.json`, logs, exports, or error messages. **Clear key** removes it. The Rust backend reads it from the credential store only when a request is being made, and the web view never contacts the provider.
+- The **API key** is written to the operating system credential store under the dedicated agent service and is write-only from the page: it is never shown again after saving and never appears in `agent.json`, logs, or error messages. It leaves the computer only through the encrypted sync or device backup you opt in to below. **Clear key** removes it. The Rust backend reads it from the credential store only when a request is being made, and the web view never contacts the provider.
 
 ## The instructions file
 
@@ -131,7 +131,7 @@ The dock belongs to one conversation and one attached session. Switching tabs do
 
 When you send a message, the operator messages, the `agent.md` instructions, terminal output returned by `read_terminal`, and command output returned by `run_command` are sent from the Rust backend to the provider endpoint you configured. Provider requests go directly from the backend to that endpoint, with redirects disabled so a key cannot be forwarded to another host; there is no relay or vendor-hosted middle layer. The settings page shows the egress notice, and nothing is sent until you send a message or choose **Test connection**. Diagnostics record only lifecycle outcomes and never prompts, instructions text, model output, command text, command output, or keys.
 
-`agent.md` is operator-authored configuration and is stored unencrypted, like logon automation text. It is not a secret; do not put credentials in it.
+`agent.md` is operator-authored configuration and is stored unencrypted on this computer, like logon automation text; when you opt in to sync or a device backup it is encrypted with the rest of the agent block. It is not a secret; do not put credentials in it.
 
 ## Device identification
 
@@ -155,11 +155,28 @@ Raw banner/MOTD text and the signature evidence that produced the match never en
 
 The dock shows an identity line such as `Show-style CLI 15.2 · detected by banner` or `Platform: unknown`, and a **Platform: auto** select that overrides the platform as **Show-style CLI**, **Display-style CLI**, or **Shell**. The operator's override always wins over detection. Identity and override are held in memory per session and are never written to disk, logged, exported, or synced. Detection only shapes the guidance text; it never widens what the policy allows.
 
+## Sync and backups
+
+Agent settings are off in sync and device backups by default. They travel only when you tick a separate checkbox, and the two channels are independent of the saved-login choices:
+
+- **Sync:** the Sync settings pane adds a second default-off checkbox, **Sync AI agent settings and API keys**, beside **Sync saved logins and passwords** in both create and join modes. The choice is fixed when the sync is created and authenticated into the sync key; a joining computer must tick the same box, and the join is refused with the same style of message as a saved-login mismatch. In the sync file the agent data is encrypted, and when you opt in the data travels as sealed `agent` records under the sync data key: one record for the provider profiles from `agent.json`, one for the `agent.md` text, and one record per provider profile for its API key.
+- **Export devices:** the export dialog adds a second default-off checkbox, **Include AI agent settings and API keys**, under **Include passwords and saved logins**. Ticking either checkbox reveals the passphrase fields and encrypts the backup, so API keys never appear in a plain version-1 backup. An agent block is encrypted with the same passphrase construction as saved logins (bcrypt-pbkdf, AES-256-CBC, HMAC-SHA256, its own export id and nonce); a backup that carries an agent block is version 3 and may also carry a saved-logins block.
+
+What travels is the provider profiles, the `agent.md` text, and the API keys; each key is written straight to each computer's operating system credential store and is never shown in the app or written to `agent.json`. Conversations and terminal transcripts never travel in sync or backups.
+
+### Pending policy review
+
+A synced `agent.md` policy block never arms itself. The policy block is the frontmatter — `version`, `autonomy`, `tools`, and the command lists. When an incoming policy block differs from the policy you approved on this computer, the synced file is stored as pending instead of being applied: the agent refuses to run, and **Settings → AI agent** shows a review banner listing the differences with **Confirm policy** and **Discard** buttons. Confirm policy adopts the incoming policy; Discard keeps the local approved policy. A change to the prose body with the same policy block applies normally. API keys pulled from sync are used only under the locally approved policy.
+
+### Restoring a backup
+
+Importing a version-3 backup in the desktop app asks for the passphrase once. Before anything agent-related is applied it shows a confirmation naming what will be restored and which local agent configuration it replaces; restored keys go straight to the credential store and are never displayed. Skipping the passphrase imports devices only and leaves local agent settings and keys untouched. Older readers — the command-line `--import` path and earlier app builds — reject a version-3 backup with a clear message instead of dropping the data.
+
 ## What this version does not do
 
 - The agent cannot execute programs on this computer, write files, edit the device library or settings, or act on a session other than the one it is attached to; `run_command` types only into the attached open SSH session.
 - Only an open SSH session can be attached. Local shell, serial, Telnet, and raw TCP sessions are not offered, and the agent cannot list sessions.
-- Agent settings (`agent.json`, `agent.md`, and API keys) are not yet included in sync or device backups; they stay on this computer. Conversations never travel.
+- Agent settings (`agent.json`, `agent.md`, and API keys) travel only when you opt in to the separate, default-off checkboxes in Sync settings or Export devices; otherwise they stay on this computer. Conversations never travel.
 - Conversations and terminal output reads stay in memory only; there is no saved conversation history.
 
-See the [Security model](security.md) for how keys and policy checks are handled, [Sessions & Tabs](sessions.md) for the workspace and Command Dock, and [Sync across computers](sync.md) for what sync carries today.
+See the [Security model](security.md) for how keys and policy checks are handled, [Sessions & Tabs](sessions.md) for the workspace and Command Dock, [Sync across computers](sync.md) for what sync carries and the AI agent checkbox, and [Device library](devices.md) for the export dialog and restore confirmation.

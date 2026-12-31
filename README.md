@@ -307,13 +307,23 @@ while it is open.
   backup. By default the backup holds devices only: no passwords and no local
   vault references. Check **Include passwords and saved logins** to add the
   passwords saved for the exported devices and every login in the credential
-  vault; the dialog then requires a passphrase of at least 8 characters and
-  encrypts the saved logins with it.
+  vault, or **Include AI agent settings and API keys** to add the agent
+  provider profiles, `agent.md`, and each profile's API key. Ticking either
+  checkbox requires a passphrase of at least 8 characters and encrypts the
+  backup, so API keys never appear in a plain backup.
+- A backup that includes AI agent settings is a version-3 backup (it may also
+  carry a saved-logins block). Older readers — the command-line import path and
+  earlier app builds — reject a version-3 backup with a clear message instead
+  of dropping the data.
 - Importing a backup that carries saved logins asks for that passphrase,
   restores the logins into the credential store, and relinks each device to its
-  saved login. Skipping the passphrase imports the devices without the saved
-  logins. Re-importing the same backup refreshes its logins instead of
-  duplicating them.
+  saved login. A version-3 backup with an agent block asks for the passphrase
+  once and, before anything agent-related is applied, shows a confirmation
+  naming what will be restored and which local agent configuration it replaces;
+  the keys go straight to the credential store and are never displayed.
+  Skipping the passphrase imports the devices without saved logins and leaves
+  local agent settings and keys untouched. Re-importing the same backup
+  refreshes its logins instead of duplicating them.
 - A backup written from the desktop app also carries the appearance settings —
   the app theme, accent colour, UI font size, line height, and density — and
   importing it applies them. An appearance block is validated strictly: unknown
@@ -361,8 +371,8 @@ Use a header row. The `host` column is required.
 **Manage devices** opens multiple profiles at once, or changes their
 description, folder, username, or port in bulk. **Export selected** shares just
 the selected profiles and omits usernames, key paths, and jump hosts by default.
-It opens the same export dialog, so saved logins can be included with a
-passphrase there too.
+It opens the same export dialog, so saved logins and AI agent settings can be
+included with a passphrase there too.
 
 ## Connection defaults
 
@@ -660,10 +670,13 @@ reserved for the paid option.
 
 To start, pick a provider, choose **Create a new sync**, enter a sync passphrase
 of at least 10 characters, and choose whether to **Sync saved logins and
-passwords**. The one-time recovery code is shown once; store it safely, because
-it is the only way to join another computer if you forget the passphrase. On
-the next computer, choose **Join an existing sync** at the same location and
-enter the passphrase, or the recovery code. Select **Sync now** to exchange
+passwords** and whether to **Sync AI agent settings and API keys** (both
+checkboxes are off by default and independent). The one-time recovery code is
+shown once; store it safely, because it is the only way to join another
+computer if you forget the passphrase. On the next computer, choose **Join an
+existing sync** at the same location and enter the passphrase, or the recovery
+code, and tick the same saved-login and AI agent choices — the join refuses a
+mismatch. Select **Sync now** to exchange
 changes; a ring-style progress window shows the current stage (checking the
 location, syncing records, uploading, finishing) and the pane shows the last
 result and how many records moved. The status line also shows **Workspace
@@ -688,9 +701,13 @@ other computers too. Before remote changes are applied, copies of
 `profiles.json`, `credentials.json`, and `workspace-sync.json` are saved under
 `sync/backups/` (the ten newest are kept).
 
-The sync document is version 3. Versions 1 and 2 remain readable; older clients
-cannot read a version-3 document. The limits stay at 1 MiB total and 5,000
-records, and each workspace asset is stored as valid JSON text up to 384 KiB.
+The sync document is version 4. Versions 1, 2, and 3 remain readable with AI
+agent settings treated as off; older clients cannot read a version-4 document.
+Both setup choices — saved logins and AI agent settings — are authenticated
+into the sync key and fixed when the sync is created, and a computer joining
+the sync must confirm the same choices. The limits stay at 1 MiB total and
+5,000 records, and each workspace asset is stored as valid JSON text up to
+384 KiB.
 
 Workspace settings and data synced as their own encrypted records:
 
@@ -730,6 +747,19 @@ capped at 384 KiB). Synced Command Dock entries can carry Run Script, Launch
 Application, or Credentials references, but they remain operator-initiated
 actions and never run automatically, and settings arriving from another
 computer cannot arm logon automation.
+
+When **Sync AI agent settings and API keys** is chosen when the sync is created,
+the agent provider profiles from `agent.json` (one record), the `agent.md` text
+(one record), and each provider profile's API key (one record each) travel as
+sealed agent records encrypted under the sync data key. Pulled keys are written
+straight to the operating system credential store and are never shown in the
+app or written to `agent.json`. Conversations and terminal transcripts never
+travel. A synced `agent.md` policy block never arms itself: when it differs
+from the policy approved on this computer it is held pending, the agent refuses
+to run, and **Settings → AI agent** shows a review banner with the differences
+and **Confirm policy** and **Discard** buttons; a prose-body change with the
+same policy applies normally, and keys are used only under the locally
+approved policy.
 **Disconnect** stops syncing on that computer and removes its sync key while
 keeping the local device library, saved logins, and workspace settings. Losing
 both the passphrase and the recovery code is unrecoverable; no key is stored
@@ -826,6 +856,44 @@ always wins over detection. Identity and override are held in memory per
 session and are never written to disk or synced, and detection never widens
 the agent policy.
 
+### Sync and backups
+
+AI agent settings are off in sync and backups by default and travel only when
+you tick a separate checkbox. In **Settings → Sync** the second checkbox
+**Sync AI agent settings and API keys** sits beside **Sync saved logins and
+passwords** in create and join modes. Its choice is fixed when the sync is
+created and a joining computer must tick the same box or the join is refused
+with the same style of message as saved logins; the saved-login and agent
+choices are independent. In the export dialog, **Include AI agent settings and
+API keys** sits under **Include passwords and saved logins**; ticking either
+checkbox reveals the passphrase fields and encrypts the backup, so API keys
+never appear in a plain backup.
+
+- **What travels:** the provider profiles from `agent.json` (one record), the
+  `agent.md` text (one record), and one record per provider profile for its
+  API key. In sync each record is sealed with XChaCha20-Poly1305 under the sync
+  data key; in a backup the agent block is encrypted under the backup
+  passphrase (bcrypt-pbkdf, AES-256-CBC, HMAC-SHA256) alongside any
+  saved-logins block. Pulled or restored keys are written straight to the OS
+  credential store and are never shown in the app or written to `agent.json`.
+- **Conversations never travel:** conversations and terminal transcripts are
+  never included in sync or backups.
+- **Pending policy review:** a synced `agent.md` policy block (version,
+  autonomy, tools, command lists) never arms itself. When the incoming policy
+  differs from the policy approved on this computer it is stored pending, the
+  agent refuses to run, and **Settings → AI agent** shows a review banner with
+  the differences and **Confirm policy** / **Discard** buttons. A prose-body
+  change with the same policy applies normally, and keys are used only under
+  the locally approved policy.
+- **Version-3 backups and restore confirmation:** a backup that includes AI
+  agent settings is version 3. Older readers — the command-line `--import`
+  path and earlier app builds — reject version 3 with a clear message instead
+  of dropping the data. Importing in the desktop app asks for the passphrase
+  once and, before anything agent-related is applied, shows a confirmation
+  naming what will be restored and which local agent configuration it
+  replaces; skipping the passphrase imports devices only and leaves local
+  agent settings and keys untouched.
+
 ## Legacy host keys
 
 Some older network devices present only an RSA host key signed with SHA-1
@@ -912,10 +980,10 @@ Filters match a device name, folder, or `folder/name` and support `*` and `?`.
 The command-line `--export` never includes passwords or local vault references;
 use the desktop export dialog to include saved logins protected by a passphrase.
 `--import` reads the devices from a version-1 backup and does not import saved
-logins. Version-2 (encrypted) backups are rejected with a message to use the
-desktop app. Set `SUNGRAZER_SSH_CONFIG_DIR` to point the headless switches at
-another device library. On Windows, run the executable from a terminal to see
-output.
+logins. Version-2 and version-3 (encrypted) backups are rejected with a message
+to use the desktop app. Set `SUNGRAZER_SSH_CONFIG_DIR` to point the headless
+switches at another device library. On Windows, run the executable from a
+terminal to see output.
 
 ## Security and license
 

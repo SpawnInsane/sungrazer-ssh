@@ -1,11 +1,11 @@
 ---
 title: Sync across computers
-description: Keep the device library, saved logins, and all workspace settings and data in step across computers with end-to-end encryption — free cloud-folder or WebDAV sync, or the Sungrazer Sync subscription.
+description: Keep the device library, saved logins, all workspace settings and data, and optionally AI agent settings in step across computers with end-to-end encryption — free cloud-folder or WebDAV sync, or the Sungrazer Sync subscription.
 order: 35
 section: Guide
 ---
 
-Sync is off until you set it up. **Settings → Sync** keeps the same device library, the same saved logins — when you choose — and all workspace settings and data on every computer you use. Everything is encrypted on your computer before it is uploaded; the sync passphrase never leaves the device.
+Sync is off until you set it up. **Settings → Sync** keeps the same device library, the same saved logins — when you choose — and all workspace settings and data on every computer you use; it can also carry your AI agent settings and API keys when you tick the separate, off-by-default checkbox. Everything is encrypted on your computer before it is uploaded; the sync passphrase never leaves the device.
 
 ## Choose where the encrypted file lives
 
@@ -17,13 +17,14 @@ Sync is off until you set it up. **Settings → Sync** keeps the same device lib
 
 The $5/month price for Sungrazer Sync only covers the cost of running the relay server. The cloud-folder and WebDAV options are free and do the same sync with the same end-to-end encryption — no sync feature is held back for the paid option.
 
-The file is a versioned JSON document (version 3) with a hard limit of 1 MiB and 5,000 records (devices, logins, and workspace settings combined). Versions 1 and 2 remain readable, and older clients cannot read a version-3 document. Each workspace asset is stored as valid JSON text up to 384 KiB; the terminal background image (up to 1.5 MB) is too large and stays local-only. All three options move the same encrypted document and use the same merge rules, so you can move a library between providers by disconnecting and setting sync up again.
+The file is a versioned JSON document (version 4) with a hard limit of 1 MiB and 5,000 records (devices, logins, and workspace settings combined). Versions 1, 2, and 3 remain readable with AI agent settings treated as off, and older clients cannot read a version-4 document. Each workspace asset is stored as valid JSON text up to 384 KiB; the terminal background image (up to 1.5 MB) is too large and stays local-only. All three options move the same encrypted document and use the same merge rules, so you can move a library between providers by disconnecting and setting sync up again.
 
 ## What syncs
 
 - **Devices:** every field of a saved device — name, folder path (`group`), description, protocol, host, port, username, SSH options (including the per-device key exchange policy), terminal preferences, logon automation actions, and logging settings. A device's reference to a saved login stays local to each computer and is never synced, and so does whether logon automation is enabled: new or changed automation arrives disabled until you review and enable it on that computer.
 - **Saved logins:** with **Sync saved logins and passwords** turned on, each login's label, username, scope, and password. Passwords are written into each computer's operating system credential store, never into the sync file or the app's own files.
 - **Login index without passwords:** when saved-login syncing is off, logins are still matched by id and label so devices keep pointing at the right login; each computer keeps its own password.
+- **AI agent settings and API keys (opt-in):** when **Sync AI agent settings and API keys** is turned on at setup, the provider profiles from `agent.json` (one sealed `agent` record), the `agent.md` text (one record), and one record per provider profile for its API key travel encrypted under the sync data key. API keys are written into each computer's operating system credential store and are never shown in the web view or written to `agent.json`. Conversations and terminal transcripts never travel. A synced `agent.md` policy block never arms itself: when the incoming policy block (`version`, `autonomy`, `tools`, and command lists) differs from the locally approved one it is stored as pending, the agent refuses to run, and **Settings → AI agent** shows a review banner with the differences and **Confirm policy** / **Discard** buttons; a prose-body change with the same policy applies normally, and keys are used only under the locally approved policy.
 - **Workspace settings and data:** every synced workspace asset travels as its own encrypted workspace record:
     - terminal preferences — theme, font, cursor, contrast floor, padding, scroll behaviour, paste confirmation, reopen preference, and background opacity, blur, dim, and fit — everything except the background image;
     - workspace snapshots (session descriptors and layout; saved-login references are stripped and stay local), scratchpad notes, and connection defaults;
@@ -32,14 +33,14 @@ The file is a versioned JSON document (version 3) with a hard limit of 1 MiB and
     - keyword highlighting sets, update-check preferences, keyboard shortcuts, and custom terminal colour schemes;
     - Command Dock commands and panel state (folders, collapsed, width, visibility), the button bar, and Command window history.
 
-Not synced and kept on each computer: session logs, the diagnostic log, the diagnostic Debug mode choice, the OpenSSH `known_hosts` file, saved-login references in devices and workspace snapshots (a snapshot's session `credentialId` is stripped before syncing and each computer's local snapshot binding is preserved when remote snapshots are applied), whether per-device logon automation is enabled, open tab and startup-tab (`reopen`) state, and the terminal background image. Synced Command Dock entries can carry Run Script, Launch Application, or Credentials references, but they stay operator-initiated actions and never run automatically; settings arriving from another computer cannot arm logon automation. Deleting a synced workspace setting (for example resetting connection defaults) syncs a tombstone so the deletion reaches the other computers.
+Not synced and kept on each computer: session logs, the diagnostic log, the diagnostic Debug mode choice, the OpenSSH `known_hosts` file, saved-login references in devices and workspace snapshots (a snapshot's session `credentialId` is stripped before syncing and each computer's local snapshot binding is preserved when remote snapshots are applied), whether per-device logon automation is enabled, open tab and startup-tab (`reopen`) state, the terminal background image, and the agent conversations and terminal transcripts. Agent settings themselves stay local unless **Sync AI agent settings and API keys** was chosen when the sync was created. Synced Command Dock entries can carry Run Script, Launch Application, or Credentials references, but they stay operator-initiated actions and never run automatically; settings arriving from another computer cannot arm logon automation. Deleting a synced workspace setting (for example resetting connection defaults) syncs a tombstone so the deletion reaches the other computers.
 
 ## Set up the first computer
 
 1. Open **Settings → Sync**.
 2. Pick where the encrypted file should live (cloud folder, WebDAV, or Sungrazer Sync) and fill in its fields.
 3. Choose **Create a new sync**.
-4. Enter a sync passphrase of at least 10 characters and confirm it. Decide whether to **Sync saved logins and passwords** — this setting belongs to the sync itself: it is authenticated into the sync key and every computer that joins must confirm the same choice.
+4. Enter a sync passphrase of at least 10 characters and confirm it. Decide whether to **Sync saved logins and passwords** and whether to **Sync AI agent settings and API keys** — both off by default and independent of each other. Each setting belongs to the sync itself: it is authenticated into the sync key and every computer that joins must confirm the same choice.
 5. Select **Set up sync**. The recovery code is shown once. Store it somewhere safe (a password manager or printout): it is the only way back in if you forget the passphrase, and it is not stored by the app or by any server.
 6. The first sync uploads the current device library, saved logins (if chosen), and workspace settings and data.
 
@@ -47,7 +48,7 @@ Not synced and kept on each computer: session logs, the diagnostic log, the diag
 
 1. On the new computer, open **Settings → Sync**, pick the same provider and point it at the same location.
 2. Choose **Join an existing sync** and enter the sync passphrase, or tick **Use recovery code instead** and paste the recovery code.
-3. Tick **Sync saved logins and passwords** if the existing sync shares them, or leave it unticked if it does not. The setting was fixed when the sync was created and the key envelope authenticates it, so the join refuses to continue when your choice does not match — tick or untick the box to match the existing sync. This explicit confirmation also protects computers joining an older version-1 sync file, where the flag was not yet authenticated.
+3. Tick **Sync saved logins and passwords** and **Sync AI agent settings and API keys** to match the existing sync: each was fixed when the sync was created and the key envelope authenticates both, so the join refuses to continue when either choice does not match — tick or untick the boxes to match. The saved-login and AI agent choices are independent. This explicit confirmation also protects computers joining an older version-1 sync file, where the saved-login flag was not yet authenticated.
 4. Select **Set up sync**. The new computer adopts the synced library and settings: devices, logins, and workspace settings from the sync replace local copies with the same id, and devices and settings that exist only on the new computer are added to the sync. A copy of the local `profiles.json`, `credentials.json`, and `workspace-sync.json` is saved under `sync/backups/` before anything is replaced.
 
 ## Running a sync
@@ -77,9 +78,9 @@ If another computer saves the file while this one is uploading, the save is reje
 
 ## Guarantees
 
-- Device fields, saved passwords, and workspace settings JSON are encrypted with XChaCha20-Poly1305 under a random 256-bit sync key. The passphrase unlocks that key through Argon2id (64 MiB, 3 iterations) and the recovery code wraps it separately. Both key wraps authenticate whether saved logins travel with the sync, so someone who can write to the storage cannot turn saved-login sharing on (or off) behind the owner's back. Version-1 sync files created before this binding remain readable, but a joining computer must explicitly confirm their saved-login setting; versions 2 and 3 bind the flag.
+- Device fields, saved passwords, AI agent records, and workspace settings JSON are encrypted with XChaCha20-Poly1305 under a random 256-bit sync key, each record sealed individually. The passphrase unlocks that key through Argon2id (64 MiB, 3 iterations) and the recovery code wraps it separately. Both key wraps authenticate whether saved logins and AI agent settings travel with the sync, so someone who can write to the storage cannot turn saved-login or agent sharing on (or off) behind the owner's back. Version-1 sync files created before this binding remain readable, but a joining computer must explicitly confirm their saved-login setting; versions 2 and 3 bind the saved-login flag, and version 4 binds both `includeCredentials` and `includeAgent` (`sungrazer-sync-key-v3|credentials=0|1|agent=0|1` and its recovery label).
 - Remote workspace payloads are size-checked, must be valid UTF-8 JSON within the 384 KiB asset limit, and are keyed to a fixed workspace record id; frontend consumers still treat synced settings as untrusted input.
-- The transport — cloud provider, WebDAV server, or sungrazer.dev — sees only opaque record ids, record kinds, timestamps, device ids, workspace record ids, and ciphertext. It never sees hostnames, usernames, automation, workspace settings, or passwords.
+- The transport — cloud provider, WebDAV server, or sungrazer.dev — sees only opaque record ids, record kinds, timestamps, device ids, workspace record ids, and ciphertext. It never sees hostnames, usernames, automation, workspace settings, passwords, or AI agent settings and keys.
 - WebDAV requires HTTPS and uses HTTPS Basic authentication; the password is kept in the operating system credential store. Sungrazer Sync uses HTTPS bearer authentication with the account key; plain-HTTP requests to the relay and billing host redirect to HTTPS before any request is handled, and the sites send `Strict-Transport-Security` so browsers pin HTTPS.
 - A lapsed Sungrazer Sync subscription pauses syncing (the server answers `402`) and never touches your local devices, logins, or settings.
 
