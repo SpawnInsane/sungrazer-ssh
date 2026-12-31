@@ -51,6 +51,7 @@ import { actionsForChord, chordFromEvent, loadBindings, shortcutDefinitions, typ
 import { bindShortcutSettings } from "./shortcut-settings";
 import { bindSyncSettings } from "./sync-settings";
 import { bindAgentSettings } from "./agent-settings";
+import { bindAgentDock } from "./agent-dock";
 import { listen } from "@tauri-apps/api/event";
 import {
   accentContrastWarning, accentPresets, normalizeHexColor, parseAccent, parseThemeSelection,
@@ -1200,6 +1201,7 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
 
 function endSession(session: Session, detail: string) {
   if (session.state === "ended") return;
+  const endedId = session.id;
   session.state = "ended";
   session.id = null;
   if (session.resizeTimer !== null) clearTimeout(session.resizeTimer);
@@ -1216,6 +1218,7 @@ function endSession(session: Session, detail: string) {
   session.detail = detail;
   session.terminal.writeln(`\r\n[Sungrazer SSH] ${detail}`);
   renderSessions();
+  if (endedId) agentDock.sessionEnded(endedId);
 }
 
 async function disconnect(session: Session) {
@@ -1241,6 +1244,7 @@ async function removeSession(session: Session) {
   if (session.resizeTimer !== null) clearTimeout(session.resizeTimer);
   session.resizeTimer = null;
   session.resizeGuard = null;
+  const removedId = session.id;
   cancelPasteJob(session);
   selectedSessions.delete(session);
   const index = sessions.indexOf(session);
@@ -1258,6 +1262,7 @@ async function removeSession(session: Session) {
       status.textContent = errorMessage(error);
     }
   }
+  if (removedId) agentDock.sessionEnded(removedId);
 }
 
 function reconnectSession(session: Session, useVault = session.usingVault) {
@@ -3276,6 +3281,19 @@ const agentSettings = bindAgentSettings({
   writeInstructions: (text) => desktop.writeAgentInstructions(text),
   createInstructionsTemplate: () => desktop.createAgentInstructionsTemplate(),
   openInstructions: () => desktop.openAgentInstructions(),
+});
+
+const agentDock = bindAgentDock({
+  chat: (sessionId, message, onEvent) => desktop.agentChat(sessionId, message, onEvent),
+  cancel: (sessionId) => desktop.cancelAgentChat(sessionId),
+  newConversation: (sessionId) => desktop.newAgentConversation(sessionId),
+  status: () => desktop.agentStatus(),
+  activeSession: () => {
+    if (active && active.state === "open" && active.id && active.kind === "ssh") {
+      return { id: active.id, name: active.name, kind: active.kind };
+    }
+    return null;
+  },
 });
 
 /** Apply settings pulled by sync, then refresh the device list and vault. */

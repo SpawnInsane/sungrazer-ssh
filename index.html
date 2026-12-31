@@ -96,6 +96,7 @@
               </select>
             </label>
             <button class="button secondary" id="manage-sessions" type="button">Active sessions</button>
+            <button class="button secondary" id="agent-dock-toggle" type="button" aria-pressed="false" title="AI agent">AI agent</button>
             <button type="button" class="icon-button" id="terminal-find" title="Find in terminal (Ctrl+F)" aria-label="Find in terminal" data-icon="search"></button>
             <details id="tools-menu" class="tools-menu">
               <summary class="button secondary">Tools</summary>
@@ -134,6 +135,25 @@
             <button type="button" class="button secondary" id="welcome-add"><span data-icon="plus"></span>Add device</button>
           </div>
           <div class="session-panes" id="panes"></div>
+          <aside class="agent-dock" id="agent-dock" aria-label="AI agent" hidden>
+            <header class="agent-dock-header">
+              <div class="agent-dock-heading"><h2>AI agent</h2><span class="agent-dock-badge" id="agent-dock-badge" hidden></span></div>
+              <button type="button" class="icon-button" id="agent-dock-minimize" title="Close the AI agent" aria-label="Close the AI agent" data-icon="close"></button>
+            </header>
+            <div class="agent-dock-attachment">
+              <span class="agent-dock-chip" id="agent-dock-chip">No session attached</span>
+              <button type="button" class="button small secondary" id="agent-dock-attach">Attach to active tab</button>
+            </div>
+            <p class="agent-dock-notice" id="agent-dock-notice" role="status" hidden></p>
+            <div class="agent-dock-messages" id="agent-dock-messages" role="log" aria-label="Agent conversation"></div>
+            <form class="agent-dock-form" id="agent-dock-form">
+              <textarea id="agent-dock-input" rows="3" placeholder="Ask about this session. Ctrl+Enter sends." aria-label="Message the AI agent"></textarea>
+              <div class="agent-dock-actions">
+                <button type="submit" class="button primary small" id="agent-dock-send">Send</button>
+                <button type="button" class="button secondary small" id="agent-dock-stop" hidden>Stop</button>
+              </div>
+            </form>
+          </aside>
         </section>
         <div class="button-bar" id="button-bar" hidden aria-label="Button bar"></div>
         <section class="command-panel" id="command-panel" hidden aria-label="Command window">
