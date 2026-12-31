@@ -929,6 +929,19 @@ desktop app must be running with the MCP server enabled. See the
 [AI agent guide](https://docs.sungrazer.dev/agent) for client configuration
 examples, the tool table, and the security notes.
 
+**Connecting your AI agent:** the easiest way is to paste this prompt into an
+MCP-capable agent (it uses the stdio bridge, so the client entry contains no
+secret):
+
+```text
+Add the Sungrazer SSH MCP server to your own MCP configuration: use the entry {"mcpServers":{"sungrazer-ssh":{"command":"sungrazer-ssh","args":["--mcp"]}}}, reload your MCP connections, then call list_sessions and tell me which SSH sessions are visible. Sungrazer SSH must be running on this computer with the MCP server enabled in Settings → AI agent → MCP server; do not change the app's settings. Use only Sungrazer's four tools on session ids returned by list_sessions. run_command follows the app's agent.md policy; if a call needs approval, tell me to approve the card in the Sungrazer SSH agent dock. Never print or log bearer tokens.
+```
+
+For an HTTP-capable client, paste the entry copied with **Copy HTTP client
+config** and ask the agent to add it to its MCP configuration and verify it
+with `list_sessions`. The
+[AI agent guide](https://docs.sungrazer.dev/agent) has both prompts in full.
+
 ## Legacy host keys
 
 Some older network devices present only an RSA host key signed with SHA-1

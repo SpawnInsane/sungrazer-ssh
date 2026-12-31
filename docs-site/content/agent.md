@@ -208,6 +208,35 @@ A client that only speaks stdio uses the `sungrazer-ssh` binary as a bridge:
 
 `sungrazer-ssh --mcp` runs a headless stdio MCP bridge. It reads the app's saved config and the token from the credential store and proxies newline-delimited JSON-RPC messages to the running loopback server. The desktop app must be running with the MCP server enabled; otherwise the bridge exits with a clear error. See the [command-line reference](cli.md) for `--mcp`.
 
+### Connecting your AI agent
+
+Any MCP-capable agent can add the server to its own configuration. The easiest route is the stdio bridge, because its client entry contains no secret: `sungrazer-ssh --mcp` reads the token from the operating system credential store itself. Paste this prompt into your agent:
+
+```text
+Add the Sungrazer SSH MCP server to your own MCP configuration and connect to it.
+
+1. Add this server entry to your MCP configuration:
+   {"mcpServers":{"sungrazer-ssh":{"command":"sungrazer-ssh","args":["--mcp"]}}}
+2. Reload or restart your MCP connections so the server is picked up.
+3. Call the list_sessions tool and tell me which SSH sessions are visible.
+
+The Sungrazer SSH desktop app must be running on this computer with the MCP server enabled in Settings → AI agent → MCP server; do not change the app's settings. If the bridge exits with "The MCP server is not enabled", tell me to enable it in the app. Use only the four Sungrazer tools (list_sessions, read_terminal, device_identity, run_command) on session ids returned by list_sessions. run_command follows the app's agent.md policy; if a call needs operator approval, tell me to approve the card in the Sungrazer SSH agent dock instead of retrying. Never print or log bearer tokens.
+```
+
+For a client that speaks HTTP, paste the entry you copied with **Copy HTTP client config** together with this prompt:
+
+```text
+Add the Sungrazer SSH MCP server entry below to your own MCP configuration, reload your MCP connections, then call list_sessions and tell me what you see.
+
+- The URL is a loopback address on this computer and the Authorization header is a local bearer token; keep both in your MCP configuration only and never print the token in chat or logs.
+- If the connection fails, tell me what is missing (the Sungrazer SSH app must be running with the MCP server enabled in Settings → AI agent → MCP server).
+- Sungrazer exposes only list_sessions, read_terminal, device_identity, and run_command; run_command follows the app's agent.md policy and may need me to approve a card in the Sungrazer SSH agent dock.
+
+<paste the HTTP entry copied from Settings → AI agent → MCP server>
+```
+
+Either way the agent should discover sessions with `list_sessions` and act only on the ids it returns; a call that needs approval waits in the agent dock for up to 120 seconds before it is denied.
+
 ### Tools
 
 The server exposes four tools over the open SSH sessions and offers no others.
@@ -235,6 +264,7 @@ The server exposes four tools over the open SSH sessions and offers no others.
 
 - MCP exposes SSH terminal tools only; SFTP, Telnet, raw TCP, serial, local shell, and session management are not available through it.
 - There is no in-app agent chat or prompt tool over MCP; the external harness supplies the model and conversation.
+- The app-enforced limit for a connected agent is the `agent.md` command policy. The prose instructions in `agent.md` are for the in-app model and are not sent to external agents.
 - The stdio bridge needs the desktop app running with the MCP server enabled.
 
 ## What this version does not do
