@@ -763,14 +763,32 @@ alongside an open SSH session.
   tool call, and **Stop** cancels the current turn. Switching tabs does not
   retarget the conversation; closing the attached session ends it, and
   conversations are kept in memory only.
-- **Current scope is read-only.** The only tool exposed in this version is
-  `read_terminal`, which returns recent output from the attached session.
-  Commands, approvals, and `run_command` are not available yet; any other tool
+- **Tools and policy.** The `tools` list in `agent.md` chooses the tools the
+  model may request: `read_terminal` returns recent output from the attached
+  session, and `run_command` types a command into the attached session and
+  returns its output. Every `run_command` request is evaluated in Rust against
+  the policy before anything is written. A command matching any `deny` pattern
+  is refused. In `read-only` autonomy only commands matching `allow` run; in
+  `confirm` mode `allow` matches run while `ask` matches and unmatched commands
+  pause for approval; in `auto` mode `allow` matches run, `ask` matches pause
+  for approval, and unmatched and `deny` matches are refused. Any other tool
   request is refused in Rust.
+- **Approval cards.** An approval card shows the exact command and the attached
+  session with **Run once**, **Allow for this run**, and **Deny**. **Allow for
+  this run** remembers only that exact normalised command for the attached
+  session in memory, until `agent.md` is saved or reloaded, the active provider
+  changes, the session closes, or the app exits. A 120 s timeout, **Stop**, or a
+  closed session denies.
+- **Command limits.** Commands go only into the attached open SSH session's
+  existing writer; commands containing control characters are rejected, a
+  session still receiving output is refused as busy, each command has a 5–120 s
+  timeout (default 20 s), and output is returned ANSI-stripped and capped at
+  16 KiB with a note when it timed out or the session closed. No command runs
+  on this computer and no new connection is opened.
 
-Using the agent sends your messages, the `agent.md` instructions, and terminal
-output returned by `read_terminal` from the Rust backend to the provider
-endpoint you configured. Do not put credentials in `agent.md`. The
+Using the agent sends your messages, the `agent.md` instructions, terminal
+output returned by `read_terminal`, and command output returned by
+`run_command` from the Rust backend to the provider endpoint you configured. Do not put credentials in `agent.md`. The
 [AI agent guide](https://docs.sungrazer.dev/agent) covers autonomy modes,
 matching rules, and the dock in more detail.
 

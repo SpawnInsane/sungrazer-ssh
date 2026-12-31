@@ -1,13 +1,22 @@
 ---
 title: AI agent
-description: Configure model provider profiles, write the agent.md instructions and policy file, and use the agent dock to ask questions about an attached SSH session.
+description: Configure model provider profiles, write the agent.md instructions and policy file, and use the agent dock to read terminal output and run policy-checked commands with approval cards.
 order: 36
 section: Guide
 ---
 
-The AI agent is an optional assistant that sits in a dock in the workspace and works alongside one open SSH session. You ask questions in the dock and the agent reads recent terminal output from that session to answer them. Nothing is sent anywhere until you save a provider profile and send a message.
+The AI agent is an optional assistant that sits in a dock in the workspace and works alongside one open SSH session. You ask questions in the dock and the agent reads recent terminal output from that session and can run commands through the policy. Nothing is sent anywhere until you save a provider profile and send a message.
 
-**This version is read-only.** The only tool exposed to the model is the policy-checked `read_terminal` tool, which returns recent output from the attached session. Commands, approvals, and `run_command` are not available yet: every other tool request is refused in the Rust backend before anything can be typed into the session.
+## Tools
+
+The `tools` list in `agent.md` decides which tools the model may request. Any other tool request is refused in the Rust backend before anything can be typed into the session.
+
+| Tool | Arguments | Behaviour |
+| --- | --- | --- |
+| `read_terminal` | `lines` (1–400, default 120) | Returns the most recent complete lines of the attached session's transcript, ANSI-stripped, capped at 16 KiB with a truncation marker when capped. |
+| `run_command` | `command` (up to 4,096 characters), optional `timeout_s` (5–120, default 20) | Evaluated against the policy in Rust, then typed into the attached session and its output captured. |
+
+There is no raw shell, no file access, no session management, and no local action. `run_command` writes only into the attached open SSH session's existing session writer, never runs a program on this computer, and never opens another connection.
 
 ## Configure a provider
 
@@ -73,31 +82,61 @@ configuration; the operator does that.
 
 Command patterns are matched against the whole normalised command, case-insensitively, where `*` matches any run of characters and `?` matches one character. Precedence is **deny → ask → allow → unmatched**: a command matching any `deny` pattern is refused even when an `allow` pattern also matches. Empty lists are allowed. The file is capped at 64 KiB, the frontmatter at 16 KiB, with at most 200 patterns per list and 200 characters per pattern.
 
-In this version `run_command` is not exposed and its requests are refused in Rust, so the command lists do not yet let anything run, but the policy block is still parsed and validated as above and the template includes it ready for commands and approvals.
+## Autonomy modes
+
+Every `run_command` request is evaluated in Rust against the policy before anything is written to the session. A command containing a control character or longer than 4,096 characters is rejected, whitespace is collapsed, and the result is matched against the lists:
+
+| Match | `read-only` | `confirm` | `auto` |
+| --- | --- | --- | --- |
+| `deny` | refuse | refuse | refuse |
+| `ask` | refuse | approval card | approval card |
+| `allow` | run | run | run |
+| unmatched | refuse | approval card | refuse |
+
+- **Refuse** means the backend returns `blocked by policy` (naming the matching list) to the model as the tool result and the dock card shows it; no input reaches the session.
+- `read-only` is the strictest form: only commands matching an `allow` pattern ever run, and a typo in the allow list fails closed.
+- `confirm` lets `allow` matches run and pauses for your decision on `ask` matches and unmatched commands.
+- `auto` runs `allow` matches and pauses for `ask` matches; both unmatched and `deny` matches are refused. Switching to `auto` is a visible change in the policy file, not a hidden setting.
+
+## Approval cards
+
+In `confirm` and `auto` autonomy, a command that needs your decision pauses the turn and raises an approval card. The card shows the exact command and the attached session; it never shows a summary or a "similar command".
+
+The three actions are **Run once**, **Allow for this run**, and **Deny**. **Allow for this run** adds the exact normalised command for the attached session to an in-memory set: it is never written to disk and is cleared when `agent.md` is saved or reloaded, the active provider changes, the session closes, or the app exits. A 120 s timeout, **Stop**, a cancelled turn, or a closed session counts as **Deny**. The model is told only the final decision.
+
+## Running a command
+
+1. The backend confirms the attached session is still open and is an SSH session that belongs to this conversation.
+2. It waits for the session to be idle first; if the session is still receiving output it refuses with "session is busy" and returns that to the model instead of injecting input.
+3. It writes `<command>` with a carriage return through the existing session writer. Commands containing control characters are rejected.
+4. It waits until output has arrived and gone quiet, the session exits, the operator cancels, or the timeout elapses. Each command has a timeout of 5–120 s, default 20 s, from the tool's optional `timeout_s`.
+5. The output is read back from the in-memory transcript tap, ANSI-stripped, and capped at 16 KiB. A timeout returns the partial output with a `timed out` note; a closed session returns the output with a `session closed` note. The result is returned to the model and shown in the dock tool card.
+
+Interactive programs, pagers, and prompts that never print a newline will hit the timeout and return partial output, devices that redraw the screen with cursor control produce messy text after ANSI stripping, and your own typing during a pending command interleaves with its output. Prefer non-interactive forms (disable paging first, use `show` or `display` commands) and escalate to the operator when a command needs an interactive session; the approval card remains the backstop for anything that changes state.
 
 ## Autonomy badge and tool cards
 
-The dock header shows an autonomy badge for the loaded policy: `read-only` and `confirm` are neutral, and `auto` is an amber warning badge. Each tool call appears as a card with the tool name, its arguments, a status (`running`, `blocked by policy`, `denied`, `done`, or `failed`), and the output truncated to a collapsible preview. In the read-only scope, a `read_terminal` call shows the lines it returned; any other tool call is shown as refused.
+The dock header shows an autonomy badge for the loaded policy: `read-only` and `confirm` are neutral, and `auto` is an amber warning badge. Each tool call appears as a card with the tool name, its arguments, a status (`running`, `blocked by policy`, `denied`, `done`, or `failed`), and the output truncated to a collapsible preview. A `read_terminal` call shows the lines it returned; a `run_command` call shows the command and its captured output, or why it was refused or denied.
 
 ## Using the dock
 
 1. Open the agent dock from the workspace header.
 2. Attach it to an open SSH tab. Attachment happens only on an explicit operator action: sending the first message in the dock, or choosing **Attach to active tab**. Starting an attachment begins a fresh conversation.
-3. Ask a question in the composer. The agent can call `read_terminal` to read recent output from the attached session.
-4. Select **Stop** to cancel the current turn. A cancelled turn is discarded and is never stored in the conversation.
+3. Ask a question in the composer. The agent can call `read_terminal` to read recent output from the attached session and, when `run_command` is listed in `tools`, propose a command that is checked against the policy and shown as an approval card when your decision is needed.
+4. Select **Stop** to cancel the current turn. A cancelled turn is discarded and is never stored in the conversation; a pending approval card is denied by **Stop**, a closed session, or its 120 s timeout.
 
 The dock belongs to one conversation and one attached session. Switching tabs does not silently retarget it; attaching to another tab starts a fresh conversation. Closing the attached session ends the attachment. Conversations and the per-session transcript tap live in memory only, are never written to disk, logs, exports, or sync, and are cleared when the app exits.
 
 ## What leaves your computer
 
-When you send a message, the operator messages, the `agent.md` instructions, and terminal output returned by `read_terminal` are sent from the Rust backend to the provider endpoint you configured. Provider requests go directly from the backend to that endpoint, with redirects disabled so a key cannot be forwarded to another host; there is no relay or vendor-hosted middle layer. The settings page shows the egress notice, and nothing is sent until you send a message or choose **Test connection**.
+When you send a message, the operator messages, the `agent.md` instructions, terminal output returned by `read_terminal`, and command output returned by `run_command` are sent from the Rust backend to the provider endpoint you configured. Provider requests go directly from the backend to that endpoint, with redirects disabled so a key cannot be forwarded to another host; there is no relay or vendor-hosted middle layer. The settings page shows the egress notice, and nothing is sent until you send a message or choose **Test connection**. Diagnostics record only lifecycle outcomes and never prompts, instructions text, model output, command text, command output, or keys.
 
 `agent.md` is operator-authored configuration and is stored unencrypted, like logon automation text. It is not a secret; do not put credentials in it.
 
 ## What this version does not do
 
-- No `run_command` and no approval cards yet. The agent cannot type into the session, execute programs on this computer, write files, edit the device library or settings, or act on a session other than the one it is attached to.
-- Only an open SSH session can be attached. Local shell, serial, Telnet, and raw TCP sessions are not offered.
+- The agent cannot execute programs on this computer, write files, edit the device library or settings, or act on a session other than the one it is attached to; `run_command` types only into the attached open SSH session.
+- Only an open SSH session can be attached. Local shell, serial, Telnet, and raw TCP sessions are not offered, and the agent cannot list sessions or identify a device from its output.
 - Agent settings (`agent.json`, `agent.md`, and API keys) are not yet included in sync or device backups; they stay on this computer. Conversations never travel.
 - Conversations and terminal output reads stay in memory only; there is no saved conversation history.
 
