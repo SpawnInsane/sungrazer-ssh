@@ -446,7 +446,7 @@ impl Endpoint {
                 unreachable!("this session kind does not use OpenSSH")
             }
         };
-        let mut command = CommandBuilder::new(program);
+        let mut command = CommandBuilder::new(program.clone());
         if matches!(kind, SessionKind::Ssh) {
             command.arg("-tt");
         }
@@ -515,6 +515,18 @@ impl Endpoint {
             command.env("TERM", "xterm-256color");
         }
         command.env("SSH_ASKPASS_REQUIRE", "never");
+        if crate::diagnostics::debug_enabled() {
+            let argv = command
+                .get_argv()
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" ");
+            crate::diagnostics::debug(
+                "ssh",
+                format!("{} client {program} for {}; argv: {argv}", kind.label(), self.host),
+            );
+        }
         command
     }
 }
@@ -764,7 +776,14 @@ impl Sessions {
                     format!("Closing {} session(s) because the window closed", sessions.len()),
                 );
             }
-            for session in sessions.values_mut() {
+            for (id, session) in sessions.iter_mut() {
+                crate::diagnostics::debug(
+                    "ssh",
+                    format!(
+                        "session {} stopping: window closed",
+                        &id.simple().to_string()[..8]
+                    ),
+                );
                 let _ = session.stop.stop();
                 if let Ok(mut log) = session.log.lock()
                     && let Some(writer) = log.as_mut()
@@ -883,6 +902,44 @@ pub async fn start_session(
                     ),
                 );
                 let kex = endpoint.resolved_kex(crate::post_quantum::capabilities())?;
+                if crate::diagnostics::debug_enabled() {
+                    let auth = if use_vault {
+                        "saved login"
+                    } else if !endpoint.options.identity_file.is_empty() {
+                        "key"
+                    } else if endpoint.username.is_empty() {
+                        "none"
+                    } else {
+                        "manual"
+                    };
+                    let term = if matches!(kind, SessionKind::Ssh) {
+                        endpoint
+                            .terminal
+                            .term
+                            .as_ref()
+                            .map_or("xterm-256color", TerminalType::as_str)
+                    } else {
+                        "xterm-256color"
+                    };
+                    crate::diagnostics::debug(
+                        "ssh",
+                        format!(
+                            "session options for {}@{}:{}: kind {}, auth {}, username {}, logon automation {} ({} step(s), initial command {}), jump host {}, key exchange policy {:?} (override {}), host-key policy client default with legacy ssh-rsa retry, terminal {term} {cols}x{rows}",
+                            if endpoint.username.is_empty() { "-" } else { &endpoint.username },
+                            endpoint.host,
+                            endpoint.port.unwrap_or(22),
+                            kind.label(),
+                            auth,
+                            !endpoint.username.is_empty(),
+                            endpoint.logon.enabled,
+                            endpoint.logon.expect_send.len(),
+                            if endpoint.logon.initial_command.is_empty() { "not set" } else { "set" },
+                            !endpoint.options.jump_host.is_empty(),
+                            endpoint.options.key_exchange,
+                            if kex.is_some() { "set" } else { "none" },
+                        ),
+                    );
+                }
                 if use_vault {
                     let id = endpoint
                         .credential_id
@@ -1034,6 +1091,17 @@ fn spawn_pty(
     let child = pair.slave.spawn_command(command).map_err(|err| {
         format!("Could not start {program}. Check that it is installed and available. ({err})")
     })?;
+    crate::diagnostics::debug(
+        "ssh",
+        format!(
+            "spawned {program} in a {}x{} pty (pid {})",
+            size.cols,
+            size.rows,
+            child
+                .process_id()
+                .map_or_else(|| "-".to_owned(), |pid| pid.to_string())
+        ),
+    );
     drop(pair.slave);
 
     let (sender, output) = mpsc::channel();
@@ -1081,6 +1149,13 @@ fn classify_host_key_trial(output: &mpsc::Receiver<Chunk>) -> Trial {
     loop {
         let now = Instant::now();
         if now >= deadline {
+            crate::diagnostics::debug(
+                "ssh",
+                format!(
+                    "host-key trial: proceeding with modern host keys after {} buffered byte(s) (deadline)",
+                    prefix.len()
+                ),
+            );
             return Trial::Proceed(prefix);
         }
         let remaining = deadline - now;
@@ -1094,9 +1169,23 @@ fn classify_host_key_trial(output: &mpsc::Receiver<Chunk>) -> Trial {
                 prefix.extend_from_slice(&bytes);
                 let visible = strip_debug_lines(&prefix);
                 if contains_bytes(&visible, LEGACY_HOST_KEY_MARKER.as_bytes()) {
+                    crate::diagnostics::debug(
+                        "ssh",
+                        format!(
+                            "host-key trial: server offers only legacy host keys after {} buffered byte(s); retrying with ssh-rsa",
+                            prefix.len()
+                        ),
+                    );
                     return Trial::Legacy;
                 }
                 if visible.len() > LEGACY_PROBE_LIMIT || visible.contains(&b'\n') {
+                    crate::diagnostics::debug(
+                        "ssh",
+                        format!(
+                            "host-key trial: proceeding with modern host keys after {} buffered byte(s)",
+                            prefix.len()
+                        ),
+                    );
                     return Trial::Proceed(prefix);
                 }
             }
@@ -1104,15 +1193,38 @@ fn classify_host_key_trial(output: &mpsc::Receiver<Chunk>) -> Trial {
                 let visible = strip_debug_lines(&prefix);
                 return decide_trial(&visible, prefix);
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => return Trial::Proceed(prefix),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                crate::diagnostics::debug(
+                    "ssh",
+                    format!(
+                        "host-key trial: proceeding with modern host keys after {} buffered byte(s) (idle)",
+                        prefix.len()
+                    ),
+                );
+                return Trial::Proceed(prefix);
+            }
         }
     }
 }
 
 fn decide_trial(visible: &[u8], prefix: Vec<u8>) -> Trial {
     if contains_bytes(visible, LEGACY_HOST_KEY_MARKER.as_bytes()) {
+        crate::diagnostics::debug(
+            "ssh",
+            format!(
+                "host-key trial: server offers only legacy host keys after {} buffered byte(s); retrying with ssh-rsa",
+                prefix.len()
+            ),
+        );
         Trial::Legacy
     } else {
+        crate::diagnostics::debug(
+            "ssh",
+            format!(
+                "host-key trial: proceeding with modern host keys after {} buffered byte(s) (stream ended)",
+                prefix.len()
+            ),
+        );
         Trial::Proceed(prefix)
     }
 }
@@ -1188,6 +1300,14 @@ fn start_process(
         askpass,
     } = spawned;
     let id = Uuid::new_v4();
+    crate::diagnostics::debug(
+        "ssh",
+        format!(
+            "session {} on {host}: verbose debug stream {}",
+            &id.simple().to_string()[..8],
+            if verbose { "on" } else { "off" }
+        ),
+    );
     let log = SessionLog::default();
     let killer = child.clone_killer();
     let writer = Arc::new(Mutex::new(writer));
@@ -1418,6 +1538,13 @@ impl SerialOptions {
         connection
             .set_write_timeout(Duration::from_secs(2))
             .map_err(|err| err.to_string())?;
+        crate::diagnostics::debug(
+            "ssh",
+            format!(
+                "serial {port}: {} baud, {} data bits, parity {}, {} stop bits, flow {}",
+                self.baud, self.data_bits, self.parity, self.stop_bits, self.flow
+            ),
+        );
         Ok(connection)
     }
 }
@@ -1533,10 +1660,18 @@ pub fn start_serial_session(
                         ) => {}
                     Err(err) => {
                         status = format!("Serial connection ended: {err}");
+                        crate::diagnostics::debug(
+                            "ssh",
+                            format!("{worker_host}: {status}"),
+                        );
                         break;
                     }
                 }
             }
+            crate::diagnostics::debug(
+                "ssh",
+                format!("{worker_host}: serial read loop ended ({status})"),
+            );
             drop(port);
             reader_state.remove(id);
             crate::diagnostics::info_message(
@@ -1596,6 +1731,14 @@ pub fn start_network_session(
         .map_or("xterm-256color", |term| term.as_str())
         .to_owned();
     let address = resolve_address(&endpoint.host, port)?;
+    crate::diagnostics::debug(
+        "ssh",
+        format!(
+            "{} session {}:{port} resolved to {address}",
+            options.kind.label(),
+            endpoint.host
+        ),
+    );
     crate::diagnostics::info_message(
         "ssh",
         format!(
@@ -1610,6 +1753,16 @@ pub fn start_network_session(
         message
     })?;
     let _ = stream.set_nodelay(true);
+    crate::diagnostics::debug(
+        "ssh",
+        format!(
+            "{} TCP connected: local {} -> {address}",
+            options.kind.label(),
+            stream
+                .local_addr()
+                .map_or_else(|_| "-".to_owned(), |local| local.to_string())
+        ),
+    );
     let mut reader = stream.try_clone().map_err(|err| err.to_string())?;
     let mut raw_writer = stream.try_clone().map_err(|err| err.to_string())?;
 
@@ -1664,7 +1817,13 @@ pub fn start_network_session(
             let mut status = "Connection closed".to_owned();
             loop {
                 match reader.read(&mut buffer) {
-                    Ok(0) => break,
+                    Ok(0) => {
+                        crate::diagnostics::debug(
+                            "ssh",
+                            format!("{worker_host}: peer closed the connection"),
+                        );
+                        break;
+                    }
                     Ok(len) => {
                         let payload = match &codec {
                             Some(codec) => {
@@ -1693,6 +1852,10 @@ pub fn start_network_session(
                     Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(err) => {
                         status = format!("Connection ended: {err}");
+                        crate::diagnostics::debug(
+                            "ssh",
+                            format!("{worker_host}: {status}"),
+                        );
                         break;
                     }
                 }
@@ -1743,20 +1906,51 @@ pub fn set_session_logging(
         if let Some(writer) = log.as_mut() {
             let _ = writer.flush();
         }
+        crate::diagnostics::debug(
+            "ssh",
+            format!(
+                "session {} on {host}: session log stopped",
+                &id.simple().to_string()[..8]
+            ),
+        );
         *log = None;
         return Ok(None);
     }
     if let Some(writer) = log.as_ref() {
+        crate::diagnostics::debug(
+            "ssh",
+            format!(
+                "session {} on {host}: session log already recording at {}",
+                &id.simple().to_string()[..8],
+                writer.path().to_string_lossy()
+            ),
+        );
         return Ok(Some(writer.path().to_string_lossy().into_owned()));
     }
     let directory = app.path().app_log_dir().map_err(|err| err.to_string())?;
-    let writer = LogWriter::open(&directory, id, &host, &settings.unwrap_or_default()).map_err(
-        |err| {
-            crate::diagnostics::warn("ssh", format!("Session log for {host}: {err}"));
-            err
-        },
-    )?;
+    let settings = settings.unwrap_or_default();
+    let writer = LogWriter::open(&directory, id, &host, &settings).map_err(|err| {
+        crate::diagnostics::warn("ssh", format!("Session log for {host}: {err}"));
+        err
+    })?;
     let path = writer.path().to_string_lossy().into_owned();
+    crate::diagnostics::debug(
+        "ssh",
+        format!(
+            "session {} on {host}: started session log (mode {}, timestamp {}, midnight rollover {}, unique name {}, append {}, start on connect {}, filename template {}) at {path}",
+            &id.simple().to_string()[..8],
+            match settings.mode {
+                crate::logging::LogMode::Raw => "raw",
+                crate::logging::LogMode::Screen => "screen",
+            },
+            settings.timestamp,
+            settings.midnight_rollover,
+            settings.unique_name,
+            settings.append,
+            settings.start_on_connect,
+            if settings.filename.is_empty() { "default" } else { "custom" },
+        ),
+    );
     crate::diagnostics::info_message(
         "ssh",
         format!("Recording the {host} session transcript to {path}"),
@@ -1773,6 +1967,16 @@ pub async fn write_session(
 ) -> Result<(), String> {
     if bytes.len() > 16 * 1024 {
         return Err("Terminal input is too large.".into());
+    }
+    if crate::diagnostics::debug_enabled() {
+        crate::diagnostics::debug(
+            "ssh",
+            format!(
+                "session {}: received {} input byte(s)",
+                &id.simple().to_string()[..8],
+                bytes.len()
+            ),
+        );
     }
     let writer = state
         .0
@@ -1824,6 +2028,10 @@ pub fn resize_session(
     let Some(session) = sessions.get(&id) else {
         return Ok(());
     };
+    crate::diagnostics::debug(
+        "ssh",
+        format!("session {}: resize to {cols}x{rows}", &id.simple().to_string()[..8]),
+    );
     if let Some(master) = &session.master {
         master.resize(size).map_err(|err| err.to_string())?;
     }

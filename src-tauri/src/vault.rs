@@ -182,6 +182,7 @@ impl Vault {
             .find(|entry| entry.id == id)
             .ok_or("This saved login is missing. Edit the device or reconnect manually.")?;
         let password = read_password(item.id)?;
+        crate::diagnostics::debug("vault", format!("resolved saved login {id} from the OS credential store"));
         Ok((item.username, password))
     }
 
@@ -208,6 +209,7 @@ impl Vault {
                 password,
             });
         }
+        crate::diagnostics::debug("vault", format!("export credentials: {} exported, {} referenced", exported.len(), referenced.len()));
         Ok(exported)
     }
 
@@ -293,6 +295,18 @@ impl Vault {
         if stored_password {
             forget_legacy_if_current_readable(item.id);
         }
+        // Id, scope and counts only; never the password or its length.
+        crate::diagnostics::debug(
+            "vault",
+            format!(
+                "saved login {} ({:?}, scope {:?}, password supplied: {}), {} total",
+                item.id,
+                if id.is_some() { "updated" } else { "new" },
+                item.scope,
+                if stored_password { "yes" } else { "no" },
+                entries.len()
+            ),
+        );
         Ok(entries)
     }
 
@@ -305,6 +319,7 @@ impl Vault {
             .cloned()
             .collect();
         if entries.len() == previous.len() {
+            crate::diagnostics::debug("vault", format!("remove saved login {id}: not present"));
             return Ok(entries);
         }
         let secret = key(id)?;
@@ -316,6 +331,10 @@ impl Vault {
             return Err(error);
         }
         delete_legacy(id);
+        crate::diagnostics::debug(
+            "vault",
+            format!("removed saved login {id}, {} remaining", entries.len()),
+        );
         Ok(entries)
     }
 
@@ -330,6 +349,7 @@ impl Vault {
         if !previous.iter().any(orphaned) {
             return Ok(());
         }
+        let removed = previous.iter().filter(|entry| orphaned(entry)).count();
         let kept: Vec<Credential> = previous
             .iter()
             .filter(|entry| !orphaned(entry))
@@ -346,12 +366,18 @@ impl Vault {
             }
             delete_legacy(entry.id);
         }
+        crate::diagnostics::debug(
+            "vault",
+            format!("pruned {removed} orphaned session login(s), {} kept", kept.len()),
+        );
         Ok(())
     }
 
     /// Ids of every login this installation holds, for import validation.
     pub fn credential_ids(&self) -> Result<Vec<Uuid>, String> {
-        Ok(self.read()?.into_iter().map(|entry| entry.id).collect())
+        let ids: Vec<Uuid> = self.read()?.into_iter().map(|entry| entry.id).collect();
+        crate::diagnostics::debug("vault", format!("credential index holds {} id(s)", ids.len()));
+        Ok(ids)
     }
 
     /// Insert the login a settings export carried. A repeated import refreshes
@@ -420,6 +446,14 @@ impl Vault {
             }
         };
         let duplicate = existing.is_some();
+        crate::diagnostics::debug(
+            "vault",
+            format!(
+                "import saved login: {}, scope {:?}, password supplied: yes",
+                if duplicate { "duplicate refresh" } else { "new" },
+                scope
+            ),
+        );
         let entries = self
             .upsert(
                 existing,
@@ -469,6 +503,14 @@ impl Vault {
                 password,
             });
         }
+        crate::diagnostics::debug(
+            "vault",
+            format!(
+                "sync snapshot: {} login(s), passwords included: {}",
+                result.len(),
+                if include_passwords { "yes" } else { "no" }
+            ),
+        );
         Ok(result)
     }
 
@@ -576,6 +618,7 @@ impl Vault {
         }
         // The index no longer references these logins, so removing their OS
         // secrets is now safe.
+        let delete_total = delete_set.len();
         let mut delete_error: Option<String> = None;
         for id in delete_set {
             if upsert_ids.contains(&id) || !existing_ids.contains(&id) {
@@ -598,6 +641,16 @@ impl Vault {
         if let Some(error) = delete_error {
             return Err(error);
         }
+        crate::diagnostics::debug(
+            "vault",
+            format!(
+                "sync apply: {} upsert(s), {} delete(s), {} password(s) written, index changed: {}",
+                upserts.len(),
+                delete_total,
+                applied.len(),
+                if changed_index { "yes" } else { "no" }
+            ),
+        );
         Ok(())
     }
 }
@@ -695,6 +748,10 @@ fn read_password(id: Uuid) -> Result<Zeroizing<String>, String> {
             if adopted {
                 let _ = legacy.delete_credential();
             }
+            crate::diagnostics::debug(
+                "vault",
+                format!("saved login {id}: read from legacy keyring service, adopted: {}", if adopted { "yes" } else { "no" }),
+            );
             Ok(password)
         }
         Err(error) => Err(keyring_error(error)),
@@ -798,7 +855,16 @@ pub fn list_credentials(app: tauri::AppHandle) -> Result<Vec<Credential>, String
             .state::<crate::profiles::Profiles>()
             .referenced_credentials()?;
         vault.prune(&referenced)?;
-        vault.read()
+        let entries = vault.read()?;
+        crate::diagnostics::debug(
+            "vault",
+            format!(
+                "list saved logins: {} entries, {} referenced by devices",
+                entries.len(),
+                referenced.len()
+            ),
+        );
+        Ok(entries)
     })())
 }
 

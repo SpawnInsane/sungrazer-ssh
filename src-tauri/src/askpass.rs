@@ -62,6 +62,13 @@ pub fn attach(
     );
     command.env(PROMPT, &expected);
 
+    crate::diagnostics::debug(
+        "askpass",
+        format!(
+            "starting local password helper for {prompt_host}: password {}",
+            if password.is_empty() { "not supplied" } else { "supplied" }
+        ),
+    );
     let cancelled = Arc::new(AtomicBool::new(false));
     let state = cancelled.clone();
     thread::Builder::new()
@@ -102,12 +109,33 @@ fn serve(
                     break;
                 }
                 if matches_prompt(&prompt, expected, false) {
+                    crate::diagnostics::debug(
+                        "askpass",
+                        "answered the saved-login password prompt",
+                    );
                     let _ = stream.write_all(password.as_bytes());
                     break;
                 }
+                if !is_host_key_prompt(&prompt) {
+                    crate::diagnostics::debug(
+                        "askpass",
+                        "did not answer: prompt did not match the saved login",
+                    );
+                }
                 if is_host_key_prompt(&prompt) && !confirmed {
                     confirmed = true;
+                    crate::diagnostics::debug(
+                        "askpass",
+                        "delegating host-key confirmation to the operator",
+                    );
                     let accepted = confirm_host_key(&prompt, CONFIRM_TIMEOUT);
+                    crate::diagnostics::debug(
+                        "askpass",
+                        format!(
+                            "host-key confirmation {}",
+                            if accepted { "accepted" } else { "declined" }
+                        ),
+                    );
                     if !accepted
                         || cancelled.load(Ordering::Relaxed)
                         || stream.write_all(b"yes").is_err()

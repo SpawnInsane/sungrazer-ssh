@@ -232,11 +232,22 @@ impl Profiles {
 
     fn read(&self) -> Result<Vec<Profile>, String> {
         match fs::read(&self.file) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|err| {
-                let message = format!("Could not read saved devices: {err}");
-                crate::diagnostics::error("profiles", &message);
-                message
-            }),
+            Ok(bytes) => {
+                let profiles: Vec<Profile> = serde_json::from_slice(&bytes).map_err(|err| {
+                    let message = format!("Could not read saved devices: {err}");
+                    crate::diagnostics::error("profiles", &message);
+                    message
+                })?;
+                crate::diagnostics::debug(
+                    "profiles",
+                    format!(
+                        "library read: {} device(s) in {} folder(s)",
+                        profiles.len(),
+                        folder_count(&profiles)
+                    ),
+                );
+                Ok(profiles)
+            }
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(err) => {
                 let message = format!("Could not load saved devices: {err}");
@@ -262,7 +273,16 @@ impl Profiles {
             let message = format!("Could not save devices: {err}");
             crate::diagnostics::error("profiles", &message);
             message
-        })
+        })?;
+        crate::diagnostics::debug(
+            "profiles",
+            format!(
+                "library saved: {} device(s) in {} folder(s)",
+                profiles.len(),
+                folder_count(profiles)
+            ),
+        );
+        Ok(())
     }
 
     fn update_many(&self, ids: Vec<Uuid>, edit: ProfileEdit) -> Result<Vec<Profile>, String> {
@@ -285,6 +305,10 @@ impl Profiles {
             return Err("One or more selected devices no longer exist. Refresh the device list and try again.".into());
         }
         self.write(&profiles)?;
+        crate::diagnostics::debug(
+            "profiles",
+            format!("bulk edit: {matched} device(s) updated, {} stored", profiles.len()),
+        );
         Ok(profiles)
     }
 
@@ -319,6 +343,7 @@ impl Profiles {
         let _lock = self.lock.lock().map_err(|err| err.to_string())?;
         let mut profiles = self.read()?;
         let before = profiles.len();
+        let submitted = entries.len();
         for fields in entries {
             if !profiles
                 .iter()
@@ -334,6 +359,15 @@ impl Profiles {
         if added > 0 {
             self.write(&profiles)?;
         }
+        crate::diagnostics::debug(
+            "profiles",
+            format!(
+                "import entries: {} submitted, {} added, {} skipped as duplicate(s)",
+                submitted,
+                added,
+                submitted.saturating_sub(added)
+            ),
+        );
         Ok((profiles, added))
     }
 
@@ -416,6 +450,14 @@ impl Profiles {
         temporary
             .persist(path)
             .map_err(|err| format!("Could not write the export: {err}"))?;
+        crate::diagnostics::debug(
+            "profiles",
+            format!(
+                "backup export: {} device(s) to {}",
+                count,
+                path.display()
+            ),
+        );
         Ok(count)
     }
 
@@ -437,7 +479,20 @@ impl Profiles {
             return Err("Choose a Sungrazer SSH device backup with version 1.".into());
         }
         let total = backup.devices.len();
+        crate::diagnostics::debug(
+            "profiles",
+            format!(
+                "backup import: {} device(s) from {} (version {})",
+                total,
+                path.display(),
+                backup.version
+            ),
+        );
         let (_, added) = self.import_entries(backup.devices, &HashSet::new())?;
+        crate::diagnostics::debug(
+            "profiles",
+            format!("backup import result: {added} added, {} skipped", total - added),
+        );
         Ok((added, total - added))
     }
 
@@ -461,6 +516,10 @@ impl Profiles {
                 .map_err(|_| "Could not prepare a device for sync.".to_string())?;
             items.push((profile.id, payload));
         }
+        crate::diagnostics::debug(
+            "profiles",
+            format!("sync snapshot: {} device record(s)", items.len()),
+        );
         Ok(items)
     }
 
@@ -496,6 +555,8 @@ impl Profiles {
         let _lock = self.lock.lock().map_err(|err| err.to_string())?;
         let mut profiles = self.read()?;
         let mut changed = false;
+        let delete_count = deletes.len();
+        let upsert_count = validated.len();
         for id in deletes {
             if let Some(index) = profiles.iter().position(|profile| profile.id == id) {
                 profiles.remove(index);
@@ -528,6 +589,16 @@ impl Profiles {
         if changed {
             self.write(&profiles)?;
         }
+        crate::diagnostics::debug(
+            "profiles",
+            format!(
+                "sync apply: {} upsert(s), {} delete(s), {} device(s) stored, changed: {}",
+                upsert_count,
+                delete_count,
+                profiles.len(),
+                if changed { "yes" } else { "no" }
+            ),
+        );
         Ok(())
     }
 
@@ -586,6 +657,16 @@ fn folder_key(group: &str) -> String {
         .join("/")
 }
 
+/// Number of distinct non-empty folders the device library uses, for debug counts.
+fn folder_count(profiles: &[Profile]) -> usize {
+    profiles
+        .iter()
+        .map(|profile| profile.fields.group.as_str())
+        .filter(|group| !group.is_empty())
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+}
+
 #[tauri::command]
 pub fn rename_profile_folder(
     store: tauri::State<'_, Profiles>,
@@ -632,6 +713,10 @@ fn rename_folder(store: &Profiles, from: &str, to: &str) -> Result<Vec<Profile>,
     if changed {
         store.write(&profiles)?;
     }
+    crate::diagnostics::debug(
+        "profiles",
+        format!("folder rename: changed: {}", if changed { "yes" } else { "no" }),
+    );
     Ok(profiles)
 }
 
@@ -726,6 +811,15 @@ fn move_entries(
     if changed {
         store.write(&profiles)?;
     }
+    crate::diagnostics::debug(
+        "profiles",
+        format!(
+            "move entries: {} folder(s), {} device id(s) requested, changed: {}",
+            moves.len(),
+            ids.len(),
+            if changed { "yes" } else { "no" }
+        ),
+    );
     Ok(profiles)
 }
 
@@ -783,6 +877,15 @@ fn delete_folders(
     if !matching.is_empty() {
         store.write(&remaining)?;
     }
+    crate::diagnostics::debug(
+        "profiles",
+        format!(
+            "folder delete: {} folder(s), {} device(s) removed, {} remaining",
+            folders.len(),
+            matching.len(),
+            remaining.len()
+        ),
+    );
     Ok(remaining)
 }
 
@@ -794,6 +897,7 @@ pub fn save_profile(
     fields: ProfileFields,
 ) -> Result<Vec<Profile>, String> {
     let fields = fields.validated()?;
+    let name = fields.name.clone();
     let _lock = store.lock.lock().map_err(|err| err.to_string())?;
     let mut profiles = store.read()?;
     if let Some(id) = id {
@@ -810,6 +914,17 @@ pub fn save_profile(
     }
     store.write(&profiles)?;
     vault.prune(&Profiles::references(&profiles))?;
+    // Identify the saved device by name and id only; no connection fields.
+    let saved_id = id.unwrap_or_else(|| profiles.last().map(|profile| profile.id).unwrap_or_default());
+    crate::diagnostics::debug(
+        "profiles",
+        format!(
+            "device {}: {} (id {saved_id}), {} stored",
+            if id.is_some() { "updated" } else { "saved" },
+            name,
+            profiles.len()
+        ),
+    );
     Ok(profiles)
 }
 
@@ -821,9 +936,21 @@ pub fn delete_profile(
 ) -> Result<Vec<Profile>, String> {
     let _lock = store.lock.lock().map_err(|err| err.to_string())?;
     let mut profiles = store.read()?;
+    let name = profiles
+        .iter()
+        .find(|profile| profile.id == id)
+        .map(|profile| profile.fields.name.clone());
     profiles.retain(|profile| profile.id != id);
     store.write(&profiles)?;
     vault.prune(&Profiles::references(&profiles))?;
+    crate::diagnostics::debug(
+        "profiles",
+        format!(
+            "device deleted: {} (id {id}), {} remaining",
+            name.as_deref().unwrap_or("unknown"),
+            profiles.len()
+        ),
+    );
     Ok(profiles)
 }
 

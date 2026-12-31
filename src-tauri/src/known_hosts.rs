@@ -122,16 +122,46 @@ fn write_file(path: &Path, text: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub fn list_known_hosts() -> Result<Vec<KnownHost>, String> {
-    Ok(parse(&read_file(&path()?)?))
+    let path = path()?;
+    let text = read_file(&path)?;
+    let entries = parse(&text);
+    let unfingerprinted = entries.iter().filter(|entry| entry.fingerprint.is_none()).count();
+    crate::diagnostics::debug(
+        "known-hosts",
+        format!(
+            "read {}: {} entries ({} hashed, {} without a parsed fingerprint)",
+            path.display(),
+            entries.len(),
+            entries.iter().filter(|entry| entry.hashed).count(),
+            unfingerprinted
+        ),
+    );
+    Ok(entries)
 }
 
 #[tauri::command]
 pub fn remove_known_host(line: usize) -> Result<Vec<KnownHost>, String> {
     let path = path()?;
     let text = read_file(&path)?;
+    // Host pattern only, never the key blob.
+    let target_host = text
+        .lines()
+        .nth(line)
+        .and_then(|text| parse_line(line, text))
+        .map(|entry| entry.hosts);
     let updated = remove(&text, line)?;
     write_file(&path, &updated)?;
-    Ok(parse(&updated))
+    let entries = parse(&updated);
+    crate::diagnostics::debug(
+        "known-hosts",
+        format!(
+            "removed known-host entry for {} at line {}: {} entries remain",
+            target_host.as_deref().unwrap_or("unknown"),
+            line + 1,
+            entries.len()
+        ),
+    );
+    Ok(entries)
 }
 
 #[cfg(test)]

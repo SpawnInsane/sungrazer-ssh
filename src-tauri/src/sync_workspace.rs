@@ -91,6 +91,7 @@ impl WorkspaceStore {
         let mut guard = self.lock()?;
         let mut state = guard.as_ref().map_err(|error| error.clone())?.clone();
         let mut changed = false;
+        let mut seeded: Vec<&str> = Vec::new();
         for key in WORKSPACE_KEYS {
             if state.managed.contains(key) {
                 continue;
@@ -99,6 +100,7 @@ impl WorkspaceStore {
                 if validate_value(value).is_ok() {
                     state.managed.insert(key.to_string());
                     state.values.insert(key.to_string(), value.clone());
+                    seeded.push(key);
                     changed = true;
                 }
             }
@@ -107,6 +109,21 @@ impl WorkspaceStore {
             persist(&self.path, &state)?;
             *guard = Ok(state.clone());
         }
+        crate::diagnostics::debug(
+            "sync",
+            format!(
+                "workspace bootstrap: {} local keys supplied, seeded {} ({}), {} managed keys, {} values",
+                local.len(),
+                seeded.len(),
+                if seeded.is_empty() {
+                    "none".to_string()
+                } else {
+                    seeded.join(", ")
+                },
+                state.managed.len(),
+                state.values.len()
+            ),
+        );
         Ok(snapshot_of(&state))
     }
 
@@ -131,6 +148,21 @@ impl WorkspaceStore {
         if changes.is_empty() {
             return Ok(());
         }
+        // Key names and value sizes only; workspace values may hold local data.
+        crate::diagnostics::debug(
+            "sync",
+            format!(
+                "workspace update: {}",
+                changes
+                    .iter()
+                    .map(|change| match &change.value {
+                        Some(value) => format!("{} set ({} bytes)", change.key, value.len()),
+                        None => format!("{} deleted", change.key),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
         let mut state = guard.as_ref().map_err(|error| error.clone())?.clone();
         for change in changes {
             match change.value {
@@ -153,6 +185,14 @@ impl WorkspaceStore {
     pub fn snapshot(&self) -> Result<WorkspaceSnapshot, String> {
         let guard = self.lock()?;
         let state = guard.as_ref().map_err(|error| error.clone())?;
+        crate::diagnostics::debug(
+            "sync",
+            format!(
+                "workspace snapshot: {} managed keys, {} values",
+                state.managed.len(),
+                state.values.len()
+            ),
+        );
         Ok(snapshot_of(state))
     }
 
@@ -172,6 +212,17 @@ impl WorkspaceStore {
                 ));
             }
         }
+        crate::diagnostics::debug(
+            "sync",
+            format!(
+                "workspace sync records: {} records, {} bytes of values",
+                records.len(),
+                records
+                    .iter()
+                    .map(|record| record.payload.len())
+                    .sum::<usize>()
+            ),
+        );
         Ok(records)
     }
 
@@ -205,6 +256,25 @@ impl WorkspaceStore {
         if parsed_upserts.is_empty() && parsed_deletes.is_empty() {
             return Ok(());
         }
+        // Key names only; the values are decrypted remote settings.
+        crate::diagnostics::debug(
+            "sync",
+            format!(
+                "workspace apply: {} upserts ({}), {} deletes ({}), {} bytes of upsert values",
+                parsed_upserts.len(),
+                parsed_upserts
+                    .iter()
+                    .map(|(key, _)| *key)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                parsed_deletes.len(),
+                parsed_deletes.join(", "),
+                parsed_upserts
+                    .iter()
+                    .map(|(_, value)| value.len())
+                    .sum::<usize>()
+            ),
+        );
         let mut state = guard.as_ref().map_err(|error| error.clone())?.clone();
         for (key, value) in parsed_upserts {
             state.managed.insert(key.to_string());
@@ -265,6 +335,10 @@ fn load_state(path: &Path) -> Result<WorkspaceState, String> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            crate::diagnostics::debug(
+                "sync",
+                "workspace store missing; starting with an empty workspace store",
+            );
             return Ok(WorkspaceState::default());
         }
         Err(_) => return Err("The workspace sync store could not be read.".into()),
@@ -322,6 +396,17 @@ fn persist(path: &Path, state: &WorkspaceState) -> Result<(), String> {
     temporary
         .persist(path)
         .map_err(|_| "Could not write the workspace settings.".to_string())?;
+    // Size and key counts only; the stored values are local JSON text.
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "workspace store saved: {} bytes, {} managed keys, {} values, keys [{}]",
+            fs::metadata(path).map(|meta| meta.len()).unwrap_or(0),
+            state.managed.len(),
+            state.values.len(),
+            state.values.keys().cloned().collect::<Vec<_>>().join(", ")
+        ),
+    );
     Ok(())
 }
 

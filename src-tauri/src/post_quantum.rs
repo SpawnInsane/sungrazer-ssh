@@ -75,7 +75,22 @@ static CAPABILITIES: OnceLock<SshCapabilities> = OnceLock::new();
 
 /// Probe the client once per process and reuse the answer.
 pub fn capabilities() -> &'static SshCapabilities {
-    CAPABILITIES.get_or_init(|| probe(&crate::ssh::executable("ssh")))
+    CAPABILITIES.get_or_init(|| {
+        let program = crate::ssh::executable("ssh");
+        let capabilities = probe(&program);
+        crate::diagnostics::debug(
+            "post-quantum",
+            format!(
+                "probe '{program}': OpenSSH version {}, {} post-quantum kex [{}], {} post-quantum host key(s) [{}]",
+                if capabilities.version.is_empty() { "unknown" } else { &capabilities.version },
+                capabilities.post_quantum_kex.len(),
+                capabilities.post_quantum_kex.join(","),
+                capabilities.post_quantum_host_keys.len(),
+                capabilities.post_quantum_host_keys.join(","),
+            ),
+        );
+        capabilities
+    })
 }
 
 /// How long a single probe command (`ssh -V`, `ssh -G`) may run before that
@@ -174,6 +189,10 @@ fn candidates(name: &str) -> Box<dyn Iterator<Item = String>> {
 pub fn probe(program: &str) -> SshCapabilities {
     for candidate in candidates(program) {
         if let Some(capabilities) = inspect(&candidate) {
+            crate::diagnostics::debug(
+                "post-quantum",
+                format!("using OpenSSH client {candidate}"),
+            );
             return capabilities;
         }
     }
