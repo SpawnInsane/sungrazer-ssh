@@ -24,3 +24,5 @@
 - The AI agent can now take up to 24 model calls per turn (up from 8), so multi-session troubleshooting and longer multi-step requests finish without stopping early; if a turn still reaches the cap, the notice says to send `continue` and the conversation resumes from there.
 - Automatically apply keyword sets from SSH software identifiers and login banners, regardless of folder. Five built-in profiles work without manual imports. Add detection terms, override individual devices or folders, and export sets as `.ini` files.
 - Fixed missing password options for `(user@host) Password:` prompts. **Save password for this session** remembers the password for reconnects without changing other devices that share a login.
+- Keyword highlighting now recognises SSH software identifiers whose first word matches a command name, and renaming or moving a folder no longer overwrites an existing keyword assignment at the destination.
+- Keyword `.ini` exports preserve embedded quotes and literal backslashes using quoted fields that can be reimported.

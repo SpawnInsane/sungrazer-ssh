@@ -350,6 +350,9 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     });
     const movedDevices = devices.filter((entry) => entry.parent !== parent);
     if (!relocations.length && !movedDevices.length) return;
+    if (state.keywordProfiles) {
+      for (const { from, to } of relocations) renameKeywordProfiles(state.keywordProfiles, from, to);
+    }
     await actions.moveEntries(relocations.map(({ from }) => from), movedDevices.map(({ key }) => key.slice(7)), parent);
     for (const { from, to } of relocations) renameMetadata(from, to);
     for (const entry of movedDevices) {
@@ -770,6 +773,14 @@ export function bindSavedSessions(actions: SavedSessionActions) {
       .some((entry) => withinFolder(entry, renamePath) && [...(path + entry.slice(renamePath.length))].length > 60)) {
       showError(formError, "This destination makes a subfolder path longer than 60 characters.");
       return;
+    }
+    if (renamePath && state.keywordProfiles) {
+      try {
+        renameKeywordProfiles(state.keywordProfiles, renamePath, path);
+      } catch (error) {
+        showError(formError, error);
+        return;
+      }
     }
     save.disabled = true;
     showError(formError);

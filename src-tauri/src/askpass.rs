@@ -578,6 +578,72 @@ mod tests {
     }
 
     #[test]
+    fn broker_clears_a_rejected_remembered_password_for_the_pam_prompt() {
+        let prompts = crate::session_login::LoginPrompts::default();
+        let memory = Uuid::new_v4();
+        let remembered = format!("synthetic-{}", Uuid::new_v4().simple());
+        let typed = format!("synthetic-{}", Uuid::new_v4().simple());
+        prompts.session(memory).record(true, &remembered, true);
+        let emitted = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let emitter_prompts = prompts.clone();
+        let emitter_log = Arc::clone(&emitted);
+        let answer_typed = typed.clone();
+        let answer: PromptAnswer = crate::session_login::terminal_prompt_answer_with(
+            prompts.clone(),
+            memory,
+            "core.example".to_owned(),
+            "operator".to_owned(),
+            None,
+            true,
+            move |request| {
+                let Ok(id) = Uuid::parse_str(&request.id) else {
+                    return false;
+                };
+                let Some(sender) = emitter_prompts.take_pending(id) else {
+                    return false;
+                };
+                emitter_log.lock().unwrap().push(request.prompt.clone());
+                sender
+                    .send(crate::session_login::PromptReply {
+                        answer: Some(answer_typed.clone()),
+                        remember: false,
+                    })
+                    .is_ok()
+            },
+        );
+        let expected = "operator@core.example's password:";
+        let pam = "(operator@core.example) Password:";
+        let token = "e".repeat(TOKEN_SIZE);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancelled);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                serve(
+                    listener,
+                    Zeroizing::new(token.clone()),
+                    Zeroizing::new(String::new()),
+                    expected,
+                    stop.as_ref(),
+                    Arc::new(|_: &str, _: Duration| false),
+                    Some(answer),
+                );
+            });
+            // The exact PAM form of the same connection reuses the remembered
+            // password on its first request without emitting a dialog.
+            assert_eq!(request(address, &token, pam, 0), remembered);
+            assert!(emitted.lock().unwrap().is_empty());
+            // OpenSSH asking the PAM prompt again means it was rejected: the
+            // remembered password is cleared and the operator is prompted.
+            assert_eq!(request(address, &token, pam, 0), typed);
+            assert_eq!(emitted.lock().unwrap().as_slice(), &[pam.to_owned()]);
+            cancelled.store(true, Ordering::Relaxed);
+        });
+    }
+
+    #[test]
     fn only_the_expected_direct_password_prompt_matches() {
         let expected = "operator@core.example's password:";
         assert!(matches_prompt(

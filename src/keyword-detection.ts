@@ -281,6 +281,10 @@ export class KeywordDetector {
   /**
    * Returns `{ ids: [winner], includeGlobal: true }` when exactly one candidate
    * set is clearly identified, otherwise `"global"`.
+   *
+   * @remarks Treat `sets` as immutable. After the observation window closes,
+   * results are cached by `sets` array identity and software-line count, so
+   * callers that edit a set's name or detection terms must pass a new array.
    */
   choice(sets: readonly KeywordSet[]): KeywordChoice {
     // Editing names or aliases replaces the store array. Once startup ends,
@@ -297,12 +301,12 @@ export class KeywordDetector {
   private match(sets: readonly KeywordSet[]): KeywordChoice {
     if (!Array.isArray(sets) || sets.length === 0) return "global";
 
-    const lines = [...this.lines, ...this.softwareLines];
+    const bannerLines = [...this.lines];
     if (this.current && !this.overflow) {
       const pending = normalizeLine(this.current);
-      if (pending) lines.push(pending);
+      if (pending) bannerLines.push(pending);
     }
-    if (lines.length === 0) return "global";
+    if (bannerLines.length === 0 && this.softwareLines.length === 0) return "global";
 
     const scores = new Map<string, number>();
     const order: string[] = [];
@@ -312,8 +316,10 @@ export class KeywordDetector {
       if (terms.length === 0) continue;
 
       let score = 0;
-      for (const line of lines) {
-        if (looksLikeCommandOrPrompt(line)) continue;
+      // Command/prompt filtering applies only to terminal output. Software
+      // identifiers come from the SSH version exchange and may start with a
+      // command verb, so they are scored without that filter.
+      const consider = (line: string): boolean => {
         let best = 0;
         for (const term of terms) {
           const value = scoreTermOnLine(line, term);
@@ -322,7 +328,21 @@ export class KeywordDetector {
         score += best;
         if (score >= MAX_SCORE_PER_SET) {
           score = MAX_SCORE_PER_SET;
+          return true;
+        }
+        return false;
+      };
+      let capped = false;
+      for (const line of bannerLines) {
+        if (looksLikeCommandOrPrompt(line)) continue;
+        if (consider(line)) {
+          capped = true;
           break;
+        }
+      }
+      if (!capped) {
+        for (const line of this.softwareLines) {
+          if (consider(line)) break;
         }
       }
       if (score <= 0) continue;
