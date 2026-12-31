@@ -27,6 +27,8 @@ import type {
 const defaults: AgentProviderDefaults = {
   chatCompletions: "https://chat.example/v1",
   messages: "https://messages.example/v1",
+  openRouter: "https://openrouter.example/v1",
+  openCodeGo: "https://opencode-go.example/v1",
 };
 
 const samplePolicy: AgentPolicySummary = {
@@ -44,6 +46,7 @@ function sampleProvider(overrides: Partial<AgentProvider> = {}): AgentProvider {
     protocol: "chat-completions",
     baseUrl: defaults.chatCompletions,
     model: "model-a",
+    sessionHeader: null,
     hasKey: true,
     ...overrides,
   };

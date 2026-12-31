@@ -17,9 +17,23 @@ export const AGENT_PROVIDER_TYPES: ReadonlyArray<{ value: AgentProviderProtocol;
   { value: "custom-endpoint", label: "Custom provider" },
 ];
 
+export const AGENT_PROVIDER_PRESETS = [
+  { value: "openai", label: "OpenAI", protocol: "chat-completions", defaultKey: "chatCompletions", sessionHeader: null },
+  { value: "anthropic", label: "Anthropic", protocol: "messages", defaultKey: "messages", sessionHeader: null },
+  { value: "openrouter", label: "OpenRouter", protocol: "chat-completions", defaultKey: "openRouter", sessionHeader: null },
+  { value: "opencode-go", label: "OpenCode Go", protocol: "chat-completions", defaultKey: "openCodeGo", sessionHeader: "x-opencode-session" },
+] as const;
+
+export type AgentProviderPreset = (typeof AGENT_PROVIDER_PRESETS)[number];
+
 export const AGENT_CUSTOM_PROVIDER_VALUE = "__custom__";
 
-const EMPTY_DEFAULTS: AgentProviderDefaults = { chatCompletions: "", messages: "" };
+const EMPTY_DEFAULTS: AgentProviderDefaults = {
+  chatCompletions: "",
+  messages: "",
+  openRouter: "",
+  openCodeGo: "",
+};
 
 export function readAgentProviderProtocol(value: string): AgentProviderProtocol {
   return AGENT_PROVIDER_TYPES.some((entry) => entry.value === value)
@@ -37,43 +51,56 @@ export function agentDefaultBaseUrl(protocol: AgentProviderProtocol, defaults: A
   return "";
 }
 
-function builtinCanonicalLabel(protocol: AgentProviderProtocol): string {
-  if (protocol === "chat-completions") return "OpenAI";
-  if (protocol === "messages") return "Anthropic";
-  return "OpenAI";
+export function presetDefaultBaseUrl(preset: AgentProviderPreset, defaults: AgentProviderDefaults): string {
+  return defaults[preset.defaultKey];
 }
 
-function builtinOptionValue(protocol: AgentProviderProtocol): string | null {
-  if (protocol === "chat-completions") return "openai";
-  if (protocol === "messages") return "anthropic";
-  return null;
+function normalizedBaseUrl(value: string): string {
+  return value.trim().replace(/\/+$/, "");
+}
+
+export function findPreset(value: string): AgentProviderPreset | null {
+  return AGENT_PROVIDER_PRESETS.find((preset) => preset.value === value) ?? null;
 }
 
 /**
- * The profile bound to a built-in provider: the active profile of that
- * protocol if any, else the one labelled exactly with the canonical name,
- * else the first profile of that protocol.
+ * The profile bound to a preset: the active candidate whose protocol and base
+ * URL match the preset defaults, else the candidate labelled with the preset
+ * name, else the first matching candidate.
  */
+export function resolvePresetProfile(
+  status: AgentStatus,
+  preset: AgentProviderPreset,
+): AgentProvider | null {
+  if (preset.protocol !== "chat-completions" && preset.protocol !== "messages") return null;
+  const defaultUrl = normalizedBaseUrl(presetDefaultBaseUrl(preset, status.providerDefaults));
+  const candidates = status.providers.filter(
+    (provider) =>
+      provider.protocol === preset.protocol && normalizedBaseUrl(provider.baseUrl) === defaultUrl,
+  );
+  if (!candidates.length) return null;
+  const active = candidates.find((provider) => provider.id === status.active);
+  if (active) return active;
+  const named = candidates.find((provider) => provider.label === preset.label);
+  return named ?? candidates[0];
+}
+
 export function resolveBuiltinProfile(
   status: AgentStatus,
   protocol: AgentProviderProtocol,
 ): AgentProvider | null {
   if (protocol !== "chat-completions" && protocol !== "messages") return null;
-  const candidates = status.providers.filter((provider) => provider.protocol === protocol);
-  if (!candidates.length) return null;
-  const active = candidates.find((provider) => provider.id === status.active);
-  if (active) return active;
-  const canonical = builtinCanonicalLabel(protocol);
-  const named = candidates.find((provider) => provider.label === canonical);
-  return named ?? candidates[0];
+  const preset = AGENT_PROVIDER_PRESETS.find(
+    (entry) => entry.protocol === protocol && (entry.value === "openai" || entry.value === "anthropic"),
+  );
+  return preset ? resolvePresetProfile(status, preset) : null;
 }
 
-/** The dropdown value that selects a saved profile: built-in key or profile id. */
+/** The dropdown value that selects a saved profile: preset key or profile id. */
 export function agentProviderOptionValue(status: AgentStatus, provider: AgentProvider): string {
-  const builtin = builtinOptionValue(provider.protocol);
-  if (builtin) {
-    const bound = resolveBuiltinProfile(status, provider.protocol);
-    if (bound?.id === provider.id) return builtin;
+  for (const preset of AGENT_PROVIDER_PRESETS) {
+    const bound = resolvePresetProfile(status, preset);
+    if (bound?.id === provider.id) return preset.value;
   }
   return provider.id;
 }
@@ -86,15 +113,11 @@ export interface AgentProviderOption {
 export function agentProviderOptions(status: AgentStatus): AgentProviderOption[] {
   const options: AgentProviderOption[] = [];
   const consumed = new Set<string>();
-  const builtins: Array<{ value: string; protocol: AgentProviderProtocol; label: string }> = [
-    { value: "openai", protocol: "chat-completions", label: "OpenAI" },
-    { value: "anthropic", protocol: "messages", label: "Anthropic" },
-  ];
-  for (const builtin of builtins) {
-    const bound = resolveBuiltinProfile(status, builtin.protocol);
+  for (const preset of AGENT_PROVIDER_PRESETS) {
+    const bound = resolvePresetProfile(status, preset);
     if (bound) consumed.add(bound.id);
     const active = bound !== null && bound.id === status.active;
-    options.push({ value: builtin.value, label: active ? `${builtin.label} (active)` : builtin.label });
+    options.push({ value: preset.value, label: active ? `${preset.label} (active)` : preset.label });
   }
   for (const provider of status.providers) {
     if (provider.protocol !== "custom-endpoint") continue;
@@ -121,6 +144,7 @@ export interface AgentProviderFormValues {
   protocol: AgentProviderProtocol;
   baseUrl: string;
   model: string;
+  sessionHeader: string | null;
 }
 
 export function buildAgentProviderInput(
@@ -133,6 +157,7 @@ export function buildAgentProviderInput(
     protocol: values.protocol,
     baseUrl: values.baseUrl.trim(),
     model: values.model.trim(),
+    sessionHeader: values.sessionHeader,
   };
 }
 
@@ -283,13 +308,12 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
     apiKeyInput.value = "";
     modelOptions.replaceChildren();
 
-    if (selection === "openai" || selection === "anthropic") {
-      const protocol: AgentProviderProtocol = selection === "openai" ? "chat-completions" : "messages";
-      const canonical = builtinCanonicalLabel(protocol);
-      const bound = resolveBuiltinProfile(status, protocol);
+    const preset = findPreset(selection);
+    if (preset) {
+      const bound = resolvePresetProfile(status, preset);
       setCustomFieldsVisible(false);
-      labelInput.value = bound?.label ?? canonical;
-      baseUrlInput.value = bound?.baseUrl ?? "";
+      labelInput.value = bound?.label ?? preset.label;
+      baseUrlInput.value = bound?.baseUrl ?? presetDefaultBaseUrl(preset, status.providerDefaults);
       modelInput.value = bound?.model ?? "";
       selectedId = bound?.id ?? null;
       setProviderControls(bound);
@@ -335,24 +359,31 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
       : null;
     let protocol: AgentProviderProtocol;
     let baseUrl: string;
-    if (selection === "openai" || selection === "anthropic") {
-      protocol = selection === "openai" ? "chat-completions" : "messages";
-      baseUrl = (saved?.baseUrl.trim() || agentDefaultBaseUrl(protocol, defaults)).trim();
+    let sessionHeader: string | null;
+    const preset = findPreset(selection);
+    if (preset) {
+      protocol = preset.protocol;
+      baseUrl = (saved?.baseUrl.trim() || presetDefaultBaseUrl(preset, defaults)).trim();
+      sessionHeader = preset.sessionHeader;
     } else if (selection === AGENT_CUSTOM_PROVIDER_VALUE || saved?.protocol === "custom-endpoint") {
       protocol = "custom-endpoint";
       baseUrl = baseUrlInput.value.trim();
+      sessionHeader = saved?.sessionHeader ?? null;
     } else if (saved) {
       protocol = saved.protocol;
       baseUrl = (saved.baseUrl.trim() || agentDefaultBaseUrl(protocol, defaults)).trim();
+      sessionHeader = saved.sessionHeader ?? null;
     } else {
       protocol = "chat-completions";
       baseUrl = agentDefaultBaseUrl(protocol, defaults).trim();
+      sessionHeader = null;
     }
     return {
       id: selectedId,
       protocol,
       baseUrl,
       model: modelInput.value.trim(),
+      sessionHeader,
       apiKey: normalizeAgentKey(apiKeyInput.value),
     };
   }
@@ -421,33 +452,39 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
     const saved = selectedId && currentStatus
       ? currentStatus.providers.find((provider) => provider.id === selectedId) ?? null
       : null;
-    const builtin = selection === "openai" || selection === "anthropic";
+    const preset = findPreset(selection);
     const editingCustom = selection === AGENT_CUSTOM_PROVIDER_VALUE
-      || (!builtin && saved?.protocol === "custom-endpoint");
+      || (!preset && saved?.protocol === "custom-endpoint");
 
     let protocol: AgentProviderProtocol;
     let label: string;
     let baseUrl: string;
+    let sessionHeader: string | null;
     if (editingCustom) {
       protocol = "custom-endpoint";
       label = labelInput.value.trim();
       baseUrl = baseUrlInput.value.trim();
+      sessionHeader = saved?.sessionHeader ?? null;
       if (!baseUrl) {
         showProviderStatus("Enter a base URL for the custom provider.", true);
         return;
       }
-    } else if (builtin) {
-      protocol = selection === "openai" ? "chat-completions" : "messages";
-      label = builtinCanonicalLabel(protocol);
-      baseUrl = saved?.baseUrl.trim() || agentDefaultBaseUrl(protocol, defaults);
+    } else if (preset) {
+      protocol = preset.protocol;
+      label = preset.label;
+      baseUrl = saved ? saved.baseUrl.trim() || presetDefaultBaseUrl(preset, defaults).trim() : presetDefaultBaseUrl(preset, defaults).trim();
+      sessionHeader = preset.sessionHeader;
     } else if (saved) {
       protocol = saved.protocol;
       label = saved.label;
       baseUrl = saved.baseUrl.trim() || agentDefaultBaseUrl(protocol, defaults);
+      sessionHeader = saved.sessionHeader ?? null;
     } else {
-      protocol = "chat-completions";
-      label = builtinCanonicalLabel(protocol);
-      baseUrl = agentDefaultBaseUrl(protocol, defaults);
+      const fallback = AGENT_PROVIDER_PRESETS[0];
+      protocol = fallback.protocol;
+      label = fallback.label;
+      baseUrl = presetDefaultBaseUrl(fallback, defaults).trim();
+      sessionHeader = fallback.sessionHeader;
     }
 
     const profile = buildAgentProviderInput(selectedId, {
@@ -455,6 +492,7 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
       protocol,
       baseUrl,
       model: modelInput.value,
+      sessionHeader,
     });
     const key = normalizeAgentKey(apiKeyInput.value);
     const beforeIds = new Set((currentStatus?.providers ?? []).map((provider) => provider.id));
@@ -469,7 +507,7 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
       const savedProvider = savedId
         ? status.providers.find((provider) => provider.id === savedId) ?? null
         : null;
-      const chosen = builtin
+      const chosen = preset
         ? selection
         : savedProvider
           ? agentProviderOptionValue(status, savedProvider)
@@ -545,6 +583,7 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
         id: draft.id,
         protocol: draft.protocol,
         baseUrl: draft.baseUrl,
+        sessionHeader: draft.sessionHeader,
         apiKey: draft.apiKey,
       });
       const options = models.map((model) => {

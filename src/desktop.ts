@@ -726,6 +726,7 @@ export interface AgentProvider {
   protocol: AgentProviderProtocol;
   baseUrl: string;
   model: string;
+  sessionHeader: string | null;
   hasKey: boolean;
 }
 
@@ -735,6 +736,7 @@ export interface AgentProviderInput {
   protocol: AgentProviderProtocol;
   baseUrl: string;
   model: string;
+  sessionHeader: string | null;
 }
 
 /** Unsaved provider values for listing models without saving. */
@@ -742,6 +744,7 @@ export interface AgentProviderModelsDraft {
   id: string | null;
   protocol: AgentProviderProtocol;
   baseUrl: string;
+  sessionHeader: string | null;
   apiKey: string | null;
 }
 
@@ -761,6 +764,8 @@ export interface AgentPolicySummary {
 export interface AgentProviderDefaults {
   chatCompletions: string;
   messages: string;
+  openRouter: string;
+  openCodeGo: string;
 }
 
 export interface AgentStatus {
@@ -829,6 +834,7 @@ export function testAgentProviderDraft(draft: AgentProviderTestDraft): Promise<A
     protocol: draft.protocol,
     baseUrl: draft.baseUrl,
     model: draft.model,
+    sessionHeader: draft.sessionHeader,
     apiKey: draft.apiKey,
   });
 }
@@ -839,6 +845,7 @@ export function fetchAgentModelsDraft(draft: AgentProviderModelsDraft): Promise<
     id: draft.id,
     protocol: draft.protocol,
     baseUrl: draft.baseUrl,
+    sessionHeader: draft.sessionHeader,
     apiKey: draft.apiKey,
   });
 }

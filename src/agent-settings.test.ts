@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import indexHtml from "../index.html?raw";
 import {
   AGENT_CUSTOM_PROVIDER_VALUE,
+  AGENT_PROVIDER_PRESETS,
   agentDefaultBaseUrl,
   agentKeyStateText,
   agentProviderOptions,
@@ -10,7 +11,9 @@ import {
   buildAgentProviderInput,
   formatAgentPolicyStatus,
   normalizeAgentKey,
+  presetDefaultBaseUrl,
   resolveBuiltinProfile,
+  resolvePresetProfile,
   type AgentSettingsDeps,
 } from "./agent-settings";
 import type {
@@ -27,6 +30,8 @@ import type {
 const defaults: AgentProviderDefaults = {
   chatCompletions: "https://chat.example/v1",
   messages: "https://messages.example/v1",
+  openRouter: "https://openrouter.example/v1",
+  openCodeGo: "https://opencode-go.example/v1",
 };
 
 const samplePolicy: AgentPolicySummary = {
@@ -44,6 +49,7 @@ function sampleProvider(overrides: Partial<AgentProvider> = {}): AgentProvider {
     protocol: "chat-completions",
     baseUrl: defaults.chatCompletions,
     model: "model-a",
+    sessionHeader: null,
     hasKey: true,
     ...overrides,
   };
@@ -111,6 +117,8 @@ describe("agent settings helpers", () => {
     expect(options).toEqual([
       { value: "openai", label: "OpenAI" },
       { value: "anthropic", label: "Anthropic" },
+      { value: "openrouter", label: "OpenRouter" },
+      { value: "opencode-go", label: "OpenCode Go" },
       { value: "c1", label: "Gateway (active)" },
       { value: "e1", label: "Backup (OpenAI)" },
       { value: AGENT_CUSTOM_PROVIDER_VALUE, label: "Custom provider…" },
@@ -123,6 +131,8 @@ describe("agent settings helpers", () => {
     expect(options).toEqual([
       { value: "openai", label: "OpenAI (active)" },
       { value: "anthropic", label: "Anthropic" },
+      { value: "openrouter", label: "OpenRouter" },
+      { value: "opencode-go", label: "OpenCode Go" },
       { value: AGENT_CUSTOM_PROVIDER_VALUE, label: "Custom provider…" },
     ]);
   });
@@ -134,6 +144,7 @@ describe("agent settings helpers", () => {
         protocol: "messages",
         baseUrl: "  https://gateway.example/v1  ",
         model: " model-b ",
+        sessionHeader: "x-custom-session",
       }),
     ).toEqual({
       id: "p1",
@@ -141,6 +152,7 @@ describe("agent settings helpers", () => {
       protocol: "messages",
       baseUrl: "https://gateway.example/v1",
       model: "model-b",
+      sessionHeader: "x-custom-session",
     });
     expect(normalizeAgentKey("")).toBeNull();
     expect(normalizeAgentKey("   ")).toBeNull();
@@ -338,6 +350,8 @@ describe("agent settings binding", () => {
     expect(optionPairs(select)).toEqual([
       ["openai", "OpenAI (active)"],
       ["anthropic", "Anthropic"],
+      ["openrouter", "OpenRouter"],
+      ["opencode-go", "OpenCode Go"],
       [AGENT_CUSTOM_PROVIDER_VALUE, "Custom provider…"],
     ]);
     expect(select.value).toBe("openai");
@@ -430,6 +444,8 @@ describe("agent settings binding", () => {
     expect(optionPairs(select)).toEqual([
       ["openai", "OpenAI"],
       ["anthropic", "Anthropic"],
+      ["openrouter", "OpenRouter"],
+      ["opencode-go", "OpenCode Go"],
       ["c1", "Gateway (active)"],
       [AGENT_CUSTOM_PROVIDER_VALUE, "Custom provider…"],
     ]);
@@ -459,6 +475,7 @@ describe("agent settings binding", () => {
       label: "Backup gateway",
       baseUrl: "https://backup.example/v1",
       model: "backup-model",
+      sessionHeader: "x-legacy-session",
       hasKey: false,
     });
     let savedProfile: unknown = null;
@@ -476,6 +493,8 @@ describe("agent settings binding", () => {
     expect(optionPairs(select)).toEqual([
       ["openai", "OpenAI (active)"],
       ["anthropic", "Anthropic"],
+      ["openrouter", "OpenRouter"],
+      ["opencode-go", "OpenCode Go"],
       ["p2", "Backup gateway (OpenAI)"],
       [AGENT_CUSTOM_PROVIDER_VALUE, "Custom provider…"],
     ]);
@@ -494,6 +513,7 @@ describe("agent settings binding", () => {
       protocol: "chat-completions",
       baseUrl: "https://backup.example/v1",
       model: "backup-model",
+      sessionHeader: "x-legacy-session",
     });
     expect(select.value).toBe("p2");
   });
@@ -533,6 +553,7 @@ describe("agent settings binding", () => {
       protocol: "chat-completions",
       baseUrl: defaults.chatCompletions,
       model: "model-gpt",
+      sessionHeader: null,
     });
     expect(savedKey).toBe("sk-test");
     expect(elements.get("agent-api-key")!.value).toBe("");
@@ -549,7 +570,7 @@ describe("agent settings binding", () => {
     const existing = sampleProvider({
       id: "p1",
       label: "My deployment",
-      baseUrl: "https://gateway.internal/v1",
+      baseUrl: defaults.chatCompletions,
     });
     const deps = testDeps({
       status: async () => sampleStatus({ providers: [existing], active: "p1" }),
@@ -566,8 +587,9 @@ describe("agent settings binding", () => {
       id: "p1",
       label: "OpenAI",
       protocol: "chat-completions",
-      baseUrl: "https://gateway.internal/v1",
+      baseUrl: defaults.chatCompletions,
       model: "model-a",
+      sessionHeader: null,
     });
   });
 
@@ -579,7 +601,7 @@ describe("agent settings binding", () => {
       label: "Anthropic",
       protocol: "messages",
       baseUrl: defaults.messages,
-      model: "claude-model",
+      model: "sample-model-b",
       hasKey: false,
     });
     const deps = testDeps({
@@ -594,7 +616,7 @@ describe("agent settings binding", () => {
     const select = elements.get("agent-provider")!;
     select.value = "anthropic";
     await select.dispatch("change");
-    elements.get("agent-model")!.value = "claude-model";
+    elements.get("agent-model")!.value = "sample-model-b";
     await elements.get("agent-save-provider")!.dispatch("click");
 
     expect(savedProfile).toEqual({
@@ -602,7 +624,8 @@ describe("agent settings binding", () => {
       label: "Anthropic",
       protocol: "messages",
       baseUrl: defaults.messages,
-      model: "claude-model",
+      model: "sample-model-b",
+      sessionHeader: null,
     });
     expect(select.value).toBe("anthropic");
   });
@@ -630,6 +653,7 @@ describe("agent settings binding", () => {
       protocol: "chat-completions",
       baseUrl: defaults.chatCompletions,
       model: "model-a",
+      sessionHeader: null,
     });
     expect(savedKey).toBeNull();
   });
@@ -695,6 +719,7 @@ describe("agent settings binding", () => {
       protocol: "custom-endpoint",
       baseUrl: "https://gw.example/v1",
       model: "gw-model",
+      sessionHeader: null,
     });
     expect(savedKey).toBe("sk-custom");
     expect(elements.get("agent-api-key")!.value).toBe("");
@@ -702,6 +727,8 @@ describe("agent settings binding", () => {
     expect(optionPairs(select)).toEqual([
       ["openai", "OpenAI"],
       ["anthropic", "Anthropic"],
+      ["openrouter", "OpenRouter"],
+      ["opencode-go", "OpenCode Go"],
       ["c9", "Gateway"],
       [AGENT_CUSTOM_PROVIDER_VALUE, "Custom provider…"],
     ]);
@@ -723,6 +750,7 @@ describe("agent settings binding", () => {
       protocol: "custom-endpoint",
       baseUrl: "https://gw.example/v1",
       model: "gw-model",
+      sessionHeader: "x-custom-session",
       hasKey: false,
     });
     const deps = testDeps({
@@ -749,6 +777,7 @@ describe("agent settings binding", () => {
       protocol: "custom-endpoint",
       baseUrl: "https://renamed.example/v1",
       model: "gw-model",
+      sessionHeader: "x-custom-session",
     });
     expect(elements.get("agent-provider")!.value).toBe("c1");
     expect(elements.get("agent-provider-label")!.value).toBe("Renamed");
@@ -795,6 +824,7 @@ describe("agent settings binding", () => {
       protocol: "chat-completions",
       baseUrl: defaults.chatCompletions,
       model: "model-a",
+      sessionHeader: null,
       apiKey: null,
     });
     expect(elements.get("agent-provider-status")!.textContent).toBe("Connected (123 ms).");
@@ -900,6 +930,7 @@ describe("agent settings binding", () => {
         id: null,
         protocol: "chat-completions",
         baseUrl: defaults.chatCompletions,
+        sessionHeader: null,
         model: "gpt-x",
         apiKey: "sk-typed",
       },
@@ -913,6 +944,7 @@ describe("agent settings binding", () => {
         id: null,
         protocol: "chat-completions",
         baseUrl: defaults.chatCompletions,
+        sessionHeader: null,
         apiKey: "sk-typed",
       },
     ]);
@@ -930,6 +962,7 @@ describe("agent settings binding", () => {
       id: null,
       protocol: "custom-endpoint",
       baseUrl: "https://gw.example/v1",
+      sessionHeader: null,
       model: "gw-model",
       apiKey: "sk-gw",
     });
@@ -938,6 +971,7 @@ describe("agent settings binding", () => {
       id: null,
       protocol: "custom-endpoint",
       baseUrl: "https://gw.example/v1",
+      sessionHeader: null,
       apiKey: "sk-gw",
     });
   });
@@ -977,6 +1011,7 @@ describe("agent settings binding", () => {
         id: "p1",
         protocol: "chat-completions",
         baseUrl: defaults.chatCompletions,
+        sessionHeader: null,
         model: "model-b",
         apiKey: null,
       },
@@ -987,6 +1022,7 @@ describe("agent settings binding", () => {
         id: "p1",
         protocol: "chat-completions",
         baseUrl: defaults.chatCompletions,
+        sessionHeader: null,
         apiKey: null,
       },
     ]);
@@ -997,6 +1033,7 @@ describe("agent settings binding", () => {
         label: "OpenAI",
         protocol: "chat-completions",
         baseUrl: defaults.chatCompletions,
+        sessionHeader: null,
         model: "model-b",
       },
       key: null,
@@ -1022,6 +1059,7 @@ describe("agent settings binding", () => {
       id: "p1",
       protocol: "chat-completions",
       baseUrl: defaults.chatCompletions,
+      sessionHeader: null,
       apiKey: null,
     });
     expect(elements.get("agent-model-options")!.children.map((option) => option.value)).toEqual([
@@ -1091,6 +1129,8 @@ describe("agent settings binding", () => {
     expect(optionPairs(select)).toEqual([
       ["openai", "OpenAI"],
       ["anthropic", "Anthropic"],
+      ["openrouter", "OpenRouter"],
+      ["opencode-go", "OpenCode Go"],
       ["c1", "Gateway (active)"],
       [AGENT_CUSTOM_PROVIDER_VALUE, "Custom provider…"],
     ]);
@@ -1289,5 +1329,186 @@ describe("agent settings binding", () => {
     expect(policy.textContent).toBe("Could not discard the synced policy.");
     expect(policy.classList.contains("form-error")).toBe(true);
     expect(elements.get("agent-discard-pending-policy")!.disabled).toBe(false);
+  });
+});
+
+describe("agent provider presets", () => {
+  const preset = (value: string) => AGENT_PROVIDER_PRESETS.find((entry) => entry.value === value)!;
+
+  it("resolves OpenAI and OpenRouter separately by base URL and marks the active bound preset", () => {
+    const openai = sampleProvider({ id: "o1", label: "OpenAI", baseUrl: defaults.chatCompletions });
+    const openrouter = sampleProvider({
+      id: "r1",
+      label: "OpenRouter",
+      baseUrl: `${defaults.openRouter}/`,
+    });
+    const opencode = sampleProvider({
+      id: "g1",
+      label: "OpenCode Go",
+      baseUrl: defaults.openCodeGo,
+    });
+    const status = sampleStatus({ providers: [openai, openrouter, opencode], active: "r1" });
+
+    expect(presetDefaultBaseUrl(preset("openrouter"), defaults)).toBe(defaults.openRouter);
+    expect(resolvePresetProfile(status, preset("openai"))?.id).toBe("o1");
+    expect(resolvePresetProfile(status, preset("openrouter"))?.id).toBe("r1");
+    expect(resolvePresetProfile(status, preset("opencode-go"))?.id).toBe("g1");
+    expect(agentProviderOptions(status)).toEqual([
+      { value: "openai", label: "OpenAI" },
+      { value: "anthropic", label: "Anthropic" },
+      { value: "openrouter", label: "OpenRouter (active)" },
+      { value: "opencode-go", label: "OpenCode Go" },
+      { value: AGENT_CUSTOM_PROVIDER_VALUE, label: "Custom provider…" },
+    ]);
+
+    const openaiActive = sampleStatus({ providers: [openai, openrouter, opencode], active: "o1" });
+    expect(agentProviderOptions(openaiActive)).toEqual([
+      { value: "openai", label: "OpenAI (active)" },
+      { value: "anthropic", label: "Anthropic" },
+      { value: "openrouter", label: "OpenRouter" },
+      { value: "opencode-go", label: "OpenCode Go" },
+      { value: AGENT_CUSTOM_PROVIDER_VALUE, label: "Custom provider…" },
+    ]);
+  });
+
+  it("selects OpenRouter without name or URL fields and saves it with the preset default URL", async () => {
+    const elements = installAgentDom();
+    let savedProfile: unknown = null;
+    let savedKey: unknown = "unset";
+    const created = sampleProvider({
+      id: "r9",
+      label: "OpenRouter",
+      protocol: "chat-completions",
+      baseUrl: defaults.openRouter,
+      model: "or-model",
+    });
+    const deps = testDeps({
+      status: async () => sampleStatus(),
+      saveProvider: async (profile, key) => {
+        savedProfile = profile;
+        savedKey = key;
+        return sampleStatus({ providers: [created], active: null });
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+    const select = elements.get("agent-provider")!;
+    select.value = "openrouter";
+    await select.dispatch("change");
+
+    expect(elements.get("agent-name-field")!.hidden).toBe(true);
+    expect(elements.get("agent-base-url-field")!.hidden).toBe(true);
+    expect(elements.get("agent-provider-label")!.value).toBe("OpenRouter");
+    expect(elements.get("agent-base-url")!.value).toBe(defaults.openRouter);
+    expect(elements.get("agent-model")!.value).toBe("");
+    elements.get("agent-model")!.value = "or-model";
+    elements.get("agent-api-key")!.value = "sk-or";
+    await elements.get("agent-save-provider")!.dispatch("click");
+
+    expect(savedProfile).toEqual({
+      id: null,
+      label: "OpenRouter",
+      protocol: "chat-completions",
+      baseUrl: defaults.openRouter,
+      model: "or-model",
+      sessionHeader: null,
+    });
+    expect(savedKey).toBe("sk-or");
+    expect(select.value).toBe("openrouter");
+  });
+
+  it("selects and saves OpenCode Go with its session header", async () => {
+    const elements = installAgentDom();
+    let savedProfile: unknown = null;
+    const created = sampleProvider({
+      id: "g9",
+      label: "OpenCode Go",
+      protocol: "chat-completions",
+      baseUrl: defaults.openCodeGo,
+      model: "go-model",
+    });
+    const deps = testDeps({
+      status: async () => sampleStatus(),
+      saveProvider: async (profile) => {
+        savedProfile = profile;
+        return sampleStatus({ providers: [created], active: null });
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+    const select = elements.get("agent-provider")!;
+    select.value = "opencode-go";
+    await select.dispatch("change");
+
+    expect(elements.get("agent-name-field")!.hidden).toBe(true);
+    expect(elements.get("agent-base-url-field")!.hidden).toBe(true);
+    expect(elements.get("agent-provider-label")!.value).toBe("OpenCode Go");
+    expect(elements.get("agent-base-url")!.value).toBe(defaults.openCodeGo);
+    elements.get("agent-model")!.value = "go-model";
+    await elements.get("agent-save-provider")!.dispatch("click");
+
+    expect(savedProfile).toEqual({
+      id: null,
+      label: "OpenCode Go",
+      protocol: "chat-completions",
+      baseUrl: defaults.openCodeGo,
+      model: "go-model",
+      sessionHeader: "x-opencode-session",
+    });
+    expect(select.value).toBe("opencode-go");
+  });
+
+  it("sends the OpenCode Go session header on test connection and model fetches before saving", async () => {
+    const elements = installAgentDom();
+    const testDrafts: AgentProviderTestDraft[] = [];
+    const fetchDrafts: AgentProviderModelsDraft[] = [];
+    const deps = testDeps({
+      status: async () => sampleStatus(),
+      testProvider: async (draft) => {
+        testDrafts.push(draft);
+        return { latencyMs: 33 };
+      },
+      fetchModels: async (draft) => {
+        fetchDrafts.push(draft);
+        return ["go-model"];
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+    const select = elements.get("agent-provider")!;
+    select.value = "opencode-go";
+    await select.dispatch("change");
+    elements.get("agent-model")!.value = "go-model";
+    elements.get("agent-api-key")!.value = "sk-go";
+
+    await elements.get("agent-test-provider")!.dispatch("click");
+    expect(testDrafts).toEqual([
+      {
+        id: null,
+        protocol: "chat-completions",
+        baseUrl: defaults.openCodeGo,
+        model: "go-model",
+        sessionHeader: "x-opencode-session",
+        apiKey: "sk-go",
+      },
+    ]);
+    await elements.get("agent-fetch-models")!.dispatch("click");
+    expect(fetchDrafts).toEqual([
+      {
+        id: null,
+        protocol: "chat-completions",
+        baseUrl: defaults.openCodeGo,
+        sessionHeader: "x-opencode-session",
+        apiKey: "sk-go",
+      },
+    ]);
+  });
+
+  it("finds the new preset names through settings search", async () => {
+    const { filterSettings } = await import("./settings-window");
+    for (const query of ["openrouter", "opencode", "opencode go", "open code", "go", "presets"]) {
+      const entries = filterSettings(query);
+      expect(entries.some((entry) => entry.section.id === "agent")).toBe(true);
+    }
   });
 });

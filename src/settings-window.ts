@@ -134,9 +134,9 @@ export const settingsSections: SettingsSection[] = [
     group: "App preferences",
     icon: "robot",
     hint: "Configure model providers for the AI Agent, keep API keys in the OS credential store, and edit agent.md to control what it may do.",
-    terms: ["agent", "ai", "model", "provider", "endpoint", "api key", "credential", "instructions", "agent.md", "policy", "autonomy", "tools", "permissions", "assistant"],
+    terms: ["agent", "ai", "model", "provider", "endpoint", "api key", "credential", "instructions", "agent.md", "policy", "autonomy", "tools", "permissions", "assistant", "openrouter", "opencode", "opencode go", "open code", "go", "presets"],
     items: [
-      { anchor: "agent-provider", label: "Provider", terms: ["provider", "openai", "anthropic", "custom", "select", "preset"] },
+      { anchor: "agent-provider", label: "Provider", terms: ["provider", "openai", "anthropic", "openrouter", "opencode", "opencode go", "open code", "go", "custom", "select", "preset", "presets"] },
       { anchor: "agent-provider-label", label: "Name", terms: ["name", "label", "custom provider"] },
       { anchor: "agent-base-url", label: "Base URL", terms: ["url", "endpoint", "custom provider"] },
       { anchor: "agent-model", label: "Model", terms: ["model name", "deployment"] },
