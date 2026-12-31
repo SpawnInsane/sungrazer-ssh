@@ -182,6 +182,8 @@ fn main() {
             sftp::sftp_connect,
             sftp::sftp_answer_prompt,
             sftp::sftp_list,
+            sftp::sftp_search,
+            sftp::sftp_cancel_search,
             sftp::sftp_mkdir,
             sftp::sftp_rename,
             sftp::sftp_remove,

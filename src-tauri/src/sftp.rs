@@ -64,6 +64,17 @@ const MAX_DIFF_LINES: usize = 2000;
 const DIFF_CONTEXT: usize = 3;
 const MAX_EDIT_NAME: usize = 120;
 
+// Folder search limits.
+const MAX_SEARCH_QUERY_CHARS: usize = 200;
+const SEARCH_QUERY_LOG_CHARS: usize = 80;
+const MAX_SEARCH_RESULTS: usize = 200;
+const MAX_SEARCH_DIRECTORIES: usize = 500;
+const MAX_SEARCH_ENTRIES: usize = 20_000;
+const MAX_SEARCH_DEPTH: usize = 10;
+const SEARCH_TIME_BUDGET: Duration = Duration::from_secs(8);
+const SEARCH_CANCEL_CHECK: usize = 32;
+const SEARCH_TIME_CHECK: usize = 256;
+
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -1124,6 +1135,25 @@ pub struct SftpListing {
     entries: Vec<SftpEntry>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpSearchHit {
+    path: String,
+    name: String,
+    kind: String,
+    size: u64,
+    modified: Option<u64>,
+    permissions: Option<u32>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpSearchResult {
+    items: Vec<SftpSearchHit>,
+    truncated: bool,
+    cancelled: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SftpTransferOptions {
@@ -1463,13 +1493,17 @@ fn list_blocking(
     })
 }
 
-fn to_entry(entry: NameEntry) -> SftpEntry {
-    let kind = match entry.attrs.permissions.map(|mode| mode & 0o170000) {
+fn entry_kind(permissions: Option<u32>) -> &'static str {
+    match permissions.map(|mode| mode & 0o170000) {
         Some(0o040000) => "directory",
         Some(0o100000) => "file",
         Some(0o120000) => "symlink",
         _ => "other",
-    };
+    }
+}
+
+fn to_entry(entry: NameEntry) -> SftpEntry {
+    let kind = entry_kind(entry.attrs.permissions);
     SftpEntry {
         name: entry.name,
         kind: kind.to_owned(),
@@ -1477,6 +1511,260 @@ fn to_entry(entry: NameEntry) -> SftpEntry {
         modified: entry.attrs.mtime.map(u64::from),
         permissions: entry.attrs.permissions,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Folder search
+// ---------------------------------------------------------------------------
+
+/// Trim and validate a search query. Returns `None` for an empty query, which
+/// callers treat as "do not scan".
+fn normalise_search_query(query: &str) -> Result<Option<String>, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_SEARCH_QUERY_CHARS {
+        return Err(format!(
+            "Use a search of at most {MAX_SEARCH_QUERY_CHARS} characters."
+        ));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("The search contains characters that are not allowed.".into());
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+/// Case-insensitive substring match on an entry name only. `query_lower` must
+/// already be lowercased with `to_lowercase`.
+fn name_matches_query(name: &str, query_lower: &str) -> bool {
+    name.to_lowercase().contains(query_lower)
+}
+
+/// Join a canonical folder path and a child entry name without an extra
+/// REALPATH round trip.
+fn search_child_path(parent: &str, name: &str) -> String {
+    let trimmed = parent.trim_end_matches('/');
+    if trimmed.is_empty() {
+        format!("/{name}")
+    } else {
+        format!("{trimmed}/{name}")
+    }
+}
+
+fn sort_search_hits(hits: &mut [SftpSearchHit]) {
+    hits.sort_by(|left, right| {
+        left.path
+            .to_lowercase()
+            .cmp(&right.path.to_lowercase())
+            .then_with(|| left.path.cmp(&right.path))
+    });
+}
+
+#[tauri::command]
+pub async fn sftp_search(
+    state: tauri::State<'_, Transfers>,
+    connection_id: String,
+    path: String,
+    query: String,
+    search_id: String,
+) -> Result<SftpSearchResult, String> {
+    let transfers = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        search_blocking(&transfers, &connection_id, &path, &query, &search_id)
+    })
+    .await
+    .map_err(|_| "The folder could not be searched.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn sftp_cancel_search(
+    state: tauri::State<'_, Transfers>,
+    search_id: String,
+) -> Result<(), String> {
+    let transfers = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(id) = Uuid::parse_str(search_id.trim()) else {
+            return Ok(());
+        };
+        let flag = transfers
+            .inner
+            .lock()
+            .map_err(|err| err.to_string())?
+            .cancellations
+            .get(&id)
+            .cloned();
+        if let Some(flag) = flag {
+            flag.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| "The search could not be cancelled.".to_owned())?
+}
+
+fn search_blocking(
+    transfers: &Transfers,
+    connection_id: &str,
+    path: &str,
+    query: &str,
+    search_id: &str,
+) -> Result<SftpSearchResult, String> {
+    let Some(query) = normalise_search_query(query)? else {
+        return Ok(SftpSearchResult {
+            items: Vec::new(),
+            truncated: false,
+            cancelled: false,
+        });
+    };
+    validate_remote_path(path)?;
+    let (job_id, cancel) = transfers.register_job(search_id)?;
+    let _guard = JobGuard {
+        transfers,
+        id: job_id,
+    };
+    let connection = transfers.connection(connection_id)?;
+    let query_lower = query.to_lowercase();
+    let started = Instant::now();
+    let mut hits: Vec<SftpSearchHit> = Vec::new();
+    let mut folders_scanned = 0usize;
+    let mut entries_examined = 0usize;
+    let mut truncated = false;
+    let mut cancelled = false;
+
+    let outcome = with_connection(&connection, |conn| {
+        let canonical = conn
+            .realpath(path)
+            .map_err(|err| format!("Could not search the folder: {err}"))?;
+        let mut stack: Vec<(String, usize)> = vec![(canonical.clone(), 0)];
+        while let Some((folder, depth)) = stack.pop() {
+            if cancel.load(Ordering::Relaxed) {
+                cancelled = true;
+                break;
+            }
+            if started.elapsed() >= SEARCH_TIME_BUDGET {
+                truncated = true;
+                break;
+            }
+            if folders_scanned >= MAX_SEARCH_DIRECTORIES {
+                truncated = true;
+                break;
+            }
+            let is_root = depth == 0;
+            let handle = match conn.opendir(&folder) {
+                Ok(handle) => handle,
+                Err(err) => {
+                    if is_root {
+                        return Err(format!("Could not search the folder: {err}"));
+                    }
+                    // Subfolder errors are skipped; the scan continues.
+                    continue;
+                }
+            };
+            folders_scanned += 1;
+            let mut subfolders: Vec<String> = Vec::new();
+            let mut stop = false;
+            loop {
+                match conn.readdir_page(&handle) {
+                    Ok(Some(page)) => {
+                        for entry in page {
+                            if entries_examined % SEARCH_CANCEL_CHECK == 0
+                                && cancel.load(Ordering::Relaxed)
+                            {
+                                cancelled = true;
+                                stop = true;
+                                break;
+                            }
+                            if entries_examined >= MAX_SEARCH_ENTRIES {
+                                truncated = true;
+                                stop = true;
+                                break;
+                            }
+                            entries_examined += 1;
+                            if entries_examined % SEARCH_TIME_CHECK == 0
+                                && started.elapsed() >= SEARCH_TIME_BUDGET
+                            {
+                                truncated = true;
+                                stop = true;
+                                break;
+                            }
+                            if entry.name == "." || entry.name == ".." {
+                                continue;
+                            }
+                            let child = search_child_path(&folder, &entry.name);
+                            let kind = entry_kind(entry.attrs.permissions);
+                            if kind == "directory" {
+                                if depth + 1 > MAX_SEARCH_DEPTH {
+                                    // Depth-limit skips count as truncated, but
+                                    // the rest of the tree is still scanned.
+                                    truncated = true;
+                                } else {
+                                    subfolders.push(child.clone());
+                                }
+                            }
+                            if name_matches_query(&entry.name, &query_lower) {
+                                if hits.len() >= MAX_SEARCH_RESULTS {
+                                    truncated = true;
+                                    stop = true;
+                                    break;
+                                }
+                                hits.push(SftpSearchHit {
+                                    path: child,
+                                    name: entry.name,
+                                    kind: kind.to_owned(),
+                                    size: entry.attrs.size.unwrap_or(0),
+                                    modified: entry.attrs.mtime.map(u64::from),
+                                    permissions: entry.attrs.permissions,
+                                });
+                            }
+                        }
+                        if stop {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        if is_root {
+                            let _ = conn.close_handle(&handle);
+                            return Err(format!("Could not search the folder: {err}"));
+                        }
+                        // Subfolder read errors are skipped; keep scanning.
+                        break;
+                    }
+                }
+            }
+            let _ = conn.close_handle(&handle);
+            if stop {
+                break;
+            }
+            for subfolder in subfolders.into_iter().rev() {
+                stack.push((subfolder, depth + 1));
+            }
+        }
+        Ok(canonical)
+    });
+    let canonical = match outcome {
+        Ok(canonical) => canonical,
+        Err(err) => {
+            diagnostics::warn("sftp", format!("Folder search failed: {err}"));
+            return Err(err);
+        }
+    };
+
+    sort_search_hits(&mut hits);
+    let preview: String = query.chars().take(SEARCH_QUERY_LOG_CHARS).collect();
+    diagnostics::info_message(
+        "sftp",
+        format!(
+            "Folder search in {canonical} for \"{preview}\": {} result(s), {folders_scanned} folder(s) scanned, {entries_examined} entries examined, truncated={truncated}, cancelled={cancelled}",
+            hits.len()
+        ),
+    );
+    Ok(SftpSearchResult {
+        items: hits,
+        truncated,
+        cancelled,
+    })
 }
 
 #[tauri::command]
@@ -3054,5 +3342,96 @@ mod tests {
     fn hex_encoding_is_lowercase() {
         assert_eq!(hex_encode(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
     }
-}
 
+    #[test]
+    fn search_query_validation_trims_and_rejects_bad_input() {
+        assert_eq!(normalise_search_query("").unwrap(), None);
+        assert_eq!(normalise_search_query("   \t ").unwrap(), None);
+        assert_eq!(
+            normalise_search_query("  Config  ").unwrap(),
+            Some("Config".to_owned())
+        );
+        let longest = "a".repeat(MAX_SEARCH_QUERY_CHARS);
+        assert_eq!(
+            normalise_search_query(&longest).unwrap(),
+            Some(longest.clone())
+        );
+        let too_long = "a".repeat(MAX_SEARCH_QUERY_CHARS + 1);
+        assert!(normalise_search_query(&too_long).is_err());
+        assert!(normalise_search_query("bad\nquery").is_err());
+        assert!(normalise_search_query("bad\u{7f}query").is_err());
+        assert!(normalise_search_query("tab\there").is_err());
+    }
+
+    #[test]
+    fn search_matches_names_case_insensitively() {
+        assert!(name_matches_query("README.MD", &"readme".to_lowercase()));
+        assert!(name_matches_query("Notes.TXT", &"txt".to_lowercase()));
+        assert!(name_matches_query("backups", &"BACK".to_lowercase()));
+        assert!(!name_matches_query("notes.txt", &"md".to_lowercase()));
+        assert!(!name_matches_query("configs", &"cfg".to_lowercase()));
+        // The predicate only sees entry names, never a folder path.
+        assert!(!name_matches_query(
+            "file.txt",
+            &"/home/operator/file".to_lowercase()
+        ));
+    }
+
+    #[test]
+    fn search_child_paths_join_for_root_trailing_slash_and_normal_parents() {
+        assert_eq!(
+            search_child_path("/home/operator/configs", "a.cfg"),
+            "/home/operator/configs/a.cfg"
+        );
+        assert_eq!(search_child_path("/", "etc"), "/etc");
+        assert_eq!(search_child_path("/srv/", "logs"), "/srv/logs");
+        assert_eq!(search_child_path("/srv///", "logs"), "/srv/logs");
+    }
+
+    #[test]
+    fn search_hits_sort_by_path_case_insensitively_then_exactly() {
+        let hit = |path: &str| SftpSearchHit {
+            path: path.into(),
+            name: path.rsplit('/').next().unwrap().into(),
+            kind: "file".into(),
+            size: 0,
+            modified: None,
+            permissions: None,
+        };
+        let mut hits = vec![
+            hit("/a/b.txt"),
+            hit("/a/B.txt"),
+            hit("/a/a.txt"),
+            hit("/a/C.txt"),
+        ];
+        sort_search_hits(&mut hits);
+        let paths: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
+        assert_eq!(paths, vec!["/a/a.txt", "/a/B.txt", "/a/b.txt", "/a/C.txt"]);
+    }
+
+    #[test]
+    fn search_types_serialise_as_camel_case() {
+        let result = SftpSearchResult {
+            items: vec![SftpSearchHit {
+                path: "/srv/notes.txt".into(),
+                name: "notes.txt".into(),
+                kind: "file".into(),
+                size: 42,
+                modified: Some(1_700_000_000),
+                permissions: Some(0o100644),
+            }],
+            truncated: true,
+            cancelled: false,
+        };
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(value["truncated"], true);
+        assert_eq!(value["cancelled"], false);
+        let item = &value["items"][0];
+        assert_eq!(item["path"], "/srv/notes.txt");
+        assert_eq!(item["name"], "notes.txt");
+        assert_eq!(item["kind"], "file");
+        assert_eq!(item["size"], 42);
+        assert_eq!(item["modified"], 1_700_000_000);
+        assert_eq!(item["permissions"], 0o100644);
+    }
+}
