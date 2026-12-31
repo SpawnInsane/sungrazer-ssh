@@ -45,9 +45,9 @@ const MCP_SERVICE: &str = "dev.sungrazer.ssh.mcp";
 const TOKEN_ACCOUNT: &str = "token";
 const LOG_TARGET: &str = "mcp";
 const MISSING_TOKEN: &str =
-    "The MCP server token is missing. Re-enable the MCP server in Settings → AI agent.";
+    "The MCP server token is missing. Re-enable it in Settings → MCP Server.";
 const MISSING_CONFIG_MESSAGE: &str =
-    "The MCP server is not enabled in Sungrazer SSH. Enable it in Settings → AI agent.";
+    "The MCP server is not enabled in Sungrazer SSH. Enable it in Settings → MCP Server.";
 
 const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -1102,7 +1102,7 @@ impl McpSurface<'_> {
         match self.agent.store().pending_policy() {
             Ok(Some(_)) => {
                 return Err(
-                    "A synced agent.md policy change is waiting for review in Settings → AI agent."
+                    "A synced agent.md policy change is waiting for review in Settings → AI Agent."
                         .into(),
                 );
             }
@@ -1112,7 +1112,7 @@ impl McpSurface<'_> {
         let policy = match self.agent.store().instructions_policy() {
             Ok(Some(policy)) => policy,
             Ok(None) => {
-                return Err("Create the agent instructions file in Settings → AI agent.".into());
+                return Err("Create the agent instructions file in Settings → AI Agent.".into());
             }
             Err(message) => return Err(message),
         };
@@ -1811,7 +1811,7 @@ mod tests {
         let error = client_target(directory.path()).unwrap_err();
         assert_eq!(
             error,
-            "The MCP server is not enabled in Sungrazer SSH. Enable it in Settings → AI agent."
+            "The MCP server is not enabled in Sungrazer SSH. Enable it in Settings → MCP Server."
         );
 
         write_config(
@@ -1826,7 +1826,7 @@ mod tests {
         let error = client_target(directory.path()).unwrap_err();
         assert_eq!(
             error,
-            "The MCP server token is missing. Re-enable the MCP server in Settings → AI agent."
+            "The MCP server token is missing. Re-enable it in Settings → MCP Server."
         );
 
         set_token_for_test("tok-123").unwrap();
@@ -2279,7 +2279,7 @@ Test policy body.
         assert!(is_error(&result));
         assert_eq!(
             result_text(&result),
-            "Create the agent instructions file in Settings → AI agent."
+            "Create the agent instructions file in Settings → AI Agent."
         );
 
         // Pending synced policy.
@@ -2289,7 +2289,7 @@ Test policy body.
         assert!(is_error(&result));
         assert_eq!(
             result_text(&result),
-            "A synced agent.md policy change is waiting for review in Settings → AI agent."
+            "A synced agent.md policy change is waiting for review in Settings → AI Agent."
         );
         fs::remove_file(fixture.agent.store().pending_policy_path()).unwrap();
 

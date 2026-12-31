@@ -126,9 +126,9 @@ export function agentDockStatusNotice(
 ): string {
   if (!status) return "";
   if (status.policyError) return status.policyError;
-  if (!status.policy) return "Create the agent instructions file in Settings → AI agent.";
+  if (!status.policy) return "Create the agent instructions file in Settings → AI Agent.";
   if (status.providers.length === 0 || status.active === null) {
-    return "Add and activate a model provider in Settings → AI agent.";
+    return "Add and activate a model provider in Settings → AI Agent.";
   }
   if (attached && attachedEnded) {
     return "The attached session ended. Attach to an active SSH tab to continue.";

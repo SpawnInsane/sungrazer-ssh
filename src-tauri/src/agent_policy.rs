@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-/// The example `agent.md` shipped from Settings → AI agent.
+/// The example `agent.md` shipped from Settings → AI Agent.
 pub(crate) const INSTRUCTIONS_TEMPLATE: &str = "\
 ---
 version: 1

@@ -51,6 +51,7 @@ import { actionsForChord, chordFromEvent, loadBindings, shortcutDefinitions, typ
 import { bindShortcutSettings } from "./shortcut-settings";
 import { bindSyncSettings } from "./sync-settings";
 import { bindAgentSettings } from "./agent-settings";
+import { bindMcpSettings } from "./mcp-settings";
 import { bindAgentDock } from "./agent-dock";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -3381,6 +3382,9 @@ const agentSettings = bindAgentSettings({
   openInstructions: () => desktop.openAgentInstructions(),
   confirmPendingPolicy: () => desktop.agentConfirmPendingPolicy(),
   discardPendingPolicy: () => desktop.agentDiscardPendingPolicy(),
+});
+
+const mcpSettings = bindMcpSettings({
   mcpStatus: () => desktop.mcpStatus(),
   updateMcp: (enabled, port) => desktop.mcpUpdateConfig(enabled, port),
   copyMcpConfig: (kind) => desktop.mcpCopyConfig(kind),
@@ -3517,6 +3521,7 @@ const settingsHandle = bindSettingsWindow({
     else if (sectionId === "known-hosts") knownHosts.open();
     else if (sectionId === "sync") void syncSettings.refresh();
     else if (sectionId === "agent") void agentSettings.refresh();
+    else if (sectionId === "mcp") void mcpSettings.refresh();
     else if (sectionId === "diagnostics") void refreshDiagnostics();
     else if (sectionId === "shortcuts") shortcutSettings.refresh();
     else if (sectionId === "schemes") refreshSchemeSettings();

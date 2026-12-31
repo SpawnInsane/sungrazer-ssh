@@ -1504,21 +1504,21 @@ impl AgentState {
     ) -> Result<(), String> {
         if self.store.pending_policy()?.is_some() {
             return Err(
-                "A synced agent.md policy change is waiting for review in Settings → AI agent."
+                "A synced agent.md policy change is waiting for review in Settings → AI Agent."
                     .into(),
             );
         }
         let message = validate_message(&message)?;
         sessions.agent_attach_check(session)?;
         let profile = self.store.active()?.ok_or_else(|| {
-            "Choose an active AI agent provider in Settings → AI agent.".to_string()
+            "Choose an active AI agent provider in Settings → AI Agent.".to_string()
         })?;
         let api_key = self.store.api_key(profile.id)?;
         let instructions_text = self.store.read_instructions()?;
         self.note_policy_text(instructions_text.as_deref().unwrap_or(""));
         let policy = match instructions_text {
             Some(text) => AgentPolicy::parse(&text).map_err(|error| error.to_string())?,
-            None => return Err("Create the agent instructions file in Settings → AI agent.".into()),
+            None => return Err("Create the agent instructions file in Settings → AI Agent.".into()),
         };
         let (cancel, history) = self.begin_turn(session)?;
         let approver = StateApprover { state: self };
@@ -4460,7 +4460,7 @@ mod state_tests {
         ));
         assert_eq!(
             result.unwrap_err(),
-            "A synced agent.md policy change is waiting for review in Settings → AI agent."
+            "A synced agent.md policy change is waiting for review in Settings → AI Agent."
         );
     }
 

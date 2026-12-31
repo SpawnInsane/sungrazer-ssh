@@ -74,7 +74,7 @@ describe("Settings registry integrity", () => {
   });
 
   it("registry covers the expected section ids", () => {
-    const expectedIds = ["appearance", "schemes", "terminal", "connection", "commands", "keywords", "vault", "known-hosts", "transfer", "updates", "diagnostics"];
+    const expectedIds = ["appearance", "schemes", "terminal", "connection", "agent", "mcp", "commands", "keywords", "vault", "known-hosts", "transfer", "updates", "diagnostics"];
     for (const id of expectedIds) {
       expect(settingsSections.some(s => s.id === id)).toBe(true);
     }

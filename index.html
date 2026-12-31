@@ -944,43 +944,35 @@
             </section>
             <section class="settings-pane" id="settings-pane-agent" data-settings-pane="agent" aria-labelledby="settings-pane-agent-title">
               <header class="settings-pane-header">
-                <h3 id="settings-pane-agent-title">AI agent</h3>
-                <p class="settings-pane-hint">Configure model providers, keep API keys in the OS credential store, and edit the instructions file (agent.md) that controls what the agent may do.</p>
+                <h3 id="settings-pane-agent-title">AI Agent</h3>
+                <p class="settings-pane-hint">Configure model providers for the AI Agent, keep API keys in the OS credential store, and edit the instructions file (agent.md) that controls what it may do.</p>
               </header>
               <div class="settings-pane-body">
-                <p class="settings-note agent-egress-notice">Messages, the instructions file, and terminal output are sent to the configured endpoint when you use the agent.</p>
+                <p class="settings-note agent-egress-notice">Messages, the instructions file, and terminal output are sent to the configured endpoint when you use the AI Agent.</p>
                 <div class="agent-pending-policy" id="agent-pending-policy" hidden>
-                  <p class="agent-pending-policy-title">A synced agent.md policy is waiting for review. The agent will not run until you confirm it.</p>
+                  <p class="agent-pending-policy-title">A synced agent.md policy is waiting for review. The AI Agent will not run until you confirm it.</p>
                   <ul id="agent-pending-policy-changes" class="agent-pending-policy-changes"></ul>
                   <div class="inline-controls">
                     <button type="button" class="button small secondary" id="agent-discard-pending-policy">Discard</button>
                     <button type="button" class="button small primary" id="agent-confirm-pending-policy">Confirm policy</button>
                   </div>
                 </div>
-                <label class="settings-field">Provider profile
+                <label class="settings-field">Provider
                   <select id="agent-provider">
-                    <option value="">New provider</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="anthropic">Anthropic</option>
+                    <option value="__custom__">Custom provider…</option>
                   </select>
                 </label>
-                <div class="inline-controls">
-                  <button type="button" class="button small secondary" id="agent-add-provider">Add provider</button>
-                  <button type="button" class="button small secondary" id="agent-set-active-provider" disabled>Set active</button>
-                  <button type="button" class="button small secondary" id="agent-delete-provider" disabled>Delete</button>
-                </div>
-                <div class="settings-field-row">
-                  <label class="settings-field">Label
-                    <input id="agent-provider-label" autocomplete="off" spellcheck="false" placeholder="My model">
-                  </label>
-                  <label class="settings-field">Profile type
-                    <select id="agent-provider-type">
-                      <option value="chat-completions">Chat completions</option>
-                      <option value="messages">Messages</option>
-                      <option value="custom-endpoint">Custom endpoint</option>
-                    </select>
-                  </label>
-                </div>
-                <label class="settings-field">Base URL
+                <label class="settings-field" id="agent-name-field" data-agent-custom-field hidden>Name
+                  <input id="agent-provider-label" autocomplete="off" spellcheck="false" placeholder="My provider">
+                </label>
+                <label class="settings-field" id="agent-base-url-field" data-agent-custom-field hidden>Base URL
                   <input id="agent-base-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://…">
+                </label>
+                <label class="settings-field">API key
+                  <input id="agent-api-key" type="password" autocomplete="new-password" spellcheck="false">
+                  <span class="settings-note">Kept in the OS credential store and never shown again after saving.</span>
                 </label>
                 <label class="settings-field">Model
                   <input id="agent-model" list="agent-model-options" autocomplete="off" spellcheck="false">
@@ -990,12 +982,10 @@
                   <button type="button" class="button small secondary" id="agent-fetch-models" disabled>Fetch models</button>
                   <button type="button" class="button small secondary" id="agent-test-provider" disabled>Test connection</button>
                 </div>
-                <label class="settings-field">API key
-                  <input id="agent-api-key" type="password" autocomplete="new-password" spellcheck="false">
-                  <span class="settings-note">Kept in the OS credential store and never shown again after saving.</span>
-                </label>
                 <div class="inline-controls">
                   <button type="button" class="button small secondary" id="agent-clear-key" disabled>Clear key</button>
+                  <button type="button" class="button small secondary" id="agent-set-active-provider" disabled>Set active</button>
+                  <button type="button" class="button small secondary" id="agent-delete-provider" disabled>Delete</button>
                   <button type="button" class="button primary" id="agent-save-provider">Save provider</button>
                 </div>
                 <p id="agent-provider-status" class="settings-note" role="status"></p>
@@ -1014,23 +1004,26 @@
                   <button type="button" class="button primary" id="agent-save-instructions" disabled>Save instructions</button>
                 </div>
                 <p id="agent-policy-status" class="settings-note" role="status"></p>
-
-                <div class="agent-mcp-section">
-                  <h4 class="agent-section-title">MCP server</h4>
-                  <p class="settings-note">Expose the agent's terminal tools to an external MCP client on this computer. The server listens on 127.0.0.1 only and requires its own bearer token.</p>
-                  <label class="settings-check"><input type="checkbox" id="agent-mcp-enabled"> Expose an MCP server on this computer</label>
-                  <label class="settings-field">Port
-                    <input id="agent-mcp-port" type="number" min="1024" max="65535" step="1" inputmode="numeric">
-                  </label>
-                  <div class="inline-controls">
-                    <button type="button" class="button primary" id="agent-mcp-save">Save MCP settings</button>
-                  </div>
-                  <p id="agent-mcp-status" class="settings-note" role="status"></p>
-                  <div class="inline-controls">
-                    <button type="button" class="button small secondary" id="agent-mcp-copy-http">Copy HTTP client config</button>
-                    <button type="button" class="button small secondary" id="agent-mcp-copy-stdio">Copy stdio client config</button>
-                    <button type="button" class="button small secondary" id="agent-mcp-rotate">Regenerate token</button>
-                  </div>
+              </div>
+            </section>
+            <section class="settings-pane" id="settings-pane-mcp" data-settings-pane="mcp" aria-labelledby="settings-pane-mcp-title">
+              <header class="settings-pane-header">
+                <h3 id="settings-pane-mcp-title">MCP Server</h3>
+                <p class="settings-pane-hint">Expose the agent's terminal tools to an external MCP client on this computer. The server listens on 127.0.0.1 only and requires its own bearer token.</p>
+              </header>
+              <div class="settings-pane-body">
+                <label class="settings-check"><input type="checkbox" id="mcp-enabled"> Expose an MCP server on this computer</label>
+                <label class="settings-field">Port
+                  <input id="mcp-port" type="number" min="1024" max="65535" step="1" inputmode="numeric">
+                </label>
+                <div class="inline-controls">
+                  <button type="button" class="button primary" id="mcp-save">Save MCP settings</button>
+                </div>
+                <p id="mcp-status" class="settings-note" role="status"></p>
+                <div class="inline-controls">
+                  <button type="button" class="button small secondary" id="mcp-copy-http">Copy HTTP client config</button>
+                  <button type="button" class="button small secondary" id="mcp-copy-stdio">Copy stdio client config</button>
+                  <button type="button" class="button small secondary" id="mcp-rotate">Regenerate token</button>
                 </div>
               </div>
             </section>

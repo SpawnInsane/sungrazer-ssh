@@ -125,7 +125,7 @@ pub fn usage() -> String {
          sungrazer-ssh --mcp                     run a stdio MCP bridge to the running MCP server\n\n\
          Filters match a device name, folder, or folder/name and support * and ?.\n\
          Devices are exported without passwords or local vault references.\n\
-         --mcp requires the MCP server to be enabled in Settings → AI agent inside the running app.\n\n\
+         --mcp requires the MCP server to be enabled in Settings → MCP Server inside the running app.\n\n\
          Options:\n  \
          -h, --help      show this help\n  \
          -V, --version   show the version\n",
@@ -782,7 +782,7 @@ mod tests {
         let text = usage();
         assert!(text.contains("sungrazer-ssh --mcp"));
         assert!(text.contains("stdio MCP bridge"));
-        assert!(text.contains("Settings → AI agent"));
+        assert!(text.contains("Settings → MCP Server"));
         assert!(text.contains("--list-sessions"));
         assert!(text.contains("--export FILE"));
         assert!(text.contains("--import FILE"));

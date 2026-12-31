@@ -1529,20 +1529,13 @@ dialog::backdrop { background: var(--backdrop); }
 .agent-pending-policy .inline-controls { margin-top: 0; justify-content: flex-end; }
 .agent-pending-policy .button:disabled { opacity: .5; cursor: default; }
 #agent-provider-status:empty, #agent-policy-status:empty { display: none; }
-.agent-mcp-section {
-  display: grid;
-  gap: 8px;
-  margin-top: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-}
-.agent-mcp-section .settings-note { margin: 0; }
-.agent-mcp-section .settings-field { max-width: 150px; }
-#agent-mcp-port { width: 110px; max-width: 100%; }
-#agent-mcp-status:empty { display: none; }
-#agent-mcp-status:not(.form-error) { color: var(--text-soft); }
-.agent-mcp-section .inline-controls { margin-top: 0; }
-.agent-mcp-section .button:disabled { opacity: .5; cursor: default; }
+#settings-pane-mcp .settings-field { max-width: 150px; }
+#mcp-port { width: 110px; max-width: 100%; }
+#mcp-status:empty { display: none; }
+#mcp-status:not(.form-error) { color: var(--text-soft); }
+#settings-pane-mcp .inline-controls { margin-top: 0; }
+#settings-pane-mcp .button:disabled { opacity: .5; cursor: default; }
+#agent-name-field, #agent-base-url-field { max-width: 420px; }
 #agent-instructions-text {
   display: block;
   width: 100%;

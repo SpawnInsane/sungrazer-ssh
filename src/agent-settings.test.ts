@@ -1,16 +1,16 @@
 import { describe, expect, it } from "vitest";
 import indexHtml from "../index.html?raw";
 import {
+  AGENT_CUSTOM_PROVIDER_VALUE,
   agentDefaultBaseUrl,
   agentKeyStateText,
+  agentProviderOptions,
   agentProviderTypeLabel,
   bindAgentSettings,
   buildAgentProviderInput,
   formatAgentPolicyStatus,
-  formatMcpStatus,
   normalizeAgentKey,
-  parseMcpPort,
-  switchAgentProviderType,
+  resolveBuiltinProfile,
   type AgentSettingsDeps,
 } from "./agent-settings";
 import type {
@@ -19,7 +19,6 @@ import type {
   AgentProvider,
   AgentProviderDefaults,
   AgentStatus,
-  McpStatus,
 } from "./desktop";
 
 const defaults: AgentProviderDefaults = {
@@ -71,22 +70,11 @@ function sampleInstructions(overrides: Partial<AgentInstructions> = {}): AgentIn
   };
 }
 
-function sampleMcp(overrides: Partial<McpStatus> = {}): McpStatus {
-  return {
-    enabled: false,
-    running: false,
-    port: 47125,
-    url: null,
-    error: null,
-    ...overrides,
-  };
-}
-
 describe("agent settings helpers", () => {
   it("labels provider types without vendor names", () => {
-    expect(agentProviderTypeLabel("chat-completions")).toBe("Chat completions");
-    expect(agentProviderTypeLabel("messages")).toBe("Messages");
-    expect(agentProviderTypeLabel("custom-endpoint")).toBe("Custom endpoint");
+    expect(agentProviderTypeLabel("chat-completions")).toBe("OpenAI");
+    expect(agentProviderTypeLabel("messages")).toBe("Anthropic");
+    expect(agentProviderTypeLabel("custom-endpoint")).toBe("Custom provider");
   });
 
   it("maps a default base URL per profile type", () => {
@@ -95,35 +83,45 @@ describe("agent settings helpers", () => {
     expect(agentDefaultBaseUrl("custom-endpoint", defaults)).toBe("");
   });
 
-  it("switches base URLs only when the field is empty or still a default", () => {
-    expect(switchAgentProviderType("chat-completions", "messages", "", defaults)).toBe(
-      "https://messages.example/v1",
+  it("binds built-in providers to the active, canonical, or first profile", () => {
+    const first = sampleProvider({ id: "a", label: "First" });
+    const second = sampleProvider({ id: "b", label: "OpenAI" });
+    const third = sampleProvider({ id: "c", label: "Last" });
+    expect(resolveBuiltinProfile(sampleStatus({ providers: [first, second, third] }), "chat-completions")?.id).toBe("b");
+    expect(
+      resolveBuiltinProfile(sampleStatus({ providers: [first, second, third], active: "c" }), "chat-completions")?.id,
+    ).toBe("c");
+    expect(resolveBuiltinProfile(sampleStatus({ providers: [first, third] }), "chat-completions")?.id).toBe("a");
+    const anthropic = sampleProvider({ id: "m1", label: "Anthropic", protocol: "messages", baseUrl: defaults.messages });
+    expect(resolveBuiltinProfile(sampleStatus({ providers: [first, anthropic] }), "messages")?.id).toBe("m1");
+    expect(resolveBuiltinProfile(sampleStatus({ providers: [first] }), "messages")).toBeNull();
+  });
+
+  it("builds dropdown options with built-ins, custom providers, legacy extras, and the add action", () => {
+    const openai = sampleProvider({ id: "p1", label: "OpenAI" });
+    const anthropic = sampleProvider({ id: "p2", label: "Anthropic", protocol: "messages", baseUrl: defaults.messages });
+    const custom = sampleProvider({ id: "c1", label: "Gateway", protocol: "custom-endpoint", baseUrl: "https://gw/v1" });
+    const extra = sampleProvider({ id: "e1", label: "Backup" });
+    const options = agentProviderOptions(
+      sampleStatus({ providers: [openai, anthropic, custom, extra], active: "c1" }),
     );
-    expect(
-      switchAgentProviderType("chat-completions", "messages", defaults.chatCompletions, defaults),
-    ).toBe("https://messages.example/v1");
-    expect(
-      switchAgentProviderType("messages", "chat-completions", defaults.messages, defaults),
-    ).toBe("https://chat.example/v1");
-    expect(
-      switchAgentProviderType(
-        "chat-completions",
-        "messages",
-        "https://gateway.internal/v1",
-        defaults,
-      ),
-    ).toBe("https://gateway.internal/v1");
-    expect(
-      switchAgentProviderType(
-        "chat-completions",
-        "custom-endpoint",
-        defaults.chatCompletions,
-        defaults,
-      ),
-    ).toBe("");
-    expect(
-      switchAgentProviderType("messages", "custom-endpoint", "", defaults),
-    ).toBe("");
+    expect(options).toEqual([
+      { value: "openai", label: "OpenAI" },
+      { value: "anthropic", label: "Anthropic" },
+      { value: "c1", label: "Gateway (active)" },
+      { value: "e1", label: "Backup (OpenAI)" },
+      { value: AGENT_CUSTOM_PROVIDER_VALUE, label: "Custom provider…" },
+    ]);
+  });
+
+  it("marks an active built-in profile in the dropdown", () => {
+    const openai = sampleProvider({ id: "p1", label: "OpenAI" });
+    const options = agentProviderOptions(sampleStatus({ providers: [openai], active: "p1" }));
+    expect(options).toEqual([
+      { value: "openai", label: "OpenAI (active)" },
+      { value: "anthropic", label: "Anthropic" },
+      { value: AGENT_CUSTOM_PROVIDER_VALUE, label: "Custom provider…" },
+    ]);
   });
 
   it("maps form values to a save input and treats a blank key as null", () => {
@@ -162,49 +160,18 @@ describe("agent settings helpers", () => {
     expect(agentKeyStateText(true)).toBe("API key saved in the OS credential store.");
     expect(agentKeyStateText(false)).toBe("No API key saved.");
   });
-
-  it("validates the MCP port range", () => {
-    expect(parseMcpPort("1024")).toBe(1024);
-    expect(parseMcpPort(" 51234 ")).toBe(51234);
-    expect(parseMcpPort("65535")).toBe(65535);
-    expect(parseMcpPort("1023")).toBeNull();
-    expect(parseMcpPort("65536")).toBeNull();
-    expect(parseMcpPort("80")).toBeNull();
-    expect(parseMcpPort("")).toBeNull();
-    expect(parseMcpPort("abc")).toBeNull();
-    expect(parseMcpPort("12.5")).toBeNull();
-    expect(parseMcpPort("-1")).toBeNull();
-  });
-
-  it("formats the MCP server status for off, running, and error states", () => {
-    expect(formatMcpStatus(sampleMcp())).toEqual({ text: "MCP server is off.", error: false });
-    expect(
-      formatMcpStatus(
-        sampleMcp({ enabled: true, running: true, port: 51234, url: "http://127.0.0.1:51234/mcp" }),
-      ),
-    ).toEqual({ text: "Listening on http://127.0.0.1:51234/mcp", error: false });
-    expect(
-      formatMcpStatus(
-        sampleMcp({ enabled: true, running: false, port: 51234, error: "Port 51234 is already in use." }),
-      ),
-    ).toEqual({ text: "Port 51234 is already in use.", error: true });
-    expect(formatMcpStatus(sampleMcp({ enabled: true }))).toEqual({
-      text: "MCP server is not running.",
-      error: false,
-    });
-  });
 });
 
 const agentElementIds = [
   "agent-provider",
-  "agent-add-provider",
+  "agent-name-field",
   "agent-provider-label",
-  "agent-provider-type",
+  "agent-base-url-field",
   "agent-base-url",
+  "agent-api-key",
   "agent-model",
   "agent-model-options",
   "agent-fetch-models",
-  "agent-api-key",
   "agent-clear-key",
   "agent-set-active-provider",
   "agent-delete-provider",
@@ -222,13 +189,6 @@ const agentElementIds = [
   "agent-pending-policy-changes",
   "agent-confirm-pending-policy",
   "agent-discard-pending-policy",
-  "agent-mcp-enabled",
-  "agent-mcp-port",
-  "agent-mcp-save",
-  "agent-mcp-status",
-  "agent-mcp-copy-http",
-  "agent-mcp-copy-stdio",
-  "agent-mcp-rotate",
 ];
 
 describe("agent settings markup contract", () => {
@@ -237,6 +197,31 @@ describe("agent settings markup contract", () => {
     for (const id of agentElementIds) {
       expect(ids.filter((candidate) => candidate === id)).toHaveLength(1);
     }
+  });
+
+  it("orders the provider form: Provider, Name, Base URL, API key, Model", () => {
+    const ids = [...indexHtml.matchAll(/\bid=["']([^"']+)["']/g)].map((match) => match[1]);
+    const order = [
+      "agent-provider",
+      "agent-name-field",
+      "agent-base-url-field",
+      "agent-api-key",
+      "agent-model",
+    ].map((id) => ids.indexOf(id));
+    for (const index of order) expect(index).toBeGreaterThan(-1);
+    for (let i = 1; i < order.length; i += 1) {
+      expect(order[i]).toBeGreaterThan(order[i - 1]);
+    }
+  });
+
+  it("removes the old provider type and add-provider controls", () => {
+    expect(indexHtml).not.toContain("agent-provider-type");
+    expect(indexHtml).not.toContain("agent-add-provider");
+  });
+
+  it("keeps the MCP controls in their own pane", () => {
+    expect(indexHtml).not.toContain("agent-mcp-");
+    expect(indexHtml).toContain('id="settings-pane-mcp"');
   });
 });
 
@@ -288,7 +273,7 @@ function installAgentDom(omitId?: string): Map<string, FakeElement> {
     if (id === omitId) continue;
     elements.set(id, new FakeElement(id));
   }
-  elements.get("agent-provider-type")!.value = "chat-completions";
+  elements.get("agent-provider")!.value = "openai";
   const documentLike = {
     getElementById: (id: string) => elements.get(id) ?? null,
     createElement: (tag: string) => new FakeElement(tag),
@@ -312,13 +297,13 @@ function testDeps(overrides: Partial<AgentSettingsDeps> = {}): AgentSettingsDeps
     openInstructions: async () => null,
     confirmPendingPolicy: async () => sampleStatus(),
     discardPendingPolicy: async () => sampleStatus(),
-    mcpStatus: async () => sampleMcp(),
-    updateMcp: async () => sampleMcp(),
-    copyMcpConfig: async () => undefined,
-    regenerateMcpToken: async () => sampleMcp(),
     confirm: () => true,
     ...overrides,
   };
+}
+
+function optionPairs(element: FakeElement): Array<[string, string]> {
+  return element.children.map((option) => [option.value, option.textContent]);
 }
 
 describe("agent settings binding", () => {
@@ -327,7 +312,7 @@ describe("agent settings binding", () => {
     expect(() => bindAgentSettings(testDeps())).toThrow(/#agent-provider-status/);
   });
 
-  it("populates the provider select and form from status on first refresh", async () => {
+  it("populates the provider dropdown and built-in form from status on first refresh", async () => {
     const elements = installAgentDom();
     const primary = sampleProvider();
     const secondary = sampleProvider({
@@ -347,14 +332,15 @@ describe("agent settings binding", () => {
     await settings.refresh();
 
     const select = elements.get("agent-provider")!;
-    expect(select.children.map((option) => [option.value, option.textContent])).toEqual([
-      ["", "New provider"],
-      ["p1", "Primary (active)"],
-      ["p2", "Secondary"],
+    expect(optionPairs(select)).toEqual([
+      ["openai", "OpenAI (active)"],
+      ["anthropic", "Anthropic"],
+      [AGENT_CUSTOM_PROVIDER_VALUE, "Custom provider…"],
     ]);
-    expect(select.value).toBe("p1");
+    expect(select.value).toBe("openai");
+    expect(elements.get("agent-name-field")!.hidden).toBe(true);
+    expect(elements.get("agent-base-url-field")!.hidden).toBe(true);
     expect(elements.get("agent-provider-label")!.value).toBe("Primary");
-    expect(elements.get("agent-provider-type")!.value).toBe("chat-completions");
     expect(elements.get("agent-base-url")!.value).toBe(defaults.chatCompletions);
     expect(elements.get("agent-model")!.value).toBe("model-a");
     expect(elements.get("agent-api-key")!.value).toBe("");
@@ -366,6 +352,7 @@ describe("agent settings binding", () => {
     expect(elements.get("agent-set-active-provider")!.disabled).toBe(false);
     expect(elements.get("agent-delete-provider")!.disabled).toBe(false);
     expect(elements.get("agent-clear-key")!.disabled).toBe(false);
+    expect(elements.get("agent-save-provider")!.disabled).toBe(false);
     expect(elements.get("agent-instructions-path")!.textContent).toBe("/home/me/agent.md");
     expect(elements.get("agent-instructions-text")!.value).toBe("");
     expect(elements.get("agent-instructions-text")!.disabled).toBe(true);
@@ -373,49 +360,152 @@ describe("agent settings binding", () => {
     expect(elements.get("agent-create-instructions")!.hidden).toBe(false);
   });
 
-  it("resets to a new profile with the default URL on Add provider and disables saved-only actions", async () => {
+  it("switches between built-ins and the blank custom provider form", async () => {
     const elements = installAgentDom();
+    const openai = sampleProvider({ id: "p1", label: "OpenAI", model: "model-a", hasKey: false });
+    const anthropic = sampleProvider({
+      id: "p2",
+      label: "Anthropic",
+      protocol: "messages",
+      baseUrl: defaults.messages,
+      model: "model-b",
+      hasKey: true,
+    });
     const deps = testDeps({
-      status: async () => sampleStatus({ providers: [sampleProvider()], active: "p1" }),
+      status: async () => sampleStatus({ providers: [openai, anthropic], active: "p1" }),
     });
     const settings = bindAgentSettings(deps);
     await settings.refresh();
-    await elements.get("agent-add-provider")!.dispatch("click");
 
-    expect(elements.get("agent-provider")!.value).toBe("");
+    const select = elements.get("agent-provider")!;
+    expect(elements.get("agent-clear-key")!.disabled).toBe(true);
+
+    select.value = "anthropic";
+    await select.dispatch("change");
+    expect(elements.get("agent-name-field")!.hidden).toBe(true);
+    expect(elements.get("agent-base-url-field")!.hidden).toBe(true);
+    expect(elements.get("agent-model")!.value).toBe("model-b");
+    expect(elements.get("agent-provider-status")!.textContent).toBe(
+      "API key saved in the OS credential store.",
+    );
+    expect(elements.get("agent-clear-key")!.disabled).toBe(false);
+
+    select.value = AGENT_CUSTOM_PROVIDER_VALUE;
+    await select.dispatch("change");
+    expect(elements.get("agent-name-field")!.hidden).toBe(false);
+    expect(elements.get("agent-base-url-field")!.hidden).toBe(false);
     expect(elements.get("agent-provider-label")!.value).toBe("");
-    expect(elements.get("agent-provider-type")!.value).toBe("chat-completions");
-    expect(elements.get("agent-base-url")!.value).toBe(defaults.chatCompletions);
+    expect(elements.get("agent-base-url")!.value).toBe("");
     expect(elements.get("agent-model")!.value).toBe("");
-    expect(elements.get("agent-api-key")!.value).toBe("");
+    expect(elements.get("agent-provider-status")!.textContent).toBe("");
     expect(elements.get("agent-test-provider")!.disabled).toBe(true);
     expect(elements.get("agent-fetch-models")!.disabled).toBe(true);
     expect(elements.get("agent-set-active-provider")!.disabled).toBe(true);
     expect(elements.get("agent-delete-provider")!.disabled).toBe(true);
     expect(elements.get("agent-clear-key")!.disabled).toBe(true);
+    expect(elements.get("agent-save-provider")!.disabled).toBe(false);
   });
 
-  it("swaps the base URL when the profile type changes from a default", async () => {
+  it("shows a saved custom provider with its name and base URL visible", async () => {
     const elements = installAgentDom();
-    const deps = testDeps({ status: async () => sampleStatus() });
+    const custom = sampleProvider({
+      id: "c1",
+      label: "Gateway",
+      protocol: "custom-endpoint",
+      baseUrl: "https://gw.example/v1",
+      model: "gw-model",
+      hasKey: true,
+    });
+    const deps = testDeps({
+      status: async () => sampleStatus({ providers: [custom], active: "c1" }),
+    });
     const settings = bindAgentSettings(deps);
     await settings.refresh();
-    expect(elements.get("agent-base-url")!.value).toBe(defaults.chatCompletions);
 
-    elements.get("agent-provider-type")!.value = "messages";
-    await elements.get("agent-provider-type")!.dispatch("change");
-    expect(elements.get("agent-base-url")!.value).toBe(defaults.messages);
+    const select = elements.get("agent-provider")!;
+    expect(select.value).toBe("c1");
+    expect(optionPairs(select)).toEqual([
+      ["openai", "OpenAI"],
+      ["anthropic", "Anthropic"],
+      ["c1", "Gateway (active)"],
+      [AGENT_CUSTOM_PROVIDER_VALUE, "Custom provider…"],
+    ]);
+    expect(elements.get("agent-name-field")!.hidden).toBe(false);
+    expect(elements.get("agent-base-url-field")!.hidden).toBe(false);
+    expect(elements.get("agent-provider-label")!.value).toBe("Gateway");
+    expect(elements.get("agent-base-url")!.value).toBe("https://gw.example/v1");
+    expect(elements.get("agent-model")!.value).toBe("gw-model");
+    expect(elements.get("agent-provider-status")!.textContent).toBe(
+      "API key saved in the OS credential store.",
+    );
+    expect(elements.get("agent-clear-key")!.disabled).toBe(false);
+    expect(elements.get("agent-test-provider")!.disabled).toBe(false);
+    expect(elements.get("agent-set-active-provider")!.disabled).toBe(false);
+    expect(elements.get("agent-delete-provider")!.disabled).toBe(false);
 
-    elements.get("agent-provider-type")!.value = "custom-endpoint";
-    await elements.get("agent-provider-type")!.dispatch("change");
-    expect(elements.get("agent-base-url")!.value).toBe("");
+    select.value = "c1";
+    await select.dispatch("change");
+    expect(elements.get("agent-name-field")!.hidden).toBe(false);
   });
 
-  it("saves a new provider with id null and the typed key, then clears the key field", async () => {
+  it("lists legacy built-in profiles as extras and preserves label and URL when saving them", async () => {
+    const elements = installAgentDom();
+    const canonical = sampleProvider({ id: "p1", label: "OpenAI" });
+    const legacy = sampleProvider({
+      id: "p2",
+      label: "Backup gateway",
+      baseUrl: "https://backup.example/v1",
+      model: "backup-model",
+      hasKey: false,
+    });
+    let savedProfile: unknown = null;
+    const deps = testDeps({
+      status: async () => sampleStatus({ providers: [canonical, legacy], active: "p1" }),
+      saveProvider: async (profile) => {
+        savedProfile = profile;
+        return sampleStatus({ providers: [canonical, legacy], active: "p1" });
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+
+    const select = elements.get("agent-provider")!;
+    expect(optionPairs(select)).toEqual([
+      ["openai", "OpenAI (active)"],
+      ["anthropic", "Anthropic"],
+      ["p2", "Backup gateway (OpenAI)"],
+      [AGENT_CUSTOM_PROVIDER_VALUE, "Custom provider…"],
+    ]);
+
+    select.value = "p2";
+    await select.dispatch("change");
+    expect(elements.get("agent-name-field")!.hidden).toBe(true);
+    expect(elements.get("agent-base-url-field")!.hidden).toBe(true);
+    expect(elements.get("agent-model")!.value).toBe("backup-model");
+    expect(elements.get("agent-clear-key")!.disabled).toBe(true);
+
+    await elements.get("agent-save-provider")!.dispatch("click");
+    expect(savedProfile).toEqual({
+      id: "p2",
+      label: "Backup gateway",
+      protocol: "chat-completions",
+      baseUrl: "https://backup.example/v1",
+      model: "backup-model",
+    });
+    expect(select.value).toBe("p2");
+  });
+
+  it("saves OpenAI with the built-in default URL while the URL field is hidden", async () => {
     const elements = installAgentDom();
     let savedProfile: unknown = null;
     let savedKey: unknown = "unset";
-    const created = sampleProvider({ id: "p9", label: "Gateway", protocol: "messages", model: "model-b" });
+    const created = sampleProvider({
+      id: "p9",
+      label: "OpenAI",
+      protocol: "chat-completions",
+      baseUrl: defaults.chatCompletions,
+      model: "model-gpt",
+    });
     const deps = testDeps({
       status: async () => sampleStatus(),
       saveProvider: async (profile, key) => {
@@ -427,27 +517,94 @@ describe("agent settings binding", () => {
     const settings = bindAgentSettings(deps);
     await settings.refresh();
 
-    elements.get("agent-provider-label")!.value = "Gateway";
-    elements.get("agent-provider-type")!.value = "messages";
-    await elements.get("agent-provider-type")!.dispatch("change");
-    elements.get("agent-model")!.value = "model-b";
+    expect(elements.get("agent-provider")!.value).toBe("openai");
+    expect(elements.get("agent-base-url-field")!.hidden).toBe(true);
+    expect(elements.get("agent-provider-status")!.textContent).toBe("");
+    elements.get("agent-model")!.value = "model-gpt";
     elements.get("agent-api-key")!.value = "sk-test";
     await elements.get("agent-save-provider")!.dispatch("click");
 
     expect(savedProfile).toEqual({
       id: null,
-      label: "Gateway",
-      protocol: "messages",
-      baseUrl: defaults.messages,
-      model: "model-b",
+      label: "OpenAI",
+      protocol: "chat-completions",
+      baseUrl: defaults.chatCompletions,
+      model: "model-gpt",
     });
     expect(savedKey).toBe("sk-test");
     expect(elements.get("agent-api-key")!.value).toBe("");
-    expect(elements.get("agent-provider")!.value).toBe("p9");
-    expect(elements.get("agent-provider-label")!.value).toBe("Gateway");
+    expect(elements.get("agent-provider")!.value).toBe("openai");
+    expect(elements.get("agent-model")!.value).toBe("model-gpt");
+    expect(elements.get("agent-provider-status")!.textContent).toBe(
+      "API key saved in the OS credential store.",
+    );
   });
 
-  it("sends a null key when editing a saved provider with a blank key field", async () => {
+  it("saves a bound built-in profile with its canonical label and existing URL", async () => {
+    const elements = installAgentDom();
+    let savedProfile: unknown = null;
+    const existing = sampleProvider({
+      id: "p1",
+      label: "My deployment",
+      baseUrl: "https://gateway.internal/v1",
+    });
+    const deps = testDeps({
+      status: async () => sampleStatus({ providers: [existing], active: "p1" }),
+      saveProvider: async (profile) => {
+        savedProfile = profile;
+        return sampleStatus({ providers: [existing], active: "p1" });
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+    await elements.get("agent-save-provider")!.dispatch("click");
+
+    expect(savedProfile).toEqual({
+      id: "p1",
+      label: "OpenAI",
+      protocol: "chat-completions",
+      baseUrl: "https://gateway.internal/v1",
+      model: "model-a",
+    });
+  });
+
+  it("saves Anthropic with the messages protocol and default URL", async () => {
+    const elements = installAgentDom();
+    let savedProfile: unknown = null;
+    const created = sampleProvider({
+      id: "m1",
+      label: "Anthropic",
+      protocol: "messages",
+      baseUrl: defaults.messages,
+      model: "claude-model",
+      hasKey: false,
+    });
+    const deps = testDeps({
+      status: async () => sampleStatus(),
+      saveProvider: async (profile) => {
+        savedProfile = profile;
+        return sampleStatus({ providers: [created], active: null });
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+    const select = elements.get("agent-provider")!;
+    select.value = "anthropic";
+    await select.dispatch("change");
+    elements.get("agent-model")!.value = "claude-model";
+    await elements.get("agent-save-provider")!.dispatch("click");
+
+    expect(savedProfile).toEqual({
+      id: null,
+      label: "Anthropic",
+      protocol: "messages",
+      baseUrl: defaults.messages,
+      model: "claude-model",
+    });
+    expect(select.value).toBe("anthropic");
+  });
+
+  it("sends a null key when editing a saved built-in with a blank key field", async () => {
     const elements = installAgentDom();
     let savedProfile: unknown = null;
     let savedKey: unknown = "unset";
@@ -462,17 +619,136 @@ describe("agent settings binding", () => {
     });
     const settings = bindAgentSettings(deps);
     await settings.refresh();
-    elements.get("agent-provider-label")!.value = "Renamed";
     await elements.get("agent-save-provider")!.dispatch("click");
 
     expect(savedProfile).toEqual({
       id: "p1",
-      label: "Renamed",
+      label: "OpenAI",
       protocol: "chat-completions",
       baseUrl: defaults.chatCompletions,
       model: "model-a",
     });
     expect(savedKey).toBeNull();
+  });
+
+  it("requires a base URL before saving a new custom provider", async () => {
+    const elements = installAgentDom();
+    let saves = 0;
+    const deps = testDeps({
+      status: async () => sampleStatus(),
+      saveProvider: async () => {
+        saves += 1;
+        return sampleStatus();
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+    const select = elements.get("agent-provider")!;
+    select.value = AGENT_CUSTOM_PROVIDER_VALUE;
+    await select.dispatch("change");
+    elements.get("agent-provider-label")!.value = "Gateway";
+    await elements.get("agent-save-provider")!.dispatch("click");
+
+    const status = elements.get("agent-provider-status")!;
+    expect(status.textContent).toBe("Enter a base URL for the custom provider.");
+    expect(status.classList.contains("form-error")).toBe(true);
+    expect(saves).toBe(0);
+  });
+
+  it("saves a new custom provider with trimmed fields and selects its new option", async () => {
+    const elements = installAgentDom();
+    let savedProfile: unknown = null;
+    let savedKey: unknown = "unset";
+    const created = sampleProvider({
+      id: "c9",
+      label: "Gateway",
+      protocol: "custom-endpoint",
+      baseUrl: "https://gw.example/v1",
+      model: "gw-model",
+      hasKey: true,
+    });
+    const deps = testDeps({
+      status: async () => sampleStatus(),
+      saveProvider: async (profile, key) => {
+        savedProfile = profile;
+        savedKey = key;
+        return sampleStatus({ providers: [created], active: null });
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+    const select = elements.get("agent-provider")!;
+    select.value = AGENT_CUSTOM_PROVIDER_VALUE;
+    await select.dispatch("change");
+    elements.get("agent-provider-label")!.value = "  Gateway  ";
+    elements.get("agent-base-url")!.value = "  https://gw.example/v1  ";
+    elements.get("agent-model")!.value = "gw-model";
+    elements.get("agent-api-key")!.value = "sk-custom";
+    await elements.get("agent-save-provider")!.dispatch("click");
+
+    expect(savedProfile).toEqual({
+      id: null,
+      label: "Gateway",
+      protocol: "custom-endpoint",
+      baseUrl: "https://gw.example/v1",
+      model: "gw-model",
+    });
+    expect(savedKey).toBe("sk-custom");
+    expect(elements.get("agent-api-key")!.value).toBe("");
+    expect(select.value).toBe("c9");
+    expect(optionPairs(select)).toEqual([
+      ["openai", "OpenAI"],
+      ["anthropic", "Anthropic"],
+      ["c9", "Gateway"],
+      [AGENT_CUSTOM_PROVIDER_VALUE, "Custom provider…"],
+    ]);
+    expect(elements.get("agent-name-field")!.hidden).toBe(false);
+    expect(elements.get("agent-base-url-field")!.hidden).toBe(false);
+    expect(elements.get("agent-provider-label")!.value).toBe("Gateway");
+    expect(elements.get("agent-base-url")!.value).toBe("https://gw.example/v1");
+    expect(elements.get("agent-provider-status")!.textContent).toBe(
+      "API key saved in the OS credential store.",
+    );
+  });
+
+  it("edits a saved custom provider in place with its trimmed name and URL", async () => {
+    const elements = installAgentDom();
+    let savedProfile: unknown = null;
+    const custom = sampleProvider({
+      id: "c1",
+      label: "Gateway",
+      protocol: "custom-endpoint",
+      baseUrl: "https://gw.example/v1",
+      model: "gw-model",
+      hasKey: false,
+    });
+    const deps = testDeps({
+      status: async () => sampleStatus({ providers: [custom], active: "c1" }),
+      saveProvider: async (profile) => {
+        savedProfile = profile;
+        return sampleStatus({
+          providers: [{ ...custom, label: profile.label, baseUrl: profile.baseUrl }],
+          active: "c1",
+        });
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+    expect(elements.get("agent-provider")!.value).toBe("c1");
+    expect(elements.get("agent-clear-key")!.disabled).toBe(true);
+    elements.get("agent-provider-label")!.value = " Renamed ";
+    elements.get("agent-base-url")!.value = " https://renamed.example/v1 ";
+    await elements.get("agent-save-provider")!.dispatch("click");
+
+    expect(savedProfile).toEqual({
+      id: "c1",
+      label: "Renamed",
+      protocol: "custom-endpoint",
+      baseUrl: "https://renamed.example/v1",
+      model: "gw-model",
+    });
+    expect(elements.get("agent-provider")!.value).toBe("c1");
+    expect(elements.get("agent-provider-label")!.value).toBe("Renamed");
   });
 
   it("clears a saved key and disables Clear key afterwards", async () => {
@@ -519,6 +795,45 @@ describe("agent settings binding", () => {
     const status = elements.get("agent-provider-status")!;
     expect(status.textContent).toBe("Endpoint unreachable.");
     expect(status.classList.contains("form-error")).toBe(true);
+  });
+
+  it("does not run saved-only actions for a new custom provider", async () => {
+    const elements = installAgentDom();
+    let calls = 0;
+    const deps = testDeps({
+      status: async () => sampleStatus(),
+      testProvider: async () => {
+        calls += 1;
+        return { latencyMs: 1 };
+      },
+      fetchModels: async () => {
+        calls += 1;
+        return [];
+      },
+      setActiveProvider: async () => {
+        calls += 1;
+        return sampleStatus();
+      },
+      deleteProvider: async () => {
+        calls += 1;
+        return sampleStatus();
+      },
+      clearKey: async () => {
+        calls += 1;
+        return sampleStatus();
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+    const select = elements.get("agent-provider")!;
+    select.value = AGENT_CUSTOM_PROVIDER_VALUE;
+    await select.dispatch("change");
+    await elements.get("agent-test-provider")!.dispatch("click");
+    await elements.get("agent-fetch-models")!.dispatch("click");
+    await elements.get("agent-set-active-provider")!.dispatch("click");
+    await elements.get("agent-delete-provider")!.dispatch("click");
+    await elements.get("agent-clear-key")!.dispatch("click");
+    expect(calls).toBe(0);
   });
 
   it("fetches models into the datalist and picks the first when the model is empty", async () => {
@@ -571,34 +886,43 @@ describe("agent settings binding", () => {
     confirmed = true;
     await elements.get("agent-delete-provider")!.dispatch("click");
     expect(deletedId).toBe("p1");
-    expect(elements.get("agent-provider")!.value).toBe("");
+    expect(elements.get("agent-provider")!.value).toBe("openai");
     expect(elements.get("agent-delete-provider")!.disabled).toBe(true);
   });
 
-  it("sets the active provider and marks it in the select", async () => {
+  it("sets the active provider and marks it in the dropdown", async () => {
     const elements = installAgentDom();
     let activatedId: string | null = null;
-    const p1 = sampleProvider({ id: "p1", label: "Primary" });
-    const p2 = sampleProvider({ id: "p2", label: "Secondary", hasKey: false });
+    const builtin = sampleProvider({ id: "p1", label: "OpenAI" });
+    const custom = sampleProvider({
+      id: "c1",
+      label: "Gateway",
+      protocol: "custom-endpoint",
+      baseUrl: "https://gw.example/v1",
+      hasKey: false,
+    });
     const deps = testDeps({
-      status: async () => sampleStatus({ providers: [p1, p2], active: null }),
+      status: async () => sampleStatus({ providers: [builtin, custom], active: null }),
       setActiveProvider: async (id) => {
         activatedId = id;
-        return sampleStatus({ providers: [p1, p2], active: id });
+        return sampleStatus({ providers: [builtin, custom], active: id });
       },
     });
     const settings = bindAgentSettings(deps);
     await settings.refresh();
-    elements.get("agent-provider")!.value = "p2";
-    await elements.get("agent-provider")!.dispatch("change");
+    const select = elements.get("agent-provider")!;
+    select.value = "c1";
+    await select.dispatch("change");
     await elements.get("agent-set-active-provider")!.dispatch("click");
 
-    expect(activatedId).toBe("p2");
-    expect(elements.get("agent-provider")!.children.map((option) => option.textContent)).toEqual([
-      "New provider",
-      "Primary",
-      "Secondary (active)",
+    expect(activatedId).toBe("c1");
+    expect(optionPairs(select)).toEqual([
+      ["openai", "OpenAI"],
+      ["anthropic", "Anthropic"],
+      ["c1", "Gateway (active)"],
+      [AGENT_CUSTOM_PROVIDER_VALUE, "Custom provider…"],
     ]);
+    expect(select.value).toBe("c1");
   });
 
   it("creates the instructions template then loads the new file", async () => {
@@ -793,206 +1117,5 @@ describe("agent settings binding", () => {
     expect(policy.textContent).toBe("Could not discard the synced policy.");
     expect(policy.classList.contains("form-error")).toBe(true);
     expect(elements.get("agent-discard-pending-policy")!.disabled).toBe(false);
-  });
-
-  it("renders the MCP server status for off, running, and bind-error states", async () => {
-    const elements = installAgentDom();
-    let current = sampleMcp();
-    const deps = testDeps({ mcpStatus: async () => current });
-    const settings = bindAgentSettings(deps);
-    await settings.refresh();
-
-    const status = elements.get("agent-mcp-status")!;
-    expect(status.textContent).toBe("MCP server is off.");
-    expect(status.classList.contains("form-error")).toBe(false);
-    expect(elements.get("agent-mcp-enabled")!.checked).toBe(false);
-    expect(elements.get("agent-mcp-port")!.value).toBe("47125");
-
-    current = sampleMcp({
-      enabled: true,
-      running: true,
-      port: 51234,
-      url: "http://127.0.0.1:51234/mcp",
-    });
-    await settings.refresh();
-    expect(status.textContent).toBe("Listening on http://127.0.0.1:51234/mcp");
-    expect(status.classList.contains("form-error")).toBe(false);
-    expect(elements.get("agent-mcp-enabled")!.checked).toBe(true);
-    expect(elements.get("agent-mcp-port")!.value).toBe("51234");
-
-    current = sampleMcp({
-      enabled: true,
-      running: false,
-      port: 51234,
-      error: "Port 51234 is already in use.",
-    });
-    await settings.refresh();
-    expect(status.textContent).toBe("Port 51234 is already in use.");
-    expect(status.classList.contains("form-error")).toBe(true);
-  });
-
-  it("surfaces MCP status errors without breaking the rest of the pane", async () => {
-    const elements = installAgentDom();
-    const deps = testDeps({
-      status: async () => sampleStatus({ providers: [sampleProvider()], active: "p1" }),
-      readInstructions: async () => sampleInstructions({ exists: true, text: "rule" }),
-      mcpStatus: async () => {
-        throw "MCP status is unavailable.";
-      },
-    });
-    const settings = bindAgentSettings(deps);
-    await settings.refresh();
-
-    const mcpStatus = elements.get("agent-mcp-status")!;
-    expect(mcpStatus.textContent).toBe("MCP status is unavailable.");
-    expect(mcpStatus.classList.contains("form-error")).toBe(true);
-    expect(elements.get("agent-provider-label")!.value).toBe("Primary");
-    expect(elements.get("agent-instructions-text")!.value).toBe("rule");
-  });
-
-  it("saves MCP settings with the checkbox and port, disabling Save while waiting", async () => {
-    const elements = installAgentDom();
-    const calls: Array<[boolean, number]> = [];
-    let release: (() => void) | null = null;
-    const deps = testDeps({
-      updateMcp: async (enabled, port) => {
-        calls.push([enabled, port]);
-        await new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        return sampleMcp({
-          enabled,
-          running: enabled,
-          port,
-          url: enabled ? `http://127.0.0.1:${port}/mcp` : null,
-        });
-      },
-    });
-    const settings = bindAgentSettings(deps);
-    await settings.refresh();
-
-    elements.get("agent-mcp-enabled")!.checked = true;
-    elements.get("agent-mcp-port")!.value = "52000";
-    const click = elements.get("agent-mcp-save")!.dispatch("click");
-    expect(elements.get("agent-mcp-save")!.disabled).toBe(true);
-    release!();
-    await click;
-
-    expect(calls).toEqual([[true, 52000]]);
-    expect(elements.get("agent-mcp-save")!.disabled).toBe(false);
-    expect(elements.get("agent-mcp-status")!.textContent).toBe(
-      "Listening on http://127.0.0.1:52000/mcp",
-    );
-    expect(elements.get("agent-mcp-port")!.value).toBe("52000");
-  });
-
-  it("shows an error and does not call updateMcp for an invalid port", async () => {
-    const elements = installAgentDom();
-    let calls = 0;
-    const deps = testDeps({
-      updateMcp: async () => {
-        calls += 1;
-        return sampleMcp();
-      },
-    });
-    const settings = bindAgentSettings(deps);
-    await settings.refresh();
-    elements.get("agent-mcp-enabled")!.checked = true;
-
-    for (const port of ["80", "65536", "abc", "1.5", ""]) {
-      elements.get("agent-mcp-port")!.value = port;
-      await elements.get("agent-mcp-save")!.dispatch("click");
-      const status = elements.get("agent-mcp-status")!;
-      expect(status.textContent).toBe("Enter a port between 1024 and 65535.");
-      expect(status.classList.contains("form-error")).toBe(true);
-    }
-    expect(calls).toBe(0);
-    expect(elements.get("agent-mcp-save")!.disabled).toBe(false);
-  });
-
-  it("shows updateMcp bind failures through the MCP status line", async () => {
-    const elements = installAgentDom();
-    const deps = testDeps({
-      updateMcp: async () => {
-        throw "Port 51234 is already in use.";
-      },
-    });
-    const settings = bindAgentSettings(deps);
-    await settings.refresh();
-    elements.get("agent-mcp-port")!.value = "51234";
-    await elements.get("agent-mcp-save")!.dispatch("click");
-
-    const status = elements.get("agent-mcp-status")!;
-    expect(status.textContent).toBe("Port 51234 is already in use.");
-    expect(status.classList.contains("form-error")).toBe(true);
-    expect(elements.get("agent-mcp-save")!.disabled).toBe(false);
-  });
-
-  it("copies the HTTP and stdio client configurations with a confirmation notice", async () => {
-    const elements = installAgentDom();
-    const copied: string[] = [];
-    const deps = testDeps({
-      copyMcpConfig: async (kind) => {
-        copied.push(kind);
-      },
-    });
-    const settings = bindAgentSettings(deps);
-    await settings.refresh();
-
-    await elements.get("agent-mcp-copy-http")!.dispatch("click");
-    expect(elements.get("agent-mcp-status")!.textContent).toBe(
-      "Copied the HTTP client configuration.",
-    );
-    expect(elements.get("agent-mcp-status")!.classList.contains("form-error")).toBe(false);
-
-    await elements.get("agent-mcp-copy-stdio")!.dispatch("click");
-    expect(elements.get("agent-mcp-status")!.textContent).toBe(
-      "Copied the stdio client configuration.",
-    );
-    expect(copied).toEqual(["http", "stdio"]);
-  });
-
-  it("shows copy failures through the MCP status line", async () => {
-    const elements = installAgentDom();
-    const deps = testDeps({
-      copyMcpConfig: async () => {
-        throw "Clipboard is unavailable.";
-      },
-    });
-    const settings = bindAgentSettings(deps);
-    await settings.refresh();
-    await elements.get("agent-mcp-copy-http")!.dispatch("click");
-
-    const status = elements.get("agent-mcp-status")!;
-    expect(status.textContent).toBe("Clipboard is unavailable.");
-    expect(status.classList.contains("form-error")).toBe(true);
-  });
-
-  it("regenerates the MCP token, applies the status, and notes existing configs need the new token", async () => {
-    const elements = installAgentDom();
-    let rotated = 0;
-    const deps = testDeps({
-      regenerateMcpToken: async () => {
-        rotated += 1;
-        return sampleMcp({
-          enabled: true,
-          running: true,
-          port: 51234,
-          url: "http://127.0.0.1:51234/mcp",
-        });
-      },
-    });
-    const settings = bindAgentSettings(deps);
-    await settings.refresh();
-    await elements.get("agent-mcp-rotate")!.dispatch("click");
-
-    expect(rotated).toBe(1);
-    expect(elements.get("agent-mcp-status")!.textContent).toBe(
-      "Token regenerated. Copy the HTTP client configuration again.",
-    );
-    expect(elements.get("agent-mcp-status")!.classList.contains("form-error")).toBe(false);
-    expect(elements.get("agent-mcp-enabled")!.checked).toBe(true);
-    expect(elements.get("agent-mcp-port")!.value).toBe("51234");
-    expect(elements.get("agent-mcp-rotate")!.disabled).toBe(false);
   });
 });

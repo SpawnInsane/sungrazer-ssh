@@ -7,15 +7,15 @@ import type {
   AgentProviderProtocol,
   AgentStatus,
   AgentTestResult,
-  McpConfigKind,
-  McpStatus,
 } from "./desktop";
 
 export const AGENT_PROVIDER_TYPES: ReadonlyArray<{ value: AgentProviderProtocol; label: string }> = [
-  { value: "chat-completions", label: "Chat completions" },
-  { value: "messages", label: "Messages" },
-  { value: "custom-endpoint", label: "Custom endpoint" },
+  { value: "chat-completions", label: "OpenAI" },
+  { value: "messages", label: "Anthropic" },
+  { value: "custom-endpoint", label: "Custom provider" },
 ];
+
+export const AGENT_CUSTOM_PROVIDER_VALUE = "__custom__";
 
 const EMPTY_DEFAULTS: AgentProviderDefaults = { chatCompletions: "", messages: "" };
 
@@ -26,7 +26,7 @@ export function readAgentProviderProtocol(value: string): AgentProviderProtocol 
 }
 
 export function agentProviderTypeLabel(protocol: AgentProviderProtocol): string {
-  return AGENT_PROVIDER_TYPES.find((entry) => entry.value === protocol)?.label ?? "Chat completions";
+  return AGENT_PROVIDER_TYPES.find((entry) => entry.value === protocol)?.label ?? "OpenAI";
 }
 
 export function agentDefaultBaseUrl(protocol: AgentProviderProtocol, defaults: AgentProviderDefaults): string {
@@ -35,34 +35,79 @@ export function agentDefaultBaseUrl(protocol: AgentProviderProtocol, defaults: A
   return "";
 }
 
-function isKnownDefaultBaseUrl(url: string, defaults: AgentProviderDefaults): boolean {
-  const trimmed = url.trim();
-  if (!trimmed) return false;
-  return AGENT_PROVIDER_TYPES.some((entry) => {
-    const candidate = agentDefaultBaseUrl(entry.value, defaults).trim();
-    return candidate !== "" && candidate === trimmed;
-  });
+function builtinCanonicalLabel(protocol: AgentProviderProtocol): string {
+  if (protocol === "chat-completions") return "OpenAI";
+  if (protocol === "messages") return "Anthropic";
+  return "OpenAI";
+}
+
+function builtinOptionValue(protocol: AgentProviderProtocol): string | null {
+  if (protocol === "chat-completions") return "openai";
+  if (protocol === "messages") return "anthropic";
+  return null;
 }
 
 /**
- * The base URL follows the selected profile type only while it is empty or
- * still a default for one of the built-in protocols. A custom endpoint has no
- * default URL, so selecting it clears an empty or default value.
+ * The profile bound to a built-in provider: the active profile of that
+ * protocol if any, else the one labelled exactly with the canonical name,
+ * else the first profile of that protocol.
  */
-export function switchAgentProviderType(
-  previous: AgentProviderProtocol,
-  next: AgentProviderProtocol,
-  currentUrl: string,
-  defaults: AgentProviderDefaults,
-): string {
-  const trimmed = currentUrl.trim();
-  const previousDefault = agentDefaultBaseUrl(previous, defaults).trim();
-  const pristine =
-    !trimmed ||
-    (previousDefault !== "" && trimmed === previousDefault) ||
-    isKnownDefaultBaseUrl(trimmed, defaults);
-  if (!pristine) return currentUrl;
-  return agentDefaultBaseUrl(next, defaults);
+export function resolveBuiltinProfile(
+  status: AgentStatus,
+  protocol: AgentProviderProtocol,
+): AgentProvider | null {
+  if (protocol !== "chat-completions" && protocol !== "messages") return null;
+  const candidates = status.providers.filter((provider) => provider.protocol === protocol);
+  if (!candidates.length) return null;
+  const active = candidates.find((provider) => provider.id === status.active);
+  if (active) return active;
+  const canonical = builtinCanonicalLabel(protocol);
+  const named = candidates.find((provider) => provider.label === canonical);
+  return named ?? candidates[0];
+}
+
+/** The dropdown value that selects a saved profile: built-in key or profile id. */
+export function agentProviderOptionValue(status: AgentStatus, provider: AgentProvider): string {
+  const builtin = builtinOptionValue(provider.protocol);
+  if (builtin) {
+    const bound = resolveBuiltinProfile(status, provider.protocol);
+    if (bound?.id === provider.id) return builtin;
+  }
+  return provider.id;
+}
+
+export interface AgentProviderOption {
+  value: string;
+  label: string;
+}
+
+export function agentProviderOptions(status: AgentStatus): AgentProviderOption[] {
+  const options: AgentProviderOption[] = [];
+  const consumed = new Set<string>();
+  const builtins: Array<{ value: string; protocol: AgentProviderProtocol; label: string }> = [
+    { value: "openai", protocol: "chat-completions", label: "OpenAI" },
+    { value: "anthropic", protocol: "messages", label: "Anthropic" },
+  ];
+  for (const builtin of builtins) {
+    const bound = resolveBuiltinProfile(status, builtin.protocol);
+    if (bound) consumed.add(bound.id);
+    const active = bound !== null && bound.id === status.active;
+    options.push({ value: builtin.value, label: active ? `${builtin.label} (active)` : builtin.label });
+  }
+  for (const provider of status.providers) {
+    if (provider.protocol !== "custom-endpoint") continue;
+    options.push({
+      value: provider.id,
+      label: provider.id === status.active ? `${provider.label} (active)` : provider.label,
+    });
+  }
+  for (const provider of status.providers) {
+    if (provider.protocol === "custom-endpoint" || consumed.has(provider.id)) continue;
+    const kind = provider.protocol === "messages" ? "Anthropic" : "OpenAI";
+    options.push({ value: provider.id, label: `${provider.label} (${kind})` });
+  }
+  options.push({ value: AGENT_CUSTOM_PROVIDER_VALUE, label: "Custom provider…" });
+  return options;
 }
 
 export function agentKeyStateText(hasKey: boolean): string {
@@ -125,35 +170,7 @@ export interface AgentSettingsDeps {
   openInstructions: () => Promise<null>;
   confirmPendingPolicy: () => Promise<AgentStatus>;
   discardPendingPolicy: () => Promise<AgentStatus>;
-  mcpStatus: () => Promise<McpStatus>;
-  updateMcp: (enabled: boolean, port: number) => Promise<McpStatus>;
-  copyMcpConfig: (kind: McpConfigKind) => Promise<void>;
-  regenerateMcpToken: () => Promise<McpStatus>;
   confirm?: (message: string) => boolean;
-}
-
-export const MCP_PORT_MIN = 1024;
-export const MCP_PORT_MAX = 65535;
-
-/** Parse the MCP port field; only whole numbers in 1024-65535 are accepted. */
-export function parseMcpPort(value: string): number | null {
-  const trimmed = value.trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const port = Number(trimmed);
-  if (!Number.isInteger(port) || port < MCP_PORT_MIN || port > MCP_PORT_MAX) return null;
-  return port;
-}
-
-export function formatMcpStatus(status: McpStatus): AgentFormattedPolicyStatus {
-  if (status.running) {
-    const url = status.url ?? `http://127.0.0.1:${status.port}`;
-    return { text: `Listening on ${url}`, error: false };
-  }
-  if (status.enabled) {
-    if (status.error) return { text: status.error, error: true };
-    return { text: "MCP server is not running.", error: false };
-  }
-  return { text: "MCP server is off.", error: false };
 }
 
 export function bindAgentSettings(deps: AgentSettingsDeps) {
@@ -166,9 +183,9 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
   };
 
   const providerSelect = get<HTMLSelectElement>("agent-provider");
-  const addProviderButton = get<HTMLButtonElement>("agent-add-provider");
+  const nameField = get("agent-name-field");
   const labelInput = get<HTMLInputElement>("agent-provider-label");
-  const providerType = get<HTMLSelectElement>("agent-provider-type");
+  const baseUrlField = get("agent-base-url-field");
   const baseUrlInput = get<HTMLInputElement>("agent-base-url");
   const modelInput = get<HTMLInputElement>("agent-model");
   const modelOptions = get<HTMLDataListElement>("agent-model-options");
@@ -191,20 +208,13 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
   const pendingPolicyChanges = get<HTMLUListElement>("agent-pending-policy-changes");
   const confirmPolicyButton = get<HTMLButtonElement>("agent-confirm-pending-policy");
   const discardPolicyButton = get<HTMLButtonElement>("agent-discard-pending-policy");
-  const mcpEnabled = get<HTMLInputElement>("agent-mcp-enabled");
-  const mcpPort = get<HTMLInputElement>("agent-mcp-port");
-  const mcpSaveButton = get<HTMLButtonElement>("agent-mcp-save");
-  const mcpStatusLine = get("agent-mcp-status");
-  const mcpCopyHttpButton = get<HTMLButtonElement>("agent-mcp-copy-http");
-  const mcpCopyStdioButton = get<HTMLButtonElement>("agent-mcp-copy-stdio");
-  const mcpRotateButton = get<HTMLButtonElement>("agent-mcp-rotate");
 
   const confirm = deps.confirm ?? ((message: string) => window.confirm(message));
 
   let currentStatus: AgentStatus | null = null;
   let selectedId: string | null = null;
+  let currentSelection = "openai";
   let initialized = false;
-  let currentProtocol: AgentProviderProtocol = "chat-completions";
 
   function errorMessage(reason: unknown): string {
     return reason instanceof Error ? reason.message : String(reason);
@@ -218,18 +228,6 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
   function showPolicyStatus(result: AgentFormattedPolicyStatus): void {
     policyStatus.textContent = result.text;
     policyStatus.classList.toggle("form-error", result.error);
-  }
-
-  function showMcpStatusText(text: string, isError = false): void {
-    mcpStatusLine.textContent = text;
-    mcpStatusLine.classList.toggle("form-error", isError);
-  }
-
-  function applyMcpStatus(status: McpStatus): void {
-    mcpEnabled.checked = status.enabled;
-    mcpPort.value = String(status.port);
-    const formatted = formatMcpStatus(status);
-    showMcpStatusText(formatted.text, formatted.error);
   }
 
   function applyPendingPolicy(status: AgentStatus): void {
@@ -263,74 +261,93 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
     saveProviderButton.disabled = false;
   }
 
-  function renderProviderOptions(status: AgentStatus, selected: string | null): void {
-    const makeOption = (value: string, label: string): HTMLOptionElement => {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = label;
-      return option;
-    };
-    providerSelect.replaceChildren(makeOption("", "New provider"));
-    for (const provider of status.providers) {
-      providerSelect.append(
-        makeOption(provider.id, provider.id === status.active ? `${provider.label} (active)` : provider.label),
-      );
-    }
-    providerSelect.value = selected ?? "";
+  function setCustomFieldsVisible(visible: boolean): void {
+    nameField.hidden = !visible;
+    baseUrlField.hidden = !visible;
   }
 
-  function loadSavedProvider(status: AgentStatus, provider: AgentProvider): void {
+  function renderProviderOptions(status: AgentStatus, selected: string): void {
+    const options = agentProviderOptions(status).map((option) => {
+      const element = document.createElement("option");
+      element.value = option.value;
+      element.textContent = option.label;
+      return element;
+    });
+    providerSelect.replaceChildren(...options);
+    providerSelect.value = selected;
+  }
+
+  function loadSelection(status: AgentStatus, selection: string): void {
+    currentSelection = selection;
+    providerSelect.value = selection;
+    apiKeyInput.value = "";
+    modelOptions.replaceChildren();
+
+    if (selection === "openai" || selection === "anthropic") {
+      const protocol: AgentProviderProtocol = selection === "openai" ? "chat-completions" : "messages";
+      const canonical = builtinCanonicalLabel(protocol);
+      const bound = resolveBuiltinProfile(status, protocol);
+      setCustomFieldsVisible(false);
+      labelInput.value = bound?.label ?? canonical;
+      baseUrlInput.value = bound?.baseUrl ?? "";
+      modelInput.value = bound?.model ?? "";
+      selectedId = bound?.id ?? null;
+      setProviderControls(bound);
+      showProviderStatus(bound ? agentKeyStateText(bound.hasKey) : "");
+      return;
+    }
+
+    if (selection === AGENT_CUSTOM_PROVIDER_VALUE) {
+      setCustomFieldsVisible(true);
+      labelInput.value = "";
+      baseUrlInput.value = "";
+      modelInput.value = "";
+      selectedId = null;
+      setProviderControls(null);
+      showProviderStatus("");
+      return;
+    }
+
+    const provider = status.providers.find((item) => item.id === selection) ?? null;
+    if (!provider) {
+      loadSelection(status, "openai");
+      return;
+    }
     selectedId = provider.id;
-    providerSelect.value = provider.id;
+    setCustomFieldsVisible(provider.protocol === "custom-endpoint");
     labelInput.value = provider.label;
-    providerType.value = provider.protocol;
-    currentProtocol = provider.protocol;
     baseUrlInput.value = provider.baseUrl;
     modelInput.value = provider.model;
-    apiKeyInput.value = "";
-    modelOptions.replaceChildren();
     setProviderControls(provider);
     showProviderStatus(agentKeyStateText(provider.hasKey));
-  }
-
-  function resetNewProvider(status: AgentStatus | null): void {
-    const defaults = status?.providerDefaults ?? EMPTY_DEFAULTS;
-    selectedId = null;
-    providerSelect.value = "";
-    labelInput.value = "";
-    providerType.value = "chat-completions";
-    currentProtocol = "chat-completions";
-    baseUrlInput.value = defaults.chatCompletions;
-    modelInput.value = "";
-    apiKeyInput.value = "";
-    modelOptions.replaceChildren();
-    setProviderControls(null);
-    showProviderStatus("");
   }
 
   function hasProvider(status: AgentStatus, id: string | null): id is string {
     return Boolean(id && status.providers.some((provider) => provider.id === id));
   }
 
-  function applyStatus(status: AgentStatus, chosen?: { id: string | null }): void {
+  function defaultSelection(status: AgentStatus): string {
+    const active = status.active ? status.providers.find((provider) => provider.id === status.active) : undefined;
+    return active ? agentProviderOptionValue(status, active) : "openai";
+  }
+
+  function applyStatus(status: AgentStatus, chosen?: { value: string }): void {
     currentStatus = status;
-    let target: string | null;
-    if (chosen) {
-      target = hasProvider(status, chosen.id) ? chosen.id : null;
-    } else if (hasProvider(status, selectedId)) {
-      target = selectedId;
-    } else if (selectedId !== null) {
-      target = hasProvider(status, status.active) ? status.active : (status.providers[0]?.id ?? null);
+    const options = agentProviderOptions(status);
+    const valid = (value: string): boolean => options.some((option) => option.value === value);
+    let target: string;
+    if (chosen && valid(chosen.value)) {
+      target = chosen.value;
     } else if (!initialized) {
-      target = hasProvider(status, status.active) ? status.active : (status.providers[0]?.id ?? null);
+      target = defaultSelection(status);
+    } else if (valid(currentSelection)) {
+      target = currentSelection;
     } else {
-      target = null;
+      target = defaultSelection(status);
     }
     initialized = true;
     renderProviderOptions(status, target);
-    const provider = target ? status.providers.find((item) => item.id === target) ?? null : null;
-    if (provider) loadSavedProvider(status, provider);
-    else resetNewProvider(status);
+    loadSelection(status, target);
     showPolicyStatus(formatAgentPolicyStatus(status.policy, status.policyError));
     applyPendingPolicy(status);
   }
@@ -352,15 +369,6 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
     }
   }
 
-  async function refreshMcp(): Promise<void> {
-    try {
-      const status = await deps.mcpStatus();
-      applyMcpStatus(status);
-    } catch (reason) {
-      showMcpStatusText(errorMessage(reason), true);
-    }
-  }
-
   async function refresh(): Promise<void> {
     try {
       const status = await deps.status();
@@ -369,50 +377,73 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
       showProviderStatus(errorMessage(reason), true);
     }
     await refreshInstructions();
-    await refreshMcp();
   }
 
   providerSelect.addEventListener("change", () => {
-    const value = providerSelect.value || null;
-    const provider = value && currentStatus
-      ? currentStatus.providers.find((item) => item.id === value) ?? null
-      : null;
-    if (provider && currentStatus) {
-      loadSavedProvider(currentStatus, provider);
-    } else {
-      resetNewProvider(currentStatus);
-    }
-  });
-
-  addProviderButton.addEventListener("click", () => {
-    resetNewProvider(currentStatus);
-  });
-
-  providerType.addEventListener("change", () => {
-    const next = readAgentProviderProtocol(providerType.value);
-    const defaults = currentStatus?.providerDefaults ?? EMPTY_DEFAULTS;
-    baseUrlInput.value = switchAgentProviderType(currentProtocol, next, baseUrlInput.value, defaults);
-    currentProtocol = next;
+    if (!currentStatus) return;
+    loadSelection(currentStatus, providerSelect.value);
   });
 
   saveProviderButton.addEventListener("click", async () => {
-    const beforeIds = new Set((currentStatus?.providers ?? []).map((provider) => provider.id));
+    const defaults = currentStatus?.providerDefaults ?? EMPTY_DEFAULTS;
+    const selection = providerSelect.value;
+    const saved = selectedId && currentStatus
+      ? currentStatus.providers.find((provider) => provider.id === selectedId) ?? null
+      : null;
+    const builtin = selection === "openai" || selection === "anthropic";
+    const editingCustom = selection === AGENT_CUSTOM_PROVIDER_VALUE
+      || (!builtin && saved?.protocol === "custom-endpoint");
+
+    let protocol: AgentProviderProtocol;
+    let label: string;
+    let baseUrl: string;
+    if (editingCustom) {
+      protocol = "custom-endpoint";
+      label = labelInput.value.trim();
+      baseUrl = baseUrlInput.value.trim();
+      if (!baseUrl) {
+        showProviderStatus("Enter a base URL for the custom provider.", true);
+        return;
+      }
+    } else if (builtin) {
+      protocol = selection === "openai" ? "chat-completions" : "messages";
+      label = builtinCanonicalLabel(protocol);
+      baseUrl = saved?.baseUrl.trim() || agentDefaultBaseUrl(protocol, defaults);
+    } else if (saved) {
+      protocol = saved.protocol;
+      label = saved.label;
+      baseUrl = saved.baseUrl.trim() || agentDefaultBaseUrl(protocol, defaults);
+    } else {
+      protocol = "chat-completions";
+      label = builtinCanonicalLabel(protocol);
+      baseUrl = agentDefaultBaseUrl(protocol, defaults);
+    }
+
     const profile = buildAgentProviderInput(selectedId, {
-      label: labelInput.value,
-      protocol: readAgentProviderProtocol(providerType.value),
-      baseUrl: baseUrlInput.value,
+      label,
+      protocol,
+      baseUrl,
       model: modelInput.value,
     });
     const key = normalizeAgentKey(apiKeyInput.value);
+    const beforeIds = new Set((currentStatus?.providers ?? []).map((provider) => provider.id));
     try {
       const status = await deps.saveProvider(profile, key);
       apiKeyInput.value = "";
-      let createdId: string | null = null;
-      if (profile.id === null) {
+      let savedId: string | null = profile.id;
+      if (savedId === null) {
         const created = status.providers.find((provider) => !beforeIds.has(provider.id));
-        if (created) createdId = created.id;
+        savedId = created?.id ?? null;
       }
-      applyStatus(status, createdId ? { id: createdId } : undefined);
+      const savedProvider = savedId
+        ? status.providers.find((provider) => provider.id === savedId) ?? null
+        : null;
+      const chosen = builtin
+        ? selection
+        : savedProvider
+          ? agentProviderOptionValue(status, savedProvider)
+          : defaultSelection(status);
+      applyStatus(status, { value: chosen });
     } catch (reason) {
       showProviderStatus(errorMessage(reason), true);
     }
@@ -535,54 +566,6 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
       showPolicyStatus(formatAgentPolicyStatus(status.policy, status.policyError));
     } catch (reason) {
       showPolicyStatus({ text: errorMessage(reason), error: true });
-    }
-  });
-
-  mcpSaveButton.addEventListener("click", async () => {
-    const port = parseMcpPort(mcpPort.value);
-    if (port === null) {
-      showMcpStatusText(`Enter a port between ${MCP_PORT_MIN} and ${MCP_PORT_MAX}.`, true);
-      return;
-    }
-    mcpSaveButton.disabled = true;
-    try {
-      const status = await deps.updateMcp(mcpEnabled.checked, port);
-      applyMcpStatus(status);
-    } catch (reason) {
-      showMcpStatusText(errorMessage(reason), true);
-    } finally {
-      mcpSaveButton.disabled = false;
-    }
-  });
-
-  mcpCopyHttpButton.addEventListener("click", async () => {
-    try {
-      await deps.copyMcpConfig("http");
-      showMcpStatusText("Copied the HTTP client configuration.");
-    } catch (reason) {
-      showMcpStatusText(errorMessage(reason), true);
-    }
-  });
-
-  mcpCopyStdioButton.addEventListener("click", async () => {
-    try {
-      await deps.copyMcpConfig("stdio");
-      showMcpStatusText("Copied the stdio client configuration.");
-    } catch (reason) {
-      showMcpStatusText(errorMessage(reason), true);
-    }
-  });
-
-  mcpRotateButton.addEventListener("click", async () => {
-    mcpRotateButton.disabled = true;
-    try {
-      const status = await deps.regenerateMcpToken();
-      applyMcpStatus(status);
-      showMcpStatusText("Token regenerated. Copy the HTTP client configuration again.");
-    } catch (reason) {
-      showMcpStatusText(errorMessage(reason), true);
-    } finally {
-      mcpRotateButton.disabled = false;
     }
   });
 

@@ -137,13 +137,13 @@ describe("agent dock pure helpers", () => {
       ),
     ).toBe("Line 4: unknown policy key.");
     expect(agentDockStatusNotice(readyStatus({ policy: null }), null, false)).toBe(
-      "Create the agent instructions file in Settings → AI agent.",
+      "Create the agent instructions file in Settings → AI Agent.",
     );
     expect(agentDockStatusNotice(readyStatus({ providers: [] }), null, false)).toBe(
-      "Add and activate a model provider in Settings → AI agent.",
+      "Add and activate a model provider in Settings → AI Agent.",
     );
     expect(agentDockStatusNotice(readyStatus({ active: null }), null, false)).toBe(
-      "Add and activate a model provider in Settings → AI agent.",
+      "Add and activate a model provider in Settings → AI Agent.",
     );
     expect(agentDockStatusNotice(readyStatus(), edgeOne, true)).toBe(
       "The attached session ended. Attach to an active SSH tab to continue.",
@@ -487,19 +487,19 @@ describe("agent dock binding", () => {
     current = readyStatus({ policy: null });
     await handle.refreshStatus();
     expect(notice.textContent).toBe(
-      "Create the agent instructions file in Settings → AI agent.",
+      "Create the agent instructions file in Settings → AI Agent.",
     );
 
     current = readyStatus({ providers: [] });
     await handle.refreshStatus();
     expect(notice.textContent).toBe(
-      "Add and activate a model provider in Settings → AI agent.",
+      "Add and activate a model provider in Settings → AI Agent.",
     );
 
     current = readyStatus({ active: null });
     await handle.refreshStatus();
     expect(notice.textContent).toBe(
-      "Add and activate a model provider in Settings → AI agent.",
+      "Add and activate a model provider in Settings → AI Agent.",
     );
 
     current = readyStatus();
@@ -1062,7 +1062,7 @@ describe("agent dock binding", () => {
     const handle = bindAgentDock(
       testDeps({
         chat: async () => {
-          throw "Add and activate a model provider in Settings → AI agent.";
+          throw "Add and activate a model provider in Settings → AI Agent.";
         },
       }),
     );
@@ -1075,7 +1075,7 @@ describe("agent dock binding", () => {
     await flush();
 
     expect(elements.get("agent-dock-notice")!.textContent).toBe(
-      "Add and activate a model provider in Settings → AI agent.",
+      "Add and activate a model provider in Settings → AI Agent.",
     );
     expect(elements.get("agent-dock-notice")!.hidden).toBe(false);
     expect(elements.get("agent-dock-send")!.disabled).toBe(false);
