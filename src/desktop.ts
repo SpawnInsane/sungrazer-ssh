@@ -734,6 +734,7 @@ export type SyncMfaResponse =
 
 export type SyncDevicesAction =
   | 'list'
+  | 'activity'
   | 'revoke'
   | 'revokeOthers'
   | 'logout'
@@ -758,6 +759,28 @@ export interface SyncDevice {
   expiresAt: number;
 }
 
+export type SyncActivityEventType =
+  | 'mfa_enabled'
+  | 'device_authorized'
+  | 'device_revoked'
+  | 'other_devices_revoked'
+  | 'device_signed_out'
+  | 'recovery_codes_regenerated'
+  | 'recovery_code_used'
+  | 'mfa_disabled'
+  | 'account_key_reset'
+  | 'billing_accessed';
+
+export interface SyncActivityEvent {
+  type: SyncActivityEventType;
+  /** Epoch milliseconds when the event happened. */
+  createdAt: number;
+}
+
+export interface SyncActivityResult {
+  events: SyncActivityEvent[];
+}
+
 export interface SyncDeviceListResult {
   devices: SyncDevice[];
 }
@@ -776,6 +799,7 @@ export interface SyncRecoveryCodesResult {
 
 export type SyncDevicesResponse =
   | SyncDeviceListResult
+  | SyncActivityResult
   | SyncDeviceMutationResult
   | SyncDeviceRevokeOthersResult
   | SyncRecoveryCodesResult;

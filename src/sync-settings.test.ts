@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   assembleSyncSetup,
   bindSyncSettings,
+  formatSyncActivityDate,
   formatSyncDeviceDate,
+  syncActivityLabel,
   syncProviderFieldIds,
   syncProviderLabel,
   syncProviderTag,
@@ -14,6 +16,7 @@ import {
   type SyncSettingsDeps,
 } from "./sync-settings";
 import type {
+  SyncActivityEventType,
   SyncDevicesRequest,
   SyncDevicesResponse,
   SyncMfaRequest,
@@ -232,6 +235,35 @@ describe("sync settings helpers", () => {
     }
   });
 
+  it("maps every security activity event to a clear label and formats timestamps", () => {
+    const types: SyncActivityEventType[] = [
+      "mfa_enabled",
+      "device_authorized",
+      "device_revoked",
+      "other_devices_revoked",
+      "device_signed_out",
+      "recovery_codes_regenerated",
+      "recovery_code_used",
+      "mfa_disabled",
+      "account_key_reset",
+      "billing_accessed",
+    ];
+    const labels = types.map((type) => syncActivityLabel(type));
+    for (const label of labels) {
+      expect(label.length).toBeGreaterThan(0);
+      expect(label).not.toContain("_");
+    }
+    expect(new Set(labels).size).toBe(types.length);
+    expect(syncActivityLabel("mfa_enabled")).toContain("MFA");
+    expect(syncActivityLabel("device_authorized")).toContain("device");
+    expect(syncActivityLabel("billing_accessed")).toContain("Billing");
+    expect(formatSyncActivityDate(1_767_225_600_000)).toBe(
+      formatSyncDeviceDate(1_767_225_600_000),
+    );
+    expect(formatSyncActivityDate(Number.NaN)).toBe("unknown");
+    expect(formatSyncActivityDate(0)).toBe("unknown");
+  });
+
   it("formats status and run summaries", () => {
     const unconfigured: SyncStatus = {
       configured: false,
@@ -374,6 +406,11 @@ const syncElementIds = [
   "sync-devices-error",
   "sync-devices-list",
   "sync-devices-empty",
+  "sync-activity-refresh",
+  "sync-activity-status",
+  "sync-activity-error",
+  "sync-activity-list",
+  "sync-activity-empty",
   "sync-revoke-others",
   "sync-logout-this-device",
   "sync-device-confirm-dialog",
@@ -516,6 +553,7 @@ function testDeps(overrides: Partial<SyncSettingsDeps> = {}): SyncSettingsDeps {
     syncDevices: async (request): Promise<SyncDevicesResponse> => {
       switch (request.action) {
         case "list": return { devices: [] };
+        case "activity": return { events: [] };
         case "revoke":
         case "logout":
         case "disable": return { ok: true };
@@ -1219,6 +1257,14 @@ describe("sync settings binding", () => {
       syncDevices: async (request): Promise<SyncDevicesResponse> => {
         devicesRequests.push(request);
         switch (request.action) {
+          case "activity":
+            return {
+              events: [
+                { type: "mfa_enabled", createdAt: 1_767_225_600_000 },
+                { type: "device_authorized", createdAt: 1_767_216_960_000 },
+                { type: "recovery_code_used", createdAt: 1_767_208_320_000 },
+              ],
+            };
           case "list":
             return {
               devices: [
@@ -1270,7 +1316,7 @@ describe("sync settings binding", () => {
   it("lists signed-in devices only for a connected hosted relay", async () => {
     const requests: SyncDevicesRequest[] = [];
     const { elements } = await connectedHosted(requests);
-    expect(requests).toEqual([{ action: "list" }]);
+    expect(requests).toEqual([{ action: "list" }, { action: "activity" }]);
     expect(elements.get("sync-account-area")!.hidden).toBe(false);
     expect(elements.get("sync-mfa-regenerate")!.hidden).toBe(false);
     expect(elements.get("sync-mfa-disable")!.hidden).toBe(false);
@@ -1344,14 +1390,16 @@ describe("sync settings binding", () => {
 
     await elements.get("sync-device-confirm-cancel")!.dispatch("click");
     expect(dialog.open).toBe(false);
-    expect(requests).toEqual([{ action: "list" }]);
+    expect(requests).toEqual([{ action: "list" }, { action: "activity" }]);
 
     await descendantButtons(elements.get("sync-devices-list")!.children[1])[0].dispatch("click");
     await elements.get("sync-device-confirm-submit")!.dispatch("click");
     expect(requests).toEqual([
       { action: "list" },
+      { action: "activity" },
       { action: "revoke", deviceId: "dev-other" },
       { action: "list" },
+      { action: "activity" },
     ]);
     expect(dialog.open).toBe(false);
     expect(statusReads).toBe(beforeStatusReads + 1);
@@ -1370,8 +1418,10 @@ describe("sync settings binding", () => {
     await elements.get("sync-device-confirm-submit")!.dispatch("click");
     expect(requests).toEqual([
       { action: "list" },
+      { action: "activity" },
       { action: "revokeOthers" },
       { action: "list" },
+      { action: "activity" },
     ]);
     expect(elements.get("sync-devices-status")!.textContent).toBe("Signed out 2 other devices.");
   });
@@ -1389,6 +1439,7 @@ describe("sync settings binding", () => {
             devices: [{ deviceId: "dev-current", name: "Demo Laptop", current: true, createdAt: 1, expiresAt: 2 }],
           };
         }
+        if (request.action === "activity") return { events: [] };
         if (request.action === "logout") {
           connected = false;
           return { ok: true };
@@ -1405,7 +1456,11 @@ describe("sync settings binding", () => {
     expect(message).toContain("sign in with MFA");
     expect(elements.get("sync-device-confirm-submit")!.textContent).toBe("Sign out and disconnect");
     await elements.get("sync-device-confirm-submit")!.dispatch("click");
-    expect(requests).toEqual([{ action: "list" }, { action: "logout" }]);
+    expect(requests).toEqual([
+      { action: "list" },
+      { action: "activity" },
+      { action: "logout" },
+    ]);
     expect(elements.get("sync-device-confirm-dialog")!.open).toBe(false);
     expect(elements.get("sync-status-area")!.hidden).toBe(true);
     expect(elements.get("sync-setup-form")!.hidden).toBe(false);
@@ -1435,6 +1490,7 @@ describe("sync settings binding", () => {
           if (listCalls === 1) return firstList.promise;
           return { devices: [] };
         }
+        if (request.action === "activity") return { events: [] };
         if (request.action === "revoke") return revoke.promise;
         return { ok: true };
       },
@@ -1459,6 +1515,7 @@ describe("sync settings binding", () => {
         if (request.action === "list") {
           return { devices: [{ deviceId: "dev-other", name: "Other", current: false, createdAt: 1, expiresAt: 2 }] };
         }
+        if (request.action === "activity") return { events: [] };
         if (request.action === "revoke") return revoke.promise;
         return { ok: true };
       },
@@ -1482,6 +1539,7 @@ describe("sync settings binding", () => {
         if (request.action === "list") {
           return { devices: [{ deviceId: "", name: "Bad", current: true, createdAt: 1, expiresAt: 2 }] } as unknown as SyncDevicesResponse;
         }
+        if (request.action === "activity") return { events: [] };
         return { ok: false } as unknown as SyncDevicesResponse;
       },
     }));
@@ -1496,6 +1554,7 @@ describe("sync settings binding", () => {
       syncDevices: async (request) => {
         secondRequests.push(request);
         if (request.action === "list") return { devices: [] };
+        if (request.action === "activity") return { events: [] };
         return { ok: false } as unknown as SyncDevicesResponse;
       },
     }));
@@ -1505,6 +1564,195 @@ describe("sync settings binding", () => {
     expect(second.get("sync-device-confirm-dialog")!.open).toBe(true);
     expect(second.get("sync-device-confirm-error")!.hidden).toBe(false);
     expect(second.get("sync-device-confirm-error")!.textContent).toContain("unexpected response");
+  });
+
+  it("lists recent security activity newest first only for a connected hosted MFA device", async () => {
+    const requests: SyncDevicesRequest[] = [];
+    const { elements } = await connectedHosted(requests);
+    expect(requests).toEqual([{ action: "list" }, { action: "activity" }]);
+    expect(elements.get("sync-account-area")!.hidden).toBe(false);
+    const rows = elements.get("sync-activity-list")!.children;
+    expect(rows).toHaveLength(3);
+    expect(descendantText(rows[0])).toContain(syncActivityLabel("mfa_enabled"));
+    expect(descendantText(rows[0])).toContain(formatSyncActivityDate(1_767_225_600_000));
+    expect(descendantText(rows[1])).toContain(syncActivityLabel("device_authorized"));
+    expect(descendantText(rows[1])).toContain(formatSyncActivityDate(1_767_216_960_000));
+    expect(descendantText(rows[2])).toContain(syncActivityLabel("recovery_code_used"));
+    for (const row of rows) expect(descendantButtons(row)).toHaveLength(0);
+    expect(elements.get("sync-activity-empty")!.hidden).toBe(true);
+    expect(elements.get("sync-activity-error")!.hidden).toBe(true);
+    expect(elements.get("sync-activity-status")!.hidden).toBe(true);
+    expect(elements.get("sync-activity-refresh")!.disabled).toBe(false);
+
+    const folderRequests: SyncDevicesRequest[] = [];
+    const folderElements = installSyncDom();
+    const folder = bindSyncSettings(testDeps({
+      syncStatus: async () => status(true, "folder"),
+      syncDevices: async (request) => {
+        folderRequests.push(request);
+        return request.action === "activity" ? { events: [] } : { devices: [] };
+      },
+    }));
+    await folder.refresh();
+    expect(folderRequests).toEqual([]);
+    expect(folderElements.get("sync-account-area")!.hidden).toBe(true);
+
+    const legacyRequests: SyncDevicesRequest[] = [];
+    const legacyElements = installSyncDom();
+    const legacy = bindSyncSettings(testDeps({
+      syncStatus: async () => status(true, "relay", false),
+      syncDevices: async (request) => {
+        legacyRequests.push(request);
+        return request.action === "activity" ? { events: [] } : { devices: [] };
+      },
+    }));
+    await legacy.refresh();
+    expect(legacyRequests).toEqual([]);
+    expect(legacyElements.get("sync-account-area")!.hidden).toBe(true);
+  });
+
+  it("shows activity loading, empty, error and refresh states without polling", async () => {
+    const elements = installSyncDom();
+    const pending = deferred<SyncDevicesResponse>();
+    let activityCalls = 0;
+    let failActivity = false;
+    let events: Array<{ type: SyncActivityEventType; createdAt: number }> = [];
+    const handle = bindSyncSettings(testDeps({
+      syncStatus: async () => status(true, "relay"),
+      syncDevices: async (request): Promise<SyncDevicesResponse> => {
+        if (request.action === "list") return { devices: [] };
+        if (request.action === "activity") {
+          activityCalls += 1;
+          if (activityCalls === 1) return pending.promise;
+          if (failActivity) throw new Error("Activity is unavailable right now.");
+          return { events };
+        }
+        return { ok: true };
+      },
+    }));
+    const firstRefresh = handle.refresh();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    const loading = elements.get("sync-activity-status")!;
+    const error = elements.get("sync-activity-error")!;
+    const empty = elements.get("sync-activity-empty")!;
+    const list = elements.get("sync-activity-list")!;
+    const refresh = elements.get("sync-activity-refresh")!;
+    expect(activityCalls).toBe(1);
+    expect(loading.hidden).toBe(false);
+    expect(loading.textContent).toContain("Loading");
+    expect(refresh.disabled).toBe(true);
+    expect(empty.hidden).toBe(true);
+    await refresh.dispatch("click");
+    expect(activityCalls).toBe(1);
+
+    pending.resolve({ events: [] });
+    await firstRefresh;
+    expect(loading.hidden).toBe(true);
+    expect(empty.hidden).toBe(false);
+    expect(error.hidden).toBe(true);
+    expect(refresh.disabled).toBe(false);
+    expect(list.children).toHaveLength(0);
+
+    failActivity = true;
+    await refresh.dispatch("click");
+    expect(activityCalls).toBe(2);
+    expect(error.hidden).toBe(false);
+    expect(error.textContent).toBe("Activity is unavailable right now.");
+    expect(empty.hidden).toBe(true);
+    expect(refresh.disabled).toBe(false);
+
+    failActivity = false;
+    events = [{ type: "billing_accessed", createdAt: 1_767_225_600_000 }];
+    await refresh.dispatch("click");
+    expect(activityCalls).toBe(3);
+    expect(error.hidden).toBe(true);
+    expect(empty.hidden).toBe(true);
+    expect(loading.hidden).toBe(true);
+    expect(list.children).toHaveLength(1);
+    expect(descendantText(list.children[0])).toContain(syncActivityLabel("billing_accessed"));
+
+    await Promise.resolve();
+    expect(activityCalls).toBe(3);
+  });
+
+  it("clears activity on disconnect and ignores late responses", async () => {
+    const elements = installSyncDom();
+    const pending = deferred<SyncDevicesResponse>();
+    let connected = true;
+    let activityCalls = 0;
+    const handle = bindSyncSettings(testDeps({
+      syncStatus: async () => status(connected, connected ? "relay" : null),
+      syncDevices: async (request): Promise<SyncDevicesResponse> => {
+        if (request.action === "list") return { devices: [] };
+        if (request.action === "activity") {
+          activityCalls += 1;
+          return pending.promise;
+        }
+        return { ok: true };
+      },
+    }));
+    const firstRefresh = handle.refresh();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    expect(activityCalls).toBe(1);
+    connected = false;
+    await handle.refresh();
+    expect(elements.get("sync-account-area")!.hidden).toBe(true);
+    pending.resolve({
+      events: [{ type: "mfa_disabled", createdAt: 1_767_225_600_000 }],
+    });
+    await firstRefresh;
+    expect(elements.get("sync-activity-list")!.children).toHaveLength(0);
+    expect(elements.get("sync-activity-empty")!.hidden).toBe(true);
+    expect(elements.get("sync-activity-error")!.hidden).toBe(true);
+    expect(elements.get("sync-activity-status")!.hidden).toBe(true);
+    expect(elements.get("sync-activity-refresh")!.disabled).toBe(false);
+    expect(activityCalls).toBe(1);
+  });
+
+  it("rejects unknown activity event types and never renders extra fields", async () => {
+    const elements = installSyncDom();
+    let response: SyncDevicesResponse = {
+      events: [{ type: "free_text", createdAt: 1_767_225_600_000 }],
+    } as unknown as SyncDevicesResponse;
+    const handle = bindSyncSettings(testDeps({
+      syncStatus: async () => status(true, "relay"),
+      syncDevices: async (request) => {
+        if (request.action === "list") return { devices: [] };
+        if (request.action === "activity") return response;
+        return { ok: true };
+      },
+    }));
+    await handle.refresh();
+    expect(elements.get("sync-activity-error")!.hidden).toBe(false);
+    expect(elements.get("sync-activity-error")!.textContent).toContain("unexpected response");
+    expect(elements.get("sync-activity-list")!.children).toHaveLength(0);
+
+    response = {
+      events: [{
+        type: "billing_accessed",
+        createdAt: 1_767_225_600_000,
+        detail: "demo@example.invalid",
+        email: "demo@example.invalid",
+      }],
+    } as unknown as SyncDevicesResponse;
+    await elements.get("sync-activity-refresh")!.dispatch("click");
+    expect(elements.get("sync-activity-error")!.hidden).toBe(true);
+    const text = descendantText(elements.get("sync-activity-list")!.children[0]);
+    expect(text).toContain(syncActivityLabel("billing_accessed"));
+    expect(text).not.toContain("example.invalid");
+
+    for (const bad of [
+      { events: [{ type: "mfa_enabled", createdAt: -1 }] },
+      { events: [{ type: "mfa_enabled", createdAt: "yesterday" }] },
+      { events: "none" },
+      { events: [null] },
+    ]) {
+      response = bad as unknown as SyncDevicesResponse;
+      await elements.get("sync-activity-refresh")!.dispatch("click");
+      expect(elements.get("sync-activity-error")!.hidden).toBe(false);
+      expect(elements.get("sync-activity-error")!.textContent).toContain("unexpected response");
+      expect(elements.get("sync-activity-list")!.children).toHaveLength(0);
+    }
   });
 
   it("regenerates MFA recovery codes once with confirmation, fresh factor, ack and no clipboard or storage writes", async () => {

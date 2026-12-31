@@ -90,6 +90,12 @@ Open `https://sync.sungrazer.dev/recover.html`, enter the email used at checkout
 
 The ten MFA recovery codes only authorize a device sign-in or MFA step-up when the authenticator app is unavailable; each works once. They are not the sync recovery code: the sync recovery code wraps the sync key at creation and is what lets you join or recover encrypted data without the passphrase. MFA recovery codes never decrypt workspace data, and the sync recovery code cannot be used in place of an authenticator or MFA recovery code for sign-in. Keep both sets of codes somewhere safe — losing the passphrase and the sync recovery code is still unrecoverable, and losing both the authenticator app and the ten MFA recovery codes leaves you unable to sign in, reset the account key, or manage MFA on Sungrazer Sync.
 
+### Review security activity
+
+On a computer signed in with MFA, open **Settings → Sync → Recent security activity**. Select **Refresh** to see the latest changes. The list shows up to 50 successful events from the past 30 days, newest first. Each entry shows what happened and when, not which device was involved.
+
+The service emails the account address when MFA changes, a device signs in or out, access is revoked, recovery codes are used or regenerated, or the account key is reset. Related events can share one email. Opening hosted billing appears in the list but does not by itself trigger email. Delivery is not guaranteed. If you do not recognize an event, open Settings directly and revoke unfamiliar devices.
+
 ## Running a sync
 
 Select **Sync now** in **Settings → Sync** to exchange changes at once; a ring-style progress window shows the current stage (checking the location, syncing records, uploading, finishing), and the status line shows when the last sync ran, that **Workspace settings and data: synced**, and how many records were pulled and pushed. Setting up a sync shows the same progress window while keys are prepared or unlocked and records are exchanged. While Sungrazer SSH is open it also syncs in the background shortly after start and about every two minutes after that, refreshing the device list and applying another computer's workspace settings live to the open window when changes arrive. Sync sends the difference only: records unchanged since the last sync are not rewritten.

@@ -23,3 +23,8 @@ MFA_ENABLED = "false"
 MFA_ENROLLMENT_ENABLED = "false"
 STRIPE_PRICE_ID = "price_1UqIvYGG0GgBzHzY2Q30IgJU"
 STRIPE_PORTAL_CONFIGURATION_ID = "bpc_1UqJCJGG0GgBzHzYlyGFRLon"
+
+# Daily cleanup of Phase 5 security activity rows past the 30-day and
+# 50-per-account limits, including inactive accounts that never sign in.
+[triggers]
+crons = ["23 4 * * *"]

@@ -968,6 +968,17 @@
                         <button type="button" class="button danger" id="sync-mfa-disable">Turn off MFA</button>
                       </div>
                     </div>
+                    <div class="sync-account-section" aria-labelledby="sync-activity-heading">
+                      <div class="sync-section-header">
+                        <h4 id="sync-activity-heading">Recent security activity</h4>
+                        <button type="button" class="button small secondary" id="sync-activity-refresh" aria-label="Refresh recent security activity">Refresh</button>
+                      </div>
+                      <p class="settings-note">Security events for this account from the last 30 days, newest first, shown in this computer's local time. Entries never include device names, addresses, or other details.</p>
+                      <p id="sync-activity-status" class="settings-note" role="status" hidden></p>
+                      <p id="sync-activity-error" class="form-error" role="alert" hidden></p>
+                      <ul id="sync-activity-list" class="sync-activity-list" aria-label="Recent security activity"></ul>
+                      <p id="sync-activity-empty" class="settings-note" hidden>No recent security activity was recorded in the last 30 days.</p>
+                    </div>
                   </section>
                 </div>
 

@@ -4,6 +4,7 @@ import { createStripeClient } from './stripe.js';
 import { createD1Storage } from './d1storage.js';
 import { createEmailClient } from './email.js';
 import { createMfaService, MfaError } from './mfa.js';
+import { createActivityService } from './activity.js';
 
 const MAX_BODY_SIZE = 1024 * 1024; // 1 MiB
 const DEFAULT_RECOVERY_TTL_MINUTES = 30;
@@ -465,7 +466,8 @@ export function createWorker(config = {}) {
     email = createEmailClient(env),
     now: clock = Date.now
   } = config;
-  const mfa = createMfaService({ env, storage, email, now: clock });
+  const activity = createActivityService({ env, storage, email, now: clock });
+  const mfa = createMfaService({ env, storage, email, now: clock, activity });
 
   const jsonResponse = (status, obj, headers = {}) =>
     new Response(JSON.stringify(obj), {
@@ -1153,9 +1155,10 @@ export function createWorker(config = {}) {
     // resolved from the emailed token before consuming the link. The old
     // account key is not required and a supplied accountKey is ignored; wrong
     // or replayed factor input must leave the one-time link usable.
+    let verifiedReset = null;
     if (await storage.findActiveMfaFactor(existingAccount.id)) {
       try {
-        await mfa.verifyResetFactor({
+        verifiedReset = await mfa.verifyResetFactor({
           account: existingAccount,
           code: body && body.code,
           kind: body && body.kind,
@@ -1178,8 +1181,13 @@ export function createWorker(config = {}) {
     // outstanding device-login challenges, pending MFA enrollments and other
     // recovery links. An active MFA factor and its unused recovery codes are
     // retained.
-    await storage.rotateAccountKey(account.id, sha256hex(accountKey), now, 'reset');
+    const rotated = await storage.rotateAccountKey(account.id, sha256hex(accountKey), now, 'reset');
     await storage.invalidateRecoveryTokens(account.id);
+    if (rotated && verifiedReset) {
+      const resetEvents = ['account_key_reset'];
+      if (verifiedReset.method === 'recovery') resetEvents.push('recovery_code_used');
+      await activity.record(existingAccount, resetEvents, now);
+    }
     return jsonNoStore(200, { accountKey });
   }
 
@@ -1193,11 +1201,12 @@ export function createWorker(config = {}) {
     // Accounts with an active MFA factor must step up with the account key plus
     // a fresh TOTP or recovery code. Inactive accounts may still open the
     // portal to fix a lapsed subscription, so step-up allows inactive status.
+    let stepUp = null;
     if (await storage.findActiveMfaFactor(account.id)) {
       const parsed = await readSmallJsonBody(request, { allowEmpty: true });
       if (parsed.error) return parsed.error;
       try {
-        await mfa.verifyStepUp({
+        stepUp = await mfa.verifyStepUp({
           account,
           accountKey,
           code: parsed.body.code,
@@ -1228,6 +1237,11 @@ export function createWorker(config = {}) {
     }
     if (!session || typeof session.url !== 'string' || !session.url.startsWith('https://')) {
       return jsonNoStore(502, { error: 'stripe error' });
+    }
+    if (stepUp) {
+      const billingEvents = ['billing_accessed'];
+      if (stepUp.method === 'recovery') billingEvents.push('recovery_code_used');
+      await activity.record(account, billingEvents, clock());
     }
     return jsonNoStore(200, { url: session.url });
   }
@@ -1302,6 +1316,19 @@ export function createWorker(config = {}) {
       return jsonNoStore(200, result);
     } catch (error) {
       return mfaErrorResponse(error);
+    }
+  }
+
+  async function handleAuthActivity(request) {
+    try {
+      if (request.method !== 'GET') return jsonNoStore(405, { error: 'method not allowed' });
+      const auth = await authenticateDevice(request);
+      if (auth.error) return jsonNoStore(auth.status || 401, { error: auth.error });
+      const result = await mfa.listActivity({ account: auth.account });
+      return jsonNoStore(200, { events: result.events });
+    } catch {
+      console.error('activity request failed');
+      return jsonNoStore(500, { error: 'internal error' });
     }
   }
 
@@ -1490,6 +1517,7 @@ export function createWorker(config = {}) {
     if (path === '/v1/auth/enroll/email') return handleAuthEnrollEmail(request);
     if (path === '/v1/auth/enroll/confirm') return handleAuthEnrollConfirm(request);
     if (path === '/v1/auth/devices') return handleAuthDevices(request);
+    if (path === '/v1/auth/activity') return handleAuthActivity(request);
     if (path === '/v1/auth/devices/revoke') return handleAuthRevoke(request);
     if (path === '/v1/auth/devices/revoke-others') return handleAuthRevokeOthers(request);
     if (path === '/v1/auth/mfa/recovery-codes') return handleAuthMfaRecoveryCodes(request);
@@ -1562,5 +1590,12 @@ export default {
       email: createEmailClient(env)
     });
     return worker(request);
+  },
+  async scheduled(event, env, ctx) {
+    if (!env || !env.DB || typeof env.DB.prepare !== 'function') return;
+    const now = event && Number.isFinite(event.scheduledTime) ? event.scheduledTime : Date.now();
+    const task = createD1Storage(env.DB).pruneActivity(now);
+    if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(task);
+    await task;
   }
 };

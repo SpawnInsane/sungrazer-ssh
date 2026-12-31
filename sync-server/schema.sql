@@ -117,3 +117,18 @@ CREATE TABLE IF NOT EXISTS authorized_devices (
 
 CREATE INDEX IF NOT EXISTS idx_device_login_challenges_account ON device_login_challenges(account_id);
 CREATE INDEX IF NOT EXISTS idx_authorized_devices_account ON authorized_devices(account_id);
+
+-- Phase 5 security activity: account-scoped transitions shown to hosted MFA
+-- devices. Only a fixed event type and UTC epoch-millisecond timestamp are
+-- stored (no free text, IDs, IPs, emails, location, device names or secrets).
+-- Rows are bounded to the latest 50 per account and 30 days, and pruned by the
+-- Worker's scheduled cleanup even for inactive accounts.
+CREATE TABLE IF NOT EXISTS account_activity (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_account_activity_account ON account_activity(account_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_account_activity_created ON account_activity(created_at);

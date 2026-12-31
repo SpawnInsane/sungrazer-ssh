@@ -371,6 +371,8 @@ Read the full [security model](https://docs.sungrazer.dev/security) and [SECURIT
 
 ## Sync and backups
 
+On a computer authorized with hosted Sync MFA, open **Settings → Sync → Recent security activity** to review the last 30 days of changes (up to 50 events). Security alerts go to the account email address. These features are staged with the MFA rollout.
+
 **Settings → Sync** is off until you set it up. It keeps devices, optionally
 saved logins, workspace settings and data, and optionally AI agent settings and
 API keys in step across computers. Everything is encrypted before upload.

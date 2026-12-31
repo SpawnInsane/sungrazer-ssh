@@ -733,7 +733,7 @@ test('delivery failures clean up pending state and no secret material is logged'
         assert.equal(message.includes(value), false, `log must not contain ${value}`);
       }
     }
-    assert.equal(confirmedCodes, 1);
+    assert.equal(confirmedCodes, 2, 'enrollment confirmation plus the MFA-enabled security notification');
   } finally {
     for (const method of consoleMethods) console[method] = original[method];
   }

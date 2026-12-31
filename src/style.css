@@ -1642,6 +1642,21 @@ dialog::backdrop { background: var(--backdrop); }
 .sync-device-meta { color: var(--text-soft); font-size: 12px; line-height: 1.4; }
 .sync-device .button { flex: none; }
 .sync-device-actions { margin-top: 0; }
+.sync-activity-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
+.sync-activity-list:empty { display: none; }
+.sync-activity {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel, transparent);
+}
+.sync-activity-label { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.sync-activity-time { color: var(--text-soft); font-size: 12px; line-height: 1.4; white-space: nowrap; }
 .sync-account-note { white-space: pre-line; }
 #sync-account-note { margin: 0 0 12px; }
 #sync-mfa-manage-recovery-codes[hidden] { display: none; }

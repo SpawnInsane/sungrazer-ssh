@@ -324,7 +324,9 @@ for (const backend of BACKENDS) {
     }
     assert.equal(await deviceCount(ctx, account.id), 0, 'confirmation must not auto-log-in');
     assert.equal((await ctx.worker(docRequest(account.key))).status, 401);
-    assert.equal(ctx.delivered.length, 1);
+    assert.equal(ctx.delivered.length, 2, 'enrollment confirmation plus the MFA-enabled security notification');
+    assert.equal(ctx.delivered[1].to, account.email);
+    assert.match(ctx.delivered[1].text, /Multi-factor authentication was enabled\./);
 
     // A confirmed account cannot restart or replay enrollment material.
     await expectError(
@@ -348,7 +350,7 @@ for (const backend of BACKENDS) {
       409,
       'already_enrolled'
     );
-    assert.equal(ctx.delivered.length, 1, 'no further enrollment email');
+    assert.equal(ctx.delivered.length, 2, 'no further enrollment email');
 
     // The confirm code was consumed: the first login needs the next fresh code.
     const loginRes = await ctx.worker(loginRequest(account.key));

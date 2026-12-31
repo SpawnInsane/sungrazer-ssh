@@ -1,4 +1,9 @@
 import { computeEtag } from './util.js';
+import {
+  ACTIVITY_MAX_EVENTS,
+  ACTIVITY_RETENTION_MS,
+  normalizeActivityTypes
+} from './activity.js';
 
 export class InMemoryStorage {
   constructor() {
@@ -13,6 +18,8 @@ export class InMemoryStorage {
     this.mfaRecoveryCodes = new Map(); // codeHash -> recovery code
     this.deviceChallenges = new Map(); // tokenHash -> login challenge
     this.devices = new Map(); // device id -> authorized device
+    this.activityEvents = []; // { id, accountId, type, createdAt }
+    this.activitySeq = 0;
   }
 
   async findAccountByKeyHash(keyHash) {
@@ -591,5 +598,58 @@ export class InMemoryStorage {
     if (device.revokedAt !== null && device.revokedAt !== undefined) return null;
     device.lastUsedAt = now;
     return { ...device };
+  }
+
+  #pruneAccountActivity(accountId, now) {
+    const cutoff = now - ACTIVITY_RETENTION_MS;
+    const newest = this.activityEvents
+      .filter((event) => event.accountId === accountId && event.createdAt >= cutoff)
+      .sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)
+      .slice(0, ACTIVITY_MAX_EVENTS);
+    const keep = new Set(newest.map((event) => event.id));
+    this.activityEvents = this.activityEvents.filter(
+      (event) => event.accountId !== accountId || keep.has(event.id)
+    );
+  }
+
+  async recordActivity(accountId, types, now) {
+    const normalized = normalizeActivityTypes(types);
+    if (!accountId || !normalized.length) return [];
+    const added = normalized.map((type) => {
+      this.activitySeq += 1;
+      return { id: this.activitySeq, accountId, type, createdAt: now };
+    });
+    this.activityEvents.push(...added);
+    this.#pruneAccountActivity(accountId, now);
+    return normalized.map((type) => ({ type, createdAt: now }));
+  }
+
+  async listActivity(accountId, now) {
+    const cutoff = now - ACTIVITY_RETENTION_MS;
+    return this.activityEvents
+      .filter(
+        (event) => event.accountId === accountId && event.createdAt >= cutoff
+      )
+      .sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)
+      .slice(0, ACTIVITY_MAX_EVENTS)
+      .map((event) => ({ type: event.type, createdAt: event.createdAt }));
+  }
+
+  async pruneActivity(now) {
+    const cutoff = now - ACTIVITY_RETENTION_MS;
+    const before = this.activityEvents.length;
+    const byAccount = new Map();
+    for (const event of this.activityEvents) {
+      if (event.createdAt < cutoff) continue;
+      if (!byAccount.has(event.accountId)) byAccount.set(event.accountId, []);
+      byAccount.get(event.accountId).push(event);
+    }
+    const kept = [];
+    for (const events of byAccount.values()) {
+      events.sort((a, b) => b.createdAt - a.createdAt || b.id - a.id);
+      kept.push(...events.slice(0, ACTIVITY_MAX_EVENTS));
+    }
+    this.activityEvents = kept;
+    return before - kept.length;
   }
 }

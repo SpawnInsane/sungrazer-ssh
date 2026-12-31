@@ -1,5 +1,7 @@
 
 import type {
+  SyncActivityEvent,
+  SyncActivityEventType,
   SyncDevice,
   SyncDevicesRequest,
   SyncDevicesResponse,
@@ -168,6 +170,40 @@ export function formatSyncDeviceDate(ms: number): string {
   }).format(new Date(ms));
 }
 
+export function formatSyncActivityDate(ms: number): string {
+  return formatSyncDeviceDate(ms);
+}
+
+const SYNC_ACTIVITY_EVENT_TYPES: readonly SyncActivityEventType[] = [
+  "mfa_enabled",
+  "device_authorized",
+  "device_revoked",
+  "other_devices_revoked",
+  "device_signed_out",
+  "recovery_codes_regenerated",
+  "recovery_code_used",
+  "mfa_disabled",
+  "account_key_reset",
+  "billing_accessed",
+];
+
+const SYNC_ACTIVITY_LABELS: Record<SyncActivityEventType, string> = {
+  mfa_enabled: "MFA turned on",
+  device_authorized: "New device authorized",
+  device_revoked: "Device access revoked",
+  other_devices_revoked: "Other devices signed out",
+  device_signed_out: "Device signed out",
+  recovery_codes_regenerated: "MFA recovery codes regenerated",
+  recovery_code_used: "MFA recovery code used",
+  mfa_disabled: "MFA turned off",
+  account_key_reset: "Account key reset",
+  billing_accessed: "Billing portal opened",
+};
+
+export function syncActivityLabel(type: SyncActivityEventType): string {
+  return SYNC_ACTIVITY_LABELS[type] ?? "Security activity";
+}
+
 export interface SyncSettingsDeps {
   syncStatus: () => Promise<SyncStatus>;
   syncSetup: (request: SyncSetup) => Promise<SyncSetupResult>;
@@ -260,6 +296,11 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
   const devicesError = get<HTMLElement>("sync-devices-error");
   const devicesList = get<HTMLElement>("sync-devices-list");
   const devicesEmpty = get<HTMLElement>("sync-devices-empty");
+  const activityRefresh = get<HTMLButtonElement>("sync-activity-refresh");
+  const activityStatus = get<HTMLElement>("sync-activity-status");
+  const activityError = get<HTMLElement>("sync-activity-error");
+  const activityList = get<HTMLElement>("sync-activity-list");
+  const activityEmpty = get<HTMLElement>("sync-activity-empty");
   const revokeOthersButton = get<HTMLButtonElement>("sync-revoke-others");
   const logoutButton = get<HTMLButtonElement>("sync-logout-this-device");
   const deviceConfirmDialog = get<HTMLDialogElement>("sync-device-confirm-dialog");
@@ -333,6 +374,8 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
   let deviceListGeneration = 0;
   let deviceListBusy = false;
   let deviceNotice: string | null = null;
+  let activityGeneration = 0;
+  let activityBusy = false;
   type DeviceConfirmAction = "revoke" | "revokeOthers" | "logout";
   let deviceConfirmAction: DeviceConfirmAction | null = null;
   let deviceConfirmDevice: SyncDevice | null = null;
@@ -503,6 +546,105 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
     devicesList.replaceChildren();
     devicesEmpty.hidden = true;
     renderDeviceNotice();
+  }
+
+  function parseActivityList(result: SyncDevicesResponse): SyncActivityEvent[] {
+    if (!("events" in result) || !Array.isArray(result.events)) throw unexpectedResponse();
+    const events = result.events;
+    if (
+      !events.every(
+        (event) =>
+          typeof event === "object" &&
+          event !== null &&
+          typeof event.type === "string" &&
+          (SYNC_ACTIVITY_EVENT_TYPES as readonly string[]).includes(event.type) &&
+          typeof event.createdAt === "number" &&
+          Number.isFinite(event.createdAt) &&
+          event.createdAt > 0,
+      )
+    ) {
+      throw unexpectedResponse();
+    }
+    // Only the whitelisted type and timestamp cross into the view.
+    return events.map((event) => ({
+      type: event.type as SyncActivityEventType,
+      createdAt: event.createdAt as number,
+    }));
+  }
+
+  function setActivityError(message: string | null): void {
+    if (message) {
+      activityError.textContent = message;
+      activityError.hidden = false;
+    } else {
+      activityError.textContent = "";
+      activityError.hidden = true;
+    }
+  }
+
+  function setActivityLoading(loading: boolean): void {
+    if (loading) {
+      activityStatus.textContent = "Loading recent security activity…";
+      activityStatus.hidden = false;
+    } else {
+      activityStatus.textContent = "";
+      activityStatus.hidden = true;
+    }
+  }
+
+  function renderActivity(events: SyncActivityEvent[]): void {
+    activityEmpty.hidden = events.length > 0;
+    activityList.replaceChildren();
+    for (const event of events) {
+      const item = document.createElement("li");
+      item.className = "sync-activity";
+      const label = document.createElement("span");
+      label.className = "sync-activity-label";
+      label.textContent = syncActivityLabel(event.type);
+      const time = document.createElement("time");
+      time.className = "sync-activity-time";
+      time.setAttribute("datetime", new Date(event.createdAt).toISOString());
+      time.textContent = formatSyncActivityDate(event.createdAt);
+      item.append(label, time);
+      activityList.append(item);
+    }
+  }
+
+  async function loadActivity(): Promise<void> {
+    if (!connectedMfaDevice) return;
+    const generation = ++activityGeneration;
+    activityBusy = true;
+    activityRefresh.disabled = true;
+    setActivityError(null);
+    setActivityLoading(true);
+    activityList.replaceChildren();
+    activityEmpty.hidden = true;
+    try {
+      const result = await deps.syncDevices({ action: "activity" });
+      if (generation !== activityGeneration) return;
+      renderActivity(parseActivityList(result));
+    } catch (reason) {
+      if (generation !== activityGeneration) return;
+      activityList.replaceChildren();
+      activityEmpty.hidden = true;
+      setActivityError(errorMessage(reason));
+    } finally {
+      if (generation === activityGeneration) {
+        setActivityLoading(false);
+        activityBusy = false;
+        activityRefresh.disabled = false;
+      }
+    }
+  }
+
+  function clearActivity(): void {
+    activityGeneration += 1;
+    activityBusy = false;
+    activityRefresh.disabled = false;
+    activityList.replaceChildren();
+    activityEmpty.hidden = true;
+    setActivityError(null);
+    setActivityLoading(false);
   }
 
   function resetDeviceConfirm(): void {
@@ -815,10 +957,12 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
         mfaStatusNote.textContent = "";
         mfaStatusNote.hidden = true;
         clearDeviceArea();
+        clearActivity();
         closeDeviceConfirm();
         closeMfaManage();
       } else if (!connectedMfaDevice) {
         clearDeviceArea();
+        clearActivity();
         closeDeviceConfirm();
         closeMfaManage();
         if (mfaStatusNote.hidden || !mfaStatusNote.textContent) {
@@ -837,6 +981,7 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
       mfaStatusNote.hidden = true;
       accountArea.hidden = true;
       clearDeviceArea();
+      clearActivity();
       closeDeviceConfirm();
       closeMfaManage();
     }
@@ -865,7 +1010,9 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
       lastRefreshError = null;
       showError(null);
       renderStatus(status);
-      if (connectedMfaDevice) await loadDevices();
+      if (connectedMfaDevice) {
+        await Promise.all([loadDevices(), loadActivity()]);
+      }
       return status;
     } catch (reason) {
       lastRefreshError = errorMessage(reason);
@@ -1109,6 +1256,10 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
     showAccountNote(null);
     renderDeviceNotice();
     await loadDevices();
+  });
+  activityRefresh.addEventListener("click", async () => {
+    if (activityBusy || !connectedMfaDevice) return;
+    await loadActivity();
   });
   revokeOthersButton.addEventListener("click", () => {
     openDeviceConfirm("revokeOthers");

@@ -17,6 +17,7 @@ import {
   hashCode
 } from './mfa-factors.js';
 import { createEmailClient } from './email.js';
+import { createActivityService } from './activity.js';
 import { sha256hex, secureEqual } from './util.js';
 
 const DEFAULT_ENROLLMENT_TTL_SECONDS = 600;
@@ -138,9 +139,11 @@ export function createMfaService(config = {}) {
     env = {},
     storage,
     email = createEmailClient(env),
-    now: clock = Date.now
+    now: clock = Date.now,
+    activity: activityOverride
   } = config;
   if (!storage) throw new TypeError('storage is required');
+  const activity = activityOverride || createActivityService({ env, storage, email, now: clock });
 
   function requireReady() {
     if (env.MFA_ENABLED !== 'true') {
@@ -428,6 +431,7 @@ export function createMfaService(config = {}) {
     if (!activated) {
       throw new MfaError('invalid_enrollment', 'Enrollment could not be confirmed', 409);
     }
+    await activity.record(stored, ['mfa_enabled'], now);
     return {
       factorId: activated.id,
       enrollmentId: activated.id,
@@ -571,7 +575,7 @@ export function createMfaService(config = {}) {
     // Verify TOTP/recovery through the Phase 1 service: this enforces its rate
     // limits, consumes the TOTP step or recovery code exactly once, and rejects
     // replayed or invalid codes.
-    await verify({ account: stored, code, kind, ip });
+    const verified = await verify({ account: stored, code, kind, ip });
     const consumed = await storage.consumeDeviceChallenge(
       challengeHash,
       stored.id,
@@ -609,6 +613,9 @@ export function createMfaService(config = {}) {
       revokedReason: null
     };
     await storage.createDevice(device);
+    const loginEvents = ['device_authorized'];
+    if (verified && verified.method === 'recovery') loginEvents.push('recovery_code_used');
+    await activity.record(stored, loginEvents, issuedAt);
     return {
       deviceId: device.id,
       deviceToken: token,
@@ -686,6 +693,9 @@ export function createMfaService(config = {}) {
     if (!updated) {
       throw new MfaError('conflict', 'MFA state changed, try again', 409);
     }
+    const regenerateEvents = ['recovery_codes_regenerated'];
+    if (verified && verified.method === 'recovery') regenerateEvents.push('recovery_code_used');
+    await activity.record(stored, regenerateEvents, clock());
     return { recoveryCodes: codes };
   }
 
@@ -693,11 +703,14 @@ export function createMfaService(config = {}) {
     requireReady();
     const stored = await resolveAccount(account);
     await enforceRateLimit('manage', stored.id, ip, clock());
-    await verifyStepUp({ account: stored, accountKey, code, kind, ip });
+    const verified = await verifyStepUp({ account: stored, accountKey, code, kind, ip });
     const disabled = await storage.disableMfa(stored.id, clock());
     if (!disabled) {
       throw new MfaError('not_enrolled', 'MFA is not active for this account', 404);
     }
+    const disableEvents = ['mfa_disabled'];
+    if (verified && verified.method === 'recovery') disableEvents.push('recovery_code_used');
+    await activity.record(stored, disableEvents, clock());
     return { ok: true };
   }
 
@@ -708,6 +721,9 @@ export function createMfaService(config = {}) {
     }
     const now = clock();
     const revoked = await storage.revokeOtherDevices(stored.id, deviceId, now, 'revoked');
+    if (revoked > 0) {
+      await activity.record(stored, ['other_devices_revoked'], now);
+    }
     return { revoked };
   }
 
@@ -720,6 +736,11 @@ export function createMfaService(config = {}) {
     };
   }
 
+  async function listActivity({ account } = {}) {
+    const stored = await requireStoredAccount(account);
+    return activity.list(stored.id);
+  }
+
   async function revokeDevice({ account, deviceId } = {}) {
     const stored = await requireStoredAccount(account);
     if (typeof deviceId !== 'string' || deviceId.length === 0 || deviceId.length > 128) {
@@ -728,6 +749,7 @@ export function createMfaService(config = {}) {
     const now = clock();
     const revoked = await storage.revokeDevice(deviceId, stored.id, now, 'revoked');
     if (!revoked) throw new MfaError('device_not_found', 'Device not found', 404);
+    await activity.record(stored, ['device_revoked'], now);
     return { revoked: true, deviceId: revoked.id };
   }
 
@@ -739,6 +761,7 @@ export function createMfaService(config = {}) {
     const now = clock();
     const revoked = await storage.revokeDevice(deviceId, stored.id, now, 'logout');
     if (!revoked) throw new MfaError('device_not_found', 'Device not found', 404);
+    await activity.record(stored, ['device_signed_out'], now);
     return { loggedOut: true, deviceId: revoked.id };
   }
 
@@ -757,6 +780,7 @@ export function createMfaService(config = {}) {
     startLogin,
     completeLogin,
     listDevices,
+    listActivity,
     revokeDevice,
     revokeOtherDevices,
     logoutDevice

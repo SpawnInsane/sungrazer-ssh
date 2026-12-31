@@ -19,6 +19,19 @@ use zeroize::Zeroizing;
 
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_IPC_TIMESTAMP: u64 = 9_007_199_254_740_991;
+const MAX_ACTIVITY_EVENTS: usize = 50;
+const ACTIVITY_EVENT_TYPES: [&str; 10] = [
+    "mfa_enabled",
+    "device_authorized",
+    "device_revoked",
+    "other_devices_revoked",
+    "device_signed_out",
+    "recovery_codes_regenerated",
+    "recovery_code_used",
+    "mfa_disabled",
+    "account_key_reset",
+    "billing_accessed",
+];
 const USER_AGENT: &str = "Sungrazer-SSH-Sync/1";
 const UNEXPECTED_RESPONSE: &str =
     "The Sungrazer Sync server returned an unexpected device management response.";
@@ -100,7 +113,13 @@ async fn run_device_request_locked(
     let action = request.action.trim();
     if !matches!(
         action,
-        "list" | "revoke" | "revokeOthers" | "logout" | "regenerate" | "disable"
+        "list"
+            | "revoke"
+            | "revokeOthers"
+            | "logout"
+            | "regenerate"
+            | "disable"
+            | "activity"
     ) {
         return Err("Choose a device management action.".into());
     }
@@ -112,6 +131,12 @@ async fn run_device_request_locked(
                 send_json(base, reqwest::Method::GET, "/v1/auth/devices", &token, None::<&Value>)
                     .await?;
             parse_device_list(&response)
+        }
+        "activity" => {
+            let response =
+                send_json(base, reqwest::Method::GET, "/v1/auth/activity", &token, None::<&Value>)
+                    .await?;
+            parse_activity(&response)
         }
         "revoke" => {
             let device_id = required_field(
@@ -344,6 +369,40 @@ fn parse_device_list(response: &Value) -> Result<Value, String> {
         }));
     }
     Ok(json!({ "devices": output }))
+}
+
+/// Whitelists the recent account security activity returned by the hosted
+/// service. Only the event type and UTC epoch-millisecond timestamp are kept;
+/// free text, identifiers, addresses, device names and secrets are dropped.
+fn parse_activity(response: &Value) -> Result<Value, String> {
+    let events = response
+        .get("events")
+        .and_then(Value::as_array)
+        .ok_or_else(|| UNEXPECTED_RESPONSE.to_string())?;
+    if events.len() > MAX_ACTIVITY_EVENTS {
+        return Err(UNEXPECTED_RESPONSE.into());
+    }
+    let mut parsed = Vec::with_capacity(events.len());
+    for event in events {
+        if !event.is_object() {
+            return Err(UNEXPECTED_RESPONSE.into());
+        }
+        let kind = event
+            .get("type")
+            .and_then(Value::as_str)
+            .filter(|value| ACTIVITY_EVENT_TYPES.contains(value))
+            .ok_or_else(|| UNEXPECTED_RESPONSE.to_string())?;
+        let created_at = response_timestamp(event, "createdAt")?;
+        parsed.push((created_at, kind));
+    }
+    // The service returns newest first; normalize defensively so the IPC
+    // contract never depends on ordering from the network.
+    parsed.sort_by(|left, right| right.0.cmp(&left.0));
+    let output: Vec<Value> = parsed
+        .into_iter()
+        .map(|(created_at, kind)| json!({ "type": kind, "createdAt": created_at }))
+        .collect();
+    Ok(json!({ "events": output }))
 }
 
 fn verify_revoked(response: &Value, requested_device_id: &str) -> Result<(), String> {
@@ -1219,5 +1278,249 @@ mod tests {
             handle.join().unwrap().unwrap();
         });
         assert!(manager.try_lock_sync().is_some());
+    }
+
+    const ALLOWED_ACTIVITY_TYPES: [&str; 10] = [
+        "mfa_enabled",
+        "device_authorized",
+        "device_revoked",
+        "other_devices_revoked",
+        "device_signed_out",
+        "recovery_codes_regenerated",
+        "recovery_code_used",
+        "mfa_disabled",
+        "account_key_reset",
+        "billing_accessed",
+    ];
+
+    #[test]
+    fn activity_returns_only_whitelisted_events_newest_first_and_keeps_token_private() {
+        let base_time = 1_700_000_000_000u64;
+        let events: Vec<Value> = ALLOWED_ACTIVITY_TYPES
+            .iter()
+            .enumerate()
+            .map(|(index, kind)| {
+                json!({
+                    "type": kind,
+                    "createdAt": base_time + (index as u64) * 1_000,
+                    "id": format!("event-{index}"),
+                    "email": "person@example.invalid",
+                    "ip": "203.0.113.5",
+                    "deviceName": "Workstation",
+                    "message": "free text detail",
+                    "location": "Some Place",
+                    "secret": "event-secret-value",
+                })
+            })
+            .collect::<Vec<Value>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let body = json!({
+            "events": events,
+            "userId": "account-id-value",
+            "email": "person@example.invalid",
+            "token": "response-secret-value",
+        })
+        .to_string();
+        let server = mock_server(vec![ok_json(body.as_bytes())]);
+        let (directory, manager, backend) = hosted_setup("raw-device-token");
+
+        let result =
+            run_device_request(device_request("activity"), &manager, &backend, Some(&server.base))
+                .unwrap();
+        let returned = result["events"].as_array().unwrap();
+        assert_eq!(returned.len(), ALLOWED_ACTIVITY_TYPES.len());
+        for (position, event) in returned.iter().enumerate() {
+            let expected_index = ALLOWED_ACTIVITY_TYPES.len() - 1 - position;
+            let kind = ALLOWED_ACTIVITY_TYPES[expected_index];
+            let mut keys: Vec<&str> = event
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            keys.sort_unstable();
+            assert_eq!(keys, vec!["createdAt", "type"]);
+            assert_eq!(event["type"], kind);
+            assert_eq!(
+                event["createdAt"].as_u64(),
+                Some(base_time + (expected_index as u64) * 1_000),
+                "events are returned newest first"
+            );
+        }
+        let text = result.to_string();
+        for forbidden in [
+            "event-secret-value",
+            "person@example.invalid",
+            "203.0.113.5",
+            "Workstation",
+            "free text detail",
+            "Some Place",
+            "response-secret-value",
+            "account-id-value",
+            "event-0",
+            "raw-device-token",
+        ] {
+            assert!(!text.contains(forbidden), "activity response leaked {forbidden}");
+        }
+        assert!(config_path(&directory).exists(), "reading activity keeps sync connected");
+        assert!(state_path(&directory).exists());
+        assert_eq!(
+            backend.snapshot().get(KEY_RELAY_TOKEN).map(String::as_str),
+            Some("raw-device-token")
+        );
+        let requests = server.requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "GET");
+        assert_eq!(requests[0].path, "/v1/auth/activity");
+        assert!(requests[0].body.is_empty());
+        assert_eq!(
+            requests[0].headers.get("authorization").map(String::as_str),
+            Some("Bearer raw-device-token")
+        );
+        assert_eq!(
+            requests[0].headers.get("cache-control").map(String::as_str),
+            Some("no-store")
+        );
+    }
+
+    #[test]
+    fn activity_empty_list_is_returned_as_an_empty_events_array() {
+        let server = mock_server(vec![ok_json(br#"{"events":[]}"#)]);
+        let (_directory, manager, backend) = hosted_setup("raw-device-token");
+        let result =
+            run_device_request(device_request("activity"), &manager, &backend, Some(&server.base))
+                .unwrap();
+        assert_eq!(result, json!({ "events": [] }));
+        assert_eq!(server.requests.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn activity_rejects_unknown_event_types_and_malformed_events() {
+        let invalid_bodies = [
+            r#"{"events":[{"type":"free_text","createdAt":1700000000000}]}"#,
+            r#"{"events":[{"type":"MFA_ENABLED","createdAt":1700000000000}]}"#,
+            r#"{"events":[{"type":" mfa_enabled","createdAt":1700000000000}]}"#,
+            r#"{"events":[{"type":"mfa_enabled ","createdAt":1700000000000}]}"#,
+            r#"{"events":[{"type":"","createdAt":1700000000000}]}"#,
+            r#"{"events":[{"type":"mfa_enabled"}]}"#,
+            r#"{"events":[{"createdAt":1700000000000}]}"#,
+            r#"{"events":[{"type":"mfa_enabled","createdAt":"1700000000000"}]}"#,
+            r#"{"events":[{"type":"mfa_enabled","createdAt":1.5}]}"#,
+            r#"{"events":[{"type":"mfa_enabled","createdAt":-1}]}"#,
+            r#"{"events":[{"type":"mfa_enabled","createdAt":9007199254740992}]}"#,
+            r#"{"events":[{"type":null,"createdAt":1}]}"#,
+            r#"{"events":["mfa_enabled"]}"#,
+            r#"{"events":[null]}"#,
+            r#"{"events":"none"}"#,
+            r#"{"items":[]}"#,
+            r#"{}"#,
+            r#"[]"#,
+        ];
+        for body in invalid_bodies {
+            let server = mock_server(vec![ok_json(body.as_bytes())]);
+            let (_directory, manager, backend) = hosted_setup("raw-device-token");
+            let error =
+                run_device_request(device_request("activity"), &manager, &backend, Some(&server.base))
+                    .unwrap_err();
+            assert_eq!(error, UNEXPECTED_RESPONSE, "body: {body}");
+            assert!(!error.contains("free_text"));
+            assert_eq!(server.requests.lock().unwrap().len(), 1);
+        }
+
+        // More than the latest 50 events is outside the contract.
+        let many: Vec<Value> = (0..51)
+            .map(|index| json!({ "type": "device_authorized", "createdAt": 1_700_000_000_000u64 - index }))
+            .collect();
+        let body = json!({ "events": many }).to_string();
+        let server = mock_server(vec![ok_json(body.as_bytes())]);
+        let (_directory, manager, backend) = hosted_setup("raw-device-token");
+        let error =
+            run_device_request(device_request("activity"), &manager, &backend, Some(&server.base))
+                .unwrap_err();
+        assert_eq!(error, UNEXPECTED_RESPONSE);
+    }
+
+    #[test]
+    fn activity_uses_hosted_device_gating_and_cannot_clear_or_accept_unsafe_responses() {
+        // Legacy account-key hosted connections never reach the activity endpoint.
+        let server = mock_server(vec![]);
+        let directory = tempfile::tempdir().unwrap();
+        let base_dir = directory.path().join("legacy");
+        fs::create_dir_all(&base_dir).unwrap();
+        let manager = SyncManager::new(base_dir);
+        crate::sync::seed_sync_config_for_test(
+            &manager,
+            "relay",
+            Some(sync_transport::DEFAULT_RELAY_URL),
+            false,
+        );
+        let backend = TestBackend::new(&[
+            (KEY_DATA_KEY, "data-key-secret"),
+            (KEY_RELAY_TOKEN, "account-key-stored-as-relay"),
+        ]);
+        let mut request = device_request("activity");
+        request.account_key = Some("account-key-supplied".into());
+        let error = run_device_request(request, &manager, &backend, Some(&server.base)).unwrap_err();
+        assert!(error.contains("account key"), "{error}");
+
+        // Non-hosted providers are refused before any request.
+        for (provider, relay_url) in [("folder", None), ("relay", Some("http://localhost:8787"))] {
+            let base = directory
+                .path()
+                .join(format!("{provider}-{}", relay_url.is_some()));
+            fs::create_dir_all(&base).unwrap();
+            let manager = SyncManager::new(base);
+            crate::sync::seed_sync_config_for_test(&manager, provider, relay_url, false);
+            let backend = TestBackend::new(&[(KEY_RELAY_TOKEN, "raw-device-token")]);
+            let error =
+                run_device_request(device_request("activity"), &manager, &backend, Some(&server.base))
+                    .unwrap_err();
+            assert!(
+                error.contains("only available for the hosted Sungrazer Sync service"),
+                "{error}"
+            );
+        }
+
+        // There are no actions for clearing or deleting activity.
+        let (_directory, manager, backend) = hosted_setup("raw-device-token");
+        for action in ["clearActivity", "clear", "deleteActivity", "activity/clear", "DELETE"] {
+            let error =
+                run_device_request(device_request(action), &manager, &backend, Some(&server.base))
+                    .unwrap_err();
+            assert_eq!(error, "Choose a device management action.", "{action}");
+        }
+        assert!(server.requests.lock().unwrap().is_empty());
+
+        // Activities require no-store like every other sensitive response.
+        let server = mock_server(vec![queued(200, Vec::new(), br#"{"events":[]}"#)]);
+        let error =
+            run_device_request(device_request("activity"), &manager, &backend, Some(&server.base))
+                .unwrap_err();
+        assert_eq!(error, UNSAFE_RESPONSE);
+
+        // A rejected device token maps to the safe sign-in message without leaks.
+        let server = mock_server(vec![queued(
+            401,
+            no_store(),
+            br#"{"error":"unauthorized","detail":"mfa device token required","email":"person@example.invalid"}"#,
+        )]);
+        let error =
+            run_device_request(device_request("activity"), &manager, &backend, Some(&server.base))
+                .unwrap_err();
+        assert_eq!(error, DEVICE_SIGN_IN_REQUIRED);
+        assert!(!error.contains("person@example.invalid"));
+        assert!(!error.contains("mfa device token required"));
+        assert!(!error.contains("raw-device-token"));
+
+        // Oversized responses are refused before parsing.
+        let huge = format!(r#"{{"events":[],"padding":"{}"}}"#, "a".repeat(70_000));
+        let server = mock_server(vec![ok_json(huge.as_bytes())]);
+        let (_directory, manager, backend) = hosted_setup("raw-device-token");
+        let error =
+            run_device_request(device_request("activity"), &manager, &backend, Some(&server.base))
+                .unwrap_err();
+        assert!(error.contains("too large"), "{error}");
     }
 }

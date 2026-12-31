@@ -1,4 +1,9 @@
 import { computeEtag } from './util.js';
+import {
+  ACTIVITY_MAX_EVENTS,
+  ACTIVITY_RETENTION_MS,
+  normalizeActivityTypes
+} from './activity.js';
 
 function mapAccount(row) {
   if (!row) return null;
@@ -813,6 +818,61 @@ export function createD1Storage(db) {
         .bind(now, id, accountId)
         .first();
       return mapDevice(row);
+    },
+    async recordActivity(accountId, types, now) {
+      const normalized = normalizeActivityTypes(types);
+      if (!accountId || !normalized.length) return [];
+      for (const type of normalized) {
+        await db
+          .prepare('INSERT INTO account_activity (account_id, type, created_at) VALUES (?1, ?2, ?3)')
+          .bind(accountId, type, now)
+          .run();
+      }
+      const cutoff = now - ACTIVITY_RETENTION_MS;
+      await db
+        .prepare(
+          'DELETE FROM account_activity WHERE account_id = ?1 AND (' +
+            'created_at < ?2 OR id NOT IN (' +
+            'SELECT id FROM account_activity WHERE account_id = ?1 ' +
+            'ORDER BY created_at DESC, id DESC LIMIT ?3))'
+        )
+        .bind(accountId, cutoff, ACTIVITY_MAX_EVENTS)
+        .run();
+      return normalized.map((type) => ({ type, createdAt: now }));
+    },
+    async listActivity(accountId, now) {
+      const cutoff = now - ACTIVITY_RETENTION_MS;
+      const rows = await db
+        .prepare(
+          'SELECT type, created_at FROM account_activity ' +
+            'WHERE account_id = ?1 AND created_at >= ?2 ' +
+            'ORDER BY created_at DESC, id DESC LIMIT ?3'
+        )
+        .bind(accountId, cutoff, ACTIVITY_MAX_EVENTS)
+        .all();
+      return (rows.results || rows || []).map((row) => ({
+        type: row.type,
+        createdAt: Number(row.created_at)
+      }));
+    },
+    async pruneActivity(now) {
+      const cutoff = now - ACTIVITY_RETENTION_MS;
+      const expired = await db
+        .prepare('DELETE FROM account_activity WHERE created_at < ?1')
+        .bind(cutoff)
+        .run();
+      const trimmed = await db
+        .prepare(
+          'DELETE FROM account_activity WHERE id IN (' +
+            'SELECT id FROM (SELECT id, ROW_NUMBER() OVER (' +
+            'PARTITION BY account_id ORDER BY created_at DESC, id DESC' +
+            ') AS rn FROM account_activity) WHERE rn > ?1)'
+        )
+        .bind(ACTIVITY_MAX_EVENTS)
+        .run();
+      const expiredChanges = expired && expired.meta ? Number(expired.meta.changes) : 0;
+      const trimmedChanges = trimmed && trimmed.meta ? Number(trimmed.meta.changes) : 0;
+      return expiredChanges + trimmedChanges;
     }
   };
 }
