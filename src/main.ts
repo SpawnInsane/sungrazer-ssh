@@ -489,14 +489,11 @@ function updateProfileFields() {
 quickSave.addEventListener("change", updateProfileFields);
 
 function renderKeyExchangeHint() {
-  const select = form.elements.namedItem("keyExchange") as HTMLSelectElement;
   const hint = element("key-exchange-hint");
   void loadSshCapabilities().then((capabilities) => {
-    const { text, offered } = describeKeyExchange(capabilities);
-    for (const option of Array.from(select.options)) {
-      if (option.value.startsWith("post-quantum")) option.disabled = !offered;
-    }
-    if (!offered && select.value !== "default") select.value = "default";
+    const { text } = describeKeyExchange(capabilities);
+    // The hint describes the local client only. Every option stays available
+    // so the operator can override the preference for this destination.
     hint.textContent = text;
   });
 }
@@ -794,7 +791,7 @@ function renderSessionStatus() {
     cipherBadge.dataset.cipher = cipher.state;
     cipherBadge.dataset.postQuantum = String(cipher.postQuantum);
     cipherBadge.title = cipher.detail;
-    cipherBadge.setAttribute("aria-label", `${cipher.label} hash algorithm${cipher.postQuantum ? ", post-quantum safe" : ""}. ${cipher.detail.replace(/\n+/g, ". ")}`);
+    cipherBadge.setAttribute("aria-label", `${cipher.label} hash algorithm${cipher.postQuantum ? ", post-quantum key exchange" : ""}. ${cipher.detail.replace(/\n+/g, ". ")}`);
   }
   sessionAction.hidden = !active || active.state === "starting" || active.state === "stopping";
   sessionAction.textContent = active?.state === "ended" ? "Reconnect" : "Disconnect";

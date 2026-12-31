@@ -1125,6 +1125,7 @@ input::placeholder { color: var(--placeholder); opacity: 1; }
   filter: drop-shadow(0 0 4px var(--pq-glow-strong));
 }
 .cipher-badge[data-cipher="weak"] { color: var(--warn); border-color: var(--warn-border); background: var(--warn-bg); }
+.cipher-badge[data-cipher="unverified"] { color: var(--muted); border-color: var(--line); background: transparent; }
 .cipher-badge[data-cipher="none"] { color: var(--danger-soft); border-color: var(--danger-soft-border); background: var(--danger-soft-bg); }
 
 dialog {

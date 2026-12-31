@@ -12,12 +12,13 @@ This page covers practical fixes for common issues in Sungrazer SSH. All fixes a
 ## SSH/SFTP not found or too old
 
 - **`ssh` or `sftp` not on `PATH`**: Install the OpenSSH client and ensure `ssh` and `sftp` binaries are on PATH. On macOS: `brew install openssh`. On Linux: `apt-get install openssh` (or your distro's OpenSSH client package). On Windows, enable the **OpenSSH Client** optional feature (Settings → Apps → Optional Features → Add an optional feature → OpenSSH Client), or install [Win32-OpenSSH](https://github.com/PowerShell/Win32-OpenSSH/releases). On all platforms, verify with `ssh -V`.
-- **OpenSSH too old for post-quantum**: The **Post-quantum preferred** and **Post-quantum only** policies require OpenSSH 9.9 or newer. The Windows inbox client (9.5p2) advertises no post-quantum methods. Install [Win32-OpenSSH 9.9+](https://github.com/PowerShell/Win32-OpenSSH/releases) or leave the key-exchange policy as **OpenSSH default**.
+- **OpenSSH client too old for post-quantum**: The **Post-quantum preferred** and **Post-quantum only** policies require a local OpenSSH client that advertises a post-quantum key-exchange method. The device editor gives a hint about what that local client offers, not what the destination server supports; older clients such as the Windows inbox 9.5p2 offer none. Every key-exchange option remains available as a per-destination override. Install a client build with post-quantum support or leave the key-exchange policy as **OpenSSH default**.
 - **Build from source**: Run `npm ci && npm run tauri build` with a stable Rust toolchain and Node.js 24+.
 
-## Windows OpenSSH 9.5p2 no PQ
+## OpenSSH client offers no post-quantum key exchange
 
-- OpenSSH 9.5p2 (the Windows inbox variant) does not support `mlkem768x25519-sha256` or any hybrid key exchange. To enable post-quantum key exchange, install a newer OpenSSH build and make sure it is on `PATH` before the inbox client. Alternatively, set each device's key exchange policy to **OpenSSH default** and rely on the client's built-in hybrid preference.
+- Some clients, such as OpenSSH 9.5p2 (the Windows inbox variant), offer no post-quantum hybrid key exchange. To use **Post-quantum preferred** or **Post-quantum only**, install an OpenSSH build that advertises one and make sure it is on `PATH` before the old client; the device editor's hint reflects only the local client, not the destination server. Alternatively, set each device's key exchange policy to **OpenSSH default** and rely on the client's own preference.
+- The badge's **PQ Key Exchange** line appears for either negotiated family — ML-KEM (`mlkem768x...`) or SNTRUP (`sntrup761x25519-sha512`). Key exchange is reported separately from server authentication (host key algorithm) and user authentication, which the badge marks unverified. Amber legacy warnings concern old algorithms, not this migration guidance; the tooltip's NIST deprecation advisory covers standalone Ed25519 and P-256 host signatures and P-256 ECDH, not hybrid components or P-384/P-521/RSA-SHA2/ML-DSA/ML-KEM, following the [NIST Crypto Transitions project](https://csrc.nist.gov/projects/crypto-transitions).
 
 ## Secret service unavailable on Linux
 
@@ -87,10 +88,11 @@ Do not include passwords, private keys, or sensitive terminal output in bug repo
 
 ## Post-quantum badge not teal
 
-- Verify the installed client supports post-quantum exchange (`ssh -V` shows 9.9 or newer).
-- Confirm the device's key exchange policy is **Post-quantum preferred** or **Post-quantum only**, not **OpenSSH default** (which still negotiates hybrid when available).
+- Confirm the installed client advertises a post-quantum key-exchange method; the device editor's hint reflects only that local client, not the destination server, and every key-exchange option remains available as a per-destination override.
+- For an explicit policy, the app resolves the list with `ssh -G` for that specific destination on SSH and SFTP connections, so host-specific OpenSSH configuration is honored. Check that the destination's configuration does not exclude the method.
+- Confirm the device's key exchange policy is **Post-quantum preferred** or **Post-quantum only**, not **OpenSSH default** (which still negotiates a hybrid when available).
 - If the client advertises no post-quantum method, the app refuses **Post-quantum only** rather than downgrading; switch the policy back to **OpenSSH default**.
-- The badge reports what OpenSSH actually negotiated — the app runs the system `ssh` binary and reads algorithms from its verbose debug output (`-v -E`).
+- The badge reports what OpenSSH actually negotiated — the app runs the system `ssh` binary and reads algorithms from its verbose debug output (`-v -E`). A **PQ Key Exchange** line appears when the negotiated key exchange is ML-KEM or SNTRUP. It reports key exchange only; server authentication (host key algorithm) is shown separately without verifying the signature, and user authentication is marked unverified. Legacy amber warnings are separate from the tooltip's NIST deprecation advisory for standalone Ed25519 and P-256 host signatures and P-256 ECDH (not hybrid components, P-384/P-521, RSA-SHA2, ML-DSA, or ML-KEM); unknown algorithms are marked unverified.
 
 ## Corrupted or missing credential store
 

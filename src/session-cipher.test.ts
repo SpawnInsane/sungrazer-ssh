@@ -51,7 +51,81 @@ describe("status bar encryption summary", () => {
     expect(summary!.detail).toContain("Encryption: ChaCha20-Poly1305");
     expect(summary!.detail).toContain("Authentication: Poly1305 inside the cipher");
     expect(summary!.detail).toContain("Key exchange: ML-KEM-768/X25519-SHA2-256 (post-quantum hybrid)");
-    expect(summary!.detail).toContain("Host key: SSH-ED25519");
+    expect(summary!.detail).toContain("Server authentication: SSH-ED25519 (classical)");
+    expect(summary!.detail).toContain("User authentication: Unverified");
+    expect(summary!.detail).toContain("NIST deprecation advisory");
+    expect(summary!.detail).not.toContain("PQ Safe");
+  });
+
+  it("keeps key exchange separate from server authentication", () => {
+    const summary = describeCipher(
+      "ssh",
+      negotiated({
+        kex: "mlkem768x25519-sha256",
+        hostKey: "ssh-rsa",
+        postQuantum: true,
+      }),
+    );
+    expect(summary!.postQuantum).toBe(true);
+    expect(summary!.detail).toContain("Key exchange: ML-KEM-768/X25519-SHA2-256 (post-quantum hybrid)");
+    expect(summary!.detail).toContain("Server authentication: SSH-RSA (legacy, weak)");
+    expect(summary!.state).toBe("weak");
+  });
+
+  it("reports user authentication as unverified independently of a post-quantum transport", () => {
+    const summary = describeCipher(
+      "ssh",
+      negotiated({
+        kex: "mlkem768x25519-sha256",
+        hostKey: "ssh-mldsa44-ed25519",
+        postQuantum: true,
+        postQuantumHostKey: true,
+      }),
+    );
+    expect(summary!.detail).toContain("Server authentication: SSH-ML-DSA-44-ED25519 (post-quantum)");
+    expect(summary!.detail).toContain("User authentication: Unverified");
+    expect(summary!.detail).not.toContain("PQ Safe");
+  });
+
+  it("flags a legacy host key even when the cipher itself is not marked weak", () => {
+    const summary = describeCipher(
+      "ssh",
+      negotiated({ hostKey: "ssh-dss", weak: false }),
+    );
+    expect(summary!.state).toBe("weak");
+    expect(summary!.detail).toContain("Server authentication: SSH-DSS (legacy, weak)");
+  });
+
+  it("flags legacy key exchange algorithms such as group14-sha1", () => {
+    const summary = describeCipher(
+      "ssh",
+      negotiated({ kex: "diffie-hellman-group14-sha1", weak: false }),
+    );
+    expect(summary!.state).toBe("weak");
+    expect(summary!.detail).toContain("Key exchange: DIFFIE-HELLMAN-GROUP14-SHA1 (legacy, weak)");
+    expect(summary!.detail).not.toContain("post-quantum hybrid");
+  });
+
+  it("keeps standalone P-384 classical with migration guidance instead of deprecation", () => {
+    const summary = describeCipher(
+      "ssh",
+      negotiated({ kex: "ecdh-sha2-nistp384", hostKey: "ecdsa-sha2-nistp384", weak: false }),
+    );
+    expect(summary!.detail).toContain("Key exchange: ECDH-SHA2-NISTP384 (classical)");
+    expect(summary!.detail).toContain("Server authentication: ECDSA-SHA2-NISTP384 (classical)");
+    expect(summary!.detail).toContain("Plan a migration to a post-quantum or hybrid algorithm");
+    expect(summary!.detail).not.toContain("NIST deprecation advisory");
+    expect(summary!.detail).not.toMatch(/\b20\d\d\b/);
+  });
+
+  it("marks unknown algorithms as unverified instead of secure or classical", () => {
+    const summary = describeCipher(
+      "ssh",
+      negotiated({ kex: "future-kex", hostKey: "future-hostkey" }),
+    );
+    expect(summary!.detail).toContain("Key exchange: FUTURE-KEX (unverified)");
+    expect(summary!.detail).toContain("Server authentication: FUTURE-HOSTKEY (unverified)");
+    expect(summary!.state).toBe("unverified");
   });
 
   it("names a MAC digest and spells out both cipher directions on hover", () => {
@@ -134,9 +208,9 @@ describe("status bar encryption summary", () => {
       }),
     );
     expect(summary!.label).toBe("SHA2-256");
-    expect(summary!.detail).toContain("Key exchange: Curve25519-SHA2-256");
+    expect(summary!.detail).toContain("Key exchange: Curve25519-SHA2-256 (classical)");
     expect(summary!.detail).not.toContain("post-quantum hybrid");
-    expect(summary!.detail).toContain("Host key: SSH-ML-DSA-44-ED25519 (post-quantum)");
+    expect(summary!.detail).toContain("Server authentication: SSH-ML-DSA-44-ED25519 (post-quantum)");
   });
 
   it("says plainly that the plain-text transports are not encrypted", () => {
@@ -169,18 +243,22 @@ describe("key exchange hint", () => {
     const hint = describeKeyExchange(capabilities());
     expect(hint.offered).toBe(true);
     expect(hint.text).toContain("OpenSSH 10.6p1 supports mlkem768x25519-sha256");
+    expect(hint.text).toMatch(/not .*destination|not definitive/i);
+    expect(hint.text).toMatch(/override/i);
   });
 
-  it("explains how to enable post-quantum key exchange on an older client", () => {
+  it("explains how to enable post-quantum key exchange on an older client and still allows a destination override", () => {
     const hint = describeKeyExchange(capabilities({ version: "9.5p2", postQuantumKex: [], postQuantumHostKeys: [] }));
     expect(hint.offered).toBe(false);
     expect(hint.text).toContain("OpenSSH 9.5p2 offers no post-quantum key exchange");
     expect(hint.text).toContain("9.9");
+    expect(hint.text).toMatch(/override/i);
   });
 
   it("reports that the browser build cannot inspect OpenSSH", () => {
     const hint = describeKeyExchange(null);
     expect(hint.offered).toBe(false);
     expect(hint.text).toContain("desktop app");
+    expect(hint.text).toMatch(/not .*destination|not definitive/i);
   });
 });

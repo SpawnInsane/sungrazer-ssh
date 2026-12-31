@@ -36,7 +36,7 @@ commands your `agent.md` allows, and an optional loopback MCP server shares the
 same terminal tools with external AI agent harnesses. The backend is Rust with
 Tauri 2 and the terminal front end is xterm.js.
 
-<p align="center"><img src="docs/media/hero.png" alt="Sungrazer SSH workspace: the device library on the left, a live SSH session to a lab server on the right, the workspace header with the layout picker, Active sessions, AI agent, Find, Tools and settings buttons, the Commands and Files rail on the right edge, and the PQ Safe security badge in the status bar" width="900"></p>
+<p align="center"><img src="docs/media/hero.png" alt="Sungrazer SSH workspace: the device library on the left, a live SSH session to a lab server on the right, the workspace header with the layout picker, Active sessions, AI agent, Find, Tools and settings buttons, the Commands and Files rail on the right edge, and the PQ Key Exchange security badge in the status bar" width="900"></p>
 
 ## Contents
 
@@ -59,9 +59,11 @@ Tauri 2 and the terminal front end is xterm.js.
    [releases page](https://github.com/SpawnInsane/sungrazer-ssh/releases): a
    setup `.exe` on Windows, a `.dmg` on macOS, an `.AppImage` on Linux.
 2. Put `ssh` and `sftp` on your `PATH`; on Windows enable the **OpenSSH Client**
-   optional feature if `ssh -V` fails. OpenSSH 9.9 or newer enables
-   post-quantum key exchange (the Windows inbox 9.5p2 has none; install
-   Win32-OpenSSH 9.9 or newer).
+   optional feature if `ssh -V` fails. Post-quantum key exchange depends on
+   what the installed OpenSSH client supports; the device editor shows the
+   available methods in a hint about the local client, not the destination
+   server, and every key-exchange option remains available as a per-destination
+   override.
 3. Open the app and pick **Express connect**, or save the device first with
    **Add device** so it appears in the library next time.
 
@@ -320,23 +322,43 @@ the transfer trust boundary.
 
 ## Security and credentials
 
-<p align="center"><img src="docs/media/pq-badge.png" alt="The status bar showing an open SSH session, the negotiated SHA2-256 hash algorithm with the teal PQ Safe badge, the disconnect action, and the open session count" width="820"></p>
+<p align="center"><img src="docs/media/pq-badge.png" alt="The status bar showing an open SSH session, the negotiated SHA2-256 hash algorithm with the teal PQ Key Exchange badge, the disconnect action, and the open session count" width="820"></p>
 
 - **Transport and the security badge.** SSH and SFTP delegate to the system
   OpenSSH client; Telnet, raw TCP, and serial consoles are built in and labelled
   **Unencrypted**. For SSH and SFTP the badge names the SHA algorithm in use
   (the per-packet MAC digest such as `SHA2-256-ETM`, otherwise the key exchange
   hash such as `SHA2-256`). Hover it for the encryption in each direction, key
-  exchange, and host key algorithm. It turns amber for CBC, 3DES, RC4, MD5, or
-  SHA-1, and teal with a **PQ Safe** line when a post-quantum hybrid key
-  exchange is negotiated; the tooltip marks a host key proved with ML-DSA as
-  post-quantum.
-- **Post-quantum key exchange.** OpenSSH 9.9 and newer prefer
-  `mlkem768x25519-sha256`, a hybrid of ML-KEM-768 with X25519, when the device
-  supports it. Each SSH device chooses **OpenSSH default**, **Post-quantum
-  preferred** (post-quantum methods first, classical fallback), or
-  **Post-quantum only** (refuse anything weaker). The Windows inbox client
-  (9.5p2) supports none, so install Win32-OpenSSH 9.9 or newer.
+  exchange, and host key algorithm. It turns amber for legacy algorithms (CBC,
+  3DES, RC4, MD5, or SHA-1) and teal with a **PQ Key Exchange** line when a
+  post-quantum hybrid key exchange is negotiated. That line reports the
+  negotiated key-exchange method — ML-KEM (for example
+  `mlkem768x25519-sha256`) or SNTRUP (`sntrup761x25519-sha512`) — not the
+  host signature or user authentication: the badge does not verify the host
+  signature, marks user authentication as unverified, and does not make either
+  one post-quantum. The tooltip reports key exchange and server authentication
+  (the negotiated host key algorithm, including ML-DSA) separately without
+  verifying the signature, and marks user authentication unverified.
+- **Post-quantum key exchange.** Each SSH device chooses **OpenSSH default**,
+  **Post-quantum preferred** (the client's post-quantum methods first, classical
+  fallback), or **Post-quantum only** (refuse anything weaker). The installed
+  local OpenSSH client decides which methods exist; the editor hint reflects
+  only that local client, not the destination server, and leaves every option
+  available as a per-destination override. For an explicit
+  policy, the app resolves the list with `ssh -G` for that specific destination
+  on SSH and SFTP connections, so the local OpenSSH configuration and `ssh -G`
+  view for that host are respected; the server is never asked for the list.
+  ML-KEM (`mlkem768x25519-sha256`) and SNTRUP
+  (`sntrup761x25519-sha512`) are distinct post-quantum hybrids, and the badge
+  reports whichever one OpenSSH negotiates. Legacy warnings (amber for CBC,
+  3DES, RC4, MD5, SHA-1) are separate from migration guidance for classical
+  key exchange and authentication. The tooltip adds a NIST deprecation
+  advisory for standalone Ed25519 and P-256 host signatures (including
+  certificate and security-key variants) and P-256 ECDH key exchange — not
+  their use as hybrid components, and not P-384, P-521, RSA-SHA2, ML-DSA, or
+  ML-KEM; see the
+  [NIST Crypto Transitions project](https://csrc.nist.gov/projects/crypto-transitions).
+  These advisories are migration guidance, not a compliance claim.
 - **Credentials.** Saved logins live in the operating system credential store:
   Keychain on macOS, Credential Manager on Windows, an unlocked Secret Service
   on Linux. A saved password works only for direct SSH or SFTP with an OpenSSH

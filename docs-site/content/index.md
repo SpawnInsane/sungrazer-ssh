@@ -55,7 +55,7 @@ It is built with [Tauri 2](https://v2.tauri.app/), a Rust backend, and an [xterm
 | Platforms | Windows x64, macOS universal, Linux x64 |
 | Transports | SSH, SFTP, Telnet, raw TCP, serial consoles, local shells |
 | File transfer | Browse remote folders, queue uploads and downloads with progress, resume and retry, and edit remote files with a diff and checksum-verified save-back from the File transfer pane |
-| Encryption | Whatever your OpenSSH client negotiates; post-quantum hybrids (`mlkem768x25519-sha256`) can be preferred or required per device |
+| Encryption | Whatever your OpenSSH client negotiates; post-quantum hybrids (ML-KEM such as `mlkem768x25519-sha256`, or sntrup761 `sntrup761x25519-sha512`) can be preferred or required per device |
 | Credentials | Operating system credential store via `SSH_ASKPASS` (Keychain, Credential Manager, Secret Service) |
 | Backups | JSON, redacted by default; optional passphrase-encrypted saved logins and AI agent settings |
 | Sync | End-to-end encrypted devices, saved logins, workspace settings, and optionally AI agent settings via cloud folder, WebDAV, or Sungrazer Sync |
