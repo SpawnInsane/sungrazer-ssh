@@ -32,6 +32,25 @@ function mapStripeSubscription(row) {
   };
 }
 
+function mapMfaFactor(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    accountId: row.account_id,
+    status: row.status,
+    secretCiphertext: row.secret_ciphertext,
+    emailVerified: Boolean(row.email_verified),
+    expiresAt: row.expires_at === null || row.expires_at === undefined ? null : Number(row.expires_at),
+    createdAt: Number(row.created_at),
+    confirmedAt: row.confirmed_at === null || row.confirmed_at === undefined ? null : Number(row.confirmed_at),
+    lastUsedStep: row.last_used_step === null || row.last_used_step === undefined
+      ? null
+      : Number(row.last_used_step),
+    version: Number(row.version),
+    recoveryBatchId: row.recovery_batch_id || null
+  };
+}
+
 export function createD1Storage(db) {
   return {
     async findAccountByKeyHash(keyHash) {
@@ -340,6 +359,177 @@ export function createD1Storage(db) {
         .bind(key, now, cutoff)
         .first();
       return Boolean(row && row.count <= max);
+    },
+    async createMfaEnrollment(factor, challenge) {
+      await db
+        .prepare("UPDATE mfa_factors SET status = 'superseded' WHERE account_id = ?1 AND status = 'pending'")
+        .bind(factor.accountId)
+        .run();
+      await db
+        .prepare(
+          'INSERT INTO mfa_factors (id, account_id, status, secret_ciphertext, email_verified, expires_at, created_at, confirmed_at, last_used_step, version, recovery_batch_id) ' +
+            'VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)'
+        )
+        .bind(
+          factor.id,
+          factor.accountId,
+          factor.status,
+          factor.secretCiphertext,
+          factor.emailVerified ? 1 : 0,
+          factor.expiresAt,
+          factor.createdAt,
+          factor.confirmedAt,
+          factor.lastUsedStep,
+          factor.version,
+          factor.recoveryBatchId
+        )
+        .run();
+      await db
+        .prepare(
+          'INSERT INTO mfa_email_challenges (token_hash, factor_id, account_id, expires_at, created_at, used) ' +
+            'VALUES (?1, ?2, ?3, ?4, ?5, 0)'
+        )
+        .bind(
+          challenge.tokenHash,
+          challenge.factorId,
+          challenge.accountId,
+          challenge.expiresAt,
+          challenge.createdAt
+        )
+        .run();
+      return factor;
+    },
+    async findMfaFactorById(id) {
+      const row = await db.prepare('SELECT * FROM mfa_factors WHERE id = ?1').bind(id).first();
+      return mapMfaFactor(row);
+    },
+    async findLatestMfaFactor(accountId) {
+      const row = await db
+        .prepare(
+          'SELECT * FROM mfa_factors WHERE account_id = ?1 ' +
+            "ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END, created_at DESC, rowid DESC LIMIT 1"
+        )
+        .bind(accountId)
+        .first();
+      return mapMfaFactor(row);
+    },
+    async findActiveMfaFactor(accountId) {
+      const row = await db
+        .prepare("SELECT * FROM mfa_factors WHERE account_id = ?1 AND status = 'active' LIMIT 1")
+        .bind(accountId)
+        .first();
+      return mapMfaFactor(row);
+    },
+    async verifyMfaEmailChallenge(tokenHash, factorId, accountId, now) {
+      const row = await db
+        .prepare(
+          'UPDATE mfa_email_challenges SET used = 1 ' +
+            'WHERE token_hash = ?1 AND factor_id = ?2 AND account_id = ?3 AND used = 0 AND expires_at > ?4 ' +
+            "AND EXISTS (SELECT 1 FROM mfa_factors WHERE id = ?2 AND account_id = ?3 AND status = 'pending' AND expires_at > ?4) " +
+            'RETURNING factor_id, account_id, expires_at'
+        )
+        .bind(tokenHash, factorId, accountId, now)
+        .first();
+      if (!row) return null;
+      return {
+        factorId: row.factor_id,
+        accountId: row.account_id,
+        expiresAt: Number(row.expires_at)
+      };
+    },
+    async markMfaEmailVerified(factorId, accountId, now) {
+      const row = await db
+        .prepare(
+          'UPDATE mfa_factors SET email_verified = 1, version = version + 1 ' +
+            "WHERE id = ?1 AND account_id = ?2 AND status = 'pending' AND expires_at > ?3 RETURNING *"
+        )
+        .bind(factorId, accountId, now)
+        .first();
+      return mapMfaFactor(row);
+    },
+    async deleteMfaEnrollment(factorId, accountId) {
+      await db
+        .prepare('DELETE FROM mfa_email_challenges WHERE factor_id = ?1 AND account_id = ?2')
+        .bind(factorId, accountId)
+        .run();
+      await db
+        .prepare("DELETE FROM mfa_factors WHERE id = ?1 AND account_id = ?2 AND status = 'pending'")
+        .bind(factorId, accountId)
+        .run();
+    },
+    async activateMfaFactorWithRecoveryCodes(params) {
+      const { factorId, accountId, expectedVersion, now, step, recoveryBatchId, recoveryCodeHashes } = params;
+      const cleanup = async () => {
+        try {
+          await db
+            .prepare('DELETE FROM mfa_recovery_codes WHERE batch_id = ?1')
+            .bind(recoveryBatchId)
+            .run();
+        } catch {
+          // Best effort cleanup; orphaned codes stay unusable without an active batch.
+        }
+      };
+      try {
+        for (const codeHash of recoveryCodeHashes) {
+          await db
+            .prepare(
+              'INSERT INTO mfa_recovery_codes (code_hash, factor_id, account_id, batch_id, used, created_at) ' +
+                'VALUES (?1, ?2, ?3, ?4, 0, ?5)'
+            )
+            .bind(codeHash, factorId, accountId, recoveryBatchId, now)
+            .run();
+        }
+        const row = await db
+          .prepare(
+            "UPDATE mfa_factors SET status = 'active', confirmed_at = ?1, last_used_step = ?2, " +
+              'recovery_batch_id = ?3, version = version + 1 ' +
+              "WHERE id = ?4 AND account_id = ?5 AND status = 'pending' AND email_verified = 1 AND expires_at > ?1 AND version = ?6 " +
+              "AND NOT EXISTS (SELECT 1 FROM mfa_factors f2 WHERE f2.account_id = ?5 AND f2.status = 'active') " +
+              'RETURNING *'
+          )
+          .bind(now, step, recoveryBatchId, factorId, accountId, expectedVersion)
+          .first();
+        if (!row) {
+          await cleanup();
+          return null;
+        }
+        return mapMfaFactor(row);
+      } catch {
+        await cleanup();
+        return null;
+      }
+    },
+    async consumeMfaTotpStep(factorId, accountId, expectedVersion, step) {
+      const row = await db
+        .prepare(
+          'UPDATE mfa_factors SET last_used_step = ?1, version = version + 1 ' +
+            "WHERE id = ?2 AND account_id = ?3 AND status = 'active' AND version = ?4 " +
+            'AND (last_used_step IS NULL OR last_used_step < ?1) RETURNING *'
+        )
+        .bind(step, factorId, accountId, expectedVersion)
+        .first();
+      return mapMfaFactor(row);
+    },
+    async consumeMfaRecoveryCode(codeHash, accountId) {
+      const consumed = await db
+        .prepare(
+          'UPDATE mfa_recovery_codes SET used = 1 ' +
+            'WHERE code_hash = ?1 AND account_id = ?2 AND used = 0 ' +
+            'AND EXISTS (SELECT 1 FROM mfa_factors WHERE mfa_factors.id = mfa_recovery_codes.factor_id ' +
+            "AND mfa_factors.account_id = ?2 AND mfa_factors.status = 'active' " +
+            'AND mfa_factors.recovery_batch_id = mfa_recovery_codes.batch_id) ' +
+            'RETURNING factor_id'
+        )
+        .bind(codeHash, accountId)
+        .first();
+      if (!consumed) return null;
+      const row = await db
+        .prepare(
+          "UPDATE mfa_factors SET version = version + 1 WHERE id = ?1 AND account_id = ?2 AND status = 'active' RETURNING *"
+        )
+        .bind(consumed.factor_id, accountId)
+        .first();
+      return mapMfaFactor(row);
     }
   };
 }

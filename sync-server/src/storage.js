@@ -8,6 +8,9 @@ export class InMemoryStorage {
     this.stripeSubscriptions = new Map(); // id -> subscription
     this.recoveryTokens = new Map(); // tokenHash -> token
     this.rateLimits = new Map(); // key -> { windowStart, count }
+    this.mfaFactors = new Map(); // factor id -> factor
+    this.mfaEmailChallenges = new Map(); // tokenHash -> challenge
+    this.mfaRecoveryCodes = new Map(); // codeHash -> recovery code
   }
 
   async findAccountByKeyHash(keyHash) {
@@ -187,5 +190,165 @@ export class InMemoryStorage {
     if (entry.count >= max) return false;
     entry.count += 1;
     return true;
+  }
+
+  async createMfaEnrollment(factor, challenge) {
+    for (const existing of this.mfaFactors.values()) {
+      if (existing.accountId === factor.accountId && existing.status === 'pending') {
+        existing.status = 'superseded';
+      }
+    }
+    this.mfaFactors.set(factor.id, factor);
+    this.mfaEmailChallenges.set(challenge.tokenHash, challenge);
+    return { ...factor };
+  }
+
+  async findMfaFactorById(id) {
+    const factor = this.mfaFactors.get(id);
+    return factor ? { ...factor } : null;
+  }
+
+  async findLatestMfaFactor(accountId) {
+    let latest = null;
+    for (const factor of this.mfaFactors.values()) {
+      if (factor.accountId !== accountId) continue;
+      if (!latest) {
+        latest = factor;
+        continue;
+      }
+      const rank = (value) => (value.status === 'active' ? 0 : value.status === 'pending' ? 1 : 2);
+      const better = rank(factor) < rank(latest)
+        || (rank(factor) === rank(latest) && factor.createdAt > latest.createdAt);
+      if (better) latest = factor;
+    }
+    return latest ? { ...latest } : null;
+  }
+
+  async findActiveMfaFactor(accountId) {
+    for (const factor of this.mfaFactors.values()) {
+      if (factor.accountId === accountId && factor.status === 'active') return { ...factor };
+    }
+    return null;
+  }
+
+  async verifyMfaEmailChallenge(tokenHash, factorId, accountId, now) {
+    const challenge = this.mfaEmailChallenges.get(tokenHash);
+    if (
+      !challenge ||
+      challenge.used ||
+      challenge.factorId !== factorId ||
+      challenge.accountId !== accountId ||
+      challenge.expiresAt <= now
+    ) {
+      return null;
+    }
+    const factor = this.mfaFactors.get(factorId);
+    if (
+      !factor ||
+      factor.accountId !== accountId ||
+      factor.status !== 'pending' ||
+      !(factor.expiresAt > now)
+    ) {
+      return null;
+    }
+    challenge.used = true;
+    return { factorId: challenge.factorId, accountId: challenge.accountId, expiresAt: challenge.expiresAt };
+  }
+
+  async markMfaEmailVerified(factorId, accountId, now) {
+    const factor = this.mfaFactors.get(factorId);
+    if (
+      !factor ||
+      factor.accountId !== accountId ||
+      factor.status !== 'pending' ||
+      !(factor.expiresAt > now)
+    ) {
+      return null;
+    }
+    factor.emailVerified = true;
+    factor.version += 1;
+    return { ...factor };
+  }
+
+  async deleteMfaEnrollment(factorId, accountId) {
+    for (const [tokenHash, challenge] of this.mfaEmailChallenges.entries()) {
+      if (challenge.factorId === factorId && challenge.accountId === accountId) {
+        this.mfaEmailChallenges.delete(tokenHash);
+      }
+    }
+    const factor = this.mfaFactors.get(factorId);
+    if (factor && factor.accountId === accountId && factor.status === 'pending') {
+      this.mfaFactors.delete(factorId);
+    }
+  }
+
+  async activateMfaFactorWithRecoveryCodes(params) {
+    const { factorId, accountId, expectedVersion, now, step, recoveryBatchId, recoveryCodeHashes } = params;
+    const factor = this.mfaFactors.get(factorId);
+    if (
+      !factor ||
+      factor.accountId !== accountId ||
+      factor.status !== 'pending' ||
+      !factor.emailVerified ||
+      !(factor.expiresAt > now) ||
+      factor.version !== expectedVersion
+    ) {
+      return null;
+    }
+    for (const other of this.mfaFactors.values()) {
+      if (other.accountId === accountId && other.status === 'active' && other.id !== factorId) return null;
+    }
+    for (const codeHash of recoveryCodeHashes) {
+      if (this.mfaRecoveryCodes.has(codeHash)) return null;
+    }
+    for (const codeHash of recoveryCodeHashes) {
+      this.mfaRecoveryCodes.set(codeHash, {
+        codeHash,
+        factorId,
+        accountId,
+        batchId: recoveryBatchId,
+        used: false,
+        createdAt: now
+      });
+    }
+    factor.status = 'active';
+    factor.confirmedAt = now;
+    factor.lastUsedStep = step;
+    factor.recoveryBatchId = recoveryBatchId;
+    factor.version += 1;
+    return { ...factor };
+  }
+
+  async consumeMfaTotpStep(factorId, accountId, expectedVersion, step) {
+    const factor = this.mfaFactors.get(factorId);
+    if (
+      !factor ||
+      factor.accountId !== accountId ||
+      factor.status !== 'active' ||
+      factor.version !== expectedVersion ||
+      !(factor.lastUsedStep === null || factor.lastUsedStep === undefined || factor.lastUsedStep < step)
+    ) {
+      return null;
+    }
+    factor.lastUsedStep = step;
+    factor.version += 1;
+    return { ...factor };
+  }
+
+  async consumeMfaRecoveryCode(codeHash, accountId) {
+    const code = this.mfaRecoveryCodes.get(codeHash);
+    if (!code || code.accountId !== accountId || code.used) return null;
+    const factor = this.mfaFactors.get(code.factorId);
+    if (
+      !factor ||
+      factor.accountId !== accountId ||
+      factor.status !== 'active' ||
+      factor.recoveryBatchId !== code.batchId
+    ) {
+      return null;
+    }
+    code.used = true;
+    factor.version += 1;
+    return { ...factor };
   }
 }

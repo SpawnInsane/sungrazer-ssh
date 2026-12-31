@@ -37,6 +37,14 @@ The Worker is plain ES modules and the test suite injects an in-memory storage a
 
 ## Deployment
 
+### Staged MFA infrastructure
+
+Keep `MFA_ENABLED` set to `"false"`. There are no public MFA routes yet. The flag alone does not secure document access, billing or account resets. No desktop update is required for this migration.
+
+For an existing database, apply `migrations/0003-mfa-foundation.sql` after earlier migrations before testing the internal service. New databases include these tables in `schema.sql`. For isolated service tests, set `MFA_ENABLED` to `"true"` and supply `MFA_ENCRYPTION_KEY` as a dedicated secret (32 random bytes encoded as unpadded base64url). Never commit it or reuse an account key. Preserve this key: replacing it without re-encrypting stored authenticator secrets makes them unreadable.
+
+The caller must authenticate the account, obtain its verified contact address and client IP from trusted sources, and supply email delivery. Store only encrypted authenticator secrets and hashes of email challenges and recovery codes. Never log setup material or verification responses.
+
 1. `wrangler d1 create sungrazer-sync`, then copy the database id into a `[[d1_databases]]` block in `wrangler.toml` with `binding = "DB"` and `database_name = "sungrazer-sync"`.
 2. Apply the schema: `wrangler d1 execute sungrazer-sync --remote --file=schema.sql`. For an existing deployment created before claim-token and rate-limit support, apply the migration instead: `wrangler d1 execute sungrazer-sync --remote --file=migrations/0002-claim-token-and-rate-limits.sql`. Do this before deploying the updated Worker; the new code reads `checkout_sessions.claim_token_hash` and writes `rate_limits`.
 3. Set secrets: `wrangler secret put ADMIN_TOKEN`, `STRIPE_API_KEY`, `STRIPE_WEBHOOK_SECRET`, `RESEND_API_KEY`.
