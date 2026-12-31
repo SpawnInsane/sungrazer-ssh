@@ -444,6 +444,8 @@ Read the full [security model](https://docs.sungrazer.dev/security) and [SECURIT
 
 ## Sync and backups
 
+On a computer authorized with hosted Sync MFA, open **Settings → Sync → Recent security activity** to review the last 30 days of changes (up to 50 events). Security alerts go to the account email address. These features are staged with the MFA rollout.
+
 **Settings → Sync** is off until you set it up. It keeps devices, optionally
 saved logins, workspace settings and data, and optionally AI agent settings and
 API keys in step across computers. Everything is encrypted before upload.
@@ -460,6 +462,42 @@ changed `agent.md` policy waits in **Settings → AI Agent**. Local backups of
 `sync/backups/`; conflicting local edits stay encrypted under `sync/conflicts/`.
 Losing both passphrase and recovery code is unrecoverable. **Disconnect**
 removes sync keys while keeping the local library, logins, and settings.
+
+Sungrazer Sync accounts can also enable authenticator-app MFA where the relay
+turns it on. MFA is staged behind two server switches that are off by default;
+there is no production rollout yet and both remain off in production. Before
+the service enables them, MFA must pass end-to-end staging acceptance and a
+rollback rehearsal on an isolated staging account; the production desktop
+build continues to send MFA requests only to the Sungrazer Sync server. In
+**Settings → Sync**, **Set up MFA** asks for the account key, emails a
+confirmation code to the account address, renders a QR code locally (plus a
+manual key), verifies a six-digit code, and shows ten one-time recovery codes
+once. Confirmation does not sign the computer in: use **Sign in with MFA** with
+an authenticator or recovery code to authorize it, then create or join the
+sync with that authorization instead of the account key. The authorization is
+kept in memory, is single-use, expires after five minutes, and only works with
+the Sungrazer Sync server. MFA applies to Sungrazer Sync only; cloud-folder and
+WebDAV sync are unchanged. If this computer is already connected with the
+account key when MFA is turned on, the relay stops accepting that key for sync:
+disconnect sync, then set up sync again and choose **Sign in with MFA**. MFA
+recovery codes only authorize a sign-in; they are separate from the sync
+recovery code and cannot decrypt data.
+
+On the hosted Sungrazer Sync service, a computer signed in with MFA can manage
+**Signed-in devices**: revoke one computer, sign out every other device, or
+sign out this device and disconnect sync here. Revoking stops a computer from
+syncing but deletes no synced data or encrypted file. **Regenerate recovery
+codes** and **Turn off MFA** need the account key plus a fresh authenticator or
+MFA recovery code; turning off MFA signs out every device including this
+computer and disconnects sync while leaving the account key unchanged. If the
+account key is lost with MFA on, reset it at
+`https://sync.sungrazer.dev/recover.html` with the emailed link plus a fresh
+authenticator or MFA recovery code — no old account key is needed — and the
+reset keeps MFA on and signs out every device. Opening the hosted billing
+portal with MFA on also needs a fresh authenticator or MFA recovery code; the
+billing provider's own portal pages and emailed sign-in link are outside
+Sungrazer Sync and not protected by its MFA. Device and MFA management, reset
+and hosted billing step-up fail closed while the server switches are off.
 
 See the [sync guide](https://docs.sungrazer.dev/sync) and
 [SECURITY.md](SECURITY.md) for the encryption and merge details.

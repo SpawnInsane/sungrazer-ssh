@@ -86,6 +86,7 @@
   --welcome-glow: #102e2c;
   --dot: #8192a5;
   --code-bg: #162233;
+  --qr-bg: #ffffff;
   --focus-ring: #6be6b7;
   --command-color-red: #ff9c9c;
   --command-color-orange: #ffbe7d;
@@ -165,6 +166,7 @@
   --welcome-glow: rgba(12, 107, 82, .18);
   --dot: #7b8ea3;
   --code-bg: #e8eef6;
+  --qr-bg: #ffffff;
   --focus-ring: #0c6b52;
   --command-color-red: #b42318;
   --command-color-orange: #a84a00;
@@ -1547,6 +1549,7 @@ dialog::backdrop { background: var(--backdrop); }
 #sync-status-area { display: grid; gap: 12px; }
 .sync-status-summary { margin: 0; font-size: 13px; line-height: 1.5; white-space: pre-line; }
 .sync-field-group { display: grid; gap: 10px; }
+.sync-mfa-actions { margin-top: 0; }
 .sync-action-group {
   display: grid;
   gap: 7px;
@@ -1557,8 +1560,108 @@ dialog::backdrop { background: var(--backdrop); }
 }
 .sync-action-group legend { padding: 0 5px; color: var(--muted); font-size: 12px; font-weight: 650; }
 .sync-action-group .settings-check { font-weight: 500; }
+.sync-action-group .settings-check input[type="radio"] {
+  flex: none;
+  width: auto;
+  height: auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
 .sync-form .settings-field .inline-controls { margin-top: 0; }
 #sync-recovery-code-value { font-variant-numeric: tabular-nums; letter-spacing: 0.03em; }
+.sync-mfa-dialog { width: min(500px, calc(100vw - 32px)); }
+.sync-mfa-dialog .button:disabled { opacity: .5; cursor: default; }
+.sync-mfa-step { display: grid; gap: 12px; }
+.sync-mfa-step[hidden] { display: none; }
+.sync-mfa-step > p { margin: 0; color: var(--text-soft); font-size: 13px; line-height: 1.5; }
+.sync-mfa-qr { display: flex; justify-content: center; }
+.sync-mfa-qr svg { width: 210px; height: 210px; padding: 8px; background: var(--qr-bg); border-radius: 8px; }
+.sync-mfa-manual-key {
+  display: block;
+  padding: 9px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--field);
+  color: var(--text-strong);
+  font: 13px/1.4 ui-monospace, monospace;
+  letter-spacing: 0.08em;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.sync-mfa-recovery-codes {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--field);
+  color: var(--text-strong);
+  font: 12.5px/1.65 ui-monospace, monospace;
+  letter-spacing: 0.05em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.sync-account-area { display: grid; gap: 18px; margin-top: 4px; }
+.sync-account-area[hidden] { display: none; }
+.sync-account-section {
+  display: grid;
+  gap: 9px;
+  padding: 12px 13px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--field);
+}
+.sync-account-section h4 { margin: 0; font-size: 13px; font-weight: 650; }
+.sync-account-section > .settings-note { margin: 0; }
+.sync-section-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.sync-section-header h4 { margin: 0; }
+.sync-devices-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
+.sync-devices-list:empty { display: none; }
+.sync-device {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel, transparent);
+}
+.sync-device-info { display: grid; gap: 2px; min-width: 0; }
+.sync-device-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.sync-device-name { font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+.sync-device-current {
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 600;
+}
+.sync-device-meta { color: var(--text-soft); font-size: 12px; line-height: 1.4; }
+.sync-device .button { flex: none; }
+.sync-device-actions { margin-top: 0; }
+.sync-activity-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
+.sync-activity-list:empty { display: none; }
+.sync-activity {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel, transparent);
+}
+.sync-activity-label { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.sync-activity-time { color: var(--text-soft); font-size: 12px; line-height: 1.4; white-space: nowrap; }
+.sync-account-note { white-space: pre-line; }
+#sync-account-note { margin: 0 0 12px; }
+#sync-mfa-manage-recovery-codes[hidden] { display: none; }
+.sync-form .sync-account-section .inline-controls { margin-top: 0; }
 /* AI agent settings pane */
 .agent-egress-notice {
   margin: 0;
