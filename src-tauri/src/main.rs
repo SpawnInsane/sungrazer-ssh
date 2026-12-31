@@ -25,6 +25,7 @@ mod mcp;
 mod platform;
 mod post_quantum;
 mod profiles;
+mod session_login;
 mod settings_export;
 mod sftp;
 mod ssh;
@@ -70,6 +71,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(ssh::Sessions::default())
         .manage(sftp::Transfers::default())
+        .manage(session_login::LoginPrompts::default())
         .setup(|app| {
             let directory = app.path().app_data_dir()?;
             // Diagnostics come first so a failure in the steps below is on
@@ -123,7 +125,10 @@ fn main() {
             profiles::import_profiles,
             vault::list_credentials,
             vault::save_credential,
+            vault::save_session_login,
             vault::delete_credential,
+            session_login::answer_session_prompt,
+            session_login::forget_login_memory,
             agent::agent_status,
             agent::agent_save_provider,
             agent::agent_delete_provider,

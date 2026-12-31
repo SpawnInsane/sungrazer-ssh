@@ -513,6 +513,7 @@ export async function startSession(
   serial: SerialOptions | null,
   useVault: boolean,
   profileId: string | null,
+  loginMemory: string | null,
   size: TerminalSize,
   onEvent: (event: SessionEvent) => void,
 ): Promise<string> {
@@ -522,7 +523,7 @@ export async function startSession(
   if (kind === "telnet" || kind === "raw") {
     return invoke("start_network_session", { options: { endpoint, kind }, ...size, output });
   }
-  return invoke("start_session", { endpoint, kind, useVault, profileId, ...size, output });
+  return invoke("start_session", { endpoint, kind, useVault, profileId, loginMemory, ...size, output });
 }
 
 export function listSerialPorts(): Promise<string[]> {
@@ -1024,6 +1025,43 @@ export interface SftpAuthPrompt {
   prompt: string;
   /** True for a hidden password-style response; false for a visible prompt such as an OTP. */
   secret: boolean;
+}
+
+export interface SessionAuthPrompt {
+  id: string;
+  host: string;
+  username: string;
+  prompt: string;
+  secret: boolean;
+  rememberable: boolean;
+  savable: boolean;
+  profileId: string | null;
+}
+
+export interface SavedSessionLogin {
+  credentialId: string;
+  name: string;
+  profiles: Profile[];
+}
+
+export function answerSessionPrompt(promptId: string, answer: string | null, remember: boolean): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  return invoke("answer_session_prompt", { promptId, answer, remember });
+}
+
+export function forgetLoginMemory(memoryId: string): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  return invoke("forget_login_memory", { memoryId });
+}
+
+export async function saveSessionLogin(fields: {
+  profileId: string | null;
+  name: string;
+  username: string;
+  password: string;
+}): Promise<SavedSessionLogin> {
+  if (!isTauri()) throw new Error("Open the desktop app to save a login.");
+  return invoke("save_session_login", fields);
 }
 
 export type SftpEntryKind = "file" | "directory" | "symlink" | "other";

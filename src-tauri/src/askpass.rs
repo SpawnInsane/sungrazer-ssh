@@ -73,6 +73,7 @@ pub fn attach(
     prompt_host: &str,
     password: Zeroizing<String>,
     confirm_host_key: HostKeyConfirmation,
+    prompt_answer: Option<PromptAnswer>,
 ) -> Result<Askpass, String> {
     attach_to(
         command,
@@ -80,7 +81,7 @@ pub fn attach(
         prompt_host,
         password,
         confirm_host_key,
-        None,
+        prompt_answer,
     )
 }
 
@@ -133,10 +134,7 @@ fn attach_to<C: Environment>(
     command.remove_env("SSH_ASKPASS_PROMPT");
     command.set_env(PORT, &port.to_string());
     command.set_env(TOKEN, &token);
-    let expected = format!(
-        "{prompt_user}@{}'s password:",
-        prompt_host.to_ascii_lowercase()
-    );
+    let expected = expected_password_prompt(prompt_user, prompt_host);
     command.set_env(PROMPT, &expected);
     if prompt_answer.is_some() {
         command.set_env(ANY_PROMPT, "1");
@@ -292,6 +290,21 @@ fn matches_token(presented: &[u8; TOKEN_SIZE], expected: &[u8]) -> bool {
 
 fn matches_prompt(prompt: &str, expected: &str, has_hint: bool) -> bool {
     !has_hint && prompt.trim_end() == expected
+}
+
+/// The exact OpenSSH direct password prompt for `user` at `host`.
+fn expected_password_prompt(user: &str, host: &str) -> String {
+    format!("{user}@{}'s password:", host.to_ascii_lowercase())
+}
+
+/// Whether an askpass prompt is OpenSSH's direct password prompt for this
+/// connection (no hint and the exact `user@host's password:` wording).
+pub(crate) fn is_direct_password_prompt(prompt: &str, hint: u8, user: &str, host: &str) -> bool {
+    matches_prompt(
+        prompt,
+        &expected_password_prompt(user, host),
+        hint != 0,
+    )
 }
 
 fn is_host_key_prompt(prompt: &str) -> bool {
@@ -521,5 +534,41 @@ mod tests {
             false
         ));
         assert!(!matches_prompt(expected, expected, true));
+    }
+
+    #[test]
+    fn only_the_direct_password_prompt_is_rememberable() {
+        assert!(is_direct_password_prompt(
+            "operator@core.example's password: ",
+            0,
+            "operator",
+            "Core.Example"
+        ));
+        // An echo or confirmation hint never counts as the account password.
+        assert!(!is_direct_password_prompt(
+            "operator@core.example's password:",
+            2,
+            "operator",
+            "core.example"
+        ));
+        assert!(!is_direct_password_prompt(
+            "operator@core.example's password:",
+            1,
+            "operator",
+            "core.example"
+        ));
+        // Keyboard-interactive and passphrase prompts are different prompts.
+        assert!(!is_direct_password_prompt(
+            "Password:",
+            0,
+            "operator",
+            "core.example"
+        ));
+        assert!(!is_direct_password_prompt(
+            "Enter passphrase for key '/k':",
+            0,
+            "operator",
+            "core.example"
+        ));
     }
 }
