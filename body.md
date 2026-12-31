@@ -26,3 +26,4 @@
 - Fixed missing password options for `(user@host) Password:` prompts. **Save password for this session** remembers the password for reconnects without changing other devices that share a login.
 - Keyword highlighting now recognises SSH software identifiers whose first word matches a command name, and renaming or moving a folder no longer overwrites an existing keyword assignment at the destination.
 - Keyword `.ini` exports preserve embedded quotes and literal backslashes using quoted fields that can be reimported.
+- Folder keyword assignments are saved at their new paths only after a move or rename succeeds.
