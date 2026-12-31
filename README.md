@@ -276,7 +276,8 @@ See the [device library guide](https://docs.sungrazer.dev/devices) for import fi
   forces it and `SUNGRAZER_LOG=off` disables the log.
 - **Keyword highlighting and known hosts.** **Settings → Keyword highlighting**
   keeps named sets with colour, style, case sensitivity, and regular-expression
-  rules. Import a `.ini` list named for the vendor or operating system.
+  rules. Five built-in device profiles work without importing any files.
+  For other devices, import an `.ini` list named for the vendor or operating system.
   Remote sessions automatically match the SSH software identifier or login
   banner against set names and detection terms, regardless of folder.
   Right-click a device or folder and choose **Edit keywords…** only to

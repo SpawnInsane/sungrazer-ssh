@@ -2,11 +2,16 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KeywordRule, KeywordSet } from "./highlight";
 import { highlightText } from "./highlight";
 import {
+  createBuiltInKeywordSets,
+  builtInKeywordProfiles,
+} from "./keyword-defaults";
+import {
   findImportedKeywordSet,
   formatDetectionTerms,
   formatRules,
   importedKeywordSet,
   keywordFileStem,
+  KeywordStore,
   keywords,
   parseDetectionTerms,
   parseRules,
@@ -161,6 +166,89 @@ describe("scoped keyword rule selection", () => {
     // Selected set's green rule wins over the global red rule for the same text.
     expect(output).toContain("\u001b[38;2;0;255;0mERROR");
     expect(output).not.toContain("\u001b[38;2;255;0;0mERROR");
+  });
+});
+
+describe("bundled keyword defaults", () => {
+  const neutralIni = (name: string) => [
+    'D:"Match Case"=00000000',
+    'D:"Regex Line Mode"=00000000',
+    `S:"List Name"=${name}`,
+    'Z:"Keyword List V3"=00000001',
+    ' "ALPHA",0000ffff,00000002,00000002',
+  ].join("\r\n");
+  const bundled = createBuiltInKeywordSets(Object.fromEntries(
+    builtInKeywordProfiles.map((profile) => [
+      `./keyword-defaults/${profile.name}.ini`,
+      neutralIni(profile.name),
+    ]),
+  ));
+  const freshStore = () => new KeywordStore(() => bundled);
+
+  it("loads defaults on a fresh store without writing or enabling them globally", () => {
+    const set = vi.spyOn(localStorage, "setItem");
+    const store = freshStore();
+    const names = store.sets.map((entry) => entry.name);
+    expect(names).toEqual(["Juniper", "Nokia", "Adtran", "Cisco", "Arista"]);
+    expect(store.sets.every((entry) => !entry.enabled)).toBe(true);
+    expect(store.rules()).toEqual([]);
+    expect(set).not.toHaveBeenCalled();
+    expect(storage.has("sungrazer-ssh-keywords-v1")).toBe(false);
+  });
+
+  it("adds defaults to an upgraded store without touching user sets", () => {
+    const userSet: KeywordSet = {
+      id: "user",
+      name: "My words",
+      enabled: true,
+      rules: [rule("ERROR", "#ff0000")],
+    };
+    storage.set("sungrazer-ssh-keywords-v1", JSON.stringify([userSet]));
+    const store = freshStore();
+    expect(store.sets[0]).toEqual(userSet);
+    expect(store.sets).toHaveLength(6);
+    expect(store.sets.slice(1).every((entry) => entry.id.startsWith("builtin-"))).toBe(true);
+    expect(store.rules().map((entry) => entry.pattern)).toEqual(["ERROR"]);
+    expect(JSON.parse(storage.get("sungrazer-ssh-keywords-v1")!)).toEqual([userSet]);
+  });
+
+  it("keeps an equivalent user set or alias instead of adding a duplicate default", () => {
+    const userSet: KeywordSet = {
+      id: "mine",
+      name: "My Juniper list",
+      enabled: false,
+      rules: [rule("MINE", "#112233")],
+      detectionTerms: ["Junos"],
+    };
+    storage.set("sungrazer-ssh-keywords-v1", JSON.stringify([userSet]));
+    const store = freshStore();
+    expect(store.sets.filter((entry) => entry.name === "Juniper")).toHaveLength(0);
+    expect(store.sets.find((entry) => entry.id === "mine")).toEqual(userSet);
+    expect(store.sets).toHaveLength(5);
+  });
+
+  it("does not resurrect a deleted default after reload or sync", () => {
+    const store = freshStore();
+    store.replace(store.sets.filter((entry) => entry.id !== "builtin-cisco"));
+    expect(store.sets.some((entry) => entry.name === "Cisco")).toBe(false);
+
+    store.reload();
+    expect(store.sets.some((entry) => entry.name === "Cisco")).toBe(false);
+    expect(store.sets.map((entry) => entry.name)).toEqual(["Juniper", "Nokia", "Adtran", "Arista"]);
+
+    // A synced copy of the same workspace data carries the sentinel with it.
+    const synced = storage.get("sungrazer-ssh-keywords-v1")!;
+    storage.clear();
+    storage.set("sungrazer-ssh-keywords-v1", synced);
+    store.reload();
+    expect(store.sets.some((entry) => entry.name === "Cisco")).toBe(false);
+  });
+
+  it("does not re-add defaults after the user removes every set", () => {
+    const store = freshStore();
+    store.replace([]);
+    store.reload();
+    expect(store.sets).toEqual([]);
   });
 });
 

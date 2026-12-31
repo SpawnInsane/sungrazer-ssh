@@ -1,7 +1,14 @@
 import type { KeywordChoice } from "./device-library";
 import { emptyKeywordSet, regexSafetyError, type KeywordRule, type KeywordSet } from "./highlight";
+import {
+  builtInKeywordSets,
+  formatKeywordStore,
+  KEYWORD_DEFAULTS_VERSION,
+  mergeBuiltInKeywordSets,
+  parseKeywordStore,
+} from "./keyword-defaults";
 import { formatKeywordIni, parseKeywordIni, type KeywordIniList } from "./keyword-ini";
-import { keys, readStored } from "./workspace";
+import { keys } from "./workspace";
 import { noteWorkspaceSettingChanged } from "./workspace-sync";
 
 function ruleKey(rule: KeywordRule) {
@@ -18,21 +25,26 @@ function ruleKey(rule: KeywordRule) {
 }
 
 /** Keyword sets shared by every open terminal. */
-class KeywordStore {
+export class KeywordStore {
   private loaded: KeywordSet[] | null = null;
+
+  constructor(private readonly defaults: () => readonly KeywordSet[] = builtInKeywordSets) {}
 
   get sets(): KeywordSet[] {
     if (!this.loaded) {
-      const stored = readStored<KeywordSet[]>(keys.keywords, []);
-      this.loaded = Array.isArray(stored)
-        ? stored.filter((set) => set && typeof set.name === "string" && Array.isArray(set.rules))
-        : [];
+      const raw = localStorage.getItem(keys.keywords);
+      const { sets, defaultsVersion } = parseKeywordStore(raw);
+      // Merge bundled profiles in memory on first read of a fresh or upgraded
+      // store; only an explicit save/replace persists the defaults sentinel.
+      this.loaded = defaultsVersion >= KEYWORD_DEFAULTS_VERSION
+        ? sets
+        : mergeBuiltInKeywordSets(sets, this.defaults());
     }
     return this.loaded;
   }
 
   save() {
-    localStorage.setItem(keys.keywords, JSON.stringify(this.sets));
+    localStorage.setItem(keys.keywords, formatKeywordStore(this.sets, KEYWORD_DEFAULTS_VERSION));
     noteWorkspaceSettingChanged();
   }
 

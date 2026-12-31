@@ -85,7 +85,7 @@ Click the **Commands** rail on the right edge (or press `Alt+J`) to open the **C
 
 ## Keyword highlighting and known hosts
 
-**Automatic detection is the default.** Keep devices grouped by customer, site or role. Under **Settings → Keyword highlighting**, import a separate `.ini` list for each device family. Use a distinctive vendor or operating system name for each set. If the device advertises a different software name, add it as a detection term. Leave these sets out of the global defaults; enable only shared rules such as warnings globally.
+**Automatic detection is the default.** Keep devices grouped by customer, site or role. Five built-in profiles are ready to use: Juniper, Nokia, Adtran, Cisco and Arista. Under **Settings → Keyword highlighting**, edit their detection aliases or import a separate `.ini` list for another device family. Use a distinctive vendor or operating system name for each set. If the device advertises a different software name, add it as a detection term. Leave these sets out of the global defaults; enable only shared rules such as warnings globally.
 
 On connection, Sungrazer checks the SSH software identifier when available and early terminal output for a matching banner. It sends no discovery commands. A match adds the selected set ahead of global rules. If the device hides its identity or the evidence is ambiguous, global rules remain in effect. Detection is independent for each connection and starts over on reconnect. Local shells use global rules.
 
