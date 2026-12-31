@@ -3,8 +3,11 @@
 //!
 //! `agent.json` holds non-secret metadata only. API keys live under the
 //! [`AGENT_SERVICE`] credential-store service with the profile id as the
-//! account name, so a settings file never carries a secret.
+//! account name, so a settings file never carries a secret. `agent.md`, beside
+//! it, holds the instructions and command policy.
 
+use crate::agent_policy::{AgentPolicy, INSTRUCTIONS_TEMPLATE};
+use crate::agent_provider::{self, ProviderTestOutcome};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
@@ -22,7 +25,10 @@ use zeroize::Zeroizing;
 pub(crate) const AGENT_SERVICE: &str = "dev.sungrazer.ssh.agent";
 
 const FILE_NAME: &str = "agent.json";
+const INSTRUCTIONS_FILE_NAME: &str = "agent.md";
 const DOCUMENT_VERSION: u32 = 1;
+const MAX_INSTRUCTIONS_BYTES: usize = 64 * 1024;
+const OVERSIZED_INSTRUCTIONS: &str = "The instructions file is larger than the 64 KiB limit.";
 const LOG_TARGET: &str = "agent";
 
 /// Wire schema a provider profile speaks.
@@ -214,6 +220,77 @@ impl AgentStore {
 
     pub(crate) fn clear_api_key(&self, id: Uuid) -> Result<(), String> {
         delete_api_key(id)
+    }
+
+    /// Path of the instructions file beside `agent.json`.
+    pub(crate) fn instructions_path(&self) -> PathBuf {
+        self.directory.join(INSTRUCTIONS_FILE_NAME)
+    }
+
+    /// Read the instructions file. Missing is `Ok(None)`; an unreadable,
+    /// non-UTF-8 or oversized file is an error.
+    pub(crate) fn read_instructions(&self) -> Result<Option<String>, String> {
+        let result = match fs::read(self.instructions_path()) {
+            Ok(bytes) if bytes.len() > MAX_INSTRUCTIONS_BYTES => {
+                Err(OVERSIZED_INSTRUCTIONS.to_string())
+            }
+            Ok(bytes) => String::from_utf8(bytes)
+                .map(Some)
+                .map_err(|_| "The instructions file is not valid UTF-8 text.".to_string()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(format!("Could not read the instructions file: {err}")),
+        };
+        if let Err(message) = &result {
+            crate::diagnostics::error(LOG_TARGET, message);
+        }
+        result
+    }
+
+    /// Validate and atomically replace the instructions file. A rejected
+    /// policy leaves the previous file untouched.
+    pub(crate) fn write_instructions(&self, text: &str) -> Result<(), String> {
+        if text.len() > MAX_INSTRUCTIONS_BYTES {
+            return Err(OVERSIZED_INSTRUCTIONS.into());
+        }
+        AgentPolicy::parse(text).map_err(|error| error.to_string())?;
+
+        fn persist(file: &Path, text: &str) -> Result<(), Box<dyn std::error::Error>> {
+            let directory = file
+                .parent()
+                .ok_or("Agent instructions directory unavailable")?;
+            fs::create_dir_all(directory)?;
+            let mut temporary = NamedTempFile::new_in(directory)?;
+            temporary.write_all(text.as_bytes())?;
+            temporary.as_file().sync_all()?;
+            temporary.persist(file)?;
+            Ok(())
+        }
+
+        persist(&self.instructions_path(), text).map_err(|err| {
+            let message = format!("Could not save the instructions file: {err}");
+            crate::diagnostics::error(LOG_TARGET, &message);
+            message
+        })
+    }
+
+    /// Create the instructions file from the shipped template; an existing
+    /// file is never overwritten.
+    pub(crate) fn create_instructions_template(&self) -> Result<(), String> {
+        if self.instructions_path().exists() {
+            return Err("The instructions file already exists.".into());
+        }
+        self.write_instructions(INSTRUCTIONS_TEMPLATE)
+    }
+
+    /// Parse the policy in the instructions file: `Ok(None)` when it is
+    /// missing, `Err` when it is oversized, unreadable or invalid.
+    pub(crate) fn instructions_policy(&self) -> Result<Option<AgentPolicy>, String> {
+        match self.read_instructions()? {
+            None => Ok(None),
+            Some(text) => AgentPolicy::parse(&text)
+                .map(Some)
+                .map_err(|error| error.to_string()),
+        }
     }
 
     fn acquire(&self) -> Result<MutexGuard<'_, ()>, String> {
@@ -455,6 +532,337 @@ fn keyring_error(error: keyring::Error) -> String {
     }
 }
 
+/// Provider view sent to the frontend: metadata plus whether a key is stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProviderView {
+    pub(crate) id: Uuid,
+    pub(crate) label: String,
+    pub(crate) protocol: ProviderProtocol,
+    pub(crate) base_url: String,
+    pub(crate) model: String,
+    pub(crate) has_key: bool,
+}
+
+/// Summary of the parsed instructions policy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PolicySummary {
+    pub(crate) autonomy: String,
+    pub(crate) tools: Vec<String>,
+    pub(crate) allow: Vec<String>,
+    pub(crate) ask: Vec<String>,
+    pub(crate) deny: Vec<String>,
+}
+
+/// Built-in default base URLs offered by the Settings pane.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProviderDefaults {
+    pub(crate) chat_completions: String,
+    pub(crate) messages: String,
+}
+
+/// Everything the Settings pane needs to render the AI agent section.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentStatus {
+    pub(crate) providers: Vec<ProviderView>,
+    pub(crate) active: Option<Uuid>,
+    pub(crate) instructions_path: String,
+    pub(crate) instructions_exists: bool,
+    pub(crate) policy: Option<PolicySummary>,
+    pub(crate) policy_error: Option<String>,
+    pub(crate) provider_defaults: ProviderDefaults,
+}
+
+/// Contents of the instructions file for the editor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InstructionsView {
+    pub(crate) path: String,
+    pub(crate) exists: bool,
+    pub(crate) text: String,
+}
+
+/// Provider submitted from the editor. A missing id creates a new profile.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProviderInput {
+    pub(crate) id: Option<Uuid>,
+    pub(crate) label: String,
+    pub(crate) protocol: ProviderProtocol,
+    pub(crate) base_url: String,
+    pub(crate) model: String,
+}
+
+/// Shared AI agent state behind the Tauri commands. Keeping the operations
+/// here, rather than in the command wrappers, makes them unit-testable
+/// without a Tauri runtime.
+pub(crate) struct AgentState {
+    store: AgentStore,
+}
+
+impl AgentState {
+    pub(crate) fn new(directory: PathBuf) -> Self {
+        Self {
+            store: AgentStore::new(directory),
+        }
+    }
+
+    pub(crate) fn status(&self) -> Result<AgentStatus, String> {
+        let providers = self
+            .store
+            .providers()?
+            .into_iter()
+            .map(|profile| {
+                let has_key = self.store.has_api_key(profile.id).unwrap_or(false);
+                ProviderView {
+                    id: profile.id,
+                    label: profile.label,
+                    protocol: profile.protocol,
+                    base_url: profile.base_url,
+                    model: profile.model,
+                    has_key,
+                }
+            })
+            .collect();
+        let active = self.store.active()?.map(|profile| profile.id);
+        let instructions_path = self.store.instructions_path().display().to_string();
+        let instructions_exists = self.store.instructions_path().exists();
+        let (policy, policy_error) = match self.store.instructions_policy() {
+            Ok(Some(policy)) => (
+                Some(PolicySummary {
+                    autonomy: policy.autonomy().as_str().to_string(),
+                    tools: policy
+                        .tools()
+                        .iter()
+                        .map(|tool| tool.as_str().to_string())
+                        .collect(),
+                    allow: policy.allow().to_vec(),
+                    ask: policy.ask().to_vec(),
+                    deny: policy.deny().to_vec(),
+                }),
+                None,
+            ),
+            Ok(None) => (None, None),
+            Err(message) => (None, Some(message)),
+        };
+        let provider_defaults = ProviderDefaults {
+            chat_completions: agent_provider::default_base_url(ProviderProtocol::ChatCompletions)
+                .unwrap_or_default()
+                .to_string(),
+            messages: agent_provider::default_base_url(ProviderProtocol::Messages)
+                .unwrap_or_default()
+                .to_string(),
+        };
+        Ok(AgentStatus {
+            providers,
+            active,
+            instructions_path,
+            instructions_exists,
+            policy,
+            policy_error,
+            provider_defaults,
+        })
+    }
+
+    pub(crate) fn save_provider(
+        &self,
+        input: ProviderInput,
+        key: Option<String>,
+    ) -> Result<AgentStatus, String> {
+        if let Some(key) = &key {
+            validate_api_key(key)?;
+        }
+        let profile = ProviderProfile {
+            id: input.id.unwrap_or_else(Uuid::nil),
+            label: input.label,
+            protocol: input.protocol,
+            base_url: input.base_url,
+            model: input.model,
+        };
+        let saved = self.store.save_provider(profile)?;
+        if let Some(key) = key {
+            self.store.set_api_key(saved.id, &key)?;
+        }
+        self.status()
+    }
+
+    pub(crate) fn delete_provider(&self, id: Uuid) -> Result<AgentStatus, String> {
+        self.store.delete_provider(id)?;
+        self.status()
+    }
+
+    pub(crate) fn set_active_provider(&self, id: Uuid) -> Result<AgentStatus, String> {
+        self.store.set_active_provider(id)?;
+        self.status()
+    }
+
+    pub(crate) fn clear_key(&self, id: Uuid) -> Result<AgentStatus, String> {
+        self.store.clear_api_key(id)?;
+        self.status()
+    }
+
+    pub(crate) fn read_instructions(&self) -> Result<InstructionsView, String> {
+        let path = self.store.instructions_path().display().to_string();
+        match self.store.read_instructions()? {
+            Some(text) => Ok(InstructionsView {
+                path,
+                exists: true,
+                text,
+            }),
+            None => Ok(InstructionsView {
+                path,
+                exists: false,
+                text: String::new(),
+            }),
+        }
+    }
+
+    pub(crate) fn write_instructions(&self, text: &str) -> Result<AgentStatus, String> {
+        self.store.write_instructions(text)?;
+        self.status()
+    }
+
+    pub(crate) fn create_instructions_template(&self) -> Result<AgentStatus, String> {
+        self.store.create_instructions_template()?;
+        self.status()
+    }
+
+    pub(crate) fn open_instructions(&self) -> Result<(), String> {
+        if !self.store.instructions_path().exists() {
+            return Err("Create the instructions file first.".into());
+        }
+        tauri_plugin_opener::open_path(self.store.instructions_path(), None::<&str>)
+            .map_err(|_| "Could not open the instructions file.".to_string())
+    }
+
+    pub(crate) async fn test_provider(&self, id: Uuid) -> Result<ProviderTestOutcome, String> {
+        let profile = self
+            .store
+            .providers()?
+            .into_iter()
+            .find(|profile| profile.id == id)
+            .ok_or_else(|| "The AI agent provider could not be found.".to_string())?;
+        let key = self.store.api_key(id)?;
+        match agent_provider::test_connection(&profile, key.as_deref().map(String::as_str)).await {
+            Ok(outcome) => {
+                crate::diagnostics::info_message(LOG_TARGET, "Provider connection test succeeded");
+                Ok(outcome)
+            }
+            Err(error) => {
+                crate::diagnostics::warn(LOG_TARGET, "Provider connection test failed");
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) async fn fetch_models(&self, id: Uuid) -> Result<Vec<String>, String> {
+        let profile = self
+            .store
+            .providers()?
+            .into_iter()
+            .find(|profile| profile.id == id)
+            .ok_or_else(|| "The AI agent provider could not be found.".to_string())?;
+        let key = self.store.api_key(id)?;
+        match agent_provider::fetch_models(&profile, key.as_deref().map(String::as_str)).await {
+            Ok(models) => {
+                crate::diagnostics::info_message(
+                    LOG_TARGET,
+                    format!("Provider model listing returned {} models", models.len()),
+                );
+                Ok(models)
+            }
+            Err(error) => {
+                crate::diagnostics::warn(LOG_TARGET, "Provider model listing failed");
+                Err(error)
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) fn agent_status(state: tauri::State<'_, AgentState>) -> Result<AgentStatus, String> {
+    state.status()
+}
+
+#[tauri::command]
+pub(crate) fn agent_save_provider(
+    state: tauri::State<'_, AgentState>,
+    profile: ProviderInput,
+    key: Option<String>,
+) -> Result<AgentStatus, String> {
+    state.save_provider(profile, key)
+}
+
+#[tauri::command]
+pub(crate) fn agent_delete_provider(
+    state: tauri::State<'_, AgentState>,
+    id: Uuid,
+) -> Result<AgentStatus, String> {
+    state.delete_provider(id)
+}
+
+#[tauri::command]
+pub(crate) fn agent_set_active_provider(
+    state: tauri::State<'_, AgentState>,
+    id: Uuid,
+) -> Result<AgentStatus, String> {
+    state.set_active_provider(id)
+}
+
+#[tauri::command]
+pub(crate) fn agent_clear_key(
+    state: tauri::State<'_, AgentState>,
+    id: Uuid,
+) -> Result<AgentStatus, String> {
+    state.clear_key(id)
+}
+
+#[tauri::command]
+pub(crate) async fn agent_test_provider(
+    state: tauri::State<'_, AgentState>,
+    id: Uuid,
+) -> Result<ProviderTestOutcome, String> {
+    state.test_provider(id).await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_fetch_models(
+    state: tauri::State<'_, AgentState>,
+    id: Uuid,
+) -> Result<Vec<String>, String> {
+    state.fetch_models(id).await
+}
+
+#[tauri::command]
+pub(crate) fn agent_read_instructions(
+    state: tauri::State<'_, AgentState>,
+) -> Result<InstructionsView, String> {
+    state.read_instructions()
+}
+
+#[tauri::command]
+pub(crate) fn agent_write_instructions(
+    state: tauri::State<'_, AgentState>,
+    text: String,
+) -> Result<AgentStatus, String> {
+    state.write_instructions(&text)
+}
+
+#[tauri::command]
+pub(crate) fn agent_create_instructions_template(
+    state: tauri::State<'_, AgentState>,
+) -> Result<AgentStatus, String> {
+    state.create_instructions_template()
+}
+
+#[tauri::command]
+pub(crate) fn agent_open_instructions(state: tauri::State<'_, AgentState>) -> Result<(), String> {
+    state.open_instructions()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,6 +893,7 @@ mod tests {
 
     #[test]
     fn empty_store_has_no_providers_and_writes_no_file() {
+        let _keyring = crate::keyring_test_lock();
         let (_directory, store) = store();
         assert!(store.providers().unwrap().is_empty());
         assert!(store.active().unwrap().is_none());
@@ -493,6 +902,7 @@ mod tests {
 
     #[test]
     fn save_normalises_fields_and_activates_the_first_provider() {
+        let _keyring = crate::keyring_test_lock();
         let (_directory, store) = store();
         let saved = store
             .save_provider(ProviderProfile {
@@ -522,6 +932,7 @@ mod tests {
 
     #[test]
     fn updating_a_provider_in_place_keeps_its_position() {
+        let _keyring = crate::keyring_test_lock();
         let (_directory, store) = store();
         let first = store
             .save_provider(sample(Uuid::new_v4(), "First"))
@@ -548,6 +959,7 @@ mod tests {
 
     #[test]
     fn settings_persist_across_store_instances() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let first_id;
         let second_id;
@@ -575,6 +987,7 @@ mod tests {
 
     #[test]
     fn set_active_rejects_unknown_providers() {
+        let _keyring = crate::keyring_test_lock();
         let (_directory, store) = store();
         let first = store
             .save_provider(sample(Uuid::new_v4(), "First"))
@@ -592,6 +1005,7 @@ mod tests {
 
     #[test]
     fn deleting_providers_reassigns_or_clears_the_active_profile() {
+        let _keyring = crate::keyring_test_lock();
         let (_directory, store) = store();
         let first = store
             .save_provider(sample(Uuid::new_v4(), "First"))
@@ -630,6 +1044,7 @@ mod tests {
 
     #[test]
     fn provider_labels_and_models_are_validated() {
+        let _keyring = crate::keyring_test_lock();
         let (_directory, store) = store();
         let with = |label: &str, model: &str, base_url: &str| ProviderProfile {
             id: Uuid::new_v4(),
@@ -684,6 +1099,7 @@ mod tests {
 
     #[test]
     fn base_urls_are_validated_and_normalised() {
+        let _keyring = crate::keyring_test_lock();
         let cases: &[(&str, Option<&str>)] = &[
             (
                 "https://gateway.example/v1",
@@ -797,6 +1213,7 @@ mod tests {
 
     #[test]
     fn unreadable_settings_are_reported_and_never_reset() {
+        let _keyring = crate::keyring_test_lock();
         let (_directory, store) = store();
         let path = store.directory().join(FILE_NAME);
         fs::write(&path, b"{ not json").unwrap();
@@ -821,6 +1238,7 @@ mod tests {
 
     #[test]
     fn unsupported_versions_are_rejected() {
+        let _keyring = crate::keyring_test_lock();
         let (_directory, store) = store();
         write_raw(
             &store,
@@ -840,6 +1258,7 @@ mod tests {
 
     #[test]
     fn duplicate_ids_and_invalid_stored_profiles_are_rejected() {
+        let _keyring = crate::keyring_test_lock();
         let (_directory, store) = store();
         let id = Uuid::new_v4();
         let one = serde_json::to_value(sample(id, "One")).unwrap();
@@ -874,6 +1293,7 @@ mod tests {
 
     #[test]
     fn an_active_id_missing_from_the_providers_becomes_none() {
+        let _keyring = crate::keyring_test_lock();
         let (_directory, store) = store();
         let kept = sample(Uuid::new_v4(), "Kept");
         write_raw(
@@ -892,6 +1312,7 @@ mod tests {
 
     #[test]
     fn agent_json_holds_camel_case_metadata_and_never_a_key() {
+        let _keyring = crate::keyring_test_lock();
         let (_directory, store) = store();
         let id = Uuid::new_v4();
         let saved = store
@@ -948,6 +1369,7 @@ mod tests {
 
     #[test]
     fn api_keys_live_in_the_keyring_only() {
+        let _keyring = crate::keyring_test_lock();
         let (_directory, store) = store();
         let saved = store
             .save_provider(sample(Uuid::new_v4(), "Gateway"))
@@ -988,6 +1410,7 @@ mod tests {
 
     #[test]
     fn api_keys_are_validated_and_unknown_providers_are_rejected() {
+        let _keyring = crate::keyring_test_lock();
         let (_directory, store) = store();
         let saved = store
             .save_provider(sample(Uuid::new_v4(), "Gateway"))
@@ -1020,5 +1443,297 @@ mod tests {
         assert!(error.contains("could not be found"), "{error}");
         assert!(!store.has_api_key(missing).unwrap());
         let _ = store.clear_api_key(missing);
+    }
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+    use crate::agent_policy::INSTRUCTIONS_TEMPLATE;
+
+    fn state() -> (tempfile::TempDir, AgentState) {
+        let directory = tempfile::tempdir().unwrap();
+        let state = AgentState::new(directory.path().to_owned());
+        (directory, state)
+    }
+
+    fn input(id: Option<Uuid>, label: &str) -> ProviderInput {
+        ProviderInput {
+            id,
+            label: label.to_owned(),
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: "https://gateway.example/v1".to_owned(),
+            model: "model-a".to_owned(),
+        }
+    }
+
+    #[test]
+    fn empty_state_reports_defaults_and_no_instructions() {
+        let _keyring = crate::keyring_test_lock();
+        let (directory, state) = state();
+        let status = state.status().unwrap();
+        assert!(status.providers.is_empty());
+        assert!(status.active.is_none());
+        assert!(status.instructions_path.ends_with("agent.md"));
+        assert_eq!(
+            Path::new(&status.instructions_path).parent(),
+            Some(directory.path())
+        );
+        assert!(
+            !directory.path().join("agent.md").exists(),
+            "no instructions file is written for an empty state"
+        );
+        assert!(!status.instructions_exists);
+        assert!(status.policy.is_none());
+        assert!(status.policy_error.is_none());
+        assert!(!status.provider_defaults.chat_completions.is_empty());
+        assert!(!status.provider_defaults.messages.is_empty());
+    }
+
+    #[test]
+    fn saving_a_provider_assigns_an_id_and_activates_the_first() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        let status = state.save_provider(input(None, "Gateway"), None).unwrap();
+        assert_eq!(status.providers.len(), 1);
+        let first = status.providers[0].clone();
+        assert!(!first.id.is_nil());
+        assert!(!first.has_key);
+        assert_eq!(first.label, "Gateway");
+        assert_eq!(status.active, Some(first.id));
+
+        let status = state.save_provider(input(None, "Backup"), None).unwrap();
+        assert_eq!(status.providers.len(), 2);
+        assert_ne!(status.providers[1].id, first.id);
+        assert_eq!(
+            status.active,
+            Some(first.id),
+            "saving another provider keeps the first one active"
+        );
+    }
+
+    #[test]
+    fn saving_with_a_key_reports_it_and_clear_key_removes_it() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        let status = state
+            .save_provider(input(None, "Gateway"), Some("test-key-value".into()))
+            .unwrap();
+        let id = status.providers[0].id;
+        assert!(status.providers[0].has_key);
+
+        let status = state.clear_key(id).unwrap();
+        assert!(!status.providers[0].has_key);
+        assert_eq!(
+            status.providers[0].id, id,
+            "clearing the key keeps the profile"
+        );
+
+        let status = state.delete_provider(id).unwrap();
+        assert!(status.providers.is_empty());
+        assert!(status.active.is_none());
+        let _ = state.clear_key(id);
+    }
+
+    #[test]
+    fn updating_a_provider_keeps_the_active_profile() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        let status = state.save_provider(input(None, "First"), None).unwrap();
+        let first_id = status.providers[0].id;
+        let status = state.save_provider(input(None, "Second"), None).unwrap();
+        let second_id = status.providers[1].id;
+        let status = state.set_active_provider(second_id).unwrap();
+        assert_eq!(status.active, Some(second_id));
+
+        let status = state
+            .save_provider(
+                ProviderInput {
+                    id: Some(first_id),
+                    label: "First renamed".into(),
+                    protocol: ProviderProtocol::Messages,
+                    base_url: "https://gateway.example/v2".into(),
+                    model: "model-b".into(),
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(status.providers.len(), 2);
+        assert_eq!(status.providers[0].id, first_id);
+        assert_eq!(status.providers[0].label, "First renamed");
+        assert_eq!(status.providers[0].protocol, ProviderProtocol::Messages);
+        assert_eq!(status.active, Some(second_id));
+
+        let status = state
+            .save_provider(
+                ProviderInput {
+                    id: Some(second_id),
+                    model: "model-c".into(),
+                    ..input(None, "Second")
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(status.providers[1].model, "model-c");
+        assert_eq!(status.active, Some(second_id));
+    }
+
+    #[test]
+    fn active_delete_and_clear_key_transitions_are_reported() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        let first_id = state
+            .save_provider(input(None, "First"), None)
+            .unwrap()
+            .providers[0]
+            .id;
+        let second_id = state
+            .save_provider(input(None, "Second"), None)
+            .unwrap()
+            .providers[1]
+            .id;
+
+        let status = state.set_active_provider(second_id).unwrap();
+        assert_eq!(status.active, Some(second_id));
+        let error = state.set_active_provider(Uuid::new_v4()).unwrap_err();
+        assert!(error.contains("could not be found"), "{error}");
+
+        let status = state.delete_provider(second_id).unwrap();
+        assert_eq!(status.providers.len(), 1);
+        assert_eq!(status.active, Some(first_id));
+        let error = state.delete_provider(Uuid::new_v4()).unwrap_err();
+        assert!(error.contains("could not be found"), "{error}");
+
+        let status = state.delete_provider(first_id).unwrap();
+        assert!(status.providers.is_empty());
+        assert!(status.active.is_none());
+
+        let error = state.delete_provider(first_id).unwrap_err();
+        assert!(error.contains("could not be found"), "{error}");
+    }
+
+    #[test]
+    fn saving_with_an_invalid_key_leaves_no_profile() {
+        let _keyring = crate::keyring_test_lock();
+        let (directory, state) = state();
+        let error = state
+            .save_provider(input(None, "Gateway"), Some("bad key".into()))
+            .unwrap_err();
+        assert!(error.ends_with('.'), "{error}");
+        assert!(!error.contains("bad key"), "{error}");
+        let status = state.status().unwrap();
+        assert!(status.providers.is_empty());
+        assert!(status.active.is_none());
+        assert!(
+            !directory.path().join("agent.json").exists(),
+            "the profile must not be written when its key is rejected"
+        );
+    }
+
+    #[test]
+    fn writing_the_template_publishes_the_policy_and_reads_back() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        let status = state.write_instructions(INSTRUCTIONS_TEMPLATE).unwrap();
+        assert!(status.instructions_exists);
+        assert!(status.policy_error.is_none());
+        let policy = status.policy.expect("policy summary");
+        assert_eq!(policy.autonomy, "confirm");
+        assert_eq!(policy.tools, vec!["read_terminal", "run_command"]);
+        assert_eq!(policy.allow.len(), 7);
+        assert_eq!(policy.ask.len(), 3);
+        assert_eq!(policy.deny.len(), 8);
+        assert_eq!(policy.allow[0], "show *");
+        assert_eq!(policy.ask[0], "set *");
+        assert_eq!(policy.deny[0], "commit *");
+
+        let view = state.read_instructions().unwrap();
+        assert!(view.exists);
+        assert_eq!(view.path, status.instructions_path);
+        assert_eq!(view.text, INSTRUCTIONS_TEMPLATE);
+    }
+
+    #[test]
+    fn invalid_instructions_are_rejected_without_touching_the_file() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        state.write_instructions(INSTRUCTIONS_TEMPLATE).unwrap();
+        let invalid = "---\nversion: 1\nautonomy: bogus\n---\nBody\n";
+        let error = state.write_instructions(invalid).unwrap_err();
+        assert!(error.starts_with("Line"), "{error}");
+        assert!(error.contains("Line 3"), "{error}");
+        assert_eq!(
+            state.read_instructions().unwrap().text,
+            INSTRUCTIONS_TEMPLATE,
+            "the previous file content must be kept"
+        );
+        let status = state.status().unwrap();
+        assert_eq!(status.policy.unwrap().autonomy, "confirm");
+        assert!(status.policy_error.is_none());
+    }
+
+    #[test]
+    fn oversized_instructions_are_rejected_on_write_and_report_on_read() {
+        let _keyring = crate::keyring_test_lock();
+        let (directory, state) = state();
+        let base = "---\nversion: 1\nautonomy: auto\n---\n";
+        let oversize = format!("{base}{}", "x".repeat(MAX_INSTRUCTIONS_BYTES));
+        assert!(oversize.len() > MAX_INSTRUCTIONS_BYTES);
+        let error = state.write_instructions(&oversize).unwrap_err();
+        assert_eq!(error, OVERSIZED_INSTRUCTIONS);
+        assert!(!directory.path().join("agent.md").exists());
+        assert!(!state.read_instructions().unwrap().exists);
+
+        // An oversized file that appears on disk is reported, not parsed.
+        fs::write(directory.path().join("agent.md"), oversize.as_bytes()).unwrap();
+        let error = state.read_instructions().unwrap_err();
+        assert_eq!(error, OVERSIZED_INSTRUCTIONS);
+        let status = state.status().unwrap();
+        assert!(status.instructions_exists);
+        assert!(status.policy.is_none());
+        assert_eq!(status.policy_error.as_deref(), Some(OVERSIZED_INSTRUCTIONS));
+    }
+
+    #[test]
+    fn create_template_fills_a_fresh_directory_only_once() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        let status = state.create_instructions_template().unwrap();
+        assert!(status.instructions_exists);
+        assert!(status.policy_error.is_none());
+        assert_eq!(
+            state.read_instructions().unwrap().text,
+            INSTRUCTIONS_TEMPLATE
+        );
+
+        let error = state.create_instructions_template().unwrap_err();
+        assert_eq!(error, "The instructions file already exists.");
+        assert_eq!(
+            state.read_instructions().unwrap().text,
+            INSTRUCTIONS_TEMPLATE
+        );
+    }
+
+    #[test]
+    fn garbage_on_disk_is_reported_as_a_policy_error() {
+        let _keyring = crate::keyring_test_lock();
+        let (directory, state) = state();
+        fs::write(directory.path().join("agent.md"), "not a policy\n").unwrap();
+        let status = state.status().unwrap();
+        assert!(status.instructions_exists);
+        assert!(status.policy.is_none());
+        let message = status.policy_error.expect("policy error");
+        assert!(message.starts_with("Line"), "{message}");
+        let view = state.read_instructions().unwrap();
+        assert!(view.exists);
+        assert_eq!(view.text, "not a policy\n");
+    }
+
+    #[test]
+    fn opening_a_missing_instructions_file_asks_to_create_it_first() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        let error = state.open_instructions().unwrap_err();
+        assert_eq!(error, "Create the instructions file first.");
     }
 }

@@ -6,6 +6,8 @@
 mod agent;
 #[allow(dead_code)]
 mod agent_policy;
+#[allow(dead_code)]
+mod agent_provider;
 mod askpass;
 mod cipher;
 mod cli;
@@ -32,6 +34,15 @@ mod vault;
 mod window_appearance;
 
 use tauri::{Manager, WindowEvent};
+
+/// Credential-store reads and writes from parallel test threads can race on
+/// some platforms (Windows returns stale or missing entries), so tests that
+/// touch the OS credential store take this lock for their whole run.
+#[cfg(test)]
+pub(crate) fn keyring_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn main() {
     if askpass::is_helper() {
@@ -64,6 +75,7 @@ fn main() {
             // library and saved logins under the old identifier.
             cli::adopt_legacy_library(&directory);
             app.manage(profiles::Profiles::new(directory.clone()));
+            app.manage(agent::AgentState::new(directory.clone()));
             app.manage(sync::SyncManager::new(directory.clone()));
             app.manage(vault::Vault::new(directory));
             // Poll the configured sync in the background so another computer's
@@ -103,6 +115,17 @@ fn main() {
             vault::list_credentials,
             vault::save_credential,
             vault::delete_credential,
+            agent::agent_status,
+            agent::agent_save_provider,
+            agent::agent_delete_provider,
+            agent::agent_set_active_provider,
+            agent::agent_clear_key,
+            agent::agent_test_provider,
+            agent::agent_fetch_models,
+            agent::agent_read_instructions,
+            agent::agent_write_instructions,
+            agent::agent_create_instructions_template,
+            agent::agent_open_instructions,
             sync::sync_status,
             sync::sync_setup,
             sync::sync_now,
