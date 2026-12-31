@@ -60,6 +60,8 @@ Terminal output is captured in a background thread (`ssh-output`), chunked into 
 | `src/workspace-sync.ts` | Mirrors every syncable `localStorage` key to the backend `workspace-sync.json` store, hydrates before the UI reads settings, and applies remote workspace settings live; strips the local terminal `backgroundImage` and snapshot `credentialId` references and preserves each computer's local values on apply |
 | `src/desktop.ts` | Webview preferences in `localStorage`, `invoke` wrappers for `start_session`, `write_session`, `resize_session`, `close_session`, `set_session_logging` |
 | `src/mcp-settings.ts` | MCP Server settings section in the Settings rail (its own section immediately after AI Agent): enable checkbox, port (default 47125), Save MCP settings, status line, copy HTTP and stdio client config, regenerate token |
+| `src/markdown.ts` | Dependency-free sanitized Markdown renderer for AI agent replies (escaping, fences, lists, tables, blockquotes, emphasis, links restricted to http/https, images as links) |
+| `src-tauri/src/external_links.rs` | `open_external_url` command: validates an http/https link target and hands it to the system browser via the opener plugin |
 
 ## Session spawn, output, and input
 

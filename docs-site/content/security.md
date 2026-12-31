@@ -117,6 +117,10 @@ Printed transcripts are written to a **private file in the app's own cache direc
 - **Terminal output**: On SSH and SFTP, the badge reports the negotiated cipher and MAC; however, the terminal display itself is not redacted. On Telnet, raw TCP, and serial consoles, the badge labels the session **Unencrypted** — all data, including any credentials echoed by the remote host, crosses the network in clear text.
 - **Unencrypted transports**: Telnet, raw TCP, and serial sessions have no encryption. The status bar badge labels these **Unencrypted**.
 
+## Agent reply rendering boundary
+
+Agent replies in the dock are rendered as Markdown by a small built-in renderer (`src/markdown.ts`) with no third-party Markdown or HTML dependency. Model output is untrusted: every text run and attribute value is HTML-escaped, generated tags come only from fixed templates, raw HTML and script-like text stay escaped text, images are rendered as links and never fetched, and code blocks and inline code are emitted as text. Only absolute `http://` and `https://` URLs (no whitespace, control characters, or quotes) become `<a data-agent-link>` elements; clicking one prevents web-view navigation and calls the `open_external_url` Rust command (`src-tauri/src/external_links.rs`), which re-validates the scheme and target and hands it to the system browser through the opener plugin. Every other scheme stays plain text. User messages, error banners, and tool output are not rendered as Markdown.
+
 ## MCP server boundary
 
 The optional MCP server (`Settings → MCP Server`) is off by default. When enabled it is a loopback-only listener bound to `127.0.0.1` (default port 47125) that speaks Streamable HTTP with plain JSON responses on `POST /mcp`, and it is stateless.

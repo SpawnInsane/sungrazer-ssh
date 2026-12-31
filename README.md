@@ -833,7 +833,11 @@ alongside an open SSH session.
   conversation. The dock shows the policy autonomy badge and a card for each
   tool call, and **Stop** cancels the current turn. Switching tabs does not
   retarget the conversation; closing the attached session ends it, and
-  conversations are kept in memory only.
+  conversations are kept in memory only. Agent replies render Markdown —
+  headings, lists, tables, fenced and inline code, emphasis, strikethrough and
+  links — with all model text escaped, raw HTML never injected, images shown as
+  links instead of loaded, and links opened in the system browser only for
+  http/https URLs.
 - **Tools and policy.** The `tools` list in `agent.md` chooses the tools the
   model may request: `read_terminal` returns recent output from the attached
   session, and `run_command` types a command into the attached session and
