@@ -205,6 +205,17 @@ describe("keyword chooser accessibility", () => {
     const names = labels.map((label) => label.byTag("strong")[0].textContent);
     expect(names).toEqual(["Inherit", "Global default", "Disabled", "Custom"]);
   });
+
+  it("explains automatic vendor detection on Inherit and that Global default bypasses detection", () => {
+    editKeywords("Core", undefined, sets, capture().save);
+    const chooser = dialog();
+    const labels = chooser.byTag("label").filter((label) => label.byTag("input").some((input) => input.type === "radio"));
+    const hints = new Map(labels.map((label) => [label.byTag("input")[0].value, label.byTag("small")[0].textContent]));
+    expect(hints.get("inherit")).toMatch(/automatic/i);
+    expect(hints.get("inherit")).toMatch(/vendor detection/i);
+    expect(hints.get("inherit")).toMatch(/without (needing |any )?folders/i);
+    expect(hints.get("global")).toMatch(/bypass(es)? .*detection/i);
+  });
 });
 
 describe("keyword chooser values", () => {

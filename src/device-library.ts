@@ -10,6 +10,9 @@ export interface DeviceFolder {
 
 export type KeywordChoice = "global" | "off" | { ids: string[]; includeGlobal: boolean };
 
+/** A resolved assignment; `"auto"` means no explicit device or folder assignment applies. */
+export type ResolvedKeywordChoice = KeywordChoice | "auto";
+
 export interface DeviceLibraryState {
   folders: string[];
   collapsed: string[];
@@ -77,12 +80,12 @@ export function parseKeywordProfiles(value: unknown): Record<string, KeywordChoi
   return profiles;
 }
 
-/** Resolves a device's assignment: device, then nearest parent folder, then global. */
+/** Resolves a device's assignment: device, then nearest parent folder, then automatic detection. */
 export function resolveKeywordChoice(
   profiles: Record<string, KeywordChoice> | undefined,
   id: string,
   group: string,
-): KeywordChoice {
+): ResolvedKeywordChoice {
   if (profiles) {
     const deviceKey = `device:${id}`;
     if (id && Object.prototype.hasOwnProperty.call(profiles, deviceKey)) {
@@ -103,7 +106,7 @@ export function resolveKeywordChoice(
       }
     }
   }
-  return "global";
+  return "auto";
 }
 
 /** Remaps folder assignments after a folder is renamed or moved. */

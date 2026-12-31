@@ -31,7 +31,6 @@ import { bindCredentialVault, savedLoginEnabled, savedLoginPickerVisible, vaultL
 import { keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
 import type { SettingsLogin } from "./settings-export";
 import type { Layout, SessionDescriptor, Snapshot, TerminalSettings } from "./workspace";
-import type { Highlighter } from "./highlight";
 import { sessionHighlighter } from "./session-keywords";
 import { editKeywords } from "./keyword-chooser";
 import { bindKeywordEditor, keywords } from "./keyword-highlighting";
@@ -216,7 +215,7 @@ interface Session extends SessionDescriptor {
   profileId: string | null;
   usingVault: boolean;
   loginMemory: string;
-  highlight: Highlighter;
+  highlight: ReturnType<typeof sessionHighlighter>;
   logonRunner: LogonRunner | null;
   pendingInitial: (() => void) | null;
   pasteJob: PasteJob | null;
@@ -1288,7 +1287,8 @@ function openSession(
     usingVault: useVault && Boolean(endpoint?.credentialId),
     loginMemory,
     highlight: sessionHighlighter(profileId, profileGroups,
-      (id, group) => savedSessions.effectiveKeywords(id, group), choice => keywords.rules(choice)),
+      (id, group) => savedSessions.effectiveKeywords(id, group), choice => keywords.rules(choice),
+      kind === "local" ? undefined : () => keywords.sets),
     logonRunner: null, pendingInitial: null, pasteJob: null, decoder: new TextDecoder(),
     resizeGuard: null, resizeTimer: null, sentCols: null, sentRows: null,
   };
@@ -1352,6 +1352,7 @@ function openSession(
       session.detail = event.message;
       if (active === session) renderSessionStatus();
     } else if (event.type === "cipher") {
+      if (event.software) session.highlight.observeSoftware(event.software);
       session.cipher = event.cipher;
       if (active === session) renderSessionStatus();
     } else {

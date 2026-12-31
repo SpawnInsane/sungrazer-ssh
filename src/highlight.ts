@@ -24,6 +24,8 @@ export interface KeywordSet {
   name: string;
   enabled: boolean;
   rules: KeywordRule[];
+  /** Optional literal vendor/OS identifiers used to auto-select this set. */
+  detectionTerms?: string[];
 }
 
 /** The profile format rejects keywords longer than 0x801 characters. */

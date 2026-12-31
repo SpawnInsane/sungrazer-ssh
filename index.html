@@ -879,6 +879,8 @@
                     <label>Name<input id="keyword-name" maxlength="60" required autocomplete="off"></label>
                     <label class="checkbox-line"><input type="checkbox" id="keyword-enabled" checked> Enabled globally</label>
                   </div>
+                  <label>Detection aliases (optional)<input id="keyword-detection-terms" maxlength="300" placeholder="Cisco IOS, IOS-XE, NX-OS" autocomplete="off"></label>
+                  <p>Comma-separated literal vendor or OS identifiers that select this set automatically.</p>
                   <label>Keywords<textarea id="keyword-rules" rows="6" placeholder="CPU load | #ff6b6b | bold&#10;ERROR | #ffcc00" spellcheck="false"></textarea></label>
                   <p>One keyword per line: <code>text | #rrggbb | bold | case | regex</code>. Colour and flags are optional; <code>regex</code> treats the text as a regular expression.</p>
                   <p class="form-error" id="keyword-error" role="alert" hidden></p>

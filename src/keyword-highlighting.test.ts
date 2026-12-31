@@ -1,7 +1,17 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KeywordRule, KeywordSet } from "./highlight";
 import { highlightText } from "./highlight";
-import { formatRules, importedKeywordSet, keywords, parseRules } from "./keyword-highlighting";
+import {
+  findImportedKeywordSet,
+  formatDetectionTerms,
+  formatRules,
+  importedKeywordSet,
+  keywordFileStem,
+  keywords,
+  parseDetectionTerms,
+  parseRules,
+  uniqueKeywordSetName,
+} from "./keyword-highlighting";
 import { parseKeywordIni } from "./keyword-ini";
 
 describe("keyword set editor", () => {
@@ -173,6 +183,72 @@ describe("keyword set import merge", () => {
 
   it("enables a new set globally only when explicitly chosen", () => {
     expect(importedKeywordSet(undefined, parsed, true).enabled).toBe(true);
+  });
+
+  it("parses optional comma-separated detection aliases as literal identifiers", () => {
+    expect(parseDetectionTerms(" Cisco IOS, ios-xe , , NX-OS, cisco ios ")).toEqual(["Cisco IOS", "ios-xe", "NX-OS"]);
+    expect(parseDetectionTerms("   ")).toEqual([]);
+    expect(formatDetectionTerms(["Cisco IOS", "NX-OS"])).toBe("Cisco IOS, NX-OS");
+    expect(formatDetectionTerms(undefined)).toBe("");
+  });
+
+  it("derives the filename stem without its extension or folders", () => {
+    expect(keywordFileStem("Cisco IOS.ini")).toBe("Cisco IOS");
+    expect(keywordFileStem("C:/profiles/NX-OS.v3.ini")).toBe("NX-OS.v3");
+    expect(keywordFileStem("plain")).toBe("plain");
+  });
+
+  it("adds the filename stem as a detection alias only when it differs from the list name", () => {
+    const renamed = importedKeywordSet(undefined, parsed, false, "Cisco IOS.ini");
+    expect(renamed.name).toBe("Lab words");
+    expect(renamed.detectionTerms).toEqual(["Cisco IOS"]);
+
+    const sameName = importedKeywordSet(undefined, parsed, false, "Lab words.ini");
+    expect(sameName.detectionTerms).toBeUndefined();
+
+    const caseOnly = importedKeywordSet(undefined, parsed, false, "lab words.ini");
+    expect(caseOnly.detectionTerms).toBeUndefined();
+  });
+
+  it("preserves edited detection aliases and id when re-importing the same file", () => {
+    const existing: KeywordSet = {
+      id: "keep-me",
+      name: "Lab words",
+      enabled: false,
+      rules: [rule("OLD", "#000000")],
+      detectionTerms: ["Lab words", "Vendor X"],
+    };
+    const reimported = importedKeywordSet(existing, parsed, false, "Cisco IOS.ini");
+    expect(reimported.id).toBe("keep-me");
+    expect(reimported.detectionTerms).toEqual(["Lab words", "Vendor X", "Cisco IOS"]);
+
+    const again = importedKeywordSet(reimported, parsed, false, "Cisco IOS.ini");
+    expect(again.detectionTerms).toEqual(["Lab words", "Vendor X", "Cisco IOS"]);
+  });
+
+  it("keeps different files with the same internal list name apart", () => {
+    const first = importedKeywordSet(undefined, parsed, false, "ios.ini");
+    const sets = [first];
+    expect(findImportedKeywordSet(sets, parsed.name, "ios.ini")?.id).toBe(first.id);
+    expect(findImportedKeywordSet(sets, parsed.name, "nxos.ini")).toBeUndefined();
+
+    const secondName = uniqueKeywordSetName(sets, parsed.name, "nxos.ini");
+    expect(secondName).toBe("Lab words (nxos)");
+    const second = importedKeywordSet(undefined, { ...parsed, name: secondName }, false, "nxos.ini");
+    expect(second.id).not.toBe(first.id);
+    expect(second.detectionTerms).toEqual(["nxos"]);
+    expect(findImportedKeywordSet([first, second], parsed.name, "nxos.ini")?.id).toBe(second.id);
+  });
+
+  it("matches a set by its filename alias after the display name is edited", () => {
+    const existing: KeywordSet = {
+      id: "renamed",
+      name: "My Cisco list",
+      enabled: false,
+      rules: [rule("ERROR", "#ff0000")],
+      detectionTerms: ["Cisco IOS"],
+    };
+    expect(findImportedKeywordSet([existing], "Old list name", "Cisco IOS.ini")?.id).toBe("renamed");
   });
 
   it("preserves the id and global state when re-importing an existing set", () => {

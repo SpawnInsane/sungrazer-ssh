@@ -10,8 +10,8 @@ interface ChoiceCopy {
 }
 
 const CHOICES: readonly ChoiceCopy[] = [
-  { value: "inherit", label: "Inherit", hint: "Follow the surrounding folder or app default." },
-  { value: "global", label: "Global default", hint: "Use the keyword sets enabled in Settings." },
+  { value: "inherit", label: "Inherit", hint: "Automatic vendor detection without folders; explicit Global default bypasses detection." },
+  { value: "global", label: "Global default", hint: "Use the keyword sets enabled in Settings; bypasses vendor detection." },
   { value: "off", label: "Disabled", hint: "Do not highlight keywords for this entry." },
   { value: "custom", label: "Custom", hint: "Pick exactly which keyword sets apply." },
 ];
@@ -43,8 +43,9 @@ let closeActive: (() => void) | null = null;
 
 /**
  * Open a modal dialog for choosing how keyword highlighting applies to a saved
- * device or folder. `undefined` inherits the surrounding default; `"global"`
- * follows the sets enabled in Settings; `"off"` disables highlighting; and a
+ * device or folder. `undefined` inherits the surrounding default and otherwise
+ * uses automatic vendor detection; `"global"` follows the sets enabled in
+ * Settings without detection; `"off"` disables highlighting; and a
  * custom choice selects individual sets, optionally with the global default.
  *
  * The dialog is built in the DOM rather than in index.html so any surface can

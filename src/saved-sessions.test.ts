@@ -142,7 +142,7 @@ describe("saved sessions keyword assignments", () => {
     expect(state.keywordProfiles).toBeUndefined();
   });
 
-  it("resolves the nearest folder then global, with device overrides", () => {
+  it("resolves the nearest folder then automatic detection, with device overrides", () => {
     const { sessions } = setup([profile("d1", "Lab/Core/Edge"), profile("d2", "Lab")]);
     sessions.setKeywordChoice("folder:Lab", "off");
     sessions.setKeywordChoice("folder:Lab/Core", { ids: ["warn"], includeGlobal: true });
@@ -150,7 +150,8 @@ describe("saved sessions keyword assignments", () => {
     expect(sessions.effectiveKeywords("d1", "Lab/Core/Edge")).toEqual({ ids: ["warn"], includeGlobal: true });
     expect(sessions.effectiveKeywords("d2", "Lab")).toBe("global");
     expect(sessions.effectiveKeywords("d3", "Lab")).toBe("off");
-    expect(sessions.effectiveKeywords("d3", "Other")).toBe("global");
+    expect(sessions.effectiveKeywords("d3", "Other")).toBe("auto");
+    expect(sessions.effectiveKeywords("d4", "")).toBe("auto");
   });
 
   it("rejects invalid keys and choices", () => {

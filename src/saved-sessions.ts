@@ -3,7 +3,7 @@ import {
   deleteKeywordProfiles, deviceFolders, devicesIn, folderPath, folderPaths, normalizeKeywordChoice,
   normalizeKeywordKey, orderedEntries, outermostFolders, parseKeywordProfiles, renameKeywordProfiles,
   resolveKeywordChoice, withinFolder,
-  type DeviceFolder, type DeviceLibraryState, type KeywordChoice,
+  type DeviceFolder, type DeviceLibraryState, type KeywordChoice, type ResolvedKeywordChoice,
 } from "./device-library";
 import type { Profile } from "./desktop";
 import { icon, type Icon } from "./icons";
@@ -127,7 +127,7 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     persist();
   }
 
-  function effectiveKeywords(id: string, group: string): KeywordChoice {
+  function effectiveKeywords(id: string, group: string): ResolvedKeywordChoice {
     return resolveKeywordChoice(state.keywordProfiles, id, group);
   }
 

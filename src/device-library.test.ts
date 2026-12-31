@@ -95,11 +95,19 @@ describe("effective keyword assignments", () => {
     expect(resolveKeywordChoice(profiles, "d2", "Lab/Switches")).toBe("off");
   });
 
-  it("falls back to the global choice when nothing matches", () => {
-    expect(resolveKeywordChoice(profiles, "d2", "")).toBe("global");
-    expect(resolveKeywordChoice(profiles, "d2", "Storage")).toBe("global");
-    expect(resolveKeywordChoice(undefined, "d1", "Lab")).toBe("global");
-    expect(resolveKeywordChoice({}, "d1", "Lab")).toBe("global");
+  it("falls back to automatic detection when nothing matches", () => {
+    expect(resolveKeywordChoice(profiles, "d2", "")).toBe("auto");
+    expect(resolveKeywordChoice(profiles, "d2", "Storage")).toBe("auto");
+    expect(resolveKeywordChoice(undefined, "d1", "Lab")).toBe("auto");
+    expect(resolveKeywordChoice({}, "d1", "Lab")).toBe("auto");
+  });
+
+  it("returns auto only when there is no explicit device or folder assignment", () => {
+    expect(resolveKeywordChoice({ "device:d1": "global" }, "d1", "Lab")).toBe("global");
+    expect(resolveKeywordChoice({ "folder:Lab": "global" }, "d1", "Lab")).toBe("global");
+    expect(resolveKeywordChoice({ "device:d1": { ids: ["x"], includeGlobal: false } }, "d1", "Lab"))
+      .toEqual(custom(["x"], false));
+    expect(resolveKeywordChoice({ "folder:Lab": "off" }, "d1", "Lab")).toBe("off");
   });
 
   it("treats folder groups as canonical paths", () => {
