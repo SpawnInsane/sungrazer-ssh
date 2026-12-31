@@ -19,7 +19,7 @@ use std::{
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -60,6 +60,11 @@ const CHUNK: usize = 64 * 1024;
 const MAX_PACKET: usize = 16 * 1024 * 1024;
 const STDERR_LIMIT: usize = 32 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
+// Segmented download tuning: large files split across a few worker
+// connections so parallel SFTP reads finish sooner.
+const SEGMENT_MIN_BYTES: u64 = 1024 * 1024;
+const SEGMENT_UNIT_BYTES: u64 = 512 * 1024;
+const SEGMENT_MAX_COUNT: usize = 4;
 const MAX_DIFF_LINES: usize = 2000;
 const DIFF_CONTEXT: usize = 3;
 const MAX_EDIT_NAME: usize = 120;
@@ -927,6 +932,14 @@ struct RemoteEdit {
     file_name: String,
 }
 
+#[derive(Clone)]
+struct ConnectionTemplate {
+    endpoint: Endpoint,
+    use_vault: bool,
+    kex: Option<String>,
+    host: String,
+}
+
 #[derive(Default)]
 struct TransferState {
     connections: HashMap<Uuid, Arc<Mutex<Connection>>>,
@@ -934,6 +947,11 @@ struct TransferState {
     edits: HashMap<Uuid, RemoteEdit>,
     /// Askpass prompts waiting for an answer from the File transfer pane.
     prompts: HashMap<Uuid, mpsc::Sender<Option<String>>>,
+    /// Authentication details for opening extra download worker connections.
+    templates: HashMap<Uuid, ConnectionTemplate>,
+    /// In-memory answers the operator gave to manual askpass prompts, keyed
+    /// by the prompt text without its trailing newline.
+    prompt_cache: HashMap<String, String>,
 }
 
 #[derive(Clone, Default)]
@@ -971,6 +989,45 @@ impl Transfers {
         }
     }
 
+    fn connection_template(&self, connection_id: &Uuid) -> Option<ConnectionTemplate> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|state| state.templates.get(connection_id).cloned())
+    }
+
+    fn connection_alive(&self, connection_id: &Uuid) -> bool {
+        self.inner
+            .lock()
+            .map(|state| state.connections.contains_key(connection_id))
+            .unwrap_or(false)
+    }
+
+    fn cached_prompt(&self, prompt: &str) -> Option<String> {
+        let key = prompt.trim_end();
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|state| state.prompt_cache.get(key).cloned())
+    }
+
+    fn remember_prompt(&self, prompt: &str, answer: &str) {
+        if answer.is_empty() {
+            return;
+        }
+        if let Ok(mut state) = self.inner.lock() {
+            state
+                .prompt_cache
+                .insert(prompt.trim_end().to_owned(), answer.to_owned());
+        }
+    }
+
+    fn clear_prompts(&self) {
+        if let Ok(mut state) = self.inner.lock() {
+            state.prompt_cache.clear();
+        }
+    }
+
     /// Close every file transfer connection and clean up remote-edit folders
     /// (called when the app window is destroyed).
     pub fn close_all(&self) {
@@ -982,6 +1039,7 @@ impl Transfers {
                 state.cancellations.clear();
                 // Dropping the senders ends any prompt waiting for an answer.
                 state.prompts.clear();
+                state.templates.clear();
                 (
                     std::mem::take(&mut state.connections),
                     std::mem::take(&mut state.edits),
@@ -989,6 +1047,7 @@ impl Transfers {
             }
             Err(_) => return,
         };
+        self.clear_prompts();
         if !connections.is_empty() {
             diagnostics::info_message(
                 "sftp",
@@ -1050,12 +1109,25 @@ struct SftpAuthPrompt {
 }
 
 /// Forward an askpass prompt from a manual transfer connection to the pane.
-/// The answer reaches only the askpass helper's stdout and is never logged.
-fn auth_prompt_provider(app: tauri::AppHandle, host: String) -> askpass::PromptAnswer {
+/// Answers already given on the main connection are reused from the in-memory
+/// prompt cache so extra download workers can sign in without more dialogs;
+/// with `cache_only` an uncached prompt fails the worker immediately. The
+/// answer reaches only the askpass helper's stdout and is never logged.
+fn auth_prompt_provider(
+    app: tauri::AppHandle,
+    transfers: Transfers,
+    host: String,
+    cache_only: bool,
+) -> askpass::PromptAnswer {
     Arc::new(move |prompt: &str, hint: u8, timeout: Duration| {
+        if let Some(answer) = transfers.cached_prompt(prompt) {
+            return Some(answer);
+        }
+        if cache_only {
+            return None;
+        }
         let id = Uuid::new_v4();
         let (sender, receiver) = mpsc::channel();
-        let transfers = app.state::<Transfers>().inner().clone();
         {
             let Ok(mut state) = transfers.inner.lock() else {
                 return None;
@@ -1077,13 +1149,15 @@ fn auth_prompt_provider(app: tauri::AppHandle, host: String) -> askpass::PromptA
         if let Ok(mut state) = transfers.inner.lock() {
             state.prompts.remove(&id);
         }
-        answer.filter(|text| {
+        let answer = answer.filter(|text| {
             !text.is_empty()
                 && text.len() <= 1023
-                && !text
-                    .bytes()
-                    .any(|byte| [0, b'\r', b'\n'].contains(&byte))
-        })
+                && !text.bytes().any(|byte| [0, b'\r', b'\n'].contains(&byte))
+        });
+        if let Some(text) = &answer {
+            transfers.remember_prompt(prompt, text);
+        }
+        answer
     })
 }
 
@@ -1098,10 +1172,10 @@ pub fn sftp_answer_prompt(
     let response = match answer {
         Some(text) if text.is_empty() => return Err("Enter a response or Cancel.".into()),
         Some(text) if text.len() > 1023 => {
-            return Err("Use a response of at most 1,023 characters.".into())
+            return Err("Use a response of at most 1,023 characters.".into());
         }
         Some(text) if text.bytes().any(|byte| [0, b'\r', b'\n'].contains(&byte)) => {
-            return Err("The response cannot contain control characters.".into())
+            return Err("The response cannot contain control characters.".into());
         }
         other => other,
     };
@@ -1306,6 +1380,7 @@ fn connect_blocking(
         err
     })?;
     let host = endpoint.host.clone();
+    let transfers = app.state::<Transfers>().inner().clone();
     diagnostics::info_message(
         "sftp",
         format!(
@@ -1326,6 +1401,7 @@ fn connect_blocking(
             diagnostics::warn("sftp", &err);
             err
         })?;
+    let template_kex = kex.clone();
     let confirm = ssh::host_key_confirmation(app.clone(), host.clone(), "sftp");
     let password = if use_vault {
         let id = endpoint
@@ -1360,7 +1436,12 @@ fn connect_blocking(
     let prompt_answer: Option<askpass::PromptAnswer> = if use_vault {
         None
     } else {
-        Some(auth_prompt_provider(app.clone(), host.clone()))
+        Some(auth_prompt_provider(
+            app.clone(),
+            transfers.clone(),
+            host.clone(),
+            false,
+        ))
     };
     let command_endpoint = endpoint.clone();
     let command_confirm = Arc::clone(&confirm);
@@ -1386,13 +1467,19 @@ fn connect_blocking(
         message
     })?;
     let id = Uuid::new_v4();
-    let transfers = app.state::<Transfers>().inner().clone();
-    transfers
-        .inner
-        .lock()
-        .map_err(|err| err.to_string())?
-        .connections
-        .insert(id, Arc::new(Mutex::new(connection)));
+    let template = ConnectionTemplate {
+        endpoint: endpoint.clone(),
+        use_vault,
+        kex: template_kex,
+        host: host.clone(),
+    };
+    {
+        let mut state = transfers.inner.lock().map_err(|err| err.to_string())?;
+        state
+            .connections
+            .insert(id, Arc::new(Mutex::new(connection)));
+        state.templates.insert(id, template);
+    }
     diagnostics::info_message(
         "sftp",
         format!(
@@ -1404,6 +1491,75 @@ fn connect_blocking(
         id: id.to_string(),
         home,
     })
+}
+
+/// Open an extra SFTP connection that authenticates exactly like the main
+/// connection, for one segmented download worker.
+fn open_worker_connection(
+    transfers: &Transfers,
+    app: &tauri::AppHandle,
+    connection_id: &Uuid,
+) -> Result<Arc<Mutex<Connection>>, String> {
+    let template = transfers
+        .connection_template(connection_id)
+        .ok_or_else(|| "The file transfer connection was closed.".to_owned())?;
+    let ConnectionTemplate {
+        endpoint,
+        use_vault,
+        kex,
+        host,
+    } = template;
+    let confirm = ssh::host_key_confirmation(app.clone(), host.clone(), "sftp");
+    let password = if use_vault {
+        let id = endpoint
+            .credential_id
+            .ok_or("This device no longer has a saved login.")?;
+        if endpoint.has_jump_host() {
+            return Err("Use a manual connection for a device with a jump host.".into());
+        }
+        let (_username, password) =
+            app.state::<crate::vault::Vault>()
+                .resolve(id)
+                .map_err(|err| {
+                    diagnostics::warn("sftp", format!("Saved login for {}: {err}", endpoint.host));
+                    err
+                })?;
+        password
+    } else {
+        Zeroizing::new(String::new())
+    };
+    let prompt_answer: Option<askpass::PromptAnswer> = if use_vault {
+        None
+    } else {
+        Some(auth_prompt_provider(
+            app.clone(),
+            transfers.clone(),
+            host.clone(),
+            true,
+        ))
+    };
+    let command_endpoint = endpoint.clone();
+    let command_confirm = Arc::clone(&confirm);
+    let build = move |legacy: bool| -> Result<(Command, Option<Askpass>), String> {
+        let mut command = command_endpoint.transfer_command(use_vault, legacy, kex.as_deref());
+        let broker = askpass::attach_process(
+            &mut command,
+            &command_endpoint.username,
+            &command_endpoint.host,
+            password.clone(),
+            Arc::clone(&command_confirm),
+            prompt_answer.clone(),
+        )?;
+        Ok((command, Some(broker)))
+    };
+    let connection = match open_connection(build, &host) {
+        Ok(connection) => connection,
+        Err(err) => {
+            diagnostics::warn("sftp", format!("{host}: {err}"));
+            return Err(err);
+        }
+    };
+    Ok(Arc::new(Mutex::new(connection)))
 }
 
 #[tauri::command]
@@ -1423,6 +1579,7 @@ fn close_blocking(transfers: &Transfers, connection_id: &str) -> Result<(), Stri
     let (connection, edits) = {
         let mut state = transfers.inner.lock().map_err(|err| err.to_string())?;
         let connection = state.connections.remove(&id);
+        state.templates.remove(&id);
         let edits: Vec<RemoteEdit> = state
             .edits
             .values()
@@ -1432,6 +1589,7 @@ fn close_blocking(transfers: &Transfers, connection_id: &str) -> Result<(), Stri
         state.edits.retain(|_, edit| edit.connection_id != id);
         (connection, edits)
     };
+    transfers.clear_prompts();
     if let Some(connection) = connection {
         if let Ok(mut connection) = connection.lock() {
             connection.shutdown();
@@ -1873,6 +2031,7 @@ pub async fn sftp_cancel_transfer(
 
 #[tauri::command]
 pub async fn sftp_download(
+    app: tauri::AppHandle,
     state: tauri::State<'_, Transfers>,
     connection_id: String,
     remote_path: String,
@@ -1884,6 +2043,7 @@ pub async fn sftp_download(
     tauri::async_runtime::spawn_blocking(move || {
         let result = download_blocking(
             &transfers,
+            &app,
             &connection_id,
             &remote_path,
             &local_path,
@@ -1915,8 +2075,467 @@ fn remote_size(connection: &Mutex<Connection>, remote_path: &str) -> Result<u64,
     })
 }
 
+// ---------------------------------------------------------------------------
+// Segmented downloads
+// ---------------------------------------------------------------------------
+
+fn segment_count(total: u64) -> usize {
+    if total < SEGMENT_MIN_BYTES {
+        1
+    } else {
+        (total / SEGMENT_UNIT_BYTES).min(SEGMENT_MAX_COUNT as u64) as usize
+    }
+}
+
+/// Split `total` bytes into `count` contiguous ranges whose sizes differ by at
+/// most one byte and that cover `0..total` without overlap.
+fn segment_ranges(total: u64, count: usize) -> Vec<(u64, u64)> {
+    let count = count.max(1);
+    let base = total / count as u64;
+    let extra = total % count as u64;
+    let mut ranges = Vec::with_capacity(count);
+    let mut start = 0u64;
+    for index in 0..count {
+        let len = base + if (index as u64) < extra { 1 } else { 0 };
+        ranges.push((start, len));
+        start += len;
+    }
+    ranges
+}
+
+fn piece_path(local_path: &str, index: usize) -> PathBuf {
+    PathBuf::from(format!("{local_path}.part.{index}"))
+}
+
+/// Starting offset inside a piece file for resume: keep a prefix shorter than
+/// the segment, accept an already-complete piece as-is, and restart a piece
+/// that is longer than its segment.
+fn piece_resume_offset(piece_len: u64, seg_len: u64) -> u64 {
+    if piece_len > seg_len { 0 } else { piece_len }
+}
+
+fn resumed_from(offsets: &[u64]) -> u64 {
+    offsets.iter().copied().fold(0u64, u64::saturating_add)
+}
+
+fn has_legacy_partial(local_path: &str) -> bool {
+    fs::metadata(format!("{local_path}.part"))
+        .map(|metadata| metadata.len() > 0)
+        .unwrap_or(false)
+}
+
+#[derive(Clone)]
+struct SegmentPiece {
+    index: usize,
+    seg_start: u64,
+    seg_len: u64,
+    start_offset: u64,
+    path: PathBuf,
+}
+
+enum SegmentedOutcome {
+    Finished(SftpTransferResult),
+    Fallback(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkerOutcome {
+    Done,
+    Cancelled,
+    Stopped,
+}
+
+fn shutdown_workers(workers: &[Arc<Mutex<Connection>>]) {
+    for worker in workers {
+        if let Ok(mut connection) = worker.lock() {
+            connection.shutdown();
+        }
+    }
+}
+
+fn segment_worker(
+    transfers: &Transfers,
+    connection_id: &Uuid,
+    worker: &Mutex<Connection>,
+    remote_path: &str,
+    piece: &SegmentPiece,
+    total: u64,
+    cancel: &AtomicBool,
+    abort: &AtomicBool,
+    counter: &AtomicU64,
+) -> Result<WorkerOutcome, String> {
+    let stopped = || {
+        if cancel.load(Ordering::Relaxed) || !transfers.connection_alive(connection_id) {
+            Some(WorkerOutcome::Cancelled)
+        } else if abort.load(Ordering::Relaxed) {
+            Some(WorkerOutcome::Stopped)
+        } else {
+            None
+        }
+    };
+    if let Some(outcome) = stopped() {
+        return Ok(outcome);
+    }
+    let handle = with_connection(worker, |conn| conn.open_read(remote_path))
+        .map_err(|err| format!("Could not open the remote file {remote_path}: {err}"))?
+        .ok_or_else(|| {
+            format!("Could not open the remote file {remote_path}: No such file or directory")
+        })?;
+    let seg_end = piece.seg_start + piece.seg_len;
+    let mut offset = piece.seg_start + piece.start_offset;
+    let result: Result<WorkerOutcome, String> = (|| {
+        if offset >= seg_end {
+            return Ok(WorkerOutcome::Done);
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .open(&piece.path)
+            .map_err(|err| {
+                format!(
+                    "Could not open the download segment {}: {err}",
+                    piece.path.display()
+                )
+            })?;
+        file.seek(SeekFrom::Start(piece.start_offset))
+            .map_err(|err| format!("Could not open the download segment: {err}"))?;
+        while offset < seg_end {
+            if let Some(outcome) = stopped() {
+                return Ok(outcome);
+            }
+            let want = (seg_end - offset).min(CHUNK as u64) as u32;
+            let chunk = with_connection(worker, |conn| conn.read_chunk(&handle, offset, want))
+                .map_err(|err| format!("Download segment {} could not read: {err}", piece.index))?;
+            let Some(data) = chunk else {
+                return Err(format!(
+                    "The remote file ended before the expected {total} bytes."
+                ));
+            };
+            if offset + data.len() as u64 > seg_end {
+                return Err("The remote file changed while it was being downloaded.".into());
+            }
+            file.write_all(&data)
+                .map_err(|err| format!("Could not write the download segment: {err}"))?;
+            offset += data.len() as u64;
+            counter.fetch_add(data.len() as u64, Ordering::Relaxed);
+        }
+        file.flush()
+            .map_err(|err| format!("Could not finish writing the download segment: {err}"))?;
+        Ok(WorkerOutcome::Done)
+    })();
+    let closed = with_connection(worker, |conn| conn.close_handle(&handle));
+    match result {
+        Ok(outcome) => {
+            if outcome == WorkerOutcome::Done {
+                closed?;
+            }
+            Ok(outcome)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn assemble_segments(pieces: &[SegmentPiece], part_path: &Path) -> Result<(u64, String), String> {
+    let mut out = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(part_path)
+        .map_err(|err| format!("Could not open the download file: {err}"))?;
+    let mut hasher = Sha256::new();
+    let mut assembled = 0u64;
+    let mut buffer = vec![0u8; CHUNK];
+    for piece in pieces {
+        let mut file = File::open(&piece.path).map_err(|err| {
+            format!(
+                "Could not read the download segment {}: {err}",
+                piece.path.display()
+            )
+        })?;
+        loop {
+            let read = file.read(&mut buffer).map_err(|err| {
+                format!(
+                    "Could not read the download segment {}: {err}",
+                    piece.path.display()
+                )
+            })?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+            out.write_all(&buffer[..read])
+                .map_err(|err| format!("Could not write the download file: {err}"))?;
+            assembled += read as u64;
+        }
+    }
+    out.flush()
+        .map_err(|err| format!("Could not finish writing the download file: {err}"))?;
+    Ok((assembled, hex_encode(&hasher.finalize())))
+}
+
+fn segmented_download(
+    transfers: &Transfers,
+    app: &tauri::AppHandle,
+    connection_id: &Uuid,
+    remote_path: &str,
+    local_path: &str,
+    local: &Path,
+    total: u64,
+    options: &SftpTransferOptions,
+    progress: &Channel<SftpTransferProgress>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<SegmentedOutcome, String> {
+    let count = segment_count(total);
+    let ranges = segment_ranges(total, count);
+    let mut workers: Vec<Arc<Mutex<Connection>>> = Vec::with_capacity(count);
+    for _ in 0..count {
+        match open_worker_connection(transfers, app, connection_id) {
+            Ok(worker) => workers.push(worker),
+            Err(err) => {
+                shutdown_workers(&workers);
+                return Ok(SegmentedOutcome::Fallback(err));
+            }
+        }
+    }
+
+    let prepared = (|| -> Result<(Vec<SegmentPiece>, u64), String> {
+        let mut pieces = Vec::with_capacity(count);
+        let mut offsets = Vec::with_capacity(count);
+        for (index, &(seg_start, seg_len)) in ranges.iter().enumerate() {
+            let path = piece_path(local_path, index);
+            let start_offset = if options.resume {
+                match fs::metadata(&path) {
+                    Ok(metadata) if metadata.is_file() => {
+                        let len = metadata.len();
+                        let start = piece_resume_offset(len, seg_len);
+                        if len > seg_len {
+                            OpenOptions::new()
+                                .create(true)
+                                .write(true)
+                                .truncate(true)
+                                .open(&path)
+                                .map_err(|err| {
+                                    format!("Could not open the partial download segment: {err}")
+                                })?;
+                        }
+                        start
+                    }
+                    Ok(_) => {
+                        return Err("The partial download segment is not a regular file.".into());
+                    }
+                    Err(_) => {
+                        OpenOptions::new()
+                            .create(true)
+                            .write(true)
+                            .truncate(true)
+                            .open(&path)
+                            .map_err(|err| {
+                                format!("Could not open the partial download segment: {err}")
+                            })?;
+                        0
+                    }
+                }
+            } else {
+                OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(&path)
+                    .map_err(|err| format!("Could not open the download segment: {err}"))?;
+                0
+            };
+            offsets.push(start_offset);
+            pieces.push(SegmentPiece {
+                index,
+                seg_start,
+                seg_len,
+                start_offset,
+                path,
+            });
+        }
+        Ok((pieces, resumed_from(&offsets)))
+    })();
+    let (pieces, resumed) = match prepared {
+        Ok(prepared) => prepared,
+        Err(err) => {
+            shutdown_workers(&workers);
+            return Err(err);
+        }
+    };
+    diagnostics::info_message(
+        "sftp",
+        format!(
+            "Segmented download started: {remote_path} -> {local_path} ({total} bytes, {count} segment(s), {count} worker(s), {resumed} bytes already present)"
+        ),
+    );
+
+    let counter = Arc::new(AtomicU64::new(0));
+    let abort = Arc::new(AtomicBool::new(false));
+    let (sender, receiver) = mpsc::channel::<(usize, Result<WorkerOutcome, String>)>();
+    let mut handles: Vec<thread::JoinHandle<()>> = Vec::with_capacity(count);
+    let mut launch_error: Option<String> = None;
+    for piece in pieces.clone() {
+        let sender = sender.clone();
+        let transfers = transfers.clone();
+        let worker = Arc::clone(&workers[piece.index]);
+        let remote = remote_path.to_owned();
+        let cancel_flag = Arc::clone(cancel);
+        let abort_flag = Arc::clone(&abort);
+        let counter_flag = Arc::clone(&counter);
+        let connection_instance = *connection_id;
+        let index = piece.index;
+        let spawned = thread::Builder::new()
+            .name(format!("sftp-segment-{index}"))
+            .spawn(move || {
+                let result = segment_worker(
+                    &transfers,
+                    &connection_instance,
+                    worker.as_ref(),
+                    &remote,
+                    &piece,
+                    total,
+                    &cancel_flag,
+                    &abort_flag,
+                    &counter_flag,
+                );
+                let _ = sender.send((index, result));
+            });
+        match spawned {
+            Ok(handle) => handles.push(handle),
+            Err(err) => {
+                abort.store(true, Ordering::Relaxed);
+                launch_error = Some(format!("Could not start a download segment: {err}"));
+                break;
+            }
+        }
+    }
+    drop(sender);
+    if let Some(err) = launch_error {
+        for handle in handles {
+            let _ = handle.join();
+        }
+        shutdown_workers(&workers);
+        return Err(err);
+    }
+
+    send_progress(progress, "progress", resumed, total);
+    let mut finished = 0usize;
+    let mut first_error: Option<String> = None;
+    let mut saw_cancelled = false;
+    let mut last_emit = Instant::now();
+    while finished < count {
+        match receiver.recv_timeout(PROGRESS_INTERVAL) {
+            Ok((index, result)) => {
+                finished += 1;
+                match result {
+                    Ok(WorkerOutcome::Done) => {}
+                    Ok(WorkerOutcome::Cancelled) => saw_cancelled = true,
+                    Ok(WorkerOutcome::Stopped) => {}
+                    Err(message) => {
+                        diagnostics::warn(
+                            "sftp",
+                            format!("Download segment {index} failed: {message}"),
+                        );
+                        abort.store(true, Ordering::Relaxed);
+                        first_error = Some(message);
+                        break;
+                    }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if first_error.is_none() {
+                    first_error = Some("A download segment stopped unexpectedly.".into());
+                    abort.store(true, Ordering::Relaxed);
+                }
+                break;
+            }
+        }
+        if last_emit.elapsed() >= PROGRESS_INTERVAL {
+            send_progress(
+                progress,
+                "progress",
+                resumed + counter.load(Ordering::Relaxed),
+                total,
+            );
+            last_emit = Instant::now();
+        }
+    }
+    for handle in handles {
+        let _ = handle.join();
+    }
+
+    let outcome = (|| -> Result<SftpTransferResult, String> {
+        if let Some(message) = first_error {
+            return Err(message);
+        }
+        let was_cancelled = saw_cancelled
+            || cancel.load(Ordering::Relaxed)
+            || !transfers.connection_alive(connection_id);
+        let transferred = resumed + counter.load(Ordering::Relaxed);
+        if was_cancelled {
+            diagnostics::info_message(
+                "sftp",
+                format!("Download cancelled: {local_path} ({transferred} of {total} bytes)"),
+            );
+            return Ok(SftpTransferResult::cancelled(
+                local_path,
+                total,
+                resumed,
+                transferred,
+            ));
+        }
+        let part_path = PathBuf::from(format!("{local_path}.part"));
+        let (assembled, sha256) = assemble_segments(&pieces, &part_path)?;
+        if assembled != total {
+            let _ = fs::remove_file(&part_path);
+            return Err(format!(
+                "The downloaded segments assembled to {assembled} bytes instead of {total}."
+            ));
+        }
+        if let Ok(metadata) = fs::metadata(local) {
+            if !options.overwrite {
+                let size = if metadata.is_file() {
+                    metadata.len()
+                } else {
+                    0
+                };
+                return Ok(SftpTransferResult::exists(local_path, size));
+            }
+            fs::remove_file(local)
+                .map_err(|err| format!("Could not replace {local_path}: {err}"))?;
+        }
+        fs::rename(&part_path, local)
+            .map_err(|err| format!("Could not save {local_path}: {err}"))?;
+        for piece in &pieces {
+            if let Err(err) = fs::remove_file(&piece.path)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                diagnostics::warn(
+                    "sftp",
+                    format!(
+                        "Could not remove download segment {}: {err}",
+                        piece.path.display()
+                    ),
+                );
+            }
+        }
+        send_progress(progress, "done", total, total);
+        diagnostics::info_message(
+            "sftp",
+            format!(
+                "Download finished: {local_path} ({total} bytes, {count} segment(s), resumed from {resumed} bytes, sha256 {sha256})"
+            ),
+        );
+        Ok(SftpTransferResult::done(local_path, total, sha256, resumed))
+    })();
+    shutdown_workers(&workers);
+    Ok(SegmentedOutcome::Finished(outcome?))
+}
+
 fn download_blocking(
     transfers: &Transfers,
+    app: &tauri::AppHandle,
     connection_id: &str,
     remote_path: &str,
     local_path: &str,
@@ -1925,6 +2544,8 @@ fn download_blocking(
 ) -> Result<SftpTransferResult, String> {
     validate_remote_path(remote_path)?;
     let local = validate_local_path(local_path)?;
+    let connection_uuid = Uuid::parse_str(connection_id.trim())
+        .map_err(|_| "The file transfer connection was closed.".to_owned())?;
     let connection = transfers.connection(connection_id)?;
     let (job_id, cancel) = transfers.register_job(&options.job_id)?;
     let _guard = JobGuard {
@@ -1947,6 +2568,32 @@ fn download_blocking(
     }
 
     let total = remote_size(&connection, remote_path)?;
+    let count = segment_count(total);
+    if count > 1 && !has_legacy_partial(local_path) {
+        match segmented_download(
+            transfers,
+            app,
+            &connection_uuid,
+            remote_path,
+            local_path,
+            &local,
+            total,
+            options,
+            progress,
+            &cancel,
+        )? {
+            SegmentedOutcome::Finished(result) => return Ok(result),
+            SegmentedOutcome::Fallback(reason) => {
+                diagnostics::info_message(
+                    "sftp",
+                    format!(
+                        "Segmented download for {local_path} fell back to a single connection: {reason}"
+                    ),
+                );
+            }
+        }
+    }
+
     let handle = with_connection(&connection, |conn| {
         conn.open(remote_path, OPEN_READ)
             .map_err(|err| format!("Could not open the remote file {remote_path}: {err}"))
@@ -3433,5 +4080,106 @@ mod tests {
         assert_eq!(item["size"], 42);
         assert_eq!(item["modified"], 1_700_000_000);
         assert_eq!(item["permissions"], 0o100644);
+    }
+
+    #[test]
+    fn segment_count_scales_with_large_files_only() {
+        assert_eq!(segment_count(0), 1);
+        assert_eq!(segment_count(512), 1);
+        assert_eq!(segment_count(SEGMENT_MIN_BYTES - 1), 1);
+        assert_eq!(segment_count(SEGMENT_MIN_BYTES), 2);
+        assert_eq!(segment_count(SEGMENT_MIN_BYTES + SEGMENT_UNIT_BYTES), 3);
+        assert_eq!(segment_count(2 * SEGMENT_MIN_BYTES), 4);
+        assert_eq!(segment_count(3 * SEGMENT_MIN_BYTES), 4);
+        assert_eq!(segment_count(u64::MAX), 4);
+    }
+
+    #[test]
+    fn segment_ranges_cover_total_with_even_sizes() {
+        assert_eq!(segment_ranges(4096, 1), vec![(0, 4096)]);
+        assert_eq!(segment_ranges(0, 1), vec![(0, 0)]);
+
+        for &(total, count) in &[
+            (SEGMENT_MIN_BYTES, 2),
+            (2 * SEGMENT_MIN_BYTES, 4),
+            (2_000_003, 4),
+            (1_500_001, 3),
+        ] {
+            let ranges = segment_ranges(total, count);
+            assert_eq!(ranges.len(), count);
+            assert_eq!(ranges[0].0, 0);
+            let mut next = 0u64;
+            for &(start, len) in &ranges {
+                assert_eq!(start, next, "ranges are contiguous");
+                assert!(len > 0, "segments are non-empty");
+                next += len;
+            }
+            assert_eq!(next, total, "ranges cover 0..total");
+            let min = ranges.iter().map(|&(_, len)| len).min().unwrap();
+            let max = ranges.iter().map(|&(_, len)| len).max().unwrap();
+            assert!(max - min <= 1, "segment sizes differ by at most one byte");
+        }
+    }
+
+    #[test]
+    fn piece_paths_are_numbered_alongside_the_part_file() {
+        assert_eq!(
+            piece_path("C:\\Users\\me\\file.bin", 0),
+            PathBuf::from("C:\\Users\\me\\file.bin.part.0")
+        );
+        assert_eq!(
+            piece_path("/tmp/file.bin", 3),
+            PathBuf::from("/tmp/file.bin.part.3")
+        );
+    }
+
+    #[test]
+    fn prompt_cache_stores_trims_and_clears_answers() {
+        let transfers = Transfers::default();
+        assert_eq!(transfers.cached_prompt("Password:"), None);
+        transfers.remember_prompt("Password: ", "hunter2");
+        assert_eq!(
+            transfers.cached_prompt("Password:"),
+            Some("hunter2".to_owned())
+        );
+        assert_eq!(
+            transfers.cached_prompt("Password:\n"),
+            Some("hunter2".to_owned())
+        );
+        transfers.remember_prompt("Password:", "");
+        assert_eq!(
+            transfers.cached_prompt("Password:"),
+            Some("hunter2".to_owned()),
+            "an empty answer never replaces a cached one"
+        );
+        transfers.remember_prompt("Passphrase:", "secret");
+        assert_eq!(
+            transfers.cached_prompt("Passphrase:"),
+            Some("secret".to_owned())
+        );
+        transfers.clear_prompts();
+        assert_eq!(transfers.cached_prompt("Password:"), None);
+        assert_eq!(transfers.cached_prompt("Passphrase:"), None);
+    }
+
+    #[test]
+    fn resumed_offsets_sum_piece_prefixes() {
+        assert_eq!(resumed_from(&[]), 0);
+        assert_eq!(resumed_from(&[0, 1024, 512]), 1536);
+        assert_eq!(resumed_from(&[u64::MAX, 1]), u64::MAX);
+    }
+
+    #[test]
+    fn piece_resume_offset_restarts_oversized_pieces() {
+        assert_eq!(piece_resume_offset(0, 1024), 0);
+        assert_eq!(piece_resume_offset(512, 1024), 512);
+        assert_eq!(piece_resume_offset(1024, 1024), 1024);
+        assert_eq!(piece_resume_offset(1025, 1024), 0);
+    }
+
+    #[test]
+    fn connection_alive_is_false_for_unknown_ids() {
+        let transfers = Transfers::default();
+        assert!(!transfers.connection_alive(&Uuid::new_v4()));
     }
 }
