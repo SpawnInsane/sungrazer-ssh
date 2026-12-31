@@ -472,7 +472,7 @@ impl AgentPolicy {
 
     /// Decide what to do with a `run_command` command under this policy.
     pub(crate) fn evaluate(&self, command: &str) -> CommandVerdict {
-        let Some(normalised) = normalise_command(command) else {
+        let Some(normalised) = normalize_command(command) else {
             return CommandVerdict::Refuse(Refusal::InvalidCommand);
         };
 
@@ -817,7 +817,7 @@ fn parse_pattern_list(
 }
 
 /// Trim, reject control characters and oversize input, and collapse whitespace.
-fn normalise_command(command: &str) -> Option<String> {
+pub(crate) fn normalize_command(command: &str) -> Option<String> {
     if command.chars().count() > MAX_COMMAND_CHARS {
         return None;
     }
@@ -2034,6 +2034,45 @@ Body
             policy.evaluate(&multibyte_over),
             CommandVerdict::Refuse(Refusal::InvalidCommand)
         );
+    }
+
+    #[test]
+    fn normalize_command_trims_and_collapses_whitespace() {
+        assert_eq!(
+            normalize_command("show version"),
+            Some("show version".to_string())
+        );
+        assert_eq!(
+            normalize_command("   show    version   "),
+            Some("show version".to_string())
+        );
+        assert_eq!(
+            normalize_command("show\u{00A0}\u{00A0}version"),
+            Some("show version".to_string())
+        );
+        assert_eq!(
+            normalize_command("  show   run  |  include bgp  "),
+            Some("show run | include bgp".to_string())
+        );
+    }
+
+    #[test]
+    fn normalize_command_rejects_empty_oversize_and_control_characters() {
+        assert_eq!(normalize_command(""), None);
+        assert_eq!(normalize_command("   "), None);
+        assert_eq!(normalize_command("\u{00A0}\u{2003}"), None);
+
+        let at_limit = "a".repeat(MAX_COMMAND_CHARS);
+        assert_eq!(normalize_command(&at_limit), Some(at_limit.clone()));
+        let over = "a".repeat(MAX_COMMAND_CHARS + 1);
+        assert_eq!(normalize_command(&over), None);
+
+        for control in [
+            '\u{0}', '\u{1}', '\u{7}', '\t', '\n', '\r', '\u{1b}', '\u{7f}',
+        ] {
+            let command = format!("show{control}version");
+            assert_eq!(normalize_command(&command), None, "control {control:?}");
+        }
     }
 
     // ----- Evaluation: decision table and precedence ---------------------

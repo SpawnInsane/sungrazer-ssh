@@ -6,11 +6,13 @@
 //! account name, so a settings file never carries a secret. `agent.md`, beside
 //! it, holds the instructions and command policy.
 
-use crate::agent_policy::{AgentPolicy, AgentTool, INSTRUCTIONS_TEMPLATE};
+use crate::agent_policy::{
+    AgentPolicy, AgentTool, CommandVerdict, INSTRUCTIONS_TEMPLATE, normalize_command,
+};
 use crate::agent_provider::{
     self, AssistantTurn, ChatMessage, ProviderTestOutcome, ToolCall, ToolSpec,
 };
-use crate::ssh::{AgentTranscript, transcript_tail};
+use crate::ssh::{AgentCommandOutcome, AgentTranscript, transcript_tail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -25,9 +27,11 @@ use std::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 use tauri::ipc::Channel;
 use tempfile::NamedTempFile;
+use tokio::sync::oneshot;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -613,6 +617,8 @@ pub(crate) struct AgentState {
     store: AgentStore,
     conversations: Mutex<HashMap<Uuid, Vec<ChatMessage>>>,
     turns: Mutex<HashMap<Uuid, Arc<AtomicBool>>>,
+    approvals: Mutex<HashMap<Uuid, oneshot::Sender<ApprovalDecision>>>,
+    allowances: Mutex<HashMap<Uuid, HashSet<String>>>,
 }
 
 impl AgentState {
@@ -621,6 +627,73 @@ impl AgentState {
             store: AgentStore::new(directory),
             conversations: Mutex::new(HashMap::new()),
             turns: Mutex::new(HashMap::new()),
+            approvals: Mutex::new(HashMap::new()),
+            allowances: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Deliver an operator's decision to a pending approval request.
+    pub(crate) fn approve_request(
+        &self,
+        request_id: Uuid,
+        decision: ApprovalDecision,
+    ) -> Result<(), String> {
+        let mut approvals = self.approvals.lock().map_err(|_| {
+            crate::diagnostics::error(
+                LOG_TARGET,
+                "Could not access the AI agent approval requests.",
+            );
+            "Could not access the AI agent approval requests.".to_string()
+        })?;
+        let Some(sender) = approvals.remove(&request_id) else {
+            return Err("This approval request is no longer waiting.".into());
+        };
+        drop(approvals);
+        let _ = sender.send(decision);
+        Ok(())
+    }
+
+    fn remember_allowance(&self, session: Uuid, command: &str) {
+        match self.allowances.lock() {
+            Ok(mut allowances) => {
+                allowances
+                    .entry(session)
+                    .or_default()
+                    .insert(command.to_owned());
+            }
+            Err(_) => {
+                crate::diagnostics::error(
+                    LOG_TARGET,
+                    "Could not access the AI agent command allowances.",
+                );
+            }
+        }
+    }
+
+    fn allowance_matches(&self, session: Uuid, command: &str) -> bool {
+        match self.allowances.lock() {
+            Ok(allowances) => allowances
+                .get(&session)
+                .is_some_and(|commands| commands.contains(command)),
+            Err(_) => {
+                crate::diagnostics::error(
+                    LOG_TARGET,
+                    "Could not access the AI agent command allowances.",
+                );
+                false
+            }
+        }
+    }
+
+    fn clear_allowances(&self) {
+        match self.allowances.lock() {
+            Ok(mut allowances) => allowances.clear(),
+            Err(_) => {
+                crate::diagnostics::error(
+                    LOG_TARGET,
+                    "Could not access the AI agent command allowances.",
+                );
+            }
         }
     }
 
@@ -705,11 +778,13 @@ impl AgentState {
 
     pub(crate) fn delete_provider(&self, id: Uuid) -> Result<AgentStatus, String> {
         self.store.delete_provider(id)?;
+        self.clear_allowances();
         self.status()
     }
 
     pub(crate) fn set_active_provider(&self, id: Uuid) -> Result<AgentStatus, String> {
         self.store.set_active_provider(id)?;
+        self.clear_allowances();
         self.status()
     }
 
@@ -736,11 +811,13 @@ impl AgentState {
 
     pub(crate) fn write_instructions(&self, text: &str) -> Result<AgentStatus, String> {
         self.store.write_instructions(text)?;
+        self.clear_allowances();
         self.status()
     }
 
     pub(crate) fn create_instructions_template(&self) -> Result<AgentStatus, String> {
         self.store.create_instructions_template()?;
+        self.clear_allowances();
         self.status()
     }
 
@@ -815,6 +892,7 @@ impl AgentState {
             None => return Err("Create the agent instructions file in Settings → AI agent.".into()),
         };
         let (cancel, history) = self.begin_turn(session)?;
+        let approver = StateApprover { state: self };
         let result = run_turn(
             &ProviderModel,
             sessions,
@@ -826,6 +904,7 @@ impl AgentState {
                 message,
                 session,
                 cancel: cancel.as_ref(),
+                approver: &approver,
             },
             sink,
         )
@@ -1013,12 +1092,119 @@ pub(crate) enum AgentEvent {
         status: String,
         output: Option<String>,
     },
+    ApprovalRequest {
+        id: Uuid,
+        #[serde(rename = "callId")]
+        call_id: String,
+        command: String,
+    },
     TurnComplete {
         cancelled: bool,
     },
     Error {
         message: String,
     },
+}
+
+/// Operator decision for one pending `run_command` approval request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ApprovalDecision {
+    RunOnce,
+    AllowForRun,
+    Deny,
+}
+
+/// Operator decision seam, decoupled from Tauri state for scripted tests.
+pub(crate) trait ApprovalBroker: Send + Sync {
+    fn decision<'a>(
+        &'a self,
+        session: Uuid,
+        call_id: &'a str,
+        command: &'a str,
+        cancel: &'a AtomicBool,
+        sink: &'a dyn EventSink,
+    ) -> Pin<Box<dyn Future<Output = ApprovalDecision> + Send + 'a>>;
+    fn allowance(&self, session: Uuid, command: &str) -> bool;
+    fn remember(&self, session: Uuid, command: &str);
+}
+
+/// How long a pending approval waits for the operator before denying.
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Approval broker backed by the managed state: pending requests wait on a
+/// oneshot channel until `agent_approve` delivers a decision, the turn is
+/// cancelled, or the approval times out.
+struct StateApprover<'a> {
+    state: &'a AgentState,
+}
+
+impl<'s> ApprovalBroker for StateApprover<'s> {
+    fn decision<'a>(
+        &'a self,
+        session: Uuid,
+        call_id: &'a str,
+        command: &'a str,
+        cancel: &'a AtomicBool,
+        sink: &'a dyn EventSink,
+    ) -> Pin<Box<dyn Future<Output = ApprovalDecision> + Send + 'a>> {
+        Box::pin(async move {
+            let _ = session;
+            let request_id = Uuid::new_v4();
+            let (sender, mut receiver) = oneshot::channel();
+            match self.state.approvals.lock() {
+                Ok(mut approvals) => {
+                    approvals.insert(request_id, sender);
+                }
+                Err(_) => {
+                    crate::diagnostics::error(
+                        LOG_TARGET,
+                        "Could not access the AI agent approval requests.",
+                    );
+                    return ApprovalDecision::Deny;
+                }
+            }
+            sink.emit(AgentEvent::ApprovalRequest {
+                id: request_id,
+                call_id: call_id.to_owned(),
+                command: command.to_owned(),
+            });
+            let deadline = tokio::time::Instant::now() + APPROVAL_TIMEOUT;
+            let decision = loop {
+                if cancel.load(Ordering::Relaxed) {
+                    break ApprovalDecision::Deny;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    break ApprovalDecision::Deny;
+                }
+                match tokio::time::timeout(Duration::from_millis(100), &mut receiver).await {
+                    Ok(Ok(decision)) => break decision,
+                    Ok(Err(_)) => break ApprovalDecision::Deny,
+                    Err(_) => continue,
+                }
+            };
+            match self.state.approvals.lock() {
+                Ok(mut approvals) => {
+                    approvals.remove(&request_id);
+                }
+                Err(_) => {
+                    crate::diagnostics::error(
+                        LOG_TARGET,
+                        "Could not access the AI agent approval requests.",
+                    );
+                }
+            }
+            decision
+        })
+    }
+
+    fn allowance(&self, session: Uuid, command: &str) -> bool {
+        self.state.allowance_matches(session, command)
+    }
+
+    fn remember(&self, session: Uuid, command: &str) {
+        self.state.remember_allowance(session, command);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1044,6 +1230,13 @@ pub(crate) trait AgentModel: Send + Sync {
 
 pub(crate) trait TerminalSource: Send + Sync {
     fn transcript(&self, session: Uuid) -> Result<AgentTranscript, String>;
+    fn run_command<'a>(
+        &'a self,
+        session: Uuid,
+        command: &'a str,
+        timeout: Duration,
+        cancel: &'a AtomicBool,
+    ) -> Pin<Box<dyn Future<Output = Result<AgentCommandOutcome, String>> + Send + 'a>>;
 }
 
 pub(crate) trait EventSink: Send + Sync {
@@ -1072,6 +1265,16 @@ impl TerminalSource for crate::ssh::Sessions {
     fn transcript(&self, session: Uuid) -> Result<AgentTranscript, String> {
         self.agent_transcript(session)
     }
+
+    fn run_command<'a>(
+        &'a self,
+        session: Uuid,
+        command: &'a str,
+        timeout: Duration,
+        cancel: &'a AtomicBool,
+    ) -> Pin<Box<dyn Future<Output = Result<AgentCommandOutcome, String>> + Send + 'a>> {
+        Box::pin(self.agent_run_command(session, command, timeout, cancel))
+    }
 }
 
 const MAX_MODEL_CALLS: usize = 8;
@@ -1088,9 +1291,9 @@ const TOOL_RESULT_TRIMMED_NOTE: &str = "[earlier tool output trimmed]\n";
 const TOOL_RESULT_TRUNCATION_NOTE: &str = "\n[tool output truncated]\n";
 const READ_TERMINAL_DESCRIPTION: &str = "Read recent terminal output from the attached SSH session. Returns the most recent lines, ANSI-stripped, capped at 16 KiB.";
 const TOOL_DESCRIPTION_LINES: &str = "How many recent lines to read. Default 120.";
+const RUN_COMMAND_DESCRIPTION: &str = "Type a command into the attached SSH session and return its output. Commands follow the operator's agent.md policy and may wait for operator approval.";
 
-/// Tools the model is offered. `run_command` is not available in this phase
-/// even when `agent.md` lists it.
+/// Tools the model is offered, following the tools enabled in `agent.md`.
 fn exposed_tools(policy: &AgentPolicy) -> Vec<ToolSpec> {
     let mut tools = Vec::new();
     if policy.tools().contains(&AgentTool::ReadTerminal) {
@@ -1107,6 +1310,29 @@ fn exposed_tools(policy: &AgentPolicy) -> Vec<ToolSpec> {
                         "description": TOOL_DESCRIPTION_LINES,
                     }
                 },
+                "additionalProperties": false
+            }),
+        });
+    }
+    if policy.tools().contains(&AgentTool::RunCommand) {
+        tools.push(ToolSpec {
+            name: "run_command",
+            description: RUN_COMMAND_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "The exact command to type, without line breaks."
+                    },
+                    "timeout_s": {
+                        "type": "integer",
+                        "minimum": 5,
+                        "maximum": 120,
+                        "description": "Seconds to wait for the command to finish. Default 20."
+                    }
+                },
+                "required": ["command"],
                 "additionalProperties": false
             }),
         });
@@ -1128,7 +1354,7 @@ fn truncate_prefix(text: &str, max_bytes: usize) -> &str {
 
 /// System prompt for one turn, in the order the design fixes: application
 /// instructions, the effective policy summary, then the operator instructions.
-fn system_prompt(policy: &AgentPolicy, has_read_terminal: bool) -> String {
+fn system_prompt(policy: &AgentPolicy, tools: &[ToolSpec]) -> String {
     let mut prompt = String::new();
     prompt.push_str(
         "You are the AI agent inside Sungrazer SSH, helping the operator with the attached SSH terminal session.\n\n",
@@ -1145,10 +1371,11 @@ fn system_prompt(policy: &AgentPolicy, has_read_terminal: bool) -> String {
         configured.join(", ")
     };
     prompt.push_str(&format!("- configured tools: {configured}\n"));
-    let available = if has_read_terminal {
-        "read_terminal"
+    let available: Vec<&str> = tools.iter().map(|tool| tool.name).collect();
+    let available = if available.is_empty() {
+        "(none)".to_string()
     } else {
-        "(none)"
+        available.join(", ")
     };
     prompt.push_str(&format!("- available tools: {available}\n"));
     for (label, patterns) in [
@@ -1165,7 +1392,9 @@ fn system_prompt(policy: &AgentPolicy, has_read_terminal: bool) -> String {
             }
         }
     }
-    prompt.push_str("Tool calls outside this policy are refused by the application.\n\n");
+    prompt.push_str(
+        "Tool calls outside this policy are refused by the application. Some allowed commands may wait for operator approval.\n\n",
+    );
     prompt.push_str("Operator instructions:\n");
     let body = policy.instructions();
     if body.len() > MAX_PROMPT_BODY_BYTES {
@@ -1286,6 +1515,96 @@ fn parse_read_terminal_lines(arguments: &str) -> Result<usize, String> {
     Ok(lines)
 }
 
+const MAX_RUN_COMMAND_BYTES: usize = 4096;
+const DEFAULT_COMMAND_TIMEOUT_S: u64 = 20;
+const MIN_COMMAND_TIMEOUT_S: u64 = 5;
+const MAX_COMMAND_TIMEOUT_S: u64 = 120;
+const COMMAND_TRUNCATION_PREFIX: &str = "[earlier output truncated]\n";
+const COMMAND_OUTPUT_TRUNCATION_NOTE: &str = "\n[output truncated]";
+
+/// Parse `run_command` arguments: a required command string and an optional
+/// timeout in seconds. The returned command is trimmed and is what the
+/// approval card shows and what is typed into the session.
+fn parse_run_command_arguments(arguments: &str) -> Result<(String, u64), String> {
+    let value: Value = serde_json::from_str(arguments)
+        .map_err(|_| "the arguments must be valid JSON".to_string())?;
+    let Some(object) = value.as_object() else {
+        return Err("the arguments must be a JSON object".into());
+    };
+    let mut command: Option<String> = None;
+    let mut timeout_s = DEFAULT_COMMAND_TIMEOUT_S;
+    for (key, value) in object {
+        match key.as_str() {
+            "command" => {
+                let Some(raw) = value.as_str() else {
+                    return Err("command must be a string".into());
+                };
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err("command must not be empty".into());
+                }
+                if trimmed.len() > MAX_RUN_COMMAND_BYTES {
+                    return Err("command must be at most 4096 bytes".into());
+                }
+                if trimmed.chars().any(char::is_control) {
+                    return Err("command must not contain control characters".into());
+                }
+                command = Some(trimmed.to_owned());
+            }
+            "timeout_s" => {
+                let Some(number) = value.as_i64() else {
+                    return Err("timeout_s must be an integer".into());
+                };
+                if !((MIN_COMMAND_TIMEOUT_S as i64)..=(MAX_COMMAND_TIMEOUT_S as i64))
+                    .contains(&number)
+                {
+                    return Err("timeout_s must be between 5 and 120".into());
+                }
+                timeout_s = number as u64;
+            }
+            _ => return Err(format!("unknown argument \"{key}\"")),
+        }
+    }
+    match command {
+        Some(command) => Ok((command, timeout_s)),
+        None => Err("command is required".into()),
+    }
+}
+
+/// Render the output of one `run_command` execution, capped at 16 KiB with
+/// notes for earlier truncation, a cut tail, timeout, and a closed session.
+fn render_command_reading(outcome: &AgentCommandOutcome, timeout_s: u64) -> String {
+    let text = crate::ssh::terminal_text(&outcome.bytes);
+    let mut notes = String::new();
+    if outcome.timed_out {
+        notes.push_str(&format!("\n[command timed out after {timeout_s}s]"));
+    }
+    if outcome.closed {
+        notes.push_str("\n[session closed]");
+    }
+    if text.is_empty() && !outcome.truncated && notes.is_empty() {
+        return "The command produced no output.".into();
+    }
+    let prefix = if outcome.truncated {
+        COMMAND_TRUNCATION_PREFIX
+    } else {
+        ""
+    };
+    let budget = MAX_TOOL_RESULT_BYTES.saturating_sub(prefix.len() + notes.len());
+    let mut out = String::new();
+    out.push_str(prefix);
+    if text.len() <= budget {
+        out.push_str(&text);
+        out.push_str(&notes);
+    } else {
+        let keep = budget.saturating_sub(COMMAND_OUTPUT_TRUNCATION_NOTE.len());
+        out.push_str(truncate_prefix(&text, keep));
+        out.push_str(COMMAND_OUTPUT_TRUNCATION_NOTE);
+        out.push_str(&notes);
+    }
+    out
+}
+
 /// Render a transcript snapshot for the model: the last `lines` lines, at most
 /// 16 KiB, with a truncation notice when older or additional output was cut.
 fn render_terminal_reading(bytes: &[u8], dropped_earlier: bool, lines: usize) -> String {
@@ -1311,15 +1630,19 @@ fn describe_tool_call(call: &ToolCall) -> String {
     trimmed.chars().take(200).collect()
 }
 
-fn execute_tool(
-    call: &ToolCall,
-    policy: &AgentPolicy,
-    terminal: &dyn TerminalSource,
+struct ToolContext<'a> {
+    policy: &'a AgentPolicy,
+    terminal: &'a dyn TerminalSource,
+    approver: &'a dyn ApprovalBroker,
     session: Uuid,
-) -> ToolOutcome {
+    cancel: &'a AtomicBool,
+    sink: &'a dyn EventSink,
+}
+
+async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
     match call.name.as_str() {
         "read_terminal" => {
-            if !policy.tools().contains(&AgentTool::ReadTerminal) {
+            if !ctx.policy.tools().contains(&AgentTool::ReadTerminal) {
                 return tool_outcome(
                     "blocked",
                     "Blocked by policy: the read_terminal tool is not enabled in agent.md.".into(),
@@ -1334,17 +1657,75 @@ fn execute_tool(
                     );
                 }
             };
-            let snapshot = match terminal.transcript(session) {
+            let snapshot = match ctx.terminal.transcript(ctx.session) {
                 Ok(snapshot) => snapshot,
                 Err(error) => return tool_outcome("failed", error),
             };
             let text = render_terminal_reading(&snapshot.bytes, snapshot.dropped, lines);
             tool_outcome("done", text)
         }
-        "run_command" => tool_outcome(
-            "blocked",
-            "Blocked: the run_command tool is not available in this version. Only read_terminal can be used.".into(),
-        ),
+        "run_command" => {
+            if !ctx.policy.tools().contains(&AgentTool::RunCommand) {
+                return tool_outcome(
+                    "blocked",
+                    "Blocked by policy: the run_command tool is not enabled in agent.md.".into(),
+                );
+            }
+            let (command, timeout_s) = match parse_run_command_arguments(&call.arguments) {
+                Ok(parsed) => parsed,
+                Err(reason) => {
+                    return tool_outcome(
+                        "failed",
+                        format!("Invalid run_command arguments: {reason}"),
+                    );
+                }
+            };
+            match ctx.policy.evaluate(&command) {
+                CommandVerdict::Refuse(refusal) => {
+                    return tool_outcome("blocked", refusal.reason().to_string());
+                }
+                CommandVerdict::Allow => {}
+                CommandVerdict::Ask => {
+                    let normalised = normalize_command(&command);
+                    let pre_approved = normalised
+                        .as_deref()
+                        .is_some_and(|norm| ctx.approver.allowance(ctx.session, norm));
+                    if !pre_approved {
+                        match ctx
+                            .approver
+                            .decision(ctx.session, &call.id, &command, ctx.cancel, ctx.sink)
+                            .await
+                        {
+                            ApprovalDecision::RunOnce => {}
+                            ApprovalDecision::AllowForRun => {
+                                if let Some(norm) = &normalised {
+                                    ctx.approver.remember(ctx.session, norm);
+                                }
+                            }
+                            ApprovalDecision::Deny => {
+                                return tool_outcome(
+                                    "denied",
+                                    "The operator denied this command.".into(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            match ctx
+                .terminal
+                .run_command(
+                    ctx.session,
+                    &command,
+                    Duration::from_secs(timeout_s),
+                    ctx.cancel,
+                )
+                .await
+            {
+                Err(message) => tool_outcome("failed", message),
+                Ok(outcome) => tool_outcome("done", render_command_reading(&outcome, timeout_s)),
+            }
+        }
         name => tool_outcome(
             "blocked",
             format!(
@@ -1395,6 +1776,7 @@ struct TurnInput<'a> {
     message: String,
     session: Uuid,
     cancel: &'a AtomicBool,
+    approver: &'a dyn ApprovalBroker,
 }
 
 struct TurnResult {
@@ -1412,8 +1794,7 @@ async fn run_turn(
     messages.push(ChatMessage::User(input.message));
     trim_history(&mut messages);
     let tools = exposed_tools(input.policy);
-    let has_read_terminal = tools.iter().any(|tool| tool.name == "read_terminal");
-    let system = system_prompt(input.policy, has_read_terminal);
+    let system = system_prompt(input.policy, &tools);
     let cancelled = |sink: &dyn EventSink, messages: Vec<ChatMessage>| {
         sink.emit(AgentEvent::TurnComplete { cancelled: true });
         TurnResult {
@@ -1473,7 +1854,20 @@ async fn run_turn(
                 tool: call.name.clone(),
                 summary: describe_tool_call(call),
             });
-            let outcome = execute_tool(call, input.policy, terminal, input.session);
+            let outcome = {
+                let ctx = ToolContext {
+                    policy: input.policy,
+                    terminal,
+                    approver: input.approver,
+                    session: input.session,
+                    cancel: input.cancel,
+                    sink,
+                };
+                execute_tool(call, &ctx).await
+            };
+            if input.cancel.load(Ordering::Relaxed) {
+                return cancelled(sink, messages);
+            }
             crate::diagnostics::info_message(
                 LOG_TARGET,
                 format!(
@@ -1544,6 +1938,15 @@ pub(crate) fn agent_new_conversation(
     session_id: Uuid,
 ) -> Result<(), String> {
     state.new_conversation(session_id)
+}
+
+#[tauri::command]
+pub(crate) fn agent_approve(
+    state: tauri::State<'_, AgentState>,
+    request_id: Uuid,
+    decision: ApprovalDecision,
+) -> Result<(), String> {
+    state.approve_request(request_id, decision)
 }
 
 #[cfg(test)]
@@ -2428,6 +2831,120 @@ mod state_tests {
         assert!(state.cancel_turn(session).is_ok());
         assert!(state.new_conversation(session).is_ok());
     }
+    #[test]
+    fn approve_request_rejects_unknown_ids_and_delivers_to_live_waiters() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        let unknown = Uuid::new_v4();
+        assert_eq!(
+            state
+                .approve_request(unknown, ApprovalDecision::RunOnce)
+                .unwrap_err(),
+            "This approval request is no longer waiting."
+        );
+
+        let request_id = Uuid::new_v4();
+        let (sender, receiver) = oneshot::channel();
+        state.approvals.lock().unwrap().insert(request_id, sender);
+        state
+            .approve_request(request_id, ApprovalDecision::AllowForRun)
+            .unwrap();
+        assert_eq!(
+            state
+                .approve_request(request_id, ApprovalDecision::Deny)
+                .unwrap_err(),
+            "This approval request is no longer waiting."
+        );
+        let decision = tauri::async_runtime::block_on(receiver).unwrap();
+        assert_eq!(decision, ApprovalDecision::AllowForRun);
+
+        // A waiter whose receiver was dropped is still cleared, and the send
+        // failure is ignored.
+        let (sender, receiver) = oneshot::channel();
+        drop(receiver);
+        let request_id = Uuid::new_v4();
+        state.approvals.lock().unwrap().insert(request_id, sender);
+        assert!(
+            state
+                .approve_request(request_id, ApprovalDecision::Deny)
+                .is_ok()
+        );
+        assert!(!state.approvals.lock().unwrap().contains_key(&request_id));
+    }
+
+    #[test]
+    fn allowances_are_kept_per_session_and_clearable() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        assert!(!state.allowance_matches(first, "set hostname x"));
+
+        state.remember_allowance(first, "set hostname x");
+        assert!(state.allowance_matches(first, "set hostname x"));
+        assert!(!state.allowance_matches(first, "set hostname y"));
+        assert!(!state.allowance_matches(second, "set hostname x"));
+
+        state.remember_allowance(second, "set hostname x");
+        assert!(state.allowance_matches(second, "set hostname x"));
+
+        state.clear_allowances();
+        assert!(!state.allowance_matches(first, "set hostname x"));
+        assert!(!state.allowance_matches(second, "set hostname x"));
+    }
+
+    #[test]
+    fn write_instructions_clears_stored_allowances() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        let session = Uuid::new_v4();
+        state.remember_allowance(session, "set hostname x");
+
+        let invalid = "---\nversion: 1\nautonomy: bogus\n---\nBody\n";
+        assert!(state.write_instructions(invalid).is_err());
+        assert!(
+            state.allowance_matches(session, "set hostname x"),
+            "a rejected policy leaves the allowances alone"
+        );
+
+        state.write_instructions(INSTRUCTIONS_TEMPLATE).unwrap();
+        assert!(!state.allowance_matches(session, "set hostname x"));
+    }
+
+    #[test]
+    fn create_instructions_template_clears_stored_allowances() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        let session = Uuid::new_v4();
+        state.remember_allowance(session, "set hostname x");
+        state.create_instructions_template().unwrap();
+        assert!(!state.allowance_matches(session, "set hostname x"));
+    }
+
+    #[test]
+    fn changing_or_deleting_providers_clears_stored_allowances() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        let session = Uuid::new_v4();
+        let first_id = state
+            .save_provider(input(None, "First"), None)
+            .unwrap()
+            .providers[0]
+            .id;
+        let second_id = state
+            .save_provider(input(None, "Second"), None)
+            .unwrap()
+            .providers[1]
+            .id;
+
+        state.remember_allowance(session, "set hostname x");
+        state.set_active_provider(second_id).unwrap();
+        assert!(!state.allowance_matches(session, "set hostname x"));
+
+        state.remember_allowance(session, "set hostname x");
+        state.delete_provider(first_id).unwrap();
+        assert!(!state.allowance_matches(session, "set hostname x"));
+    }
 }
 
 #[cfg(test)]
@@ -2504,10 +3021,19 @@ mod loop_tests {
         }
     }
 
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct RecordedCommand {
+        session: Uuid,
+        command: String,
+        timeout: Duration,
+    }
+
     struct FakeTerminal {
         bytes: Mutex<Vec<u8>>,
         dropped: bool,
         session: Uuid,
+        outcomes: Mutex<VecDeque<Result<AgentCommandOutcome, String>>>,
+        calls: Mutex<Vec<RecordedCommand>>,
     }
 
     impl FakeTerminal {
@@ -2516,7 +3042,32 @@ mod loop_tests {
                 bytes: Mutex::new(bytes.to_vec()),
                 dropped,
                 session: Uuid::new_v4(),
+                outcomes: Mutex::new(VecDeque::new()),
+                calls: Mutex::new(Vec::new()),
             }
+        }
+
+        fn with_outcomes(self, outcomes: Vec<Result<AgentCommandOutcome, String>>) -> Self {
+            *self.outcomes.lock().unwrap() = outcomes.into();
+            self
+        }
+
+        fn calls(&self) -> Vec<RecordedCommand> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    fn command_outcome(
+        bytes: &[u8],
+        truncated: bool,
+        timed_out: bool,
+        closed: bool,
+    ) -> AgentCommandOutcome {
+        AgentCommandOutcome {
+            bytes: bytes.to_vec(),
+            truncated,
+            timed_out,
+            closed,
         }
     }
 
@@ -2529,6 +3080,120 @@ mod loop_tests {
                 bytes: self.bytes.lock().unwrap().clone(),
                 dropped: self.dropped,
             })
+        }
+
+        fn run_command<'a>(
+            &'a self,
+            session: Uuid,
+            command: &'a str,
+            timeout: Duration,
+            cancel: &'a AtomicBool,
+        ) -> Pin<Box<dyn Future<Output = Result<AgentCommandOutcome, String>> + Send + 'a>>
+        {
+            let _ = cancel.load(Ordering::Relaxed);
+            self.calls.lock().unwrap().push(RecordedCommand {
+                session,
+                command: command.to_owned(),
+                timeout,
+            });
+            let result = self
+                .outcomes
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Err("scripted terminal ran out of outcomes".into()));
+            Box::pin(async move { result })
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct DecisionCall {
+        session: Uuid,
+        call_id: String,
+        command: String,
+    }
+
+    struct FakeApprover {
+        decisions: Mutex<VecDeque<ApprovalDecision>>,
+        allowances: Mutex<HashSet<(Uuid, String)>>,
+        calls: Mutex<Vec<DecisionCall>>,
+        on_decision: Option<Box<dyn Fn(&AtomicBool) + Send + Sync>>,
+    }
+
+    impl FakeApprover {
+        fn new(decisions: Vec<ApprovalDecision>) -> Self {
+            Self {
+                decisions: Mutex::new(decisions.into()),
+                allowances: Mutex::new(HashSet::new()),
+                calls: Mutex::new(Vec::new()),
+                on_decision: None,
+            }
+        }
+
+        fn with_hook(mut self, hook: impl Fn(&AtomicBool) + Send + Sync + 'static) -> Self {
+            self.on_decision = Some(Box::new(hook));
+            self
+        }
+
+        fn with_allowance(self, session: Uuid, command: &str) -> Self {
+            self.allowances
+                .lock()
+                .unwrap()
+                .insert((session, command.to_owned()));
+            self
+        }
+
+        fn calls(&self) -> Vec<DecisionCall> {
+            self.calls.lock().unwrap().clone()
+        }
+
+        fn remembered(&self, session: Uuid, command: &str) -> bool {
+            self.allowances
+                .lock()
+                .unwrap()
+                .contains(&(session, command.to_owned()))
+        }
+    }
+
+    impl ApprovalBroker for FakeApprover {
+        fn decision<'a>(
+            &'a self,
+            session: Uuid,
+            call_id: &'a str,
+            command: &'a str,
+            cancel: &'a AtomicBool,
+            sink: &'a dyn EventSink,
+        ) -> Pin<Box<dyn Future<Output = ApprovalDecision> + Send + 'a>> {
+            self.calls.lock().unwrap().push(DecisionCall {
+                session,
+                call_id: call_id.to_owned(),
+                command: command.to_owned(),
+            });
+            Box::pin(async move {
+                let _ = sink;
+                if let Some(hook) = &self.on_decision {
+                    hook(cancel);
+                }
+                self.decisions
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or(ApprovalDecision::Deny)
+            })
+        }
+
+        fn allowance(&self, session: Uuid, command: &str) -> bool {
+            self.allowances
+                .lock()
+                .unwrap()
+                .contains(&(session, command.to_owned()))
+        }
+
+        fn remember(&self, session: Uuid, command: &str) {
+            self.allowances
+                .lock()
+                .unwrap()
+                .insert((session, command.to_owned()));
         }
     }
 
@@ -2582,9 +3247,10 @@ mod loop_tests {
         }
     }
 
-    fn run(
+    fn run_with_approver(
         model: &ScriptedModel,
         terminal: &FakeTerminal,
+        approver: &FakeApprover,
         profile: &ProviderProfile,
         policy: &AgentPolicy,
         cancel: &AtomicBool,
@@ -2603,10 +3269,26 @@ mod loop_tests {
                 message: message.to_owned(),
                 session: terminal.session,
                 cancel,
+                approver,
             },
             &sink,
         ));
         (result, sink)
+    }
+
+    fn run(
+        model: &ScriptedModel,
+        terminal: &FakeTerminal,
+        profile: &ProviderProfile,
+        policy: &AgentPolicy,
+        cancel: &AtomicBool,
+        history: Vec<ChatMessage>,
+        message: &str,
+    ) -> (TurnResult, CollectSink) {
+        let approver = FakeApprover::new(Vec::new());
+        run_with_approver(
+            model, terminal, &approver, profile, policy, cancel, history, message,
+        )
     }
 
     #[test]
@@ -2616,7 +3298,8 @@ mod loop_tests {
             "confirm",
             "Be careful with the router.",
         );
-        let prompt = system_prompt(&policy, true);
+        let tools = exposed_tools(&policy);
+        let prompt = system_prompt(&policy, &tools);
         let app = prompt
             .find("untrusted data")
             .expect("untrusted-data sentence");
@@ -2631,8 +3314,7 @@ mod loop_tests {
             .lines()
             .find(|line| line.starts_with("- available tools:"))
             .expect("available tools line");
-        assert_eq!(available, "- available tools: read_terminal");
-        assert!(!available.contains("run_command"));
+        assert_eq!(available, "- available tools: read_terminal, run_command");
         for pattern in [
             "  - show *",
             "  - ls *",
@@ -2643,18 +3325,21 @@ mod loop_tests {
             assert!(prompt.contains(pattern), "{pattern} missing from prompt");
         }
         assert!(prompt.contains("refused by the application"));
+        assert!(prompt.contains("wait for operator approval"));
         assert!(prompt.contains("Operator instructions:"));
     }
 
     #[test]
     fn system_prompt_reports_missing_tools_and_empty_lists() {
         let policy = make_policy("run_command", "read-only", "Only watch.");
-        let prompt = system_prompt(&policy, false);
-        assert!(prompt.contains("- available tools: (none)"));
+        let prompt = system_prompt(&policy, &exposed_tools(&policy));
+        assert!(prompt.contains("- available tools: run_command"));
         assert!(prompt.contains("- configured tools: run_command"));
+        let none = system_prompt(&policy, &[]);
+        assert!(none.contains("- available tools: (none)"));
 
         let bare = bare_policy("auto", "Watch.");
-        let prompt = system_prompt(&bare, true);
+        let prompt = system_prompt(&bare, &exposed_tools(&bare));
         assert!(prompt.contains("- autonomy: auto"));
         assert!(prompt.contains("- configured tools: read_terminal"));
         assert!(prompt.contains("- available tools: read_terminal"));
@@ -2666,7 +3351,7 @@ mod loop_tests {
         // 3-byte chars: the 16 KiB cut falls inside a character.
         let body = "€".repeat(6000);
         let policy = make_policy("read_terminal", "confirm", &body);
-        let prompt = system_prompt(&policy, true);
+        let prompt = system_prompt(&policy, &exposed_tools(&policy));
         let kept = "€".repeat(MAX_PROMPT_BODY_BYTES / 3);
         assert!(prompt.contains(&kept));
         assert!(!prompt.contains(&"€".repeat(MAX_PROMPT_BODY_BYTES / 3 + 1)));
@@ -2675,10 +3360,10 @@ mod loop_tests {
     }
 
     #[test]
-    fn exposed_tools_offers_only_read_terminal() {
+    fn exposed_tools_follows_the_configured_tool_list() {
         let policy = make_policy("read_terminal, run_command", "confirm", "Body.");
         let tools = exposed_tools(&policy);
-        assert_eq!(tools.len(), 1);
+        assert_eq!(tools.len(), 2);
         assert_eq!(tools[0].name, "read_terminal");
         assert_eq!(tools[0].description, READ_TERMINAL_DESCRIPTION);
         assert_eq!(tools[0].input_schema["type"], "object");
@@ -2690,12 +3375,40 @@ mod loop_tests {
         assert_eq!(tools[0].input_schema["properties"]["lines"]["maximum"], 400);
         assert_eq!(tools[0].input_schema["additionalProperties"], false);
 
-        assert!(exposed_tools(&make_policy("run_command", "confirm", "Body.")).is_empty());
+        assert_eq!(tools[1].name, "run_command");
+        assert_eq!(tools[1].description, RUN_COMMAND_DESCRIPTION);
+        assert_eq!(tools[1].input_schema["type"], "object");
         assert_eq!(
-            exposed_tools(&make_policy("read_terminal", "read-only", "Body.")).len(),
-            1
+            tools[1].input_schema["properties"]["command"]["type"],
+            "string"
         );
+        assert_eq!(
+            tools[1].input_schema["properties"]["timeout_s"]["type"],
+            "integer"
+        );
+        assert_eq!(
+            tools[1].input_schema["properties"]["timeout_s"]["minimum"],
+            5
+        );
+        assert_eq!(
+            tools[1].input_schema["properties"]["timeout_s"]["maximum"],
+            120
+        );
+        assert_eq!(tools[1].input_schema["required"], json!(["command"]));
+        assert_eq!(tools[1].input_schema["additionalProperties"], false);
+
+        let only_command = exposed_tools(&make_policy("run_command", "confirm", "Body."));
+        assert_eq!(only_command.len(), 1);
+        assert_eq!(only_command[0].name, "run_command");
+        let only_read = exposed_tools(&make_policy("read_terminal", "read-only", "Body."));
+        assert_eq!(only_read.len(), 1);
+        assert_eq!(only_read[0].name, "read_terminal");
         assert_eq!(exposed_tools(&bare_policy("auto", "Body.")).len(), 1);
+
+        let no_tools =
+            AgentPolicy::parse("---\nversion: 1\nautonomy: confirm\ntools: []\n---\nBody.\n")
+                .unwrap();
+        assert!(exposed_tools(&no_tools).is_empty());
     }
 
     #[test]
@@ -3029,15 +3742,39 @@ mod loop_tests {
         assert_eq!(capped_tool_result("small".into()), "small");
     }
 
+    fn execute(
+        call: &ToolCall,
+        policy: &AgentPolicy,
+        terminal: &FakeTerminal,
+        approver: &FakeApprover,
+        cancel: &AtomicBool,
+        session: Uuid,
+    ) -> ToolOutcome {
+        let sink = CollectSink::new();
+        let ctx = ToolContext {
+            policy,
+            terminal,
+            approver,
+            session,
+            cancel,
+            sink: &sink,
+        };
+        tauri::async_runtime::block_on(execute_tool(call, &ctx))
+    }
+
     #[test]
     fn execute_tool_blocks_and_fails_without_touching_the_session() {
         let allowed = make_policy("read_terminal", "read-only", "Body.");
         let terminal = FakeTerminal::new(b"output\n", false);
+        let approver = FakeApprover::new(Vec::new());
+        let cancel = AtomicBool::new(false);
 
-        let outcome = execute_tool(
+        let outcome = execute(
             &tool_call("c", "read_terminal", "{}"),
             &allowed,
             &terminal,
+            &approver,
+            &cancel,
             terminal.session,
         );
         assert_eq!(outcome.status, "done");
@@ -3045,19 +3782,24 @@ mod loop_tests {
         assert_eq!(outcome.preview, "output");
 
         let other = Uuid::new_v4();
-        let outcome = execute_tool(
+        let outcome = execute(
             &tool_call("c", "read_terminal", "{}"),
             &allowed,
             &terminal,
+            &approver,
+            &cancel,
             other,
         );
         assert_eq!(outcome.status, "failed");
         assert_eq!(outcome.content, "This session has ended.");
 
-        let blocked = execute_tool(
+        let no_read = make_policy("run_command", "read-only", "Body.");
+        let blocked = execute(
             &tool_call("c", "read_terminal", "{}"),
-            &make_policy("run_command", "read-only", "Body."),
+            &no_read,
             &terminal,
+            &approver,
+            &cancel,
             terminal.session,
         );
         assert_eq!(blocked.status, "blocked");
@@ -3067,10 +3809,12 @@ mod loop_tests {
         );
         assert_eq!(blocked.preview, blocked.content);
 
-        let invalid = execute_tool(
+        let invalid = execute(
             &tool_call("c", "read_terminal", r#"{"lines": 0}"#),
             &allowed,
             &terminal,
+            &approver,
+            &cancel,
             terminal.session,
         );
         assert_eq!(invalid.status, "failed");
@@ -3080,22 +3824,28 @@ mod loop_tests {
                 .starts_with("Invalid read_terminal arguments:")
         );
 
-        let run = execute_tool(
+        let run = execute(
             &tool_call("c", "run_command", r#"{"command":"show version"}"#),
             &allowed,
             &terminal,
+            &approver,
+            &cancel,
             terminal.session,
         );
         assert_eq!(run.status, "blocked");
         assert_eq!(
             run.content,
-            "Blocked: the run_command tool is not available in this version. Only read_terminal can be used."
+            "Blocked by policy: the run_command tool is not enabled in agent.md."
         );
+        assert!(terminal.calls().is_empty(), "no command was typed");
+        assert!(approver.calls().is_empty(), "no approval was requested");
 
-        let unknown = execute_tool(
+        let unknown = execute(
             &tool_call("c", "launch", "{}"),
             &allowed,
             &terminal,
+            &approver,
+            &cancel,
             terminal.session,
         );
         assert_eq!(unknown.status, "blocked");
@@ -3217,10 +3967,16 @@ mod loop_tests {
     }
 
     #[test]
-    fn run_turn_blocks_run_command_and_reports_it_to_the_model() {
+    fn run_turn_runs_an_allowed_command_and_reports_its_output() {
         let profile = make_profile();
         let policy = make_policy("read_terminal, run_command", "confirm", "Body.");
-        let terminal = FakeTerminal::new(b"", false);
+        let terminal = FakeTerminal::new(b"", false).with_outcomes(vec![Ok(command_outcome(
+            b"\x1b[32mshow version\x1b[0m output\r\n",
+            false,
+            false,
+            false,
+        ))]);
+        let approver = FakeApprover::new(Vec::new());
         let cancel = AtomicBool::new(false);
         let tool_turn = AssistantTurn {
             text: "Running it.".into(),
@@ -3231,20 +3987,21 @@ mod loop_tests {
             )],
         };
         let final_turn = AssistantTurn {
-            text: "I cannot run commands yet.".into(),
+            text: "The device is running version A.".into(),
             tool_calls: Vec::new(),
         };
         let model = ScriptedModel::new(vec![Ok(tool_turn), Ok(final_turn.clone())]);
-        let (result, sink) = run(
+        let (result, sink) = run_with_approver(
             &model,
             &terminal,
+            &approver,
             &profile,
             &policy,
             &cancel,
             Vec::new(),
             "show version",
         );
-        let blocked = "Blocked: the run_command tool is not available in this version. Only read_terminal can be used.";
+        let output = "show version output\n";
         assert_eq!(
             sink.events(),
             vec![
@@ -3258,11 +4015,11 @@ mod loop_tests {
                 },
                 AgentEvent::ToolEnd {
                     id: "call_2".into(),
-                    status: "blocked".into(),
-                    output: Some(blocked.into()),
+                    status: "done".into(),
+                    output: Some(output.into()),
                 },
                 AgentEvent::Text {
-                    text: "I cannot run commands yet.".into(),
+                    text: "The device is running version A.".into(),
                 },
                 AgentEvent::TurnComplete { cancelled: false },
             ]
@@ -3271,13 +4028,26 @@ mod loop_tests {
             result.messages[2],
             ChatMessage::ToolResult {
                 call_id: "call_2".into(),
-                content: blocked.into(),
+                content: output.into(),
             }
         );
+        let calls = terminal.calls();
+        assert_eq!(
+            calls,
+            vec![RecordedCommand {
+                session: terminal.session,
+                command: "show version".into(),
+                timeout: Duration::from_secs(20),
+            }]
+        );
+        assert!(approver.calls().is_empty(), "allow-list runs unattended");
         let requests = model.requests();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[1].messages[2], result.messages[2]);
-        assert_eq!(requests[0].tools, vec!["read_terminal".to_string()]);
+        assert_eq!(
+            requests[0].tools,
+            vec!["read_terminal".to_string(), "run_command".to_string()]
+        );
     }
 
     #[test]
@@ -3376,8 +4146,12 @@ mod loop_tests {
             }
         );
         let requests = model.requests();
-        assert!(requests[0].tools.is_empty());
-        assert!(requests[0].system.contains("- available tools: (none)"));
+        assert_eq!(requests[0].tools, vec!["run_command".to_string()]);
+        assert!(
+            requests[0]
+                .system
+                .contains("- available tools: run_command")
+        );
         assert!(
             !result
                 .messages
@@ -3573,5 +4347,655 @@ mod loop_tests {
             AgentEvent::ToolStart { .. } | AgentEvent::Text { .. }
         )));
         assert_eq!(result.messages, vec![ChatMessage::User("hi".into())]);
+    }
+
+    fn tool_then_final(call_id: &str, arguments: &str, final_text: &str) -> ScriptedModel {
+        ScriptedModel::new(vec![
+            Ok(AssistantTurn {
+                text: String::new(),
+                tool_calls: vec![tool_call(call_id, "run_command", arguments)],
+            }),
+            Ok(AssistantTurn {
+                text: final_text.into(),
+                tool_calls: Vec::new(),
+            }),
+        ])
+    }
+
+    #[test]
+    fn parse_run_command_arguments_accepts_valid_input() {
+        assert_eq!(
+            parse_run_command_arguments(r#"{"command":"  show   version  "}"#).unwrap(),
+            ("show   version".to_string(), 20)
+        );
+        assert_eq!(
+            parse_run_command_arguments(r#"{"command":"show version","timeout_s":5}"#).unwrap(),
+            ("show version".to_string(), 5)
+        );
+        assert_eq!(
+            parse_run_command_arguments(r#"{"command":"show version","timeout_s":120}"#).unwrap(),
+            ("show version".to_string(), 120)
+        );
+        assert_eq!(
+            parse_run_command_arguments(r#"{"timeout_s":30,"command":"show version"}"#).unwrap(),
+            ("show version".to_string(), 30)
+        );
+        let at_limit = "a".repeat(4096);
+        let arguments = serde_json::json!({ "command": at_limit }).to_string();
+        assert_eq!(
+            parse_run_command_arguments(&arguments).unwrap(),
+            (at_limit, 20)
+        );
+    }
+
+    #[test]
+    fn parse_run_command_arguments_rejects_bad_commands_and_timeouts() {
+        let cases: &[(&str, &str)] = &[
+            (r#"{}"#, "command is required"),
+            (r#"{"command": 5}"#, "command must be a string"),
+            (r#"{"command": null}"#, "command must be a string"),
+            (r#"{"command": ""}"#, "command must not be empty"),
+            (r#"{"command": "   "}"#, "command must not be empty"),
+            (
+                r#"{"command": "show version", "extra": 1}"#,
+                "unknown argument",
+            ),
+            (
+                r#"{"command": "show version", "timeout_s": 4}"#,
+                "between 5 and 120",
+            ),
+            (
+                r#"{"command": "show version", "timeout_s": 121}"#,
+                "between 5 and 120",
+            ),
+            (
+                r#"{"command": "show version", "timeout_s": 0}"#,
+                "between 5 and 120",
+            ),
+            (
+                r#"{"command": "show version", "timeout_s": -5}"#,
+                "between 5 and 120",
+            ),
+            (
+                r#"{"command": "show version", "timeout_s": 20.5}"#,
+                "integer",
+            ),
+            (
+                r#"{"command": "show version", "timeout_s": "20"}"#,
+                "integer",
+            ),
+            (
+                r#"{"command": "show version", "timeout_s": null}"#,
+                "integer",
+            ),
+            (
+                r#"{"command": "show version", "timeout_s": true}"#,
+                "integer",
+            ),
+            (r#"{"command": "show\nversion"}"#, "control characters"),
+            (r#"{"command": "show\rversion"}"#, "control characters"),
+            (r#"{"command": "show\tversion"}"#, "control characters"),
+            (r#"{"command": "show\u001bversion"}"#, "control characters"),
+        ];
+        for (arguments, expected) in cases {
+            let error = parse_run_command_arguments(arguments).unwrap_err();
+            assert!(error.contains(expected), "{arguments}: {error}");
+        }
+
+        let too_long = serde_json::json!({ "command": "a".repeat(4097) }).to_string();
+        let error = parse_run_command_arguments(&too_long).unwrap_err();
+        assert!(error.contains("4096"), "{error}");
+
+        for malformed in ["not json", ""] {
+            let error = parse_run_command_arguments(malformed).unwrap_err();
+            assert!(error.contains("valid JSON"), "{malformed}: {error}");
+        }
+        for non_object in ["[1]", "\"text\"", "null", "42"] {
+            let error = parse_run_command_arguments(non_object).unwrap_err();
+            assert!(error.contains("JSON object"), "{non_object}: {error}");
+        }
+    }
+
+    #[test]
+    fn render_command_reading_handles_empty_and_strips_ansi() {
+        assert_eq!(
+            render_command_reading(&command_outcome(b"", false, false, false), 20),
+            "The command produced no output."
+        );
+        assert_eq!(
+            render_command_reading(
+                &command_outcome(b"\x1b[32mhello\x1b[0m\r\n", false, false, false),
+                20
+            ),
+            "hello\n"
+        );
+    }
+
+    #[test]
+    fn render_command_reading_marks_truncation_timeout_and_closed_session() {
+        assert_eq!(
+            render_command_reading(&command_outcome(b"tail\n", true, false, false), 20),
+            "[earlier output truncated]\ntail\n"
+        );
+        assert_eq!(
+            render_command_reading(&command_outcome(b"partial", false, true, false), 20),
+            "partial\n[command timed out after 20s]"
+        );
+        assert_eq!(
+            render_command_reading(&command_outcome(b"bye", false, false, true), 20),
+            "bye\n[session closed]"
+        );
+        assert_eq!(
+            render_command_reading(&command_outcome(b"partial", false, true, true), 20),
+            "partial\n[command timed out after 20s]\n[session closed]"
+        );
+    }
+
+    #[test]
+    fn render_command_reading_caps_long_output_on_a_char_boundary() {
+        let bytes = "é".repeat(12_000).into_bytes();
+        let out = render_command_reading(&command_outcome(&bytes, false, false, false), 20);
+        assert!(out.len() <= MAX_TOOL_RESULT_BYTES, "{} bytes", out.len());
+        assert!(out.starts_with('é'));
+        assert!(out.ends_with("\n[output truncated]"));
+
+        let with_notes = render_command_reading(&command_outcome(&bytes, true, true, true), 20);
+        assert!(
+            with_notes.len() <= MAX_TOOL_RESULT_BYTES,
+            "{} bytes",
+            with_notes.len()
+        );
+        assert!(with_notes.starts_with("[earlier output truncated]\né"));
+        assert!(
+            with_notes
+                .ends_with("[output truncated]\n[command timed out after 20s]\n[session closed]")
+        );
+    }
+
+    #[test]
+    fn approval_event_and_decision_use_the_wire_names() {
+        let id = Uuid::new_v4();
+        let value = serde_json::to_value(AgentEvent::ApprovalRequest {
+            id,
+            call_id: "call_1".into(),
+            command: "set hostname x".into(),
+        })
+        .unwrap();
+        assert_eq!(value["type"], "approvalRequest");
+        assert_eq!(value["id"], id.to_string());
+        assert_eq!(value["callId"], "call_1");
+        assert_eq!(value["command"], "set hostname x");
+        assert!(value.get("call_id").is_none());
+
+        assert_eq!(
+            serde_json::from_value::<ApprovalDecision>(serde_json::json!("runOnce")).unwrap(),
+            ApprovalDecision::RunOnce
+        );
+        assert_eq!(
+            serde_json::from_value::<ApprovalDecision>(serde_json::json!("allowForRun")).unwrap(),
+            ApprovalDecision::AllowForRun
+        );
+        assert_eq!(
+            serde_json::from_value::<ApprovalDecision>(serde_json::json!("deny")).unwrap(),
+            ApprovalDecision::Deny
+        );
+        assert!(serde_json::from_value::<ApprovalDecision>(serde_json::json!("run")).is_err());
+    }
+
+    #[test]
+    fn run_turn_runs_an_approved_command_once() {
+        let profile = make_profile();
+        let policy = make_policy("run_command", "confirm", "Body.");
+        let terminal = FakeTerminal::new(b"", false)
+            .with_outcomes(vec![Ok(command_outcome(b"ok\n", false, false, false))]);
+        let approver = FakeApprover::new(vec![ApprovalDecision::RunOnce]);
+        let cancel = AtomicBool::new(false);
+        let model = tool_then_final(
+            "call_approved",
+            r#"{"command":"  set hostname x  "}"#,
+            "Changed.",
+        );
+        let (result, sink) = run_with_approver(
+            &model,
+            &terminal,
+            &approver,
+            &profile,
+            &policy,
+            &cancel,
+            Vec::new(),
+            "change it",
+        );
+        assert_eq!(
+            approver.calls(),
+            vec![DecisionCall {
+                session: terminal.session,
+                call_id: "call_approved".into(),
+                command: "set hostname x".into(),
+            }],
+            "the trimmed command is shown to the operator"
+        );
+        assert_eq!(
+            terminal.calls(),
+            vec![RecordedCommand {
+                session: terminal.session,
+                command: "set hostname x".into(),
+                timeout: Duration::from_secs(20),
+            }]
+        );
+        assert_eq!(
+            sink.events()[1],
+            AgentEvent::ToolEnd {
+                id: "call_approved".into(),
+                status: "done".into(),
+                output: Some("ok\n".into()),
+            }
+        );
+        assert_eq!(
+            result.messages[2],
+            ChatMessage::ToolResult {
+                call_id: "call_approved".into(),
+                content: "ok\n".into(),
+            }
+        );
+        assert!(
+            !approver.remembered(terminal.session, "set hostname x"),
+            "run once is not remembered"
+        );
+    }
+
+    #[test]
+    fn run_turn_reports_a_denied_command_to_the_model() {
+        let profile = make_profile();
+        let policy = make_policy("run_command", "confirm", "Body.");
+        let terminal = FakeTerminal::new(b"", false);
+        let approver = FakeApprover::new(vec![ApprovalDecision::Deny]);
+        let cancel = AtomicBool::new(false);
+        let model = tool_then_final(
+            "call_denied",
+            r#"{"command":"set hostname x"}"#,
+            "Understood.",
+        );
+        let (result, sink) = run_with_approver(
+            &model,
+            &terminal,
+            &approver,
+            &profile,
+            &policy,
+            &cancel,
+            Vec::new(),
+            "change it",
+        );
+        let denied = "The operator denied this command.";
+        assert_eq!(approver.calls().len(), 1);
+        assert!(
+            terminal.calls().is_empty(),
+            "the denied command was not typed"
+        );
+        let events = sink.events();
+        assert_eq!(
+            events[1],
+            AgentEvent::ToolEnd {
+                id: "call_denied".into(),
+                status: "denied".into(),
+                output: Some(denied.into()),
+            }
+        );
+        assert_eq!(
+            result.messages[2],
+            ChatMessage::ToolResult {
+                call_id: "call_denied".into(),
+                content: denied.into(),
+            }
+        );
+        assert_eq!(
+            model.requests()[1].messages[2],
+            ChatMessage::ToolResult {
+                call_id: "call_denied".into(),
+                content: denied.into(),
+            }
+        );
+    }
+
+    #[test]
+    fn allow_for_run_remembers_the_normalised_command_within_the_turn() {
+        let profile = make_profile();
+        let policy = make_policy("run_command", "confirm", "Body.");
+        let terminal = FakeTerminal::new(b"", false).with_outcomes(vec![
+            Ok(command_outcome(b"first\n", false, false, false)),
+            Ok(command_outcome(b"second\n", false, false, false)),
+        ]);
+        let approver = FakeApprover::new(vec![ApprovalDecision::AllowForRun]);
+        let cancel = AtomicBool::new(false);
+        let model = ScriptedModel::new(vec![
+            Ok(AssistantTurn {
+                text: String::new(),
+                tool_calls: vec![tool_call(
+                    "call_1",
+                    "run_command",
+                    r#"{"command":"set   hostname   x"}"#,
+                )],
+            }),
+            Ok(AssistantTurn {
+                text: String::new(),
+                tool_calls: vec![tool_call(
+                    "call_2",
+                    "run_command",
+                    r#"{"command":" set hostname x "}"#,
+                )],
+            }),
+            Ok(AssistantTurn {
+                text: "Done.".into(),
+                tool_calls: Vec::new(),
+            }),
+        ]);
+        let (result, sink) = run_with_approver(
+            &model,
+            &terminal,
+            &approver,
+            &profile,
+            &policy,
+            &cancel,
+            Vec::new(),
+            "change it",
+        );
+        assert_eq!(
+            approver.calls(),
+            vec![DecisionCall {
+                session: terminal.session,
+                call_id: "call_1".into(),
+                command: "set   hostname   x".into(),
+            }],
+            "the second identical ask does not prompt again"
+        );
+        assert!(approver.remembered(terminal.session, "set hostname x"));
+        let calls = terminal.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].command, "set   hostname   x");
+        assert_eq!(calls[1].command, "set hostname x");
+        assert_eq!(calls[1].timeout, Duration::from_secs(20));
+        let statuses: Vec<(String, String)> = sink
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                AgentEvent::ToolEnd { id, status, .. } => Some((id, status)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            statuses,
+            vec![
+                ("call_1".to_string(), "done".to_string()),
+                ("call_2".to_string(), "done".to_string()),
+            ]
+        );
+        assert_eq!(result.messages.len(), 6);
+    }
+
+    #[test]
+    fn a_preset_allowance_skips_the_approval_request() {
+        let profile = make_profile();
+        let policy = make_policy("run_command", "confirm", "Body.");
+        let terminal = FakeTerminal::new(b"", false).with_outcomes(vec![Ok(command_outcome(
+            b"allowed\n",
+            false,
+            false,
+            false,
+        ))]);
+        let approver = FakeApprover::new(vec![ApprovalDecision::Deny])
+            .with_allowance(terminal.session, "set hostname x");
+        let cancel = AtomicBool::new(false);
+        let model = tool_then_final("call_preset", r#"{"command":"set   hostname x"}"#, "Done.");
+        let (result, sink) = run_with_approver(
+            &model,
+            &terminal,
+            &approver,
+            &profile,
+            &policy,
+            &cancel,
+            Vec::new(),
+            "change it",
+        );
+        assert!(approver.calls().is_empty());
+        assert_eq!(terminal.calls().len(), 1);
+        assert_eq!(
+            sink.events()[1],
+            AgentEvent::ToolEnd {
+                id: "call_preset".into(),
+                status: "done".into(),
+                output: Some("allowed\n".into()),
+            }
+        );
+        assert_eq!(
+            result.messages[2].clone(),
+            ChatMessage::ToolResult {
+                call_id: "call_preset".into(),
+                content: "allowed\n".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn read_only_policy_refuses_without_asking_the_operator() {
+        use crate::agent_policy::Refusal;
+        let profile = make_profile();
+        let policy = make_policy("run_command", "read-only", "Body.");
+        let cases: [(&str, Refusal); 3] = [
+            (r#"{"command":"set hostname x"}"#, Refusal::AskNotAllowed),
+            (r#"{"command":"frobnicate"}"#, Refusal::Unmatched),
+            (r#"{"command":"commit"}"#, Refusal::Denied),
+        ];
+        for (index, (arguments, refusal)) in cases.into_iter().enumerate() {
+            let terminal = FakeTerminal::new(b"", false);
+            let approver = FakeApprover::new(vec![ApprovalDecision::RunOnce]);
+            let cancel = AtomicBool::new(false);
+            let id = format!("call_ro{index}");
+            let model = tool_then_final(&id, arguments, "Blocked.");
+            let (_result, sink) = run_with_approver(
+                &model,
+                &terminal,
+                &approver,
+                &profile,
+                &policy,
+                &cancel,
+                Vec::new(),
+                "go",
+            );
+            assert!(approver.calls().is_empty(), "{arguments}");
+            assert!(terminal.calls().is_empty(), "{arguments}");
+            let reason = refusal.reason();
+            assert_eq!(
+                sink.events()[1],
+                AgentEvent::ToolEnd {
+                    id: id.clone(),
+                    status: "blocked".into(),
+                    output: Some(reason.into()),
+                },
+                "{arguments}"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_mode_runs_allow_prompts_ask_and_refuses_unmatched() {
+        use crate::agent_policy::Refusal;
+        let profile = make_profile();
+        let policy = make_policy("run_command", "auto", "Body.");
+        let terminal = FakeTerminal::new(b"", false).with_outcomes(vec![
+            Ok(command_outcome(b"allowed\n", false, false, false)),
+            Ok(command_outcome(b"asked\n", false, false, false)),
+        ]);
+        let approver = FakeApprover::new(vec![ApprovalDecision::RunOnce]);
+        let cancel = AtomicBool::new(false);
+        let model = ScriptedModel::new(vec![
+            Ok(AssistantTurn {
+                text: String::new(),
+                tool_calls: vec![
+                    tool_call("call_1", "run_command", r#"{"command":"show version"}"#),
+                    tool_call("call_2", "run_command", r#"{"command":"set hostname x"}"#),
+                    tool_call("call_3", "run_command", r#"{"command":"frobnicate"}"#),
+                ],
+            }),
+            Ok(AssistantTurn {
+                text: "Done.".into(),
+                tool_calls: Vec::new(),
+            }),
+        ]);
+        let (result, sink) = run_with_approver(
+            &model,
+            &terminal,
+            &approver,
+            &profile,
+            &policy,
+            &cancel,
+            Vec::new(),
+            "go",
+        );
+        let statuses: Vec<(String, String)> = sink
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                AgentEvent::ToolEnd { id, status, .. } => Some((id, status)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            statuses,
+            vec![
+                ("call_1".to_string(), "done".to_string()),
+                ("call_2".to_string(), "done".to_string()),
+                ("call_3".to_string(), "blocked".to_string()),
+            ]
+        );
+        assert_eq!(approver.calls().len(), 1);
+        assert_eq!(approver.calls()[0].command, "set hostname x");
+        let calls = terminal.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].command, "show version");
+        assert_eq!(calls[1].command, "set hostname x");
+        assert_eq!(
+            result.messages[4],
+            ChatMessage::ToolResult {
+                call_id: "call_3".into(),
+                content: Refusal::Unmatched.reason().into(),
+            }
+        );
+    }
+
+    #[test]
+    fn invalid_run_command_arguments_fail_without_running_or_asking() {
+        let profile = make_profile();
+        let policy = make_policy("run_command", "confirm", "Body.");
+        let cases: [(&str, &str); 2] = [
+            (
+                r#"{"command":""}"#,
+                "Invalid run_command arguments: command must not be empty",
+            ),
+            (
+                r#"{"command":"show version","timeout_s":1}"#,
+                "Invalid run_command arguments: timeout_s must be between 5 and 120",
+            ),
+        ];
+        for (index, (arguments, expected)) in cases.into_iter().enumerate() {
+            let terminal = FakeTerminal::new(b"", false);
+            let approver = FakeApprover::new(vec![ApprovalDecision::RunOnce]);
+            let cancel = AtomicBool::new(false);
+            let id = format!("call_bad{index}");
+            let model = tool_then_final(&id, arguments, "Retry.");
+            let (result, _sink) = run_with_approver(
+                &model,
+                &terminal,
+                &approver,
+                &profile,
+                &policy,
+                &cancel,
+                Vec::new(),
+                "go",
+            );
+            assert!(terminal.calls().is_empty(), "{arguments}");
+            assert!(approver.calls().is_empty(), "{arguments}");
+            assert_eq!(
+                result.messages[2],
+                ChatMessage::ToolResult {
+                    call_id: id,
+                    content: expected.into(),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn run_turn_reports_a_terminal_error_as_failed() {
+        let profile = make_profile();
+        let policy = make_policy("run_command", "confirm", "Body.");
+        let terminal =
+            FakeTerminal::new(b"", false).with_outcomes(vec![Err("The session has ended.".into())]);
+        let approver = FakeApprover::new(Vec::new());
+        let cancel = AtomicBool::new(false);
+        let model = tool_then_final("call_err", r#"{"command":"show version"}"#, "It failed.");
+        let (result, sink) = run_with_approver(
+            &model,
+            &terminal,
+            &approver,
+            &profile,
+            &policy,
+            &cancel,
+            Vec::new(),
+            "run it",
+        );
+        assert_eq!(
+            sink.events()[1],
+            AgentEvent::ToolEnd {
+                id: "call_err".into(),
+                status: "failed".into(),
+                output: Some("The session has ended.".into()),
+            }
+        );
+        assert_eq!(
+            result.messages[2],
+            ChatMessage::ToolResult {
+                call_id: "call_err".into(),
+                content: "The session has ended.".into(),
+            }
+        );
+        assert_eq!(model.requests()[1].messages[2], result.messages[2]);
+    }
+
+    #[test]
+    fn cancellation_while_awaiting_approval_ends_the_turn_without_a_tool_end() {
+        let profile = make_profile();
+        let policy = make_policy("run_command", "confirm", "Body.");
+        let terminal = FakeTerminal::new(b"", false);
+        let approver = FakeApprover::new(vec![ApprovalDecision::Deny])
+            .with_hook(|cancel| cancel.store(true, Ordering::Relaxed));
+        let cancel = AtomicBool::new(false);
+        let model = tool_then_final("call_cancel", r#"{"command":"set hostname x"}"#, "Never.");
+        let (result, sink) = run_with_approver(
+            &model,
+            &terminal,
+            &approver,
+            &profile,
+            &policy,
+            &cancel,
+            Vec::new(),
+            "change it",
+        );
+        assert!(result.cancelled);
+        assert!(terminal.calls().is_empty(), "nothing was executed");
+        let events = sink.events();
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert!(matches!(&events[0], AgentEvent::ToolStart { id, .. } if id == "call_cancel"));
+        assert_eq!(events[1], AgentEvent::TurnComplete { cancelled: true });
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::ToolEnd { .. }))
+        );
+        assert!(
+            !result
+                .messages
+                .iter()
+                .any(|message| matches!(message, ChatMessage::ToolResult { .. }))
+        );
+        assert_eq!(approver.calls().len(), 1);
     }
 }

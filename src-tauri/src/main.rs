@@ -129,6 +129,7 @@ fn main() {
             agent::agent_chat,
             agent::agent_cancel,
             agent::agent_new_conversation,
+            agent::agent_approve,
             sync::sync_status,
             sync::sync_setup,
             sync::sync_now,
