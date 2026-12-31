@@ -1491,6 +1491,31 @@ dialog::backdrop { background: var(--backdrop); }
 .sync-action-group .settings-check { font-weight: 500; }
 .sync-form .settings-field .inline-controls { margin-top: 0; }
 #sync-recovery-code-value { font-variant-numeric: tabular-nums; letter-spacing: 0.03em; }
+/* AI agent settings pane */
+.agent-egress-notice {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text-soft);
+}
+.agent-section-title { margin: 4px 0 0; font-size: 13.5px; font-weight: 650; }
+#agent-provider-status:empty, #agent-policy-status:empty { display: none; }
+#agent-instructions-text {
+  display: block;
+  width: 100%;
+  min-height: 180px;
+  margin-top: 5px;
+  padding: 8px 10px;
+  color: var(--text-strong);
+  background: var(--field);
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  resize: vertical;
+  font-family: ui-monospace, monospace;
+  font-weight: 400;
+}
+#agent-instructions-text:disabled { opacity: 0.6; }
 /* UI density: compact tightens list rows, dialog padding, and toolbar heights,
    and generalises the sidebar's compact-device rules for the whole window. */
 :root[data-density="compact"] .workspace-header { height: 52px; }

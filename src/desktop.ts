@@ -663,6 +663,113 @@ export function pickSyncFolder(): Promise<string | null> {
   return invoke<string | null>("sync_pick_folder");
 }
 
+export type AgentProviderProtocol = 'chat-completions' | 'messages' | 'custom-endpoint';
+
+export interface AgentProvider {
+  id: string;
+  label: string;
+  protocol: AgentProviderProtocol;
+  baseUrl: string;
+  model: string;
+  hasKey: boolean;
+}
+
+export interface AgentProviderInput {
+  id: string | null;
+  label: string;
+  protocol: AgentProviderProtocol;
+  baseUrl: string;
+  model: string;
+}
+
+export interface AgentPolicySummary {
+  autonomy: string;
+  tools: string[];
+  allow: string[];
+  ask: string[];
+  deny: string[];
+}
+
+export interface AgentProviderDefaults {
+  chatCompletions: string;
+  messages: string;
+}
+
+export interface AgentStatus {
+  providers: AgentProvider[];
+  active: string | null;
+  instructionsPath: string;
+  instructionsExists: boolean;
+  policy: AgentPolicySummary | null;
+  policyError: string | null;
+  providerDefaults: AgentProviderDefaults;
+}
+
+export interface AgentInstructions {
+  path: string;
+  exists: boolean;
+  text: string;
+}
+
+export interface AgentTestResult {
+  latencyMs: number;
+}
+
+export function agentStatus(): Promise<AgentStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to configure the AI agent.");
+  return invoke("agent_status");
+}
+
+export function saveAgentProvider(profile: AgentProviderInput, key: string | null): Promise<AgentStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to save an AI agent provider.");
+  return invoke("agent_save_provider", { profile, key });
+}
+
+export function deleteAgentProvider(id: string): Promise<AgentStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to remove an AI agent provider.");
+  return invoke("agent_delete_provider", { id });
+}
+
+export function setActiveAgentProvider(id: string): Promise<AgentStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to choose the active AI agent provider.");
+  return invoke("agent_set_active_provider", { id });
+}
+
+export function clearAgentKey(id: string): Promise<AgentStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to clear an AI agent API key.");
+  return invoke("agent_clear_key", { id });
+}
+
+export function testAgentProvider(id: string): Promise<AgentTestResult> {
+  if (!isTauri()) throw new Error("Open the desktop app to test an AI agent provider.");
+  return invoke("agent_test_provider", { id });
+}
+
+export function fetchAgentModels(id: string): Promise<string[]> {
+  if (!isTauri()) throw new Error("Open the desktop app to fetch AI agent models.");
+  return invoke("agent_fetch_models", { id });
+}
+
+export function readAgentInstructions(): Promise<AgentInstructions> {
+  if (!isTauri()) throw new Error("Open the desktop app to read the agent instructions.");
+  return invoke("agent_read_instructions");
+}
+
+export function writeAgentInstructions(text: string): Promise<AgentStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to save the agent instructions.");
+  return invoke("agent_write_instructions", { text });
+}
+
+export function createAgentInstructionsTemplate(): Promise<AgentStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to create the agent instructions template.");
+  return invoke("agent_create_instructions_template");
+}
+
+export function openAgentInstructions(): Promise<null> {
+  if (!isTauri()) throw new Error("Open the desktop app to open the agent instructions file.");
+  return invoke("agent_open_instructions");
+}
+
 /** Which fields of a saved login a Credentials function sends. */
 export type SavedCredentialFields = "username" | "password" | "username-and-password";
 

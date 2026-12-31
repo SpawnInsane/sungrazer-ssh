@@ -50,6 +50,7 @@ import { importLogins } from "./import-logins";
 import { actionsForChord, chordFromEvent, loadBindings, shortcutDefinitions, type ShortcutBindings } from "./shortcuts";
 import { bindShortcutSettings } from "./shortcut-settings";
 import { bindSyncSettings } from "./sync-settings";
+import { bindAgentSettings } from "./agent-settings";
 import { listen } from "@tauri-apps/api/event";
 import {
   accentContrastWarning, accentPresets, normalizeHexColor, parseAccent, parseThemeSelection,
@@ -3263,6 +3264,20 @@ const syncSettings = bindSyncSettings({
   },
 });
 
+const agentSettings = bindAgentSettings({
+  status: () => desktop.agentStatus(),
+  saveProvider: (profile, key) => desktop.saveAgentProvider(profile, key),
+  deleteProvider: (id) => desktop.deleteAgentProvider(id),
+  setActiveProvider: (id) => desktop.setActiveAgentProvider(id),
+  clearKey: (id) => desktop.clearAgentKey(id),
+  testProvider: (id) => desktop.testAgentProvider(id),
+  fetchModels: (id) => desktop.fetchAgentModels(id),
+  readInstructions: () => desktop.readAgentInstructions(),
+  writeInstructions: (text) => desktop.writeAgentInstructions(text),
+  createInstructionsTemplate: () => desktop.createAgentInstructionsTemplate(),
+  openInstructions: () => desktop.openAgentInstructions(),
+});
+
 /** Apply settings pulled by sync, then refresh the device list and vault. */
 function applyWorkspaceAfterSync(): Promise<void> {
   return applyRemoteWorkspaceSettings()
@@ -3368,6 +3383,7 @@ const settingsHandle = bindSettingsWindow({
     else if (sectionId === "vault") credentialVault.open();
     else if (sectionId === "known-hosts") knownHosts.open();
     else if (sectionId === "sync") void syncSettings.refresh();
+    else if (sectionId === "agent") void agentSettings.refresh();
     else if (sectionId === "diagnostics") void refreshDiagnostics();
     else if (sectionId === "shortcuts") shortcutSettings.refresh();
     else if (sectionId === "schemes") refreshSchemeSettings();

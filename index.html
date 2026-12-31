@@ -897,6 +897,72 @@
                 </form>
               </div>
             </section>
+            <section class="settings-pane" id="settings-pane-agent" data-settings-pane="agent" aria-labelledby="settings-pane-agent-title">
+              <header class="settings-pane-header">
+                <h3 id="settings-pane-agent-title">AI agent</h3>
+                <p class="settings-pane-hint">Configure model providers, keep API keys in the OS credential store, and edit the instructions file (agent.md) that controls what the agent may do.</p>
+              </header>
+              <div class="settings-pane-body">
+                <p class="settings-note agent-egress-notice">Messages, the instructions file, and terminal output are sent to the configured endpoint when you use the agent.</p>
+                <label class="settings-field">Provider profile
+                  <select id="agent-provider">
+                    <option value="">New provider</option>
+                  </select>
+                </label>
+                <div class="inline-controls">
+                  <button type="button" class="button small secondary" id="agent-add-provider">Add provider</button>
+                  <button type="button" class="button small secondary" id="agent-set-active-provider" disabled>Set active</button>
+                  <button type="button" class="button small secondary" id="agent-delete-provider" disabled>Delete</button>
+                </div>
+                <div class="settings-field-row">
+                  <label class="settings-field">Label
+                    <input id="agent-provider-label" autocomplete="off" spellcheck="false" placeholder="My model">
+                  </label>
+                  <label class="settings-field">Profile type
+                    <select id="agent-provider-type">
+                      <option value="chat-completions">Chat completions</option>
+                      <option value="messages">Messages</option>
+                      <option value="custom-endpoint">Custom endpoint</option>
+                    </select>
+                  </label>
+                </div>
+                <label class="settings-field">Base URL
+                  <input id="agent-base-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://…">
+                </label>
+                <label class="settings-field">Model
+                  <input id="agent-model" list="agent-model-options" autocomplete="off" spellcheck="false">
+                  <datalist id="agent-model-options"></datalist>
+                </label>
+                <div class="inline-controls">
+                  <button type="button" class="button small secondary" id="agent-fetch-models" disabled>Fetch models</button>
+                  <button type="button" class="button small secondary" id="agent-test-provider" disabled>Test connection</button>
+                </div>
+                <label class="settings-field">API key
+                  <input id="agent-api-key" type="password" autocomplete="new-password" spellcheck="false">
+                  <span class="settings-note">Kept in the OS credential store and never shown again after saving.</span>
+                </label>
+                <div class="inline-controls">
+                  <button type="button" class="button small secondary" id="agent-clear-key" disabled>Clear key</button>
+                  <button type="button" class="button primary" id="agent-save-provider">Save provider</button>
+                </div>
+                <p id="agent-provider-status" class="settings-note" role="status"></p>
+
+                <h4 class="agent-section-title">Instructions</h4>
+                <p class="settings-note">Instructions file: <code id="agent-instructions-path"></code></p>
+                <div class="inline-controls">
+                  <button type="button" class="button small secondary" id="agent-create-instructions">Create template</button>
+                  <button type="button" class="button small secondary" id="agent-open-instructions">Open file</button>
+                  <button type="button" class="button small secondary" id="agent-reload-instructions">Reload</button>
+                </div>
+                <label class="settings-field">Instructions file
+                  <textarea id="agent-instructions-text" rows="10" spellcheck="false" disabled></textarea>
+                </label>
+                <div class="inline-controls">
+                  <button type="button" class="button primary" id="agent-save-instructions" disabled>Save instructions</button>
+                </div>
+                <p id="agent-policy-status" class="settings-note" role="status"></p>
+              </div>
+            </section>
             <section class="settings-pane" id="settings-pane-transfer" data-settings-pane="transfer" aria-labelledby="settings-pane-transfer-title">
               <header class="settings-pane-header">
                 <h3 id="settings-pane-transfer-title">Import and export</h3>
