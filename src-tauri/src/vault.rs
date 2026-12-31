@@ -997,8 +997,8 @@ fn save_session_login_with(
         .unwrap_or(login_name);
     // Bind whenever the device has no login, pointed at a deleted login (stale),
     // or the stored login was replaced. Never leave a dangling binding behind.
-    let updated_profiles = match profile_id {
-        Some(profile_id) if saved_binding != Some(credential_id) => {
+    let updated_profiles = match (device.as_ref(), profile_id) {
+        (Some(_), Some(profile_id)) if saved_binding != Some(credential_id) => {
             if stale_binding {
                 crate::diagnostics::debug(
                     "vault",
@@ -1674,5 +1674,30 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].id, saved.credential_id);
         assert_eq!(entries[0].name, "Core");
+    }
+
+    #[test]
+    fn session_login_save_with_an_unknown_device_does_not_bind_a_login() {
+        let _keyring = crate::keyring_test_lock();
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Vault::new(directory.path().to_path_buf());
+        let profiles = crate::profiles::Profiles::new(directory.path().to_path_buf());
+        let unknown = Uuid::new_v4();
+
+        let saved = save_session_login_with(
+            &vault,
+            &profiles,
+            Some(unknown),
+            None,
+            "netops".to_owned(),
+            "secret".to_owned(),
+        )
+        .unwrap();
+
+        assert!(saved.profiles.is_empty());
+        assert!(profiles.login_reference(unknown).unwrap().is_none());
+        let entries = vault.read().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, saved.credential_id);
     }
 }
