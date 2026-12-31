@@ -392,7 +392,10 @@ removes sync keys while keeping the local library, logins, and settings.
 
 Sungrazer Sync accounts can also enable authenticator-app MFA where the relay
 turns it on. MFA is staged behind two server switches that are off by default;
-there is no production rollout yet and both remain off in production. In
+there is no production rollout yet and both remain off in production. Before
+the service enables them, MFA must pass end-to-end staging acceptance and a
+rollback rehearsal on an isolated staging account; the production desktop
+build continues to send MFA requests only to the Sungrazer Sync server. In
 **Settings → Sync**, **Set up MFA** asks for the account key, emails a
 confirmation code to the account address, renders a QR code locally (plus a
 manual key), verifies a six-digit code, and shows ten one-time recovery codes

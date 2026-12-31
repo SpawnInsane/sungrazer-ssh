@@ -1,4 +1,4 @@
-import { computeEtag } from './util.js';
+import { computeEtag, TERMINAL_CLEANUP_GRACE_MS } from './util.js';
 import {
   ACTIVITY_MAX_EVENTS,
   ACTIVITY_RETENTION_MS,
@@ -651,5 +651,80 @@ export class InMemoryStorage {
     }
     this.activityEvents = kept;
     return before - kept.length;
+  }
+
+  // Daily cleanup for terminal device/MFA rows. Rows that are still usable
+  // (active factors, unrevoked/unexpired devices, unused unexpired tokens and
+  // challenges, and current-batch unused recovery codes) are never removed.
+  // See D1 storage for the timestamp rules; both backends must match.
+  async pruneExpired(now) {
+    const cutoff = now - TERMINAL_CLEANUP_GRACE_MS;
+    const counts = {
+      devices: 0,
+      deviceChallenges: 0,
+      emailChallenges: 0,
+      recoveryCodes: 0,
+      mfaFactors: 0,
+      recoveryTokens: 0
+    };
+
+    for (const [id, device] of this.devices.entries()) {
+      const revoked = device.revokedAt !== null && device.revokedAt !== undefined;
+      if ((revoked && device.revokedAt <= cutoff) || device.expiresAt <= cutoff) {
+        this.devices.delete(id);
+        counts.devices += 1;
+      }
+    }
+
+    const staleChallenge = (challenge) =>
+      challenge.expiresAt <= cutoff || (Boolean(challenge.used) && challenge.createdAt <= cutoff);
+    for (const [tokenHash, challenge] of this.deviceChallenges.entries()) {
+      if (staleChallenge(challenge)) {
+        this.deviceChallenges.delete(tokenHash);
+        counts.deviceChallenges += 1;
+      }
+    }
+    for (const [tokenHash, challenge] of this.mfaEmailChallenges.entries()) {
+      if (staleChallenge(challenge)) {
+        this.mfaEmailChallenges.delete(tokenHash);
+        counts.emailChallenges += 1;
+      }
+    }
+    for (const [tokenHash, token] of this.recoveryTokens.entries()) {
+      if (staleChallenge(token)) {
+        this.recoveryTokens.delete(tokenHash);
+        counts.recoveryTokens += 1;
+      }
+    }
+
+    for (const [codeHash, code] of this.mfaRecoveryCodes.entries()) {
+      const factor = this.mfaFactors.get(code.factorId);
+      const valid =
+        factor &&
+        factor.accountId === code.accountId &&
+        factor.status === 'active' &&
+        factor.recoveryBatchId === code.batchId;
+      if (code.createdAt <= cutoff && (Boolean(code.used) || !valid)) {
+        this.mfaRecoveryCodes.delete(codeHash);
+        counts.recoveryCodes += 1;
+      }
+    }
+
+    for (const [id, factor] of this.mfaFactors.entries()) {
+      if (factor.status === 'active') continue;
+      let stale = false;
+      if (factor.status === 'pending') {
+        stale = factor.expiresAt !== null && factor.expiresAt !== undefined && factor.expiresAt <= cutoff;
+      } else if (factor.status === 'superseded' || factor.status === 'disabled') {
+        const terminalAt = factor.expiresAt ?? factor.confirmedAt ?? factor.createdAt;
+        stale = terminalAt !== null && terminalAt !== undefined && terminalAt <= cutoff;
+      }
+      if (stale) {
+        this.mfaFactors.delete(id);
+        counts.mfaFactors += 1;
+      }
+    }
+
+    return counts;
   }
 }

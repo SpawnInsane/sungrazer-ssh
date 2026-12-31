@@ -262,6 +262,17 @@ describe("sync settings helpers", () => {
     );
     expect(formatSyncActivityDate(Number.NaN)).toBe("unknown");
     expect(formatSyncActivityDate(0)).toBe("unknown");
+    for (const bad of [
+      -1,
+      1.5,
+      8_640_000_000_000_001,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+    ]) {
+      expect(formatSyncDeviceDate(bad), String(bad)).toBe("unknown");
+      expect(formatSyncActivityDate(bad), String(bad)).toBe("unknown");
+    }
+    expect(formatSyncDeviceDate(8_640_000_000_000_000)).not.toBe("unknown");
   });
 
   it("formats status and run summaries", () => {
@@ -1188,6 +1199,47 @@ describe("sync settings binding", () => {
     expect(folderElements.get("sync-mfa-status-setup")!.hidden).toBe(true);
   });
 
+  it("rejects a login challenge whose expiresAt is not a positive integer JS date", async () => {
+    for (const expiresAt of [0, -1, 1.5, 8_640_000_000_000_001, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const elements = installSyncDom();
+      const requests: SyncMfaRequest[] = [];
+      bindSyncSettings(testDeps({
+        ...relayDeps(elements, requests),
+        syncMfa: async (request): Promise<SyncMfaResponse> => {
+          requests.push(request);
+          return {
+            challenge: "challenge-demo-1",
+            expiresAt,
+          } as unknown as SyncMfaResponse;
+        },
+      }));
+      await chooseRelay(elements);
+      fillRelayCreate(elements);
+      await elements.get("sync-mfa-signin")!.dispatch("click");
+      expect(elements.get("sync-mfa-error")!.hidden, String(expiresAt)).toBe(false);
+      expect(elements.get("sync-mfa-error")!.textContent).toContain("unexpected response");
+      expect(elements.get("sync-mfa-verify-step")!.hidden).toBe(true);
+    }
+
+    const elements = installSyncDom();
+    const requests: SyncMfaRequest[] = [];
+    bindSyncSettings(testDeps({
+      ...relayDeps(elements, requests),
+      syncMfa: async (request): Promise<SyncMfaResponse> => {
+        requests.push(request);
+        return {
+          challenge: "challenge-demo-1",
+          expiresAt: 8_640_000_000_000_000,
+        } as unknown as SyncMfaResponse;
+      },
+    }));
+    await chooseRelay(elements);
+    fillRelayCreate(elements);
+    await elements.get("sync-mfa-signin")!.dispatch("click");
+    expect(elements.get("sync-mfa-error")!.hidden).toBe(true);
+    expect(elements.get("sync-mfa-verify-step")!.hidden).toBe(false);
+  });
+
   it("rejects a login challenge whose expiresAt is not a number", async () => {
     const elements = installSyncDom();
     const requests: SyncMfaRequest[] = [];
@@ -1547,6 +1599,59 @@ describe("sync settings binding", () => {
     expect(elements.get("sync-devices-error")!.hidden).toBe(false);
     expect(elements.get("sync-devices-error")!.textContent).toContain("unexpected response");
 
+    for (const bad of [
+      { createdAt: 0, expiresAt: 2 },
+      { createdAt: 1, expiresAt: 0 },
+      { createdAt: -1, expiresAt: 2 },
+      { createdAt: 1.5, expiresAt: 2 },
+      { createdAt: 1, expiresAt: 8_640_000_000_000_001 },
+      { createdAt: 8_640_000_000_000_001, expiresAt: 2 },
+      { createdAt: Number.NaN, expiresAt: 2 },
+      { createdAt: 1, expiresAt: Number.POSITIVE_INFINITY },
+      { createdAt: "1", expiresAt: 2 },
+    ]) {
+      const badElements = installSyncDom();
+      const badHandle = bindSyncSettings(testDeps({
+        syncStatus: async () => status(true, "relay"),
+        syncDevices: async (request) => {
+          if (request.action === "list") {
+            return {
+              devices: [{ deviceId: "dev-1", name: "Laptop", current: true, ...bad }],
+            } as unknown as SyncDevicesResponse;
+          }
+          if (request.action === "activity") return { events: [] };
+          return { ok: true };
+        },
+      }));
+      await badHandle.refresh();
+      expect(badElements.get("sync-devices-error")!.hidden, JSON.stringify(bad)).toBe(false);
+      expect(badElements.get("sync-devices-error")!.textContent).toContain("unexpected response");
+      expect(badElements.get("sync-devices-list")!.children).toHaveLength(0);
+    }
+
+    const boundaryElements = installSyncDom();
+    const boundaryHandle = bindSyncSettings(testDeps({
+      syncStatus: async () => status(true, "relay"),
+      syncDevices: async (request) => {
+        if (request.action === "list") {
+          return {
+            devices: [{
+              deviceId: "dev-1",
+              name: "Laptop",
+              current: true,
+              createdAt: 8_640_000_000_000_000,
+              expiresAt: 1,
+            }],
+          };
+        }
+        if (request.action === "activity") return { events: [] };
+        return { ok: true };
+      },
+    }));
+    await boundaryHandle.refresh();
+    expect(boundaryElements.get("sync-devices-error")!.hidden).toBe(true);
+    expect(boundaryElements.get("sync-devices-list")!.children).toHaveLength(1);
+
     const secondRequests: SyncDevicesRequest[] = [];
     const second = installSyncDom();
     const secondHandle = bindSyncSettings(testDeps({
@@ -1743,6 +1848,11 @@ describe("sync settings binding", () => {
 
     for (const bad of [
       { events: [{ type: "mfa_enabled", createdAt: -1 }] },
+      { events: [{ type: "mfa_enabled", createdAt: 0 }] },
+      { events: [{ type: "mfa_enabled", createdAt: 1.5 }] },
+      { events: [{ type: "mfa_enabled", createdAt: 8_640_000_000_000_001 }] },
+      { events: [{ type: "mfa_enabled", createdAt: Number.NaN }] },
+      { events: [{ type: "mfa_enabled", createdAt: Number.POSITIVE_INFINITY }] },
       { events: [{ type: "mfa_enabled", createdAt: "yesterday" }] },
       { events: "none" },
       { events: [null] },

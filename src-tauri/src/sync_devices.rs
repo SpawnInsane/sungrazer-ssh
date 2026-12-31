@@ -18,7 +18,7 @@ use tauri::{Emitter, Manager};
 use zeroize::Zeroizing;
 
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
-const MAX_IPC_TIMESTAMP: u64 = 9_007_199_254_740_991;
+const MAX_IPC_TIMESTAMP: u64 = 8_640_000_000_000_000;
 const MAX_ACTIVITY_EVENTS: usize = 50;
 const ACTIVITY_EVENT_TYPES: [&str; 10] = [
     "mfa_enabled",
@@ -308,7 +308,7 @@ fn response_timestamp(response: &Value, key: &str) -> Result<u64, String> {
     response
         .get(key)
         .and_then(Value::as_u64)
-        .filter(|value| *value <= MAX_IPC_TIMESTAMP)
+        .filter(|value| *value > 0 && *value <= MAX_IPC_TIMESTAMP)
         .ok_or_else(|| UNEXPECTED_RESPONSE.to_string())
 }
 
@@ -885,6 +885,67 @@ mod tests {
     }
 
     #[test]
+    fn device_list_rejects_timestamps_outside_positive_js_date_bounds() {
+        let invalid = [
+            0u64,
+            8_640_000_000_000_001,
+            9_007_199_254_740_991,
+        ];
+        for value in invalid {
+            for field in ["createdAt", "expiresAt"] {
+                let mut device = json!({
+                    "id": "dev-1",
+                    "name": "Laptop",
+                    "createdAt": 1_700_000_000_000u64,
+                    "expiresAt": 1_700_086_400_000u64,
+                    "current": true,
+                });
+                device[field] = json!(value);
+                let body = json!({ "devices": [device] }).to_string();
+                let server = mock_server(vec![ok_json(body.as_bytes())]);
+                let (_directory, manager, backend) = hosted_setup("raw-device-token");
+                let error =
+                    run_device_request(device_request("list"), &manager, &backend, Some(&server.base))
+                        .unwrap_err();
+                assert_eq!(error, UNEXPECTED_RESPONSE, "{field} = {value}");
+            }
+        }
+        let fractional_and_text = [
+            r#"{"devices":[{"id":"dev-1","name":"Laptop","createdAt":1.5,"expiresAt":2,"current":true}]}"#,
+            r#"{"devices":[{"id":"dev-1","name":"Laptop","createdAt":-1,"expiresAt":2,"current":true}]}"#,
+            r#"{"devices":[{"id":"dev-1","name":"Laptop","createdAt":"1","expiresAt":2,"current":true}]}"#,
+            r#"{"devices":[{"id":"dev-1","name":"Laptop","createdAt":1,"expiresAt":null,"current":true}]}"#,
+            r#"{"devices":[{"id":"dev-1","name":"Laptop","createdAt":1,"current":true}]}"#,
+        ];
+        for body in fractional_and_text {
+            let server = mock_server(vec![ok_json(body.as_bytes())]);
+            let (_directory, manager, backend) = hosted_setup("raw-device-token");
+            let error =
+                run_device_request(device_request("list"), &manager, &backend, Some(&server.base))
+                    .unwrap_err();
+            assert_eq!(error, UNEXPECTED_RESPONSE, "body: {body}");
+        }
+
+        let body = json!({
+            "devices": [{
+                "id": "dev-1",
+                "name": "Laptop",
+                "createdAt": 8_640_000_000_000_000u64,
+                "expiresAt": 1,
+                "current": true,
+            }]
+        })
+        .to_string();
+        let server = mock_server(vec![ok_json(body.as_bytes())]);
+        let (_directory, manager, backend) = hosted_setup("raw-device-token");
+        let listed =
+            run_device_request(device_request("list"), &manager, &backend, Some(&server.base))
+                .unwrap();
+        assert_eq!(listed["devices"][0]["createdAt"], json!(8_640_000_000_000_000u64));
+        assert_eq!(listed["devices"][0]["expiresAt"], json!(1));
+    }
+
+    #[test]
     fn mfa_management_requires_fresh_factor_and_does_not_persist_codes() {
         let server = mock_server(vec![
             ok_json(br#"{"recoveryCodes":["code-one","code-two"]}"#),
@@ -1408,7 +1469,10 @@ mod tests {
             r#"{"events":[{"createdAt":1700000000000}]}"#,
             r#"{"events":[{"type":"mfa_enabled","createdAt":"1700000000000"}]}"#,
             r#"{"events":[{"type":"mfa_enabled","createdAt":1.5}]}"#,
+            r#"{"events":[{"type":"mfa_enabled","createdAt":0}]}"#,
             r#"{"events":[{"type":"mfa_enabled","createdAt":-1}]}"#,
+            r#"{"events":[{"type":"mfa_enabled","createdAt":8640000000000001}]}"#,
+            r#"{"events":[{"type":"mfa_enabled","createdAt":9007199254740991}]}"#,
             r#"{"events":[{"type":"mfa_enabled","createdAt":9007199254740992}]}"#,
             r#"{"events":[{"type":null,"createdAt":1}]}"#,
             r#"{"events":["mfa_enabled"]}"#,
@@ -1440,6 +1504,31 @@ mod tests {
             run_device_request(device_request("activity"), &manager, &backend, Some(&server.base))
                 .unwrap_err();
         assert_eq!(error, UNEXPECTED_RESPONSE);
+    }
+
+    #[test]
+    fn activity_accepts_the_positive_js_date_boundary() {
+        let body = json!({
+            "events": [
+                { "type": "mfa_enabled", "createdAt": 8_640_000_000_000_000u64 },
+                { "type": "device_authorized", "createdAt": 1 },
+            ]
+        })
+        .to_string();
+        let server = mock_server(vec![ok_json(body.as_bytes())]);
+        let (_directory, manager, backend) = hosted_setup("raw-device-token");
+        let result =
+            run_device_request(device_request("activity"), &manager, &backend, Some(&server.base))
+                .unwrap();
+        assert_eq!(
+            result,
+            json!({
+                "events": [
+                    { "type": "mfa_enabled", "createdAt": 8_640_000_000_000_000u64 },
+                    { "type": "device_authorized", "createdAt": 1 },
+                ]
+            })
+        );
     }
 
     #[test]

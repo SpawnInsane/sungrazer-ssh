@@ -92,7 +92,7 @@ The ten MFA recovery codes only authorize a device sign-in or MFA step-up when t
 
 ### Review security activity
 
-On a computer signed in with MFA, open **Settings → Sync → Recent security activity**. Select **Refresh** to see the latest changes. The list shows up to 50 successful events from the past 30 days, newest first. Each entry shows what happened and when, not which device was involved.
+On a computer signed in with MFA, open **Settings → Sync → Recent security activity**. Select **Refresh** to see the latest changes. The list shows up to 50 successful events from the past 30 days, newest first. Each entry shows what happened and when, not which device was involved. Only these security events are kept for the list; the service's daily cleanup removes activity older than 30 days. The same daily cleanup removes expired or revoked device and MFA records after a 24-hour cutoff from their terminal timestamp; records without a use timestamp (such as used login challenges and recovery codes) are aged from creation, so they are retained at least 24 hours from creation and not guaranteed to remain 24 hours after use. Active factors, current-batch unused recovery codes and still-valid devices, challenges and tokens are kept.
 
 The service emails the account address when MFA changes, a device signs in or out, access is revoked, recovery codes are used or regenerated, or the account key is reset. Related events can share one email. Opening hosted billing appears in the list but does not by itself trigger email. Delivery is not guaranteed. If you do not recognize an event, open Settings directly and revoke unfamiliar devices.
 

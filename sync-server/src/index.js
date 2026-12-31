@@ -1071,8 +1071,10 @@ export function createWorker(config = {}) {
     if (!account) return jsonResponse(200, generic);
     if (account.status !== 'active') return jsonResponse(200, generic);
     // MFA accounts can still request a reset link, but the reset itself also
-    // requires the account key and a fresh TOTP or recovery code. If MFA is
-    // disabled or misconfigured, do not email a link that cannot be completed.
+    // requires a fresh authenticator code or unused recovery code together
+    // with the emailed one-time link; the old account key is not needed. If
+    // MFA is disabled or misconfigured, do not email a link that cannot be
+    // completed.
     if (await storage.findActiveMfaFactor(account.id)) {
       try {
         mfa.assertEnabled();
@@ -1594,7 +1596,11 @@ export default {
   async scheduled(event, env, ctx) {
     if (!env || !env.DB || typeof env.DB.prepare !== 'function') return;
     const now = event && Number.isFinite(event.scheduledTime) ? event.scheduledTime : Date.now();
-    const task = createD1Storage(env.DB).pruneActivity(now);
+    const storage = createD1Storage(env.DB);
+    const task = (async () => {
+      await storage.pruneActivity(now);
+      await storage.pruneExpired(now);
+    })();
     if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(task);
     await task;
   }

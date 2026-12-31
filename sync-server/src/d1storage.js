@@ -1,4 +1,4 @@
-import { computeEtag } from './util.js';
+import { computeEtag, TERMINAL_CLEANUP_GRACE_MS } from './util.js';
 import {
   ACTIVITY_MAX_EVENTS,
   ACTIVITY_RETENTION_MS,
@@ -873,6 +873,65 @@ export function createD1Storage(db) {
       const expiredChanges = expired && expired.meta ? Number(expired.meta.changes) : 0;
       const trimmedChanges = trimmed && trimmed.meta ? Number(trimmed.meta.changes) : 0;
       return expiredChanges + trimmedChanges;
+    },
+    async pruneExpired(now) {
+      // Terminal device/MFA rows are removed only after 24 hours, measured
+      // from the row's terminal timestamp where one exists. Used rows without
+      // a dedicated used_at (challenges, reset tokens, recovery codes) use
+      // created_at as the conservative available timestamp, so the grace
+      // period is at least 24 hours. Active factors, current-batch unused
+      // recovery codes, unrevoked/unexpired devices and unexpired unused
+      // challenges/tokens are never matched.
+      const cutoff = now - TERMINAL_CLEANUP_GRACE_MS;
+      const run = async (sql, ...params) => {
+        const result = await db.prepare(sql).bind(...params).run();
+        return result && result.meta ? Number(result.meta.changes) : 0;
+      };
+
+      const devices = await run(
+        'DELETE FROM authorized_devices ' +
+          'WHERE (revoked_at IS NOT NULL AND revoked_at <= ?1) OR expires_at <= ?1',
+        cutoff
+      );
+      const deviceChallenges = await run(
+        'DELETE FROM device_login_challenges ' +
+          'WHERE expires_at <= ?1 OR (used = 1 AND created_at <= ?1)',
+        cutoff
+      );
+      const emailChallenges = await run(
+        'DELETE FROM mfa_email_challenges ' +
+          'WHERE expires_at <= ?1 OR (used = 1 AND created_at <= ?1)',
+        cutoff
+      );
+      const recoveryTokens = await run(
+        'DELETE FROM recovery_tokens ' +
+          'WHERE expires_at <= ?1 OR (used = 1 AND created_at <= ?1)',
+        cutoff
+      );
+      const recoveryCodes = await run(
+        'DELETE FROM mfa_recovery_codes ' +
+          'WHERE created_at <= ?1 AND (used = 1 OR NOT EXISTS (' +
+          'SELECT 1 FROM mfa_factors f WHERE f.id = mfa_recovery_codes.factor_id ' +
+          'AND f.account_id = mfa_recovery_codes.account_id ' +
+          "AND f.status = 'active' AND f.recovery_batch_id = mfa_recovery_codes.batch_id))",
+        cutoff
+      );
+      const mfaFactors = await run(
+        "DELETE FROM mfa_factors WHERE status != 'active' AND (" +
+          "(status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?1) OR " +
+          "(status IN ('superseded', 'disabled') AND " +
+          'COALESCE(expires_at, confirmed_at, created_at) <= ?1))',
+        cutoff
+      );
+
+      return {
+        devices,
+        deviceChallenges,
+        emailChallenges,
+        recoveryCodes,
+        mfaFactors,
+        recoveryTokens
+      };
     }
   };
 }

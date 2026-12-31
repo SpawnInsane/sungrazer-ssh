@@ -16,6 +16,7 @@ use zeroize::Zeroizing;
 pub(crate) const MAX_PENDING_AUTHORIZATIONS: usize = 8;
 pub(crate) const PENDING_AUTHORIZATION_TTL: Duration = Duration::from_secs(300);
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+const MAX_IPC_TIMESTAMP: u64 = 8_640_000_000_000_000;
 const USER_AGENT: &str = "Sungrazer-SSH-Sync/1";
 
 const AUTHORIZATION_EXPIRED: &str =
@@ -314,6 +315,7 @@ pub(crate) async fn run_request(
             let expires_at = response
                 .get("expiresAt")
                 .and_then(Value::as_u64)
+                .filter(|value| *value > 0 && *value <= MAX_IPC_TIMESTAMP)
                 .ok_or_else(|| UNEXPECTED_RESPONSE.to_string())?;
             Ok(json!({ "challenge": challenge, "expiresAt": expires_at }))
         }
@@ -493,6 +495,7 @@ fn map_mfa_error(status: u16, code: Option<&str>) -> String {
     let message = match code {
         Some("unauthorized") => "The Sungrazer Sync account key was not accepted.",
         Some("mfa_disabled") => "Multi-factor authentication is not available on the Sungrazer Sync server.",
+        Some("mfa_enrollment_disabled") => "Multi-factor authentication enrollment is disabled on the Sungrazer Sync server.",
         Some("mfa_misconfigured") => "Multi-factor authentication is not configured on the Sungrazer Sync server.",
         Some("already_enrolled") => "Multi-factor authentication is already set up for this account.",
         Some("not_enrolled") => "Multi-factor authentication is not set up for this account.",
@@ -855,6 +858,27 @@ mod tests {
     }
 
     #[test]
+    fn enrollment_disabled_maps_to_an_accurate_message() {
+        let server = mock_server(vec![(
+            403,
+            br#"{"error":"mfa_enrollment_disabled"}"#.to_vec(),
+        )]);
+        let manager = MfaManager::new();
+        let mut start = request("start");
+        start.account_key = Some("account-key".into());
+        let error = tauri::async_runtime::block_on(run_request(
+            start,
+            Some(&server.base),
+            &manager,
+        ))
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "Multi-factor authentication enrollment is disabled on the Sungrazer Sync server."
+        );
+    }
+
+    #[test]
     fn verify_without_device_token_or_with_bad_input_stores_nothing() {
         let server = mock_server(vec![(200, br#"{"deviceId":"dev-1"}"#.to_vec())]);
         let manager = MfaManager::new();
@@ -964,19 +988,23 @@ mod tests {
 
     #[test]
     fn login_challenge_expiry_must_be_a_numeric_json_value() {
-        let server = mock_server(vec![
-            (
-                200,
-                br#"{"challenge":"chal-1","expiresAt":"12345"}"#.to_vec(),
-            ),
-            (200, br#"{"challenge":"chal-1"}"#.to_vec()),
-            (
-                200,
-                br#"{"challenge":"chal-1","expiresAt":1.5}"#.to_vec(),
-            ),
-        ]);
+        let invalid = [
+            r#"{"challenge":"chal-1","expiresAt":"12345"}"#,
+            r#"{"challenge":"chal-1"}"#,
+            r#"{"challenge":"chal-1","expiresAt":1.5}"#,
+            r#"{"challenge":"chal-1","expiresAt":0}"#,
+            r#"{"challenge":"chal-1","expiresAt":-1}"#,
+            r#"{"challenge":"chal-1","expiresAt":8640000000000001}"#,
+            r#"{"challenge":"chal-1","expiresAt":9007199254740991}"#,
+        ];
+        let server = mock_server(
+            invalid
+                .iter()
+                .map(|body| (200, body.as_bytes().to_vec()))
+                .collect(),
+        );
         let manager = MfaManager::new();
-        for _ in 0..3 {
+        for body in invalid {
             let mut login = request("login");
             login.account_key = Some("account-key".into());
             let error = tauri::async_runtime::block_on(run_request(
@@ -985,8 +1013,29 @@ mod tests {
                 &manager,
             ))
             .unwrap_err();
-            assert_eq!(error, UNEXPECTED_RESPONSE);
+            assert_eq!(error, UNEXPECTED_RESPONSE, "body: {body}");
         }
+    }
+
+    #[test]
+    fn login_challenge_expiry_accepts_the_positive_js_date_boundary() {
+        let server = mock_server(vec![(
+            200,
+            br#"{"challenge":"chal-1","expiresAt":8640000000000000}"#.to_vec(),
+        )]);
+        let manager = MfaManager::new();
+        let mut login = request("login");
+        login.account_key = Some("account-key".into());
+        let result = tauri::async_runtime::block_on(run_request(
+            login,
+            Some(&server.base),
+            &manager,
+        ))
+        .unwrap();
+        assert_eq!(
+            result,
+            json!({ "challenge": "chal-1", "expiresAt": 8_640_000_000_000_000u64 })
+        );
     }
 
     #[test]

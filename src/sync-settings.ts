@@ -162,8 +162,19 @@ export function syncRunSummary(result: SyncRunResult): string {
   return `Pulled ${result.pulled} · Pushed ${result.pushed} · Conflicts ${result.conflicts}`;
 }
 
+const MAX_SYNC_TIMESTAMP = 8_640_000_000_000_000;
+
+export function isValidSyncTimestamp(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value > 0 &&
+    value <= MAX_SYNC_TIMESTAMP
+  );
+}
+
 export function formatSyncDeviceDate(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return "unknown";
+  if (!isValidSyncTimestamp(ms)) return "unknown";
   return new Intl.DateTimeFormat(undefined, {
     dateStyle: "medium",
     timeStyle: "short",
@@ -431,10 +442,8 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
           device.deviceId.length > 0 &&
           typeof device.name === "string" &&
           typeof device.current === "boolean" &&
-          typeof device.createdAt === "number" &&
-          Number.isFinite(device.createdAt) &&
-          typeof device.expiresAt === "number" &&
-          Number.isFinite(device.expiresAt),
+          isValidSyncTimestamp(device.createdAt) &&
+          isValidSyncTimestamp(device.expiresAt),
       )
     ) {
       throw unexpectedResponse();
@@ -558,9 +567,7 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
           event !== null &&
           typeof event.type === "string" &&
           (SYNC_ACTIVITY_EVENT_TYPES as readonly string[]).includes(event.type) &&
-          typeof event.createdAt === "number" &&
-          Number.isFinite(event.createdAt) &&
-          event.createdAt > 0,
+          isValidSyncTimestamp(event.createdAt),
       )
     ) {
       throw unexpectedResponse();
@@ -993,9 +1000,7 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
       typeof result.challenge !== "string" ||
       !result.challenge ||
       !("expiresAt" in result) ||
-      typeof result.expiresAt !== "number" ||
-      !Number.isFinite(result.expiresAt) ||
-      result.expiresAt <= 0
+      !isValidSyncTimestamp(result.expiresAt)
     ) {
       throw new Error("The MFA server returned an unexpected response.");
     }
