@@ -3205,7 +3205,9 @@ trait RemoteFileOps {
     fn close_handle(&mut self, handle: &[u8]) -> Result<(), String>;
     fn rename(&mut self, from: &str, to: &str) -> Result<(), String>;
     fn remove_file(&mut self, path: &str) -> Result<(), String>;
-    fn stat_exists(&mut self, path: &str) -> Result<bool, String>;
+    /// None when the path does not exist; otherwise the entry kind from the
+    /// SFTP attributes: "file", "directory", "symlink" or "other".
+    fn stat_kind(&mut self, path: &str) -> Result<Option<&'static str>, String>;
     fn replace_file(&mut self, temp: &str, dest: &str) -> Result<(), String> {
         replace_remote_file_ops(self, temp, dest)
     }
@@ -3236,8 +3238,9 @@ impl RemoteFileOps for Connection {
         Connection::remove_file(self, path)
     }
 
-    fn stat_exists(&mut self, path: &str) -> Result<bool, String> {
-        self.stat_attrs(path).map(|attrs| attrs.is_some())
+    fn stat_kind(&mut self, path: &str) -> Result<Option<&'static str>, String> {
+        self.stat_attrs(path)
+            .map(|attrs| attrs.map(|attrs| entry_kind(attrs.permissions)))
     }
 }
 
@@ -3295,9 +3298,10 @@ impl RemoteFileOps for ConnectionFileOps<'_> {
         with_connection(self.connection, |conn| conn.remove_file(path))
     }
 
-    fn stat_exists(&mut self, path: &str) -> Result<bool, String> {
+    fn stat_kind(&mut self, path: &str) -> Result<Option<&'static str>, String> {
         with_connection(self.connection, |conn| {
-            conn.stat_attrs(path).map(|attrs| attrs.is_some())
+            conn.stat_attrs(path)
+                .map(|attrs| attrs.map(|attrs| entry_kind(attrs.permissions)))
         })
     }
 
@@ -3316,16 +3320,24 @@ fn replace_remote_file_ops<R: RemoteFileOps + ?Sized>(
     match ops.rename(temp, dest) {
         Ok(()) => Ok(()),
         Err(first_error) => {
-            let existed = match ops.stat_exists(dest) {
-                Ok(existed) => existed,
+            let kind = match ops.stat_kind(dest) {
+                Ok(kind) => kind,
                 Err(err) => {
                     return Err(format!(
                         "Could not replace the remote file: {first_error} ({err})"
                     ));
                 }
             };
-            if !existed {
+            let Some(kind) = kind else {
                 return Err(format!("Could not replace the remote file: {first_error}"));
+            };
+            // Never move a directory (or any other non-regular entry) aside:
+            // the uploaded file would replace it while its contents are
+            // stranded under a backup name.
+            if kind != "file" {
+                return Err(format!(
+                    "Could not replace the remote file: the destination is not a regular file ({kind})."
+                ));
             }
             // SFTP v3 rename may refuse to overwrite. Move the old file aside
             // so the new one can take its place, and restore it if that fails.
@@ -5202,6 +5214,7 @@ mod tests {
 
     struct FakeRemote {
         files: HashMap<String, Vec<u8>>,
+        dirs: std::collections::HashSet<String>,
         log: Vec<String>,
         refuse_overwrite: bool,
         fail_temp_rename: bool,
@@ -5213,6 +5226,7 @@ mod tests {
         fn new(refuse_overwrite: bool) -> Self {
             Self {
                 files: HashMap::new(),
+                dirs: std::collections::HashSet::new(),
                 log: Vec::new(),
                 refuse_overwrite,
                 fail_temp_rename: false,
@@ -5223,6 +5237,11 @@ mod tests {
 
         fn with_file(mut self, path: &str, data: &[u8]) -> Self {
             self.files.insert(path.to_owned(), data.to_vec());
+            self
+        }
+
+        fn with_dir(mut self, path: &str) -> Self {
+            self.dirs.insert(path.to_owned());
             self
         }
     }
@@ -5271,7 +5290,7 @@ mod tests {
             if self.fail_temp_rename && from.contains(".sgrz-upload-") {
                 return Err("simulated rename failure".into());
             }
-            if self.refuse_overwrite && self.files.contains_key(to) {
+            if self.refuse_overwrite && (self.files.contains_key(to) || self.dirs.contains(to)) {
                 return Err("target exists".into());
             }
             let data = self
@@ -5288,9 +5307,15 @@ mod tests {
             Ok(())
         }
 
-        fn stat_exists(&mut self, path: &str) -> Result<bool, String> {
+        fn stat_kind(&mut self, path: &str) -> Result<Option<&'static str>, String> {
             self.log.push(format!("stat {path}"));
-            Ok(self.files.contains_key(path))
+            if self.dirs.contains(path) {
+                Ok(Some("directory"))
+            } else if self.files.contains_key(path) {
+                Ok(Some("file"))
+            } else {
+                Ok(None)
+            }
         }
     }
 
@@ -5322,6 +5347,24 @@ mod tests {
         assert_eq!(ops.files.get("/r/file").unwrap(), b"old");
         assert_eq!(ops.files.get(temp).unwrap(), b"new");
         assert!(!ops.files.keys().any(|key| key.contains(".sgrz-backup-")));
+    }
+
+    #[test]
+    fn remote_replacement_refuses_a_directory_destination() {
+        let temp = "/r/file.sgrz-upload-1";
+        let mut ops = FakeRemote::new(true).with_dir("/r/target");
+        ops.files.insert(temp.into(), b"new".to_vec());
+        let err = replace_remote_file_ops(&mut ops, temp, "/r/target").unwrap_err();
+        assert!(
+            err.contains("not a regular file (directory)"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            ops.dirs.contains("/r/target"),
+            "the destination directory must not be moved aside"
+        );
+        assert!(!ops.log.iter().any(|line| line.contains(".sgrz-backup-")));
+        assert_eq!(ops.files.get(temp).unwrap(), b"new");
     }
 
     #[test]
