@@ -5,6 +5,8 @@
 #[allow(dead_code)]
 mod agent;
 #[allow(dead_code)]
+mod agent_identity;
+#[allow(dead_code)]
 mod agent_policy;
 #[allow(dead_code)]
 mod agent_provider;
@@ -130,6 +132,8 @@ fn main() {
             agent::agent_cancel,
             agent::agent_new_conversation,
             agent::agent_approve,
+            agent::agent_device_identity,
+            agent::agent_set_platform_override,
             sync::sync_status,
             sync::sync_setup,
             sync::sync_now,

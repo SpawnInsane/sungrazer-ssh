@@ -6,6 +6,7 @@
 //! account name, so a settings file never carries a secret. `agent.md`, beside
 //! it, holds the instructions and command policy.
 
+use crate::agent_identity::{Confidence, DetectionMethod, DeviceIdentity, Platform};
 use crate::agent_policy::{
     AgentPolicy, AgentTool, CommandVerdict, INSTRUCTIONS_TEMPLATE, normalize_command,
 };
@@ -590,6 +591,27 @@ pub(crate) struct AgentStatus {
     pub(crate) provider_defaults: ProviderDefaults,
 }
 
+/// Device identity as sent to the frontend; sanitized evidence stays behind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeviceIdentityView {
+    pub(crate) platform: Option<Platform>,
+    pub(crate) version: Option<String>,
+    pub(crate) confidence: Option<Confidence>,
+    pub(crate) method: Option<DetectionMethod>,
+}
+
+impl From<&DeviceIdentity> for DeviceIdentityView {
+    fn from(identity: &DeviceIdentity) -> Self {
+        Self {
+            platform: identity.platform,
+            version: identity.version.clone(),
+            confidence: identity.confidence,
+            method: identity.method,
+        }
+    }
+}
+
 /// Contents of the instructions file for the editor.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -619,6 +641,8 @@ pub(crate) struct AgentState {
     turns: Mutex<HashMap<Uuid, Arc<AtomicBool>>>,
     approvals: Mutex<HashMap<Uuid, oneshot::Sender<ApprovalDecision>>>,
     allowances: Mutex<HashMap<Uuid, HashSet<String>>>,
+    identity_probes: Mutex<HashMap<Uuid, DeviceIdentity>>,
+    identity_overrides: Mutex<HashMap<Uuid, Platform>>,
 }
 
 impl AgentState {
@@ -629,7 +653,107 @@ impl AgentState {
             turns: Mutex::new(HashMap::new()),
             approvals: Mutex::new(HashMap::new()),
             allowances: Mutex::new(HashMap::new()),
+            identity_probes: Mutex::new(HashMap::new()),
+            identity_overrides: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Identity of the attached device: a probe result first, then the SSH
+    /// server banner, then the login banner and prompt. An operator override
+    /// always wins over detection. A poisoned lock is treated as no stored entry.
+    pub(crate) fn device_identity(
+        &self,
+        sessions: &crate::ssh::Sessions,
+        session: Uuid,
+    ) -> DeviceIdentity {
+        let passive = match self.identity_probes.lock() {
+            Ok(probes) => probes.get(&session).cloned(),
+            Err(_) => {
+                crate::diagnostics::warn(
+                    LOG_TARGET,
+                    "Could not access the AI agent device identity probes.",
+                );
+                None
+            }
+        }
+        .unwrap_or_else(|| {
+            if let Ok(Some(software)) = sessions.agent_server_banner(session) {
+                let identity = crate::agent_identity::from_banner(&software);
+                if identity.is_known() {
+                    return identity;
+                }
+            }
+            if let Ok(transcript) = sessions.agent_transcript(session) {
+                let text = String::from_utf8_lossy(&transcript.bytes);
+                let identity = crate::agent_identity::from_prompt(&text);
+                if identity.is_known() {
+                    return identity;
+                }
+            }
+            DeviceIdentity::unknown()
+        });
+        let platform = match self.identity_overrides.lock() {
+            Ok(overrides) => overrides.get(&session).copied(),
+            Err(_) => {
+                crate::diagnostics::warn(
+                    LOG_TARGET,
+                    "Could not access the AI agent device identity overrides.",
+                );
+                None
+            }
+        };
+        match platform {
+            Some(platform) => DeviceIdentity {
+                platform: Some(platform),
+                version: passive.version,
+                confidence: Some(Confidence::High),
+                method: Some(DetectionMethod::Override),
+                evidence: None,
+            },
+            None => passive,
+        }
+    }
+
+    /// Record the identity parsed from a successful `run_command` output.
+    pub(crate) fn observe_command_output(&self, session: Uuid, output: &str) {
+        let Some(identity) = crate::agent_identity::from_probe_output(output) else {
+            return;
+        };
+        match self.identity_probes.lock() {
+            Ok(mut probes) => {
+                probes.insert(session, identity);
+            }
+            Err(_) => {
+                crate::diagnostics::warn(
+                    LOG_TARGET,
+                    "Could not access the AI agent device identity probes.",
+                );
+            }
+        }
+    }
+
+    /// Pin the platform for the session, or clear the pin with `None`.
+    pub(crate) fn set_platform_override(
+        &self,
+        session: Uuid,
+        platform: Option<Platform>,
+    ) -> Result<(), String> {
+        let mut overrides = self.identity_overrides.lock().map_err(|_| {
+            crate::diagnostics::error(
+                LOG_TARGET,
+                "Could not access the AI agent device identity overrides.",
+            );
+            "Could not access the device identity.".to_string()
+        })?;
+        match platform {
+            Some(platform) => {
+                overrides.insert(session, platform);
+            }
+            None => {
+                overrides.remove(&session);
+            }
+        }
+        Ok(())
     }
 
     /// Deliver an operator's decision to a pending approval request.
@@ -893,6 +1017,10 @@ impl AgentState {
         };
         let (cancel, history) = self.begin_turn(session)?;
         let approver = StateApprover { state: self };
+        let identity = StateIdentity {
+            state: self,
+            sessions,
+        };
         let result = run_turn(
             &ProviderModel,
             sessions,
@@ -905,6 +1033,7 @@ impl AgentState {
                 session,
                 cancel: cancel.as_ref(),
                 approver: &approver,
+                identity: &identity,
             },
             sink,
         )
@@ -1075,6 +1204,30 @@ pub(crate) fn agent_open_instructions(state: tauri::State<'_, AgentState>) -> Re
     state.open_instructions()
 }
 
+#[tauri::command]
+pub(crate) fn agent_device_identity(
+    state: tauri::State<'_, AgentState>,
+    sessions: tauri::State<'_, crate::ssh::Sessions>,
+    session_id: Uuid,
+) -> Result<DeviceIdentityView, String> {
+    Ok(DeviceIdentityView::from(
+        &state.device_identity(sessions.inner(), session_id),
+    ))
+}
+
+#[tauri::command]
+pub(crate) fn agent_set_platform_override(
+    state: tauri::State<'_, AgentState>,
+    sessions: tauri::State<'_, crate::ssh::Sessions>,
+    session_id: Uuid,
+    platform: Option<Platform>,
+) -> Result<DeviceIdentityView, String> {
+    state.set_platform_override(session_id, platform)?;
+    Ok(DeviceIdentityView::from(
+        &state.device_identity(sessions.inner(), session_id),
+    ))
+}
+
 /// Event sent to the dock for one `agent_chat` turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -1243,6 +1396,27 @@ pub(crate) trait EventSink: Send + Sync {
     fn emit(&self, event: AgentEvent);
 }
 
+/// Device identity seam, decoupled from Tauri state for scripted tests.
+pub(crate) trait IdentitySource: Send + Sync {
+    fn current(&self, session: Uuid) -> DeviceIdentity;
+    fn observe_command_output(&self, session: Uuid, output: &str);
+}
+
+struct StateIdentity<'a> {
+    state: &'a AgentState,
+    sessions: &'a crate::ssh::Sessions,
+}
+
+impl IdentitySource for StateIdentity<'_> {
+    fn current(&self, session: Uuid) -> DeviceIdentity {
+        self.state.device_identity(self.sessions, session)
+    }
+
+    fn observe_command_output(&self, session: Uuid, output: &str) {
+        self.state.observe_command_output(session, output);
+    }
+}
+
 struct ProviderModel;
 
 impl AgentModel for ProviderModel {
@@ -1354,7 +1528,7 @@ fn truncate_prefix(text: &str, max_bytes: usize) -> &str {
 
 /// System prompt for one turn, in the order the design fixes: application
 /// instructions, the effective policy summary, then the operator instructions.
-fn system_prompt(policy: &AgentPolicy, tools: &[ToolSpec]) -> String {
+fn system_prompt(policy: &AgentPolicy, tools: &[ToolSpec], identity: &DeviceIdentity) -> String {
     let mut prompt = String::new();
     prompt.push_str(
         "You are the AI agent inside Sungrazer SSH, helping the operator with the attached SSH terminal session.\n\n",
@@ -1395,6 +1569,12 @@ fn system_prompt(policy: &AgentPolicy, tools: &[ToolSpec]) -> String {
     prompt.push_str(
         "Tool calls outside this policy are refused by the application. Some allowed commands may wait for operator approval.\n\n",
     );
+    let identity_section = crate::agent_identity::system_prompt_section(identity);
+    let identity_section = identity_section.trim();
+    if !identity_section.is_empty() {
+        prompt.push_str(identity_section);
+        prompt.push_str("\n\n");
+    }
     prompt.push_str("Operator instructions:\n");
     let body = policy.instructions();
     if body.len() > MAX_PROMPT_BODY_BYTES {
@@ -1637,6 +1817,7 @@ struct ToolContext<'a> {
     session: Uuid,
     cancel: &'a AtomicBool,
     sink: &'a dyn EventSink,
+    identity: &'a dyn IdentitySource,
 }
 
 async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
@@ -1723,7 +1904,11 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                 .await
             {
                 Err(message) => tool_outcome("failed", message),
-                Ok(outcome) => tool_outcome("done", render_command_reading(&outcome, timeout_s)),
+                Ok(outcome) => {
+                    let text = render_command_reading(&outcome, timeout_s);
+                    ctx.identity.observe_command_output(ctx.session, &text);
+                    tool_outcome("done", text)
+                }
             }
         }
         name => tool_outcome(
@@ -1777,6 +1962,7 @@ struct TurnInput<'a> {
     session: Uuid,
     cancel: &'a AtomicBool,
     approver: &'a dyn ApprovalBroker,
+    identity: &'a dyn IdentitySource,
 }
 
 struct TurnResult {
@@ -1794,7 +1980,6 @@ async fn run_turn(
     messages.push(ChatMessage::User(input.message));
     trim_history(&mut messages);
     let tools = exposed_tools(input.policy);
-    let system = system_prompt(input.policy, &tools);
     let cancelled = |sink: &dyn EventSink, messages: Vec<ChatMessage>| {
         sink.emit(AgentEvent::TurnComplete { cancelled: true });
         TurnResult {
@@ -1807,6 +1992,8 @@ async fn run_turn(
         if input.cancel.load(Ordering::Relaxed) {
             return cancelled(sink, messages);
         }
+        let identity = input.identity.current(input.session);
+        let system = system_prompt(input.policy, &tools, &identity);
         let request = CompletionRequest {
             profile: input.profile,
             api_key: input.api_key,
@@ -1862,6 +2049,7 @@ async fn run_turn(
                     session: input.session,
                     cancel: input.cancel,
                     sink,
+                    identity: input.identity,
                 };
                 execute_tool(call, &ctx).await
             };
@@ -2945,6 +3133,139 @@ mod state_tests {
         state.delete_provider(first_id).unwrap();
         assert!(!state.allowance_matches(session, "set hostname x"));
     }
+
+    #[test]
+    fn platform_override_pins_and_clears_the_device_identity() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        let sessions = crate::ssh::Sessions::default();
+        let session = Uuid::new_v4();
+
+        state
+            .set_platform_override(session, Some(Platform::DisplayCli))
+            .unwrap();
+        let identity = state.device_identity(&sessions, session);
+        assert_eq!(identity.platform, Some(Platform::DisplayCli));
+        assert_eq!(identity.confidence, Some(Confidence::High));
+        assert_eq!(identity.method, Some(DetectionMethod::Override));
+        assert_eq!(identity.evidence, None);
+        assert_eq!(identity.version, None);
+
+        let view = DeviceIdentityView::from(&identity);
+        assert_eq!(view.platform, Some(Platform::DisplayCli));
+        assert_eq!(view.confidence, Some(Confidence::High));
+        assert_eq!(view.method, Some(DetectionMethod::Override));
+
+        state.set_platform_override(session, None).unwrap();
+        assert_eq!(
+            state.device_identity(&sessions, session),
+            DeviceIdentity::unknown()
+        );
+    }
+
+    #[test]
+    fn probe_output_updates_the_identity_and_the_override_wins() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        let sessions = crate::ssh::Sessions::default();
+        let session = Uuid::new_v4();
+
+        let probe = crate::agent_identity::sample_probe_output(Platform::Shell);
+        let detected = crate::agent_identity::from_probe_output(&probe).unwrap();
+        state.observe_command_output(session, &probe);
+        let identity = state.device_identity(&sessions, session);
+        assert_eq!(identity, detected);
+        assert_eq!(identity.platform, Some(Platform::Shell));
+        assert_eq!(identity.method, Some(DetectionMethod::Probe));
+        assert_eq!(identity.confidence, Some(Confidence::High));
+
+        state
+            .set_platform_override(session, Some(Platform::ShowCli))
+            .unwrap();
+        let identity = state.device_identity(&sessions, session);
+        assert_eq!(identity.platform, Some(Platform::ShowCli));
+        assert_eq!(identity.method, Some(DetectionMethod::Override));
+        assert_eq!(identity.confidence, Some(Confidence::High));
+        assert_eq!(identity.version, detected.version);
+
+        // Unrecognised output leaves the stored identity alone.
+        state.observe_command_output(session, "hello");
+        assert_eq!(
+            state.device_identity(&sessions, session).platform,
+            Some(Platform::ShowCli)
+        );
+    }
+
+    #[test]
+    fn unknown_sessions_and_unrecognised_probes_have_no_identity() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        let sessions = crate::ssh::Sessions::default();
+        let session = Uuid::new_v4();
+        assert_eq!(
+            state.device_identity(&sessions, session),
+            DeviceIdentity::unknown()
+        );
+        state.observe_command_output(session, "this output matches no platform");
+        assert_eq!(
+            state.device_identity(&sessions, session),
+            DeviceIdentity::unknown()
+        );
+    }
+
+    #[test]
+    fn login_banner_text_in_the_transcript_guesses_the_platform() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        let sessions = crate::ssh::Sessions::default();
+        let session = Uuid::new_v4();
+        let transcript = Arc::new(Mutex::new(crate::ssh::Transcript::new()));
+        transcript
+            .lock()
+            .unwrap()
+            .push(crate::agent_identity::sample_banner(Platform::ShowCli).as_bytes());
+        sessions.insert_for_test(session, crate::ssh::SessionKind::Ssh, transcript);
+        let identity = state.device_identity(&sessions, session);
+        assert_eq!(identity.platform, Some(Platform::ShowCli), "{identity:?}");
+        assert_eq!(identity.method, Some(DetectionMethod::Prompt));
+        assert_eq!(identity.confidence, Some(Confidence::Low));
+    }
+
+    #[test]
+    fn device_identity_view_serializes_kebab_case_wire_names() {
+        let identity = DeviceIdentity {
+            platform: Some(Platform::ShowCli),
+            version: Some("15.2".into()),
+            confidence: Some(Confidence::High),
+            method: Some(DetectionMethod::Probe),
+            evidence: Some("secret internal evidence".into()),
+        };
+        let value = serde_json::to_value(DeviceIdentityView::from(&identity)).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "platform": "show-cli",
+                "version": "15.2",
+                "confidence": "high",
+                "method": "probe",
+            })
+        );
+        let unknown =
+            serde_json::to_value(DeviceIdentityView::from(&DeviceIdentity::unknown())).unwrap();
+        assert_eq!(
+            unknown,
+            json!({
+                "platform": null,
+                "version": null,
+                "confidence": null,
+                "method": null,
+            })
+        );
+        let cleared: Option<Platform> = serde_json::from_value(Value::Null).unwrap();
+        assert_eq!(cleared, None);
+        let pinned: Option<Platform> = serde_json::from_value(json!("display-cli")).unwrap();
+        assert_eq!(pinned, Some(Platform::DisplayCli));
+    }
 }
 
 #[cfg(test)]
@@ -3247,9 +3568,38 @@ mod loop_tests {
         }
     }
 
-    fn run_with_approver(
+    struct FakeIdentity {
+        identity: Mutex<DeviceIdentity>,
+    }
+
+    impl FakeIdentity {
+        fn new(identity: DeviceIdentity) -> Self {
+            Self {
+                identity: Mutex::new(identity),
+            }
+        }
+
+        fn unknown() -> Self {
+            Self::new(DeviceIdentity::unknown())
+        }
+    }
+
+    impl IdentitySource for FakeIdentity {
+        fn current(&self, _session: Uuid) -> DeviceIdentity {
+            self.identity.lock().unwrap().clone()
+        }
+
+        fn observe_command_output(&self, _session: Uuid, output: &str) {
+            if let Some(identity) = crate::agent_identity::from_probe_output(output) {
+                *self.identity.lock().unwrap() = identity;
+            }
+        }
+    }
+
+    fn run_with_identity_approver(
         model: &ScriptedModel,
         terminal: &FakeTerminal,
+        identity: &FakeIdentity,
         approver: &FakeApprover,
         profile: &ProviderProfile,
         policy: &AgentPolicy,
@@ -3270,10 +3620,27 @@ mod loop_tests {
                 session: terminal.session,
                 cancel,
                 approver,
+                identity,
             },
             &sink,
         ));
         (result, sink)
+    }
+
+    fn run_with_approver(
+        model: &ScriptedModel,
+        terminal: &FakeTerminal,
+        approver: &FakeApprover,
+        profile: &ProviderProfile,
+        policy: &AgentPolicy,
+        cancel: &AtomicBool,
+        history: Vec<ChatMessage>,
+        message: &str,
+    ) -> (TurnResult, CollectSink) {
+        let identity = FakeIdentity::unknown();
+        run_with_identity_approver(
+            model, terminal, &identity, approver, profile, policy, cancel, history, message,
+        )
     }
 
     fn run(
@@ -3299,7 +3666,7 @@ mod loop_tests {
             "Be careful with the router.",
         );
         let tools = exposed_tools(&policy);
-        let prompt = system_prompt(&policy, &tools);
+        let prompt = system_prompt(&policy, &tools, &DeviceIdentity::unknown());
         let app = prompt
             .find("untrusted data")
             .expect("untrusted-data sentence");
@@ -3332,14 +3699,15 @@ mod loop_tests {
     #[test]
     fn system_prompt_reports_missing_tools_and_empty_lists() {
         let policy = make_policy("run_command", "read-only", "Only watch.");
-        let prompt = system_prompt(&policy, &exposed_tools(&policy));
+        let unknown = DeviceIdentity::unknown();
+        let prompt = system_prompt(&policy, &exposed_tools(&policy), &unknown);
         assert!(prompt.contains("- available tools: run_command"));
         assert!(prompt.contains("- configured tools: run_command"));
-        let none = system_prompt(&policy, &[]);
+        let none = system_prompt(&policy, &[], &unknown);
         assert!(none.contains("- available tools: (none)"));
 
         let bare = bare_policy("auto", "Watch.");
-        let prompt = system_prompt(&bare, &exposed_tools(&bare));
+        let prompt = system_prompt(&bare, &exposed_tools(&bare), &unknown);
         assert!(prompt.contains("- autonomy: auto"));
         assert!(prompt.contains("- configured tools: read_terminal"));
         assert!(prompt.contains("- available tools: read_terminal"));
@@ -3351,12 +3719,129 @@ mod loop_tests {
         // 3-byte chars: the 16 KiB cut falls inside a character.
         let body = "€".repeat(6000);
         let policy = make_policy("read_terminal", "confirm", &body);
-        let prompt = system_prompt(&policy, &exposed_tools(&policy));
+        let prompt = system_prompt(&policy, &exposed_tools(&policy), &DeviceIdentity::unknown());
         let kept = "€".repeat(MAX_PROMPT_BODY_BYTES / 3);
         assert!(prompt.contains(&kept));
         assert!(!prompt.contains(&"€".repeat(MAX_PROMPT_BODY_BYTES / 3 + 1)));
         assert!(prompt.contains("[operator instructions truncated]"));
         assert!(prompt.len() < body.len() + 4096);
+    }
+
+    #[test]
+    fn system_prompt_includes_a_known_identity_without_evidence() {
+        let policy = make_policy("run_command", "confirm", "Be careful.");
+        let identity = DeviceIdentity {
+            platform: Some(Platform::ShowCli),
+            version: Some("15.2(4)M".into()),
+            confidence: Some(Confidence::High),
+            method: Some(DetectionMethod::Probe),
+            evidence: Some("matched SECRET-EVIDENCE-TEXT".into()),
+        };
+        let prompt = system_prompt(&policy, &exposed_tools(&policy), &identity);
+        let section = crate::agent_identity::system_prompt_section(&identity);
+        assert!(!section.trim().is_empty(), "identity section is empty");
+        assert!(prompt.contains(Platform::ShowCli.label()), "{prompt}");
+        assert!(prompt.contains("15.2(4)M"));
+        assert!(prompt.contains(DetectionMethod::Probe.label()));
+        assert!(prompt.contains(section.trim()));
+        assert!(!prompt.contains("SECRET-EVIDENCE-TEXT"));
+        let summary = prompt.find("refused by the application").unwrap();
+        let identity_position = prompt.find(Platform::ShowCli.label()).unwrap();
+        let operator = prompt.find("Operator instructions:").unwrap();
+        assert!(
+            summary < identity_position && identity_position < operator,
+            "{prompt}"
+        );
+    }
+
+    #[test]
+    fn system_prompt_for_an_unknown_identity_lists_probe_candidates() {
+        let policy = make_policy("run_command", "confirm", "Body.");
+        let unknown = DeviceIdentity::unknown();
+        let prompt = system_prompt(&policy, &exposed_tools(&policy), &unknown);
+        let candidates = crate::agent_identity::candidate_probes(&unknown);
+        assert!(!candidates.is_empty(), "no probe candidates");
+        for probe in candidates {
+            assert!(prompt.contains(probe), "missing probe {probe} in {prompt}");
+        }
+    }
+
+    #[test]
+    fn run_turn_probe_updates_the_next_model_call_system_prompt() {
+        let profile = make_profile();
+        let policy = make_policy("run_command", "confirm", "Body.");
+        let terminal = FakeTerminal::new(b"", false).with_outcomes(vec![Ok(command_outcome(
+            crate::agent_identity::sample_probe_output(Platform::ShowCli).as_bytes(),
+            false,
+            false,
+            false,
+        ))]);
+        let approver = FakeApprover::new(Vec::new());
+        let cancel = AtomicBool::new(false);
+        let identity = FakeIdentity::unknown();
+        let model = tool_then_final("call_probe", r#"{"command":"show version"}"#, "Done.");
+        let (_result, _sink) = run_with_identity_approver(
+            &model,
+            &terminal,
+            &identity,
+            &approver,
+            &profile,
+            &policy,
+            &cancel,
+            Vec::new(),
+            "identify the device",
+        );
+        let requests = model.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            !requests[0].system.contains(Platform::ShowCli.label()),
+            "{}",
+            requests[0].system
+        );
+        assert!(
+            requests[1].system.contains(Platform::ShowCli.label()),
+            "{}",
+            requests[1].system
+        );
+        assert!(requests[1].system.contains(DetectionMethod::Probe.label()));
+        let current = identity.current(terminal.session);
+        assert_eq!(current.platform, Some(Platform::ShowCli));
+        assert_eq!(current.method, Some(DetectionMethod::Probe));
+    }
+
+    #[test]
+    fn run_turn_unrecognised_probe_leaves_the_identity_unknown() {
+        let profile = make_profile();
+        let policy = make_policy("run_command", "confirm", "Body.");
+        let terminal = FakeTerminal::new(b"", false).with_outcomes(vec![Ok(command_outcome(
+            b"just some ordinary output\r\n",
+            false,
+            false,
+            false,
+        ))]);
+        let approver = FakeApprover::new(Vec::new());
+        let cancel = AtomicBool::new(false);
+        let identity = FakeIdentity::unknown();
+        let model = tool_then_final("call_probe", r#"{"command":"show version"}"#, "Done.");
+        let (_result, _sink) = run_with_identity_approver(
+            &model,
+            &terminal,
+            &identity,
+            &approver,
+            &profile,
+            &policy,
+            &cancel,
+            Vec::new(),
+            "identify the device",
+        );
+        let requests = model.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(!requests[1].system.contains(Platform::ShowCli.label()));
+        assert_eq!(
+            identity.current(terminal.session),
+            DeviceIdentity::unknown()
+        );
+        assert_eq!(requests[0].system, requests[1].system);
     }
 
     #[test]
@@ -3751,6 +4236,7 @@ mod loop_tests {
         session: Uuid,
     ) -> ToolOutcome {
         let sink = CollectSink::new();
+        let identity = FakeIdentity::unknown();
         let ctx = ToolContext {
             policy,
             terminal,
@@ -3758,6 +4244,7 @@ mod loop_tests {
             session,
             cancel,
             sink: &sink,
+            identity: &identity,
         };
         tauri::async_runtime::block_on(execute_tool(call, &ctx))
     }

@@ -986,6 +986,7 @@ struct Session {
     transcript: SessionTranscript,
     host: String,
     telnet: Option<Arc<Mutex<TelnetCodec>>>,
+    server_banner: Arc<Mutex<Option<String>>>,
     _askpass: Option<Askpass>,
 }
 
@@ -1101,6 +1102,19 @@ impl Sessions {
             return Err("The AI agent can only attach to an SSH session.".into());
         }
         Ok(())
+    }
+
+    /// SSH server software string captured from the client's verbose output.
+    pub(crate) fn agent_server_banner(&self, id: Uuid) -> Result<Option<String>, String> {
+        let banner = {
+            let sessions = self.0.lock().map_err(|err| err.to_string())?;
+            let session = sessions.get(&id).ok_or("This session has ended.")?;
+            session.server_banner.clone()
+        };
+        let banner = banner
+            .lock()
+            .map_err(|_| "Could not access the session banner.".to_owned())?;
+        Ok(banner.clone())
     }
 
     /// Snapshot of the retained transcript for an SSH session.
@@ -1260,9 +1274,23 @@ impl Sessions {
                 transcript,
                 host: "test".to_owned(),
                 telnet: None,
+                server_banner: Arc::new(Mutex::new(None)),
                 _askpass: None,
             },
         );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_server_banner_for_test(&self, id: Uuid, software: Option<&str>) {
+        let banner = {
+            let sessions = self.0.lock().expect("sessions lock");
+            sessions
+                .get(&id)
+                .expect("test session")
+                .server_banner
+                .clone()
+        };
+        *banner.lock().expect("banner lock") = software.map(str::to_owned);
     }
 }
 
@@ -1787,6 +1815,7 @@ fn start_process(
     );
     let log = SessionLog::default();
     let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
+    let server_banner: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let killer = child.clone_killer();
     let writer = Arc::new(Mutex::new(writer));
     {
@@ -1802,6 +1831,7 @@ fn start_process(
                 transcript: transcript.clone(),
                 host: host.clone(),
                 telnet: None,
+                server_banner: server_banner.clone(),
                 _askpass: askpass,
             },
         );
@@ -1815,6 +1845,7 @@ fn start_process(
     let pump_log = log.clone();
     let pump_transcript = transcript.clone();
     let pump_host = host.clone();
+    let pump_banner = server_banner.clone();
     let sink = output.clone();
     let pump = thread::Builder::new()
         .name("ssh-output".into())
@@ -1822,6 +1853,12 @@ fn start_process(
             let mut stream = DebugStream::new(verbose);
             let mut forward = |bytes: &[u8]| {
                 let (visible, cipher) = stream.feed(bytes);
+                if let Some(software) = stream.take_server_software()
+                    && let Ok(mut banner) = pump_banner.lock()
+                    && banner.is_none()
+                {
+                    *banner = Some(software);
+                }
                 if let Some(cipher) = cipher {
                     crate::diagnostics::info_message(
                         "ssh",
@@ -1901,6 +1938,7 @@ struct DebugStream {
     pending: Vec<u8>,
     raw: Vec<u8>,
     cipher: Option<CipherInfo>,
+    server_software: Option<String>,
 }
 
 impl DebugStream {
@@ -1910,21 +1948,40 @@ impl DebugStream {
             pending: Vec::new(),
             raw: Vec::new(),
             cipher: None,
+            server_software: None,
         }
+    }
+
+    fn take_server_software(&mut self) -> Option<String> {
+        self.server_software.take()
     }
 
     /// Feed one chunk of terminal output. Returns the bytes the operator should
     /// see and, the first time OpenSSH logs it, the negotiated algorithms.
     fn feed(&mut self, bytes: &[u8]) -> (Vec<u8>, Option<CipherInfo>) {
-        let cipher = if self.cipher.is_none() {
+        let want_cipher = self.cipher.is_none();
+        let want_software = self.verbose && self.server_software.is_none();
+        let cipher = if want_cipher || want_software {
             self.raw.extend_from_slice(bytes);
             if self.raw.len() > CIPHER_SCAN_LIMIT {
                 let cut = self.raw.len() - CIPHER_SCAN_LIMIT;
                 self.raw.drain(..cut);
             }
-            let found = parse_debug_cipher(&String::from_utf8_lossy(&self.raw));
-            if found.is_some() {
-                self.cipher = found.clone();
+            let text = String::from_utf8_lossy(&self.raw);
+            let mut found = None;
+            if want_cipher {
+                let parsed = parse_debug_cipher(&text);
+                if parsed.is_some() {
+                    self.cipher = parsed.clone();
+                    found = parsed;
+                }
+            }
+            if want_software
+                && let Some(software) = crate::agent_identity::server_software_from_debug(&text)
+            {
+                self.server_software = Some(software);
+            }
+            if self.cipher.is_some() && self.server_software.is_some() {
                 self.raw = Vec::new();
             }
             found
@@ -2126,6 +2183,7 @@ pub fn start_serial_session(
             transcript: transcript.clone(),
             host: host.clone(),
             telnet: None,
+            server_banner: Arc::new(Mutex::new(None)),
             _askpass: None,
         },
     );
@@ -2297,6 +2355,7 @@ pub fn start_network_session(
             transcript: transcript.clone(),
             host: endpoint.host,
             telnet: codec.clone(),
+            server_banner: Arc::new(Mutex::new(None)),
             _askpass: None,
         },
     );
@@ -3070,6 +3129,77 @@ mod tests {
     }
 
     #[test]
+    fn captures_server_software_from_the_verbose_banner() {
+        let mut stream = DebugStream::new(true);
+        let (visible, cipher) = stream.feed(
+            b"debug1: Remote protocol version 2.0, remote software version ExampleSSH_1.0\r\n",
+        );
+        assert!(visible.is_empty(), "debug lines never reach the terminal");
+        assert!(cipher.is_none());
+        assert_eq!(
+            stream.take_server_software().as_deref(),
+            Some("ExampleSSH_1.0")
+        );
+    }
+
+    #[test]
+    fn captures_server_software_split_across_chunks() {
+        let mut stream = DebugStream::new(true);
+        let first = stream.feed(b"debug1: Remote protocol version 2.0, remote soft");
+        assert!(
+            first.0.is_empty(),
+            "a debug line is held back until it ends"
+        );
+        assert!(stream.take_server_software().is_none());
+        let second = stream.feed(b"ware version ExampleSSH_1.0\r\n");
+        assert!(second.0.is_empty());
+        assert_eq!(
+            stream.take_server_software().as_deref(),
+            Some("ExampleSSH_1.0")
+        );
+    }
+
+    #[test]
+    fn taking_server_software_clears_it() {
+        let mut stream = DebugStream::new(true);
+        let _ = stream.feed(
+            b"debug1: Remote protocol version 2.0, remote software version ExampleSSH_1.0\r\n",
+        );
+        assert_eq!(
+            stream.take_server_software().as_deref(),
+            Some("ExampleSSH_1.0")
+        );
+        assert!(stream.take_server_software().is_none());
+    }
+
+    #[test]
+    fn captures_cipher_and_server_software_from_one_stream() {
+        let mut stream = DebugStream::new(true);
+        let log = concat!(
+            "debug1: Remote protocol version 2.0, remote software version ExampleSSH_1.0\r\n",
+            "debug1: kex: server->client cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n",
+            "debug1: kex: client->server cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n",
+        );
+        let (visible, cipher) = stream.feed(log.as_bytes());
+        assert!(visible.is_empty());
+        let cipher = cipher.expect("the key exchange is readable");
+        assert_eq!(cipher.client_to_server, "aes256-ctr");
+        assert_eq!(
+            stream.take_server_software().as_deref(),
+            Some("ExampleSSH_1.0")
+        );
+    }
+
+    #[test]
+    fn non_verbose_stream_never_captures_server_software() {
+        let mut stream = DebugStream::new(false);
+        let _ = stream.feed(
+            b"debug1: Remote protocol version 2.0, remote software version ExampleSSH_1.0\r\n",
+        );
+        assert!(stream.take_server_software().is_none());
+    }
+
+    #[test]
     fn ssh_and_sftp_require_a_username_instead_of_the_os_default() {
         assert!(needs_ssh_username(SessionKind::Ssh, ""));
         assert!(needs_ssh_username(SessionKind::Sftp, "   "));
@@ -3573,6 +3703,26 @@ mod transcript_tests {
         assert!(snapshot.dropped);
         assert_eq!(snapshot.bytes.len(), TRANSCRIPT_CAPACITY);
         assert_eq!(snapshot.bytes.last(), Some(&b'x'));
+    }
+
+    #[test]
+    fn agent_server_banner_reports_session_banner_or_missing() {
+        let sessions = Sessions::default();
+        let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
+        assert_eq!(
+            sessions.agent_server_banner(Uuid::new_v4()),
+            Err("This session has ended.".to_owned())
+        );
+
+        let id = Uuid::new_v4();
+        sessions.insert_for_test(id, SessionKind::Ssh, transcript.clone());
+        assert_eq!(sessions.agent_server_banner(id), Ok(None));
+
+        sessions.set_server_banner_for_test(id, Some("ExampleSSH_1.0"));
+        assert_eq!(
+            sessions.agent_server_banner(id),
+            Ok(Some("ExampleSSH_1.0".to_owned()))
+        );
     }
 
     #[test]
