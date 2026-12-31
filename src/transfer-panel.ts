@@ -567,6 +567,7 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     if (!job) return;
     const id = connectionId;
     jobs = startJob(jobs, job.id);
+    setStatus(`${job.direction === "upload" ? "Uploading" : "Downloading"} ${job.name}…`);
     renderQueue();
     const options = { jobId: job.id, resume: job.resume, overwrite: job.overwrite };
     const onProgress = (progress: SftpTransferProgress) => {
@@ -582,6 +583,7 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
       jobs = applyResult(jobs, job.id, { status: "error", error: errorMessage(error) });
     }).finally(() => {
       renderQueue();
+      if (!jobs.some((entry) => entry.state === "queued" || entry.state === "running")) setStatus("");
       pumpQueue();
     });
   }
