@@ -609,10 +609,10 @@ The status bar shows how the session you are viewing is protected.
 - Transfers use a separate `ssh` SFTP channel with the same system OpenSSH
   client, host-key checks, and legacy host-key retry as sessions. A saved login
   uses the credential vault for direct password authentication; a manual
-  connection uses its key, agent, or certificate. The transfer channel cannot
-  answer password or key-passphrase prompts, so save a login on the device for
-  password authentication. Jump hosts work on manual connections. See
-  [Credentials](#credentials).
+  connection uses its key, agent, or certificate and asks for a password, key
+  passphrase, or verification code in an in-app dialog when OpenSSH requests
+  one. The connection signs in separately from the terminal session. Jump hosts
+  work on manual connections. See [Credentials](#credentials).
 
 ## Logging and transcripts
 

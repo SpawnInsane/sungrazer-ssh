@@ -105,8 +105,8 @@ Do not include passwords, private keys, or sensitive terminal output in bug repo
 
 ## File transfer pane
 
-- **The pane says it cannot authenticate a manual connection** (*Permission denied* on a device that needs a password or a key passphrase): the transfer channel runs `ssh` without a terminal and cannot answer password or key-passphrase prompts. Save a login on the device so the credential vault provides the password, or load the key into `ssh-agent`.
-- **A device with a jump host and a saved login** cannot use the transfer pane; vault connections stay direct-only. Use a manual (key or agent) connection to the device, which supports jump hosts through OpenSSH options.
+- **A manual connection shows a sign-in dialog** for the password, key passphrase, or keyboard-interactive/MFA prompt OpenSSH asks for; the answer goes only to the OpenSSH client and is not stored. Cancelling the dialog ends the sign-in and the pane reports *Permission denied*.
+- **A manual connection fails with Permission denied** after answering: the password or passphrase was rejected. Save a login on the device for direct password authentication, or load the key into `ssh-agent`. A device with a jump host and a saved login stays direct-only; manual connections support jump hosts through OpenSSH options.
 - **Saving a remote edit reports a conflict**: the remote file changed after it was opened for editing. Review the diff and confirm **Save back** again to overwrite the remote file with the local copy.
 
 ## Not covered
