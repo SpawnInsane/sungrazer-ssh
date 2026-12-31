@@ -543,9 +543,12 @@ impl Endpoint {
             for option in [
                 "StrictHostKeyChecking=ask",
                 "PasswordAuthentication=yes",
-                "KbdInteractiveAuthentication=no",
+                // Saved logins may answer the exact PAM account-password
+                // prompt, but the askpass broker refuses every other
+                // keyboard-interactive challenge.
+                "KbdInteractiveAuthentication=yes",
                 "PubkeyAuthentication=no",
-                "PreferredAuthentications=password",
+                "PreferredAuthentications=password,keyboard-interactive",
                 "NumberOfPasswordPrompts=1",
                 "BatchMode=no",
                 "ControlMaster=no",
@@ -2935,6 +2938,8 @@ mod tests {
         for expected in [
             "StrictHostKeyChecking=ask",
             "PasswordAuthentication=yes",
+            "KbdInteractiveAuthentication=yes",
+            "PreferredAuthentications=password,keyboard-interactive",
             "PubkeyAuthentication=no",
             "BatchMode=no",
             "ProxyJump=none",

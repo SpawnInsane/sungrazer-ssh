@@ -264,6 +264,19 @@ impl Profiles {
         self.read()
     }
 
+    /// How many stored devices currently reference a saved login.
+    pub(crate) fn credential_reference_count(&self, credential_id: Uuid) -> Result<usize, String> {
+        let _lock = self
+            .lock
+            .lock()
+            .map_err(|_| "Could not load the saved devices.")?;
+        Ok(self
+            .read()?
+            .iter()
+            .filter(|profile| profile.fields.endpoint.credential_id == Some(credential_id))
+            .count())
+    }
+
     /// Credential ids any saved device still points at.
     pub fn referenced_credentials(&self) -> Result<HashSet<Uuid>, String> {
         Ok(Self::references(&self.read()?))

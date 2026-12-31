@@ -386,6 +386,58 @@ mod tests {
     }
 
     #[test]
+    fn exact_pam_password_prompt_is_rememberable_and_savable_but_other_challenges_are_not() {
+        let prompts = LoginPrompts::default();
+        let memory = Uuid::new_v4();
+        let emitted = Arc::new(Mutex::new(Vec::<SessionAuthPrompt>::new()));
+        let emitter_log = Arc::clone(&emitted);
+        let answer = terminal_prompt_answer_with(
+            prompts.clone(),
+            memory,
+            "core.example".to_owned(),
+            "operator".to_owned(),
+            None,
+            true,
+            move |request| {
+                emitter_log.lock().unwrap().push(request.clone());
+                false
+            },
+        );
+        assert!(
+            answer(
+                "(operator@core.example) Password:",
+                0,
+                Duration::from_secs(1)
+            )
+            .is_none()
+        );
+        assert!(
+            answer("Password:", 0, Duration::from_secs(1))
+                .is_none()
+        );
+        assert!(
+            answer(
+                "(operator@core.example) Verification code:",
+                0,
+                Duration::from_secs(1)
+            )
+            .is_none()
+        );
+        let emitted = emitted.lock().unwrap();
+        assert_eq!(emitted.len(), 3);
+        let direct = &emitted[0];
+        assert!(direct.rememberable);
+        assert!(direct.savable);
+        assert!(direct.secret);
+        let bare = &emitted[1];
+        assert!(!bare.rememberable);
+        assert!(!bare.savable);
+        let challenge = &emitted[2];
+        assert!(!challenge.rememberable);
+        assert!(!challenge.savable);
+    }
+
+    #[test]
     fn explicit_forget_clears_memory_and_cancels_pending_prompts() {
         let prompts = LoginPrompts::default();
         let memory = Uuid::new_v4();

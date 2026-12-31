@@ -19,14 +19,43 @@ export function sessionLoginInputLabel(secret: boolean): string {
   return secret ? "Password" : "Authentication response";
 }
 
-export function sessionLoginHint(rememberable: boolean, savable: boolean): string {
-  if (savable) {
-    return "OpenSSH asked for this response. It goes only to the SSH client. Remember keeps it in memory for this session; Save to Saved logins stores it in the system credential store.";
-  }
-  if (rememberable) {
-    return "OpenSSH asked for this response. It goes only to the SSH client. Remember keeps it in memory for this session.";
-  }
+export function sessionLoginHint(rememberable: boolean, savable: boolean, savedProfile = false): string {
+  const base = "OpenSSH asked for this response. It goes only to the SSH client.";
+  const remember = "Remember keeps it in memory for this session";
+  const save = savedProfile
+    ? "Save password for this session stores it in the system credential store, updates this saved device's login, and binds the session so reconnects use it"
+    : "Save to Saved logins stores it in the system credential store";
+  if (savable && rememberable) return `${base} ${remember}; ${save}.`;
+  if (savable) return `${base} ${save}.`;
+  if (rememberable) return `${base} ${remember}.`;
   return "OpenSSH asked for this response. It goes only to the SSH client and is not stored.";
+}
+
+export function sessionLoginSaveLabel(savedProfile: boolean): string {
+  return savedProfile ? "Save password for this session" : "Save to Saved logins";
+}
+
+/** A session's saved-device link and the endpoint it reconnects with. */
+export interface SavedLoginSession {
+  profileId: string | null;
+  usingVault: boolean;
+  endpoint: { credentialId?: string | null } | null;
+}
+
+/**
+ * Point a saved device's session at a stored login so reconnects reuse it.
+ * Returns true when the session changed.
+ */
+export function bindSavedLoginSession(
+  session: SavedLoginSession,
+  profileId: string | null,
+  credentialId: string,
+): boolean {
+  if (!profileId || session.profileId !== profileId) return false;
+  if (session.usingVault && session.endpoint?.credentialId === credentialId) return false;
+  session.usingVault = true;
+  if (session.endpoint) session.endpoint = { ...session.endpoint, credentialId };
+  return true;
 }
 
 export function suggestedLoginName(profileName: string | null, username: string, host: string): string {

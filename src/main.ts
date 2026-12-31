@@ -9,7 +9,8 @@ import "./style.css";
 import * as desktop from "./desktop";
 import type { Endpoint, KeyExchangePolicy, McpPendingApproval, Profile, SerialOptions, SessionAuthPrompt, SessionCipher, SessionKind, SshCapabilities } from "./desktop";
 import {
-  loginAnswerError, sessionLoginHint, sessionLoginInputLabel, sessionLoginTitle, suggestedLoginName,
+  bindSavedLoginSession, loginAnswerError, sessionLoginHint, sessionLoginInputLabel, sessionLoginSaveLabel,
+  sessionLoginTitle, suggestedLoginName,
 } from "./session-login";
 import { icon, type Icon } from "./icons";
 import { bindDeviceManager } from "./device-library";
@@ -1098,6 +1099,7 @@ function promptSessionLogin(prompt: SessionAuthPrompt): Promise<{ answer: string
   const remember = element<HTMLInputElement>("session-login-remember");
   const saveField = element("session-login-save-field");
   const save = element<HTMLInputElement>("session-login-save");
+  const saveLabel = element("session-login-save-label");
   const hint = element("session-login-hint");
   const error = element("session-login-error");
   const cancel = element<HTMLButtonElement>("session-login-cancel");
@@ -1107,7 +1109,9 @@ function promptSessionLogin(prompt: SessionAuthPrompt): Promise<{ answer: string
   const label = sessionLoginInputLabel(prompt.secret);
   inputLabel.textContent = label;
   input.setAttribute("aria-label", label);
-  hint.textContent = sessionLoginHint(prompt.rememberable, prompt.savable);
+  const savedProfile = Boolean(prompt.profileId);
+  saveLabel.textContent = sessionLoginSaveLabel(savedProfile);
+  hint.textContent = sessionLoginHint(prompt.rememberable, prompt.savable, savedProfile);
   remember.checked = false;
   save.checked = false;
   rememberField.hidden = !prompt.rememberable;
@@ -1166,13 +1170,15 @@ async function saveSessionLoginFromPrompt(prompt: SessionAuthPrompt, password: s
       password,
     });
     setProfiles(saved.profiles);
-    // A manual tab for this device can reconnect through the saved login too.
+    // A tab for this device can reconnect through the saved login too.
     if (prompt.profileId) {
+      let rebound = false;
       for (const session of sessions) {
-        if (session.profileId !== prompt.profileId || session.usingVault) continue;
-        session.usingVault = true;
-        if (session.endpoint) session.endpoint = { ...session.endpoint, credentialId: saved.credentialId };
+        if (session.removed) continue;
+        if (bindSavedLoginSession(session, prompt.profileId, saved.credentialId)) rebound = true;
       }
+      // Refresh the reconnect action and the startup-tab binding.
+      if (rebound) renderSessions();
     }
     renderDevices();
     message(`Saved to Saved logins as "${saved.name}".`);
@@ -1202,7 +1208,7 @@ async function runSessionLoginQueue(): Promise<void> {
         message("The sign-in response could not be sent. The sign-in was cancelled.");
         continue;
       }
-      if (result.save) void saveSessionLoginFromPrompt(prompt, result.answer);
+      if (result.save) await saveSessionLoginFromPrompt(prompt, result.answer);
     }
   } finally {
     sessionLoginBusy = false;
