@@ -242,6 +242,7 @@ fn label(command: &Command) -> &'static str {
         Command::List => "list-sessions",
         Command::Export { .. } => "export",
         Command::Import { .. } => "import",
+        Command::Mcp => "mcp",
     }
 }
 
