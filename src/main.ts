@@ -31,7 +31,9 @@ import { bindCredentialVault, savedLoginEnabled, savedLoginPickerVisible, vaultL
 import { keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
 import type { SettingsLogin } from "./settings-export";
 import type { Layout, SessionDescriptor, Snapshot, TerminalSettings } from "./workspace";
-import { createHighlighter, type Highlighter } from "./highlight";
+import type { Highlighter } from "./highlight";
+import { sessionHighlighter } from "./session-keywords";
+import { editKeywords } from "./keyword-chooser";
 import { bindKeywordEditor, keywords } from "./keyword-highlighting";
 import { LogonRunner, emptyLogonActions, formatExpectSend, parseExpectSend, type LogonActions } from "./logon";
 import { bindCommandWindow, type SendScope } from "./command-window";
@@ -313,8 +315,12 @@ function renderDevices() {
   savedSessions.render();
 }
 
+// Resolve live folder moves without scanning the device library on every terminal flush.
+const profileGroups = new Map<string, string>();
 function setProfiles(next: Profile[]) {
   profiles = next;
+  profileGroups.clear();
+  for (const profile of next) profileGroups.set(profile.id, profile.group);
   profileRevision++;
   libraryError = "";
 }
@@ -650,6 +656,7 @@ removeConfirm.addEventListener("click", async () => {
   removeConfirm.disabled = true;
   try {
     setProfiles(await desktop.deleteProfile(profile.id));
+    savedSessions.setKeywordChoice(`device:${profile.id}`, undefined);
     removeDialog.close();
     if (dialog.open) dialog.close();
     renderDevices();
@@ -1270,16 +1277,18 @@ function openSession(
   surface.style.setProperty("--terminal-padding", `${sessionPadding(endpoint)}px`);
   pane.append(paneLabel, surface);
   panes.append(pane);
+  const profileId = endpoint && "id" in endpoint && typeof endpoint.id === "string" ? endpoint.id : null;
   const session: Session = {
     endpoint, name, originalName: name, kind, serial, pane, terminal, fit, find, webgl: null, ligatures: null, state: "starting", detail: `Starting ${sessionKinds[kind]}`,
     id: null, removed: false, inputQueue: Promise.resolve(), pendingInput: [], logging: false, logPath: null, logPending: false,
     cipher: null,
     logSettings: endpoint?.logging ?? defaultLogSettings(),
     received: new Uint8Array(), receivedTotal: 0, inputHistory: [],
-    profileId: endpoint && "id" in endpoint && typeof endpoint.id === "string" ? endpoint.id : null,
+    profileId,
     usingVault: useVault && Boolean(endpoint?.credentialId),
     loginMemory,
-    highlight: createHighlighter(() => keywords.rules()),
+    highlight: sessionHighlighter(profileId, profileGroups,
+      (id, group) => savedSessions.effectiveKeywords(id, group), choice => keywords.rules(choice)),
     logonRunner: null, pendingInitial: null, pasteJob: null, decoder: new TextDecoder(),
     resizeGuard: null, resizeTimer: null, sentCols: null, sentRows: null,
   };
@@ -4025,6 +4034,10 @@ removeDialog.addEventListener("cancel", (event) => {
   if (removeConfirm.disabled) event.preventDefault();
 });
 const savedSessions = bindSavedSessions({
+  editKeywords(key, label) {
+    editKeywords(label, savedSessions.keywordChoice(key), keywords.sets,
+      choice => savedSessions.setKeywordChoice(key, choice));
+  },
   list: () => profiles,
   refresh: async () => { await refreshDevices(); },
   renameFolder: async (from, to) => setProfiles(await desktop.renameProfileFolder(from, to)),

@@ -1,7 +1,21 @@
+import type { KeywordChoice } from "./device-library";
 import { emptyKeywordSet, regexSafetyError, type KeywordRule, type KeywordSet } from "./highlight";
-import { parseKeywordIni } from "./keyword-ini";
+import { formatKeywordIni, parseKeywordIni, type KeywordIniList } from "./keyword-ini";
 import { keys, readStored } from "./workspace";
 import { noteWorkspaceSettingChanged } from "./workspace-sync";
+
+function ruleKey(rule: KeywordRule) {
+  return JSON.stringify([
+    rule.pattern,
+    rule.color,
+    Boolean(rule.bold),
+    Boolean(rule.reverse),
+    Boolean(rule.underline),
+    Boolean(rule.blink),
+    Boolean(rule.caseSensitive),
+    Boolean(rule.regex),
+  ]);
+}
 
 /** Keyword sets shared by every open terminal. */
 class KeywordStore {
@@ -26,11 +40,46 @@ class KeywordStore {
     this.loaded = null;
   }
 
-  rules(): KeywordRule[] {
-    return this.sets
-      .filter((set) => set.enabled)
-      .flatMap((set) => set.rules)
-      .filter((rule) => !(rule.regex && regexSafetyError(rule.pattern)));
+  /**
+   * Rules for a terminal. Omitted or `"global"` uses globally enabled sets;
+   * `"off"` uses none; an object uses its selected set ids (regardless of their
+   * global checkbox) first, then optionally the remaining global sets.
+   */
+  rules(choice: KeywordChoice = "global"): KeywordRule[] {
+    if (choice === "off") return [];
+    let chosen: KeywordSet[];
+    if (choice === "global") {
+      chosen = this.sets.filter((set) => set.enabled);
+    } else {
+      const byId = new Map(this.sets.map((set) => [set.id, set]));
+      const seenSets = new Set<string>();
+      chosen = [];
+      for (const id of choice.ids ?? []) {
+        if (seenSets.has(id)) continue;
+        seenSets.add(id);
+        const set = byId.get(id);
+        if (set) chosen.push(set);
+      }
+      if (choice.includeGlobal) {
+        for (const set of this.sets) {
+          if (!set.enabled || seenSets.has(set.id)) continue;
+          seenSets.add(set.id);
+          chosen.push(set);
+        }
+      }
+    }
+    const seenRules = new Set<string>();
+    const result: KeywordRule[] = [];
+    for (const set of chosen) {
+      for (const rule of set.rules) {
+        if (rule.regex && regexSafetyError(rule.pattern)) continue;
+        const key = ruleKey(rule);
+        if (seenRules.has(key)) continue;
+        seenRules.add(key);
+        result.push(rule);
+      }
+    }
+    return result;
   }
 
   replace(sets: KeywordSet[]) {
@@ -40,6 +89,20 @@ class KeywordStore {
 }
 
 export const keywords = new KeywordStore();
+
+/** Build the stored set for a parsed `.ini`, keeping an existing id and global state. */
+export function importedKeywordSet(
+  existing: KeywordSet | undefined,
+  parsed: KeywordIniList,
+  globallyEnabled: boolean,
+): KeywordSet {
+  return {
+    id: existing ? existing.id : crypto.randomUUID(),
+    name: parsed.name,
+    enabled: globallyEnabled ? true : existing ? existing.enabled : false,
+    rules: parsed.rules,
+  };
+}
 
 const palette = ["#ffcc00", "#ff6b6b", "#6be6b7", "#88b7f3", "#c6a8ee", "#83d4e4"];
 const flags = new Set(["bold", "reverse", "underline", "blink", "case", "regex"]);
@@ -120,6 +183,7 @@ export function bindKeywordEditor() {
   const reset = get<HTMLButtonElement>("keyword-reset");
   const importButton = get<HTMLButtonElement>("keyword-import");
   const importInput = get<HTMLInputElement>("keyword-import-file");
+  const importGlobal = get<HTMLInputElement>("keyword-import-global");
   const importStatus = get("keyword-import-status");
   let editing: string | null = null;
 
@@ -143,7 +207,8 @@ export function bindKeywordEditor() {
       const toggle = document.createElement("input");
       toggle.type = "checkbox";
       toggle.checked = set.enabled;
-      toggle.setAttribute("aria-label", `Enable ${set.name}`);
+      toggle.setAttribute("aria-label", `Enable ${set.name} globally`);
+      toggle.title = "Enabled globally colours every terminal; leave off to use this set only where a device selects it";
       toggle.addEventListener("change", () => {
         set.enabled = toggle.checked;
         keywords.save();
@@ -160,6 +225,26 @@ export function bindKeywordEditor() {
       edit.className = "button small secondary";
       edit.textContent = "Edit";
       edit.addEventListener("click", () => load(set));
+      const exportButton = document.createElement("button");
+      exportButton.type = "button";
+      exportButton.className = "button small secondary";
+      exportButton.textContent = "Export .ini";
+      exportButton.addEventListener("click", () => {
+        showError();
+        try {
+          const file = `${set.name.replace(/[^a-z0-9._-]+/gi, "-").replace(/^-+|-+$/g, "") || "keywords"}.ini`;
+          const url = URL.createObjectURL(new Blob([formatKeywordIni(set.name, set.rules)], { type: "text/plain" }));
+          const download = document.createElement("a");
+          download.href = url;
+          download.download = file;
+          download.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          importStatus.textContent = `Exported ${set.name}.`;
+        } catch (failure) {
+          showError(failure instanceof Error ? failure.message : "Export failed.");
+        }
+      });
+      actions.append(edit, exportButton);
       const remove = document.createElement("button");
       remove.type = "button";
       remove.className = "button small secondary";
@@ -169,7 +254,7 @@ export function bindKeywordEditor() {
         if (editing === set.id) clear();
         render();
       });
-      actions.append(edit, remove);
+      actions.append(remove);
       row.append(title, actions);
       list.append(row);
     }
@@ -212,12 +297,7 @@ export function bindKeywordEditor() {
         if (file.size > 1024 * 1024) throw new Error(`${file.name} is larger than 1 MB.`);
         const parsed = parseKeywordIni(await file.text(), file.name);
         const existing = sets.findIndex((entry) => entry.name.toLowerCase() === parsed.name.toLowerCase());
-        const set: KeywordSet = {
-          id: existing >= 0 ? sets[existing].id : crypto.randomUUID(),
-          name: parsed.name,
-          enabled: true,
-          rules: parsed.rules,
-        };
+        const set = importedKeywordSet(existing >= 0 ? sets[existing] : undefined, parsed, importGlobal.checked);
         if (existing >= 0) sets[existing] = set;
         else sets.push(set);
         imported += 1;
@@ -225,6 +305,7 @@ export function bindKeywordEditor() {
         skipped += parsed.skipped;
       }
       keywords.replace(sets);
+      importGlobal.checked = false;
       render();
       const setLabel = imported === 1 ? "set" : "sets";
       const ruleLabel = importedRules === 1 ? "keyword" : "keywords";

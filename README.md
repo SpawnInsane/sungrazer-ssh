@@ -276,7 +276,10 @@ See the [device library guide](https://docs.sungrazer.dev/devices) for import fi
   forces it and `SUNGRAZER_LOG=off` disables the log.
 - **Keyword highlighting and known hosts.** **Settings → Keyword highlighting**
   keeps named sets with colour, style, case sensitivity, and regular-expression
-  rules, and imports `.ini` keyword lists; unsafe regular expressions are
+  rules. Import or export individual `.ini` lists here. Right-click a saved
+  device or folder and choose **Edit keywords…** to select its sets,
+  optionally include global rules, or turn highlighting off. Devices inherit
+  the nearest folder setting by default. Unsafe regular expressions are
   rejected before saving. **Settings → Known hosts** lists
   `~/.ssh/known_hosts` with key type and SHA-256 fingerprint, and removal
   leaves an audit comment.

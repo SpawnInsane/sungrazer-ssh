@@ -8,10 +8,13 @@ export interface DeviceFolder {
   folders: Map<string, DeviceFolder>;
 }
 
+export type KeywordChoice = "global" | "off" | { ids: string[]; includeGlobal: boolean };
+
 export interface DeviceLibraryState {
   folders: string[];
   collapsed: string[];
   order: Record<string, string[]>;
+  keywordProfiles?: Record<string, KeywordChoice>;
 }
 
 const natural = new Intl.Collator(undefined, { numeric: true });
@@ -22,6 +25,131 @@ export function folderPath(group: string): string[] {
 
 export function withinFolder(path: string, folder: string) {
   return !folder || path === folder || path.startsWith(`${folder}/`);
+}
+
+function cloneKeywordChoice(choice: KeywordChoice): KeywordChoice {
+  return typeof choice === "string" ? choice : { ids: [...choice.ids], includeGlobal: choice.includeGlobal };
+}
+
+/** Canonicalises an assignment key to `device:<id>` or `folder:<path>`. */
+export function normalizeKeywordKey(key: string): string {
+  if (typeof key !== "string") throw new Error("Enter a keyword assignment key.");
+  if (key.startsWith("device:")) {
+    const id = key.slice("device:".length);
+    if (!id.trim()) throw new Error("A keyword assignment key needs a device id.");
+    return `device:${id}`;
+  }
+  if (key.startsWith("folder:")) {
+    const path = folderPath(key.slice("folder:".length)).join("/");
+    if (!path) throw new Error("A keyword assignment key needs a folder path.");
+    return `folder:${path}`;
+  }
+  throw new Error("A keyword assignment key must start with device: or folder:.");
+}
+
+/** Validates and copies a keyword assignment choice. */
+export function normalizeKeywordChoice(value: unknown): KeywordChoice {
+  if (value === "global" || value === "off") return value;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("Enter a valid keyword choice: global, off, or a keyword selection.");
+  }
+  const { ids, includeGlobal } = value as { ids?: unknown; includeGlobal?: unknown };
+  if (!Array.isArray(ids) || ids.some((id) => typeof id !== "string" || !id.trim())) {
+    throw new Error("A keyword choice needs a list of keyword set ids.");
+  }
+  if (typeof includeGlobal !== "boolean") {
+    throw new Error("A keyword choice must say whether to include the global keyword sets.");
+  }
+  return { ids: [...new Set(ids)], includeGlobal };
+}
+
+/** Reads stored assignments, dropping malformed keys and choices. */
+export function parseKeywordProfiles(value: unknown): Record<string, KeywordChoice> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+  const profiles: Record<string, KeywordChoice> = {};
+  for (const [rawKey, rawChoice] of Object.entries(value)) {
+    try {
+      profiles[normalizeKeywordKey(rawKey)] = normalizeKeywordChoice(rawChoice);
+    } catch {
+      // Ignore stale or corrupt records instead of breaking the library.
+    }
+  }
+  return profiles;
+}
+
+/** Resolves a device's assignment: device, then nearest parent folder, then global. */
+export function resolveKeywordChoice(
+  profiles: Record<string, KeywordChoice> | undefined,
+  id: string,
+  group: string,
+): KeywordChoice {
+  if (profiles) {
+    const deviceKey = `device:${id}`;
+    if (id && Object.prototype.hasOwnProperty.call(profiles, deviceKey)) {
+      try {
+        return cloneKeywordChoice(normalizeKeywordChoice(profiles[deviceKey]));
+      } catch {
+        // Fall through to folder assignments for malformed stored data.
+      }
+    }
+    const parts = folderPath(group);
+    for (let end = parts.length; end > 0; end -= 1) {
+      const key = `folder:${parts.slice(0, end).join("/")}`;
+      if (!Object.prototype.hasOwnProperty.call(profiles, key)) continue;
+      try {
+        return cloneKeywordChoice(normalizeKeywordChoice(profiles[key]));
+      } catch {
+        // Keep walking outwards when a stored assignment is malformed.
+      }
+    }
+  }
+  return "global";
+}
+
+/** Remaps folder assignments after a folder is renamed or moved. */
+export function renameKeywordProfiles(
+  profiles: Record<string, KeywordChoice>,
+  from: string,
+  to: string,
+): Record<string, KeywordChoice> {
+  const source = folderPath(from).join("/");
+  const target = folderPath(to).join("/");
+  if (!source || !target) return Object.fromEntries(Object.entries(profiles).map(([key, choice]) => [key, cloneKeywordChoice(choice)]));
+  const result: Record<string, KeywordChoice> = {};
+  for (const [key, choice] of Object.entries(profiles)) {
+    if (key.startsWith("folder:")) {
+      const path = folderPath(key.slice("folder:".length)).join("/");
+      const remapped = withinFolder(path, source) ? target + path.slice(source.length) : path;
+      result[`folder:${remapped}`] = cloneKeywordChoice(choice);
+    } else {
+      result[key] = cloneKeywordChoice(choice);
+    }
+  }
+  return result;
+}
+
+/** Removes folder assignments in deleted folders and assignments for deleted devices. */
+export function deleteKeywordProfiles(
+  profiles: Record<string, KeywordChoice>,
+  folders: string[],
+  ids: string[],
+): Record<string, KeywordChoice> {
+  const deletedFolders = folders.map((folder) => folderPath(folder).join("/")).filter(Boolean);
+  const deletedIds = new Set(ids);
+  const result: Record<string, KeywordChoice> = {};
+  for (const [key, choice] of Object.entries(profiles)) {
+    if (key.startsWith("device:")) {
+      if (!deletedIds.has(key.slice("device:".length))) result[key] = cloneKeywordChoice(choice);
+      continue;
+    }
+    if (key.startsWith("folder:")) {
+      const path = folderPath(key.slice("folder:".length)).join("/");
+      if (!deletedFolders.some((folder) => withinFolder(path, folder))) {
+        result[`folder:${path}`] = cloneKeywordChoice(choice);
+      }
+    }
+  }
+  return result;
 }
 
 export function deviceFolders(profiles: Profile[], folders: string[] = [], query = ""): DeviceFolder {

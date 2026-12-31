@@ -85,7 +85,13 @@ Click the **Commands** rail on the right edge (or press `Alt+J`) to open the **C
 
 ## Keyword highlighting and known hosts
 
-- **Settings → Keyword highlighting** keeps named keyword sets. Enabled sets colour matched text in every open terminal. Each rule can set a colour, bold, reverse video, underline, blink, case sensitivity, and whether it is a regular expression. Import `.ini` files read a keyword list with colours, styles, and regex. Regular-expression rules that can backtrack catastrophically (nested unbounded quantifiers such as `(a+)+`, overlapping quantified alternatives such as `(a|aa)+`, or backreferences such as `\1`) are refused by the editor with a line-numbered error and skipped on import so hostile remote output cannot hang the interface.
+New `.ini` imports stay out of the global defaults unless you opt in. Reimporting a list with the same name updates its rules without breaking assignments or switching off an existing global setting. To export a set with mixed case sensitivity, split it into two sets first: the file format uses one case setting per list.
+
+To use different rules in two terminals, import both lists under **Settings → Keyword highlighting** and leave them out of the global defaults. In the saved device tree, right-click each folder, choose **Edit keywords…**, then select the appropriate sets and save. For example, use one set for access ports and another for core interfaces. Include global rules in both to keep shared warnings visible. Selected sets take priority over global rules.
+
+Devices inherit the nearest configured folder, including through nested folders. A device override wins over its folder. Choose the global default to bypass the folder, disable highlighting to suppress all sets, or return to inheritance to follow the folder again. Changes affect new output in open terminals, not text already displayed. The workspace stores imported rules and assignments, not links to files on disk.
+
+- **Settings → Keyword highlighting** keeps named keyword sets. Global sets apply to unassigned terminals. Right-click a saved folder or device and choose **Edit keywords…** to override that default. Each rule can set a colour, bold, reverse video, underline, blink, case sensitivity, and whether it is a regular expression. Import a separate `.ini` file for each device family, or export an individual set to share it. Regular-expression rules that can backtrack catastrophically (nested unbounded quantifiers such as `(a+)+`, overlapping quantified alternatives such as `(a|aa)+`, or backreferences such as `\1`) are refused by the editor with a line-numbered error and skipped on import so hostile remote output cannot hang the interface.
 - **Settings → Known hosts** lists `~/.ssh/known_hosts` with key type and SHA-256 fingerprint, and can remove an entry. Removal leaves an audit comment instead of silently dropping the line.
 
 ## Logon automation

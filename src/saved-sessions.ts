@@ -1,7 +1,9 @@
 import { bindContextMenu, openContextMenu, type ContextAction } from "./context-menu";
 import {
-  deviceFolders, devicesIn, folderPath, folderPaths, orderedEntries, outermostFolders, withinFolder,
-  type DeviceFolder, type DeviceLibraryState,
+  deleteKeywordProfiles, deviceFolders, devicesIn, folderPath, folderPaths, normalizeKeywordChoice,
+  normalizeKeywordKey, orderedEntries, outermostFolders, parseKeywordProfiles, renameKeywordProfiles,
+  resolveKeywordChoice, withinFolder,
+  type DeviceFolder, type DeviceLibraryState, type KeywordChoice,
 } from "./device-library";
 import type { Profile } from "./desktop";
 import { icon, type Icon } from "./icons";
@@ -21,6 +23,7 @@ interface SavedSessionActions {
   exportProfiles(profiles: Profile[]): Promise<void>;
   renderDevice(profile: Profile): HTMLElement;
   error(): string;
+  editKeywords(key: string, label: string): void;
 }
 
 interface SessionEntry {
@@ -52,9 +55,17 @@ export function bindSavedSessions(actions: SavedSessionActions) {
   const save = get<HTMLButtonElement>("save-device-folder");
   const formError = get("device-folder-error");
 
-  let state = readStored<DeviceLibraryState>(keys.deviceLibrary, {
-    folders: [], collapsed: [], order: {},
-  });
+  function readState(): DeviceLibraryState {
+    const stored = readStored<DeviceLibraryState>(keys.deviceLibrary, {
+      folders: [], collapsed: [], order: {},
+    });
+    const keywordProfiles = parseKeywordProfiles(stored.keywordProfiles);
+    if (Object.keys(keywordProfiles).length) stored.keywordProfiles = keywordProfiles;
+    else delete stored.keywordProfiles;
+    return stored;
+  }
+
+  let state = readState();
   const collapsed = new Set(state.collapsed);
   let parentPath = "";
   let renamePath = "";
@@ -79,8 +90,45 @@ export function bindSavedSessions(actions: SavedSessionActions) {
 
   function persist() {
     state.collapsed = [...collapsed];
+    if (state.keywordProfiles && !Object.keys(state.keywordProfiles).length) delete state.keywordProfiles;
     localStorage.setItem(keys.deviceLibrary, JSON.stringify(state));
     noteWorkspaceSettingChanged();
+  }
+
+  function keywordChoice(key: string): KeywordChoice | undefined {
+    let canonical: string;
+    try {
+      canonical = normalizeKeywordKey(key);
+    } catch {
+      return undefined;
+    }
+    const choice = state.keywordProfiles?.[canonical];
+    if (choice === undefined) return undefined;
+    try {
+      return normalizeKeywordChoice(choice);
+    } catch {
+      return undefined;
+    }
+  }
+
+  function setKeywordChoice(key: string, choice: KeywordChoice | undefined): void {
+    const canonical = normalizeKeywordKey(key);
+    if (choice === undefined) {
+      if (!state.keywordProfiles || !(canonical in state.keywordProfiles)) return;
+      const next = { ...state.keywordProfiles };
+      delete next[canonical];
+      if (Object.keys(next).length) state.keywordProfiles = next;
+      else delete state.keywordProfiles;
+      persist();
+      return;
+    }
+    const normalized = normalizeKeywordChoice(choice);
+    state.keywordProfiles = { ...(state.keywordProfiles ?? {}), [canonical]: normalized };
+    persist();
+  }
+
+  function effectiveKeywords(id: string, group: string): KeywordChoice {
+    return resolveKeywordChoice(state.keywordProfiles, id, group);
   }
 
   function tree(query: string) {
@@ -471,6 +519,7 @@ export function bindSavedSessions(actions: SavedSessionActions) {
       ],
       [
         { label: profiles.length > 1 ? `Edit ${profiles.length} sessions` : "Edit session", disabled: !profiles.length, run: () => actions.editProfiles(profiles) },
+        ...(profile && single ? [{ label: "Edit keywords…", run: () => actions.editKeywords(`device:${profile.id}`, profile.name) }] : []),
         { label: "Move selection…", run: () => openForm(entry.parent, "", true, items) },
         { label: "Export selected sessions…", disabled: !profiles.length, run: () => actions.exportProfiles(profiles) },
       ],
@@ -480,6 +529,7 @@ export function bindSavedSessions(actions: SavedSessionActions) {
       groups.push([
         { label: "New session here", run: () => actions.addDevice(path) },
         { label: "New subfolder", run: () => openForm(path) },
+        { label: "Edit keywords…", run: () => actions.editKeywords(`folder:${path}`, path) },
         { label: "Rename folder…", run: () => openForm(parentOf(path), path) },
         { label: "Cut folder", run: () => {
           cutPath = path;
@@ -562,6 +612,11 @@ export function bindSavedSessions(actions: SavedSessionActions) {
       const key = `folder:${to}`;
       state.order[fromParent] = (state.order[fromParent] ?? []).filter((entry) => entry !== key);
       state.order[toParent] = [...(state.order[toParent] ?? []).filter((entry) => entry !== key), key];
+    }
+    if (state.keywordProfiles) {
+      const renamed = renameKeywordProfiles(state.keywordProfiles, from, to);
+      if (Object.keys(renamed).length) state.keywordProfiles = renamed;
+      else delete state.keywordProfiles;
     }
   }
 
@@ -650,6 +705,11 @@ export function bindSavedSessions(actions: SavedSessionActions) {
         if (!kept(key.slice(1))) delete state.order[key];
         else state.order[key] = entries.filter((entry) => !entry.startsWith("folder:") || kept(entry.slice(7)));
       }
+      if (state.keywordProfiles) {
+        const remaining = deleteKeywordProfiles(state.keywordProfiles, folders, ids);
+        if (Object.keys(remaining).length) state.keywordProfiles = remaining;
+        else delete state.keywordProfiles;
+      }
       if (cutPath && !kept(cutPath)) cutPath = "";
       persist();
       deleteDialog.close();
@@ -737,7 +797,7 @@ export function bindSavedSessions(actions: SavedSessionActions) {
   });
 
   function reload() {
-    state = readStored<DeviceLibraryState>(keys.deviceLibrary, { folders: [], collapsed: [], order: {} });
+    state = readState();
     collapsed.clear();
     for (const path of state.collapsed) collapsed.add(path);
     selection.clear();
@@ -745,5 +805,5 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     render();
   }
 
-  return { render, tree, reload };
+  return { render, tree, reload, keywordChoice, setKeywordChoice, effectiveKeywords };
 }
