@@ -608,7 +608,7 @@ for (const backend of BACKENDS) {
     }
   });
 
-  test(`${backend}: legacy reset, recovery email and billing fail closed for MFA accounts`, async () => {
+  test(`${backend}: MFA account reset and billing require step-up and never silently downgrade`, async () => {
     const stripeCalls = [];
     const stripe = {
       checkout: { sessions: { create: async (p) => { stripeCalls.push(['checkout', p]); return { id: 'cs', url: 'https://example.com' }; } } },
@@ -627,17 +627,22 @@ for (const backend of BACKENDS) {
       createdAt: ctx.clock()
     });
 
+    // The emailed link alone is no longer accepted for an MFA account; it is
+    // rejected before the one-time token is consumed or the key changes.
     const reset = await ctx.worker(new Request('https://example.com/v1/account/reset', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: 'legacy-reset-token' })
     }));
-    assert.equal(reset.status, 403);
-    assert.equal((await reset.json()).error, 'mfa_reset_unavailable');
+    assert.equal(reset.status, 401);
+    assert.equal((await reset.json()).error, 'mfa_code_required');
     const afterReset = await ctx.storage.findAccountById(account.id);
     assert.equal(afterReset.keyHash, account.keyHash);
+    assert.equal((await ctx.storage.findRecoveryToken(sha256hex('legacy-reset-token'))).used, false);
     assert.deepEqual(await (await ctx.worker(docRequest(device.deviceToken))).json(), { state: 'kept' });
 
+    // Recovery email now goes out for MFA accounts so the reset page can ask
+    // for the extra step-up factor.
     const beforeEmails = ctx.delivered.length;
     const recover = await ctx.worker(new Request('https://example.com/v1/account/recover', {
       method: 'POST',
@@ -646,17 +651,19 @@ for (const backend of BACKENDS) {
     }));
     assert.equal(recover.status, 200);
     assert.equal((await recover.json()).ok, true);
-    assert.equal(ctx.delivered.length, beforeEmails, 'no recovery email for an MFA account');
+    assert.equal(ctx.delivered.length, beforeEmails + 1, 'MFA accounts receive a recovery email');
+    assert.match(ctx.delivered.at(-1).text, /reset\.html\?token=/);
 
+    // The account key without a fresh TOTP/recovery code cannot open billing.
     const portal = await ctx.worker(new Request('https://example.com/v1/billing/portal', {
       method: 'POST',
       headers: { Authorization: `Bearer ${account.key}` }
     }));
-    assert.equal(portal.status, 403);
-    assert.equal((await portal.json()).error, 'mfa_billing_unavailable');
+    assert.equal(portal.status, 401);
+    assert.equal((await portal.json()).error, 'mfa_code_required');
     assert.equal(stripeCalls.length, 0);
 
-    // Device tokens are not accepted as a legacy billing credential either.
+    // Device tokens are not accepted as a billing credential either.
     const portalDevice = await ctx.worker(new Request('https://example.com/v1/billing/portal', {
       method: 'POST',
       headers: { Authorization: `Bearer ${device.deviceToken}` }

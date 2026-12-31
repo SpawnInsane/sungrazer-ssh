@@ -366,8 +366,80 @@ export class InMemoryStorage {
     return { ...factor };
   }
 
+  async replaceMfaRecoveryCodes(params) {
+    const { factorId, accountId, expectedVersion, batchId, codeHashes, now } = params;
+    const factor = this.mfaFactors.get(factorId);
+    if (
+      !factor ||
+      factor.accountId !== accountId ||
+      factor.status !== 'active' ||
+      factor.version !== expectedVersion
+    ) {
+      return null;
+    }
+    const newHashes = new Set(codeHashes);
+    if (newHashes.size !== codeHashes.length) return null;
+    for (const codeHash of codeHashes) {
+      const existingCode = this.mfaRecoveryCodes.get(codeHash);
+      if (
+        existingCode &&
+        !(existingCode.accountId === accountId && existingCode.factorId === factorId)
+      ) {
+        return null;
+      }
+    }
+    for (const [codeHash, code] of this.mfaRecoveryCodes.entries()) {
+      if (code.accountId === accountId && code.factorId === factorId) {
+        this.mfaRecoveryCodes.delete(codeHash);
+      }
+    }
+    for (const codeHash of codeHashes) {
+      this.mfaRecoveryCodes.set(codeHash, {
+        codeHash,
+        factorId,
+        accountId,
+        batchId,
+        used: false,
+        createdAt: now
+      });
+    }
+    factor.recoveryBatchId = batchId;
+    factor.version += 1;
+    return { ...factor };
+  }
+
+  // Disable MFA for an account and invalidate every credential and pending
+  // challenge tied to it. Returns false when no active factor exists.
+  async disableMfa(accountId, now) {
+    let active = null;
+    for (const factor of this.mfaFactors.values()) {
+      if (factor.accountId === accountId && factor.status === 'active') active = factor;
+    }
+    if (!active) return false;
+    for (const factor of this.mfaFactors.values()) {
+      if (factor.accountId !== accountId) continue;
+      if (factor.status === 'active' || factor.status === 'pending') {
+        factor.status = 'disabled';
+        factor.version += 1;
+      }
+    }
+    for (const challenge of this.mfaEmailChallenges.values()) {
+      if (challenge.accountId === accountId) challenge.used = true;
+    }
+    for (const code of this.mfaRecoveryCodes.values()) {
+      if (code.accountId === accountId) code.used = true;
+    }
+    for (const token of this.recoveryTokens.values()) {
+      if (token.accountId === accountId) token.used = 1;
+    }
+    await this.revokeAllDevices(accountId, now, 'mfa_disabled');
+    await this.invalidateDeviceChallenges(accountId);
+    return true;
+  }
+
   // Rotate the account key and invalidate every outstanding device credential
-  // and login challenge issued under the previous key generation.
+  // and login challenge issued under the previous key generation, plus any
+  // pending MFA enrollment (its secret and emailed challenge).
   async rotateAccountKey(id, keyHash, now, reason = 'reset') {
     const account = this.accounts.get(id);
     if (!account) return null;
@@ -376,6 +448,14 @@ export class InMemoryStorage {
       : 0;
     account.keyHash = keyHash;
     account.keyGeneration = generation + 1;
+    for (const factor of this.mfaFactors.values()) {
+      if (factor.accountId === id && factor.status === 'pending') {
+        factor.status = 'superseded';
+      }
+    }
+    for (const challenge of this.mfaEmailChallenges.values()) {
+      if (challenge.accountId === id) challenge.used = true;
+    }
     await this.revokeAllDevices(id, now, reason);
     await this.invalidateDeviceChallenges(id);
     return { ...account };
@@ -490,6 +570,19 @@ export class InMemoryStorage {
       device.revokedAt = now;
       device.revokedReason = reason;
     }
+  }
+
+  async revokeOtherDevices(accountId, currentDeviceId, now, reason = 'revoked') {
+    let count = 0;
+    for (const device of this.devices.values()) {
+      if (device.accountId !== accountId) continue;
+      if (device.id === currentDeviceId) continue;
+      if (device.revokedAt !== null && device.revokedAt !== undefined) continue;
+      device.revokedAt = now;
+      device.revokedReason = reason;
+      count += 1;
+    }
+    return count;
   }
 
   async touchDevice(id, accountId, now) {

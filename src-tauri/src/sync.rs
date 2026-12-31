@@ -37,9 +37,9 @@ const STATE_FILE: &str = "sync-state.json";
 const BACKUP_DIR: &str = "backups";
 const CONFLICT_DIR: &str = "conflicts";
 const SYNC_SERVICE: &str = "dev.sungrazer.ssh.sync";
-const KEY_DATA_KEY: &str = "data-key";
-const KEY_WEBDAV_PASSWORD: &str = "webdav-password";
-const KEY_RELAY_TOKEN: &str = "relay-token";
+pub(crate) const KEY_DATA_KEY: &str = "data-key";
+pub(crate) const KEY_WEBDAV_PASSWORD: &str = "webdav-password";
+pub(crate) const KEY_RELAY_TOKEN: &str = "relay-token";
 const MAX_ATTEMPTS: usize = 3;
 const AGENT_FILE: &str = "agent.json";
 const AGENT_INSTRUCTIONS_FILE: &str = "agent.md";
@@ -73,6 +73,18 @@ impl SyncManager {
             agent,
         }
     }
+
+    /// Serialize device management with background and manual sync runs.
+    pub(crate) fn lock_sync(&self) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+        self.lock
+            .lock()
+            .map_err(|_| "Could not lock sync.".to_string())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn try_lock_sync(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        self.lock.try_lock().ok()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -83,6 +95,11 @@ struct SyncConfig {
     include_credentials: bool,
     #[serde(default)]
     include_agent: bool,
+    /// True only when this connection was set up with a single-use MFA device
+    /// authorization. Legacy hosted connections created with an account key
+    /// keep the default `false` so they are never treated as a device token.
+    #[serde(default)]
+    mfa_device_token: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -95,6 +112,7 @@ pub struct SyncStatus {
     device_name: String,
     include_credentials: bool,
     include_agent: bool,
+    mfa_device_token: bool,
     last_sync_at: Option<String>,
     last_result: Option<String>,
 }
@@ -125,6 +143,10 @@ pub struct SyncSetupRequest {
     include_agent: bool,
     #[serde(default)]
     device_name: Option<String>,
+    /// Internal only: set when a single-use MFA authorization was exchanged
+    /// for the relay token. Never accepted from the IPC request payload.
+    #[serde(skip)]
+    mfa_device_token: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -311,13 +333,13 @@ fn keychain_delete(name: &str) -> Result<(), String> {
 
 /// Minimal credential-store interface so secret rollback can be exercised
 /// without touching the real operating-system keychain in tests.
-trait SecretBackend {
+pub(crate) trait SecretBackend {
     fn get(&self, name: &str) -> Result<Option<Zeroizing<String>>, String>;
     fn set(&self, name: &str, value: &str) -> Result<(), String>;
     fn delete(&self, name: &str) -> Result<(), String>;
 }
 
-struct OsSecretBackend;
+pub(crate) struct OsSecretBackend;
 
 impl SecretBackend for OsSecretBackend {
     fn get(&self, name: &str) -> Result<Option<Zeroizing<String>>, String> {
@@ -450,6 +472,7 @@ fn unconfigured_status() -> SyncStatus {
         device_name: String::new(),
         include_credentials: false,
         include_agent: false,
+        mfa_device_token: false,
         last_sync_at: None,
         last_result: None,
     }
@@ -464,6 +487,7 @@ fn status_from_parts(config: &SyncConfig, state: Option<&SyncState>) -> SyncStat
         device_name: config.device_name.clone(),
         include_credentials: config.include_credentials,
         include_agent: config.include_agent,
+        mfa_device_token: config.mfa_device_token,
         last_sync_at: state.and_then(|state| state.last_sync_at.clone()),
         last_result: state.and_then(|state| state.last_result.clone()),
     }
@@ -621,6 +645,70 @@ fn relay_base(relay_url: Option<&str>) -> Result<String, String> {
         .to_string())
 }
 
+/// Read the stored relay device token for device management. Only the hosted
+/// production relay is supported, and only the operating-system credential
+/// store is consulted: a supplied account key is never treated as a device
+/// token or used as a fallback.
+pub(crate) fn hosted_device_token(
+    manager: &SyncManager,
+    backend: &impl SecretBackend,
+) -> Result<Zeroizing<String>, String> {
+    let config = load_config(manager)?.ok_or_else(|| {
+        "Connect this device to Sungrazer Sync before managing synced devices.".to_string()
+    })?;
+    if config.provider.provider != "relay"
+        || config.provider.target().trim_end_matches('/') != sync_transport::DEFAULT_RELAY_URL
+    {
+        return Err(
+            "Device and multi-factor management is only available for the hosted Sungrazer Sync service."
+                .to_string(),
+        );
+    }
+    if !config.mfa_device_token {
+        return Err(
+            "This computer is signed in with its Sungrazer Sync account key, not an MFA device sign-in. Sign in with MFA to manage devices and MFA."
+                .to_string(),
+        );
+    }
+    let token = backend
+        .get(KEY_RELAY_TOKEN)?
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| {
+            "This device is not signed in to Sungrazer Sync. Connect it with MFA first.".to_string()
+        })?;
+    if token.len() > 1024 || token.chars().any(char::is_control) {
+        return Err(
+            "The stored Sungrazer Sync device sign-in is not valid. Connect it with MFA again."
+                .to_string(),
+        );
+    }
+    Ok(token)
+}
+
+#[cfg(test)]
+pub(crate) fn seed_sync_config_for_test(
+    manager: &SyncManager,
+    provider: &str,
+    relay_url: Option<&str>,
+    mfa_device_token: bool,
+) {
+    let config = SyncConfig {
+        provider: ProviderConfig {
+            provider: provider.into(),
+            folder: None,
+            webdav_url: None,
+            relay_url: relay_url.map(str::to_string),
+            username: None,
+        },
+        device_name: "Test device".into(),
+        include_credentials: false,
+        include_agent: false,
+        mfa_device_token,
+    };
+    save_config(manager, &config).unwrap();
+    let state = SyncState::new("test-device".into());
+    save_state(manager, &state).unwrap();
+}
 /// Resolve an optional MFA sign-in handle into the relay token for a normal
 /// setup request. A handle is single-use, bound to the production relay and
 /// never falls back to an account key supplied in the same request.
@@ -663,6 +751,7 @@ fn apply_setup_authorization(
     let mut authorized = request.clone();
     authorized.secret = Some(token.to_string());
     authorized.authorization_id = None;
+    authorized.mfa_device_token = true;
     authorized.relay_url = Some(sync_transport::DEFAULT_RELAY_URL.to_string());
     Ok(authorized)
 }
@@ -1515,6 +1604,7 @@ fn create_sync_with_backend_and_transport(
         device_name,
         include_credentials,
         include_agent,
+        mfa_device_token: request.mfa_device_token,
     };
     let mut document = SyncDocument {
         format: DOCUMENT_FORMAT.to_string(),
@@ -1798,6 +1888,7 @@ fn join_sync_with_backend_and_transport(
         device_name,
         include_credentials,
         include_agent,
+        mfa_device_token: request.mfa_device_token,
     };
     let mut state = SyncState::new(Uuid::new_v4().to_string());
     let mut changes = Vec::new();
@@ -2037,34 +2128,81 @@ pub fn auto_sync_tick(app: &tauri::AppHandle) {
     }
 }
 
-fn disconnect_sync(manager: &SyncManager) -> Result<SyncStatus, String> {
-    let _guard = manager
-        .lock
-        .lock()
-        .map_err(|_| "Could not lock sync.".to_string())?;
-    for path in [CONFIG_FILE, STATE_FILE] {
-        match fs::remove_file(manager.directory.join(path)) {
+fn snapshot_sync_files(manager: &SyncManager) -> Result<Vec<(PathBuf, Option<Vec<u8>>)>, String> {
+    [CONFIG_FILE, STATE_FILE]
+        .iter()
+        .map(|name| {
+            let path = manager.directory.join(name);
+            match fs::read(&path) {
+                Ok(bytes) => Ok((path, Some(bytes))),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((path, None)),
+                Err(_) => Err("Could not read the sync settings before clearing them.".to_string()),
+            }
+        })
+        .collect()
+}
+
+fn restore_sync_files(manager: &SyncManager, snapshot: &[(PathBuf, Option<Vec<u8>>)]) {
+    if snapshot
+        .iter()
+        .any(|(_, bytes)| bytes.is_some())
+    {
+        let _ = fs::create_dir_all(&manager.directory);
+    }
+    for (path, previous) in snapshot {
+        if let Some(bytes) = previous {
+            let _ = fs::write(path, bytes);
+        }
+    }
+}
+
+/// Remove local sync configuration, state and stored keys. On any failure the
+/// previous local files and credentials are restored so the device is never
+/// left half-disconnected; remote data is never touched.
+fn disconnect_sync_with_backend(
+    manager: &SyncManager,
+    backend: &impl SecretBackend,
+) -> Result<SyncStatus, String> {
+    let file_snapshot = snapshot_sync_files(manager)?;
+    let secret_snapshot = snapshot_secrets(backend)?;
+    for (path, _) in &file_snapshot {
+        match fs::remove_file(path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err("Could not clear the sync settings.".into()),
+            Err(_) => {
+                restore_sync_files(manager, &file_snapshot);
+                restore_secrets(backend, &secret_snapshot);
+                return Err("Could not clear the sync settings; this device is still connected."
+                    .into());
+            }
         }
     }
-    let mut key_error = None;
     for name in [KEY_DATA_KEY, KEY_WEBDAV_PASSWORD, KEY_RELAY_TOKEN] {
-        if let Err(error) = keychain_delete(name) {
-            key_error.get_or_insert(error);
+        if backend.delete(name).is_err() {
+            restore_sync_files(manager, &file_snapshot);
+            restore_secrets(backend, &secret_snapshot);
+            return Err(
+                "Could not clear the stored sync keys; this device is still connected.".into(),
+            );
         }
-    }
-    if let Some(error) = key_error {
-        return Err(format!(
-            "Sync stopped on this device, but the stored sync key could not be cleared: {error}"
-        ));
     }
     crate::diagnostics::debug(
         "sync",
         "sync disconnected: removed config and state files and cleared stored sync keys",
     );
     Ok(unconfigured_status())
+}
+
+pub(crate) fn disconnect_sync_locked_with_backend(
+    manager: &SyncManager,
+    backend: &impl SecretBackend,
+) -> Result<SyncStatus, String> {
+    disconnect_sync_with_backend(manager, backend)
+}
+
+fn disconnect_sync(manager: &SyncManager) -> Result<SyncStatus, String> {
+    let _guard = manager.lock_sync()?;
+    disconnect_sync_locked_with_backend(manager, &OsSecretBackend)
 }
 
 #[tauri::command]
@@ -2243,6 +2381,7 @@ mod tests {
             include_credentials: false,
             include_agent: false,
             device_name: None,
+            mfa_device_token: false,
         }
     }
 
@@ -2340,6 +2479,10 @@ mod tests {
         assert_eq!(
             config.provider.relay_url.as_deref(),
             Some(sync_transport::DEFAULT_RELAY_URL)
+        );
+        assert!(
+            config.mfa_device_token,
+            "only an MFA device authorization marks the connection as a device token"
         );
 
         let base_b = directory.path().join("b");
@@ -2445,6 +2588,7 @@ mod tests {
             device_name: "Laptop".into(),
             include_credentials: true,
             include_agent: false,
+            mfa_device_token: false,
         };
         let mut state = SyncState::new(Uuid::new_v4().to_string());
         state.last_sync_at = Some("2026-01-02T03:04:05Z".into());
@@ -2555,12 +2699,14 @@ mod tests {
             device_name: "A".into(),
             include_credentials: false,
             include_agent: false,
+            mfa_device_token: false,
         };
         let config_b = SyncConfig {
             provider,
             device_name: "B".into(),
             include_credentials: false,
             include_agent: false,
+            mfa_device_token: false,
         };
         let (key, envelope, _) =
             create_envelope_with_options_and_cost("correct horse battery", 8, 1, 1, false, false)
@@ -2744,6 +2890,7 @@ mod tests {
             device_name: "A".into(),
             include_credentials: false,
             include_agent: false,
+            mfa_device_token: false,
         };
         let (key, envelope, _) =
             create_envelope_with_options_and_cost("correct horse battery", 8, 1, 1, false, false)
@@ -2867,6 +3014,7 @@ mod tests {
             device_name: "A".into(),
             include_credentials: false,
             include_agent: false,
+            mfa_device_token: false,
         };
         let (key, envelope, _) =
             create_envelope_with_options_and_cost("correct horse battery", 8, 1, 1, false, false)
@@ -3013,6 +3161,7 @@ mod tests {
             device_name: "A".into(),
             include_credentials: false,
             include_agent: false,
+            mfa_device_token: false,
         };
         let (key, envelope, _) =
             create_envelope_with_options_and_cost("correct horse battery", 8, 1, 1, true, false)
@@ -3787,6 +3936,7 @@ mod tests {
             device_name: "A".into(),
             include_credentials: false,
             include_agent: false,
+            mfa_device_token: false,
         };
         let error = run_sync_loop_with_backend(
             &manager,
@@ -3843,12 +3993,14 @@ mod tests {
             device_name: "A".into(),
             include_credentials: false,
             include_agent: false,
+            mfa_device_token: false,
         };
         let config_b = SyncConfig {
             provider,
             device_name: "B".into(),
             include_credentials: false,
             include_agent: false,
+            mfa_device_token: false,
         };
         let (key, envelope, _) =
             create_envelope_with_options_and_cost("correct horse battery", 8, 1, 1, false, false)

@@ -31,6 +31,7 @@ mod sftp;
 mod ssh;
 mod sync;
 mod sync_crypto;
+mod sync_devices;
 mod sync_mfa;
 mod sync_model;
 mod sync_transport;
@@ -164,6 +165,7 @@ fn main() {
             sync::sync_status,
             sync::sync_setup,
             sync_mfa::sync_mfa,
+            sync_devices::sync_devices,
             sync::sync_now,
             sync::sync_disconnect,
             sync::sync_pick_folder,

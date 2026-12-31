@@ -1559,6 +1559,15 @@ dialog::backdrop { background: var(--backdrop); }
 }
 .sync-action-group legend { padding: 0 5px; color: var(--muted); font-size: 12px; font-weight: 650; }
 .sync-action-group .settings-check { font-weight: 500; }
+.sync-action-group .settings-check input[type="radio"] {
+  flex: none;
+  width: auto;
+  height: auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
 .sync-form .settings-field .inline-controls { margin-top: 0; }
 #sync-recovery-code-value { font-variant-numeric: tabular-nums; letter-spacing: 0.03em; }
 .sync-mfa-dialog { width: min(500px, calc(100vw - 32px)); }
@@ -1593,6 +1602,50 @@ dialog::backdrop { background: var(--backdrop); }
   overflow-wrap: anywhere;
   user-select: all;
 }
+.sync-account-area { display: grid; gap: 18px; margin-top: 4px; }
+.sync-account-area[hidden] { display: none; }
+.sync-account-section {
+  display: grid;
+  gap: 9px;
+  padding: 12px 13px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--field);
+}
+.sync-account-section h4 { margin: 0; font-size: 13px; font-weight: 650; }
+.sync-account-section > .settings-note { margin: 0; }
+.sync-section-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.sync-section-header h4 { margin: 0; }
+.sync-devices-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
+.sync-devices-list:empty { display: none; }
+.sync-device {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel, transparent);
+}
+.sync-device-info { display: grid; gap: 2px; min-width: 0; }
+.sync-device-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.sync-device-name { font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+.sync-device-current {
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 600;
+}
+.sync-device-meta { color: var(--text-soft); font-size: 12px; line-height: 1.4; }
+.sync-device .button { flex: none; }
+.sync-device-actions { margin-top: 0; }
+.sync-account-note { white-space: pre-line; }
+#sync-account-note { margin: 0 0 12px; }
+#sync-mfa-manage-recovery-codes[hidden] { display: none; }
+.sync-form .sync-account-section .inline-controls { margin-top: 0; }
 /* AI agent settings pane */
 .agent-egress-notice {
   margin: 0;

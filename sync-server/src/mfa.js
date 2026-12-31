@@ -17,7 +17,7 @@ import {
   hashCode
 } from './mfa-factors.js';
 import { createEmailClient } from './email.js';
-import { sha256hex } from './util.js';
+import { sha256hex, secureEqual } from './util.js';
 
 const DEFAULT_ENROLLMENT_TTL_SECONDS = 600;
 const DEFAULT_CHALLENGE_TTL_SECONDS = 600;
@@ -33,7 +33,9 @@ const MAX_DEVICE_NAME_LENGTH = 64;
 const RATE_DEFAULTS = {
   enroll: { accountLimit: 5, accountWindow: 3600, ipLimit: 10, ipWindow: 3600 },
   verify: { accountLimit: 20, accountWindow: 900, ipLimit: 30, ipWindow: 900 },
-  login: { accountLimit: 10, accountWindow: 900, ipLimit: 20, ipWindow: 900 }
+  login: { accountLimit: 10, accountWindow: 900, ipLimit: 20, ipWindow: 900 },
+  manage: { accountLimit: 10, accountWindow: 900, ipLimit: 20, ipWindow: 900 },
+  stepup: { accountLimit: 20, accountWindow: 900, ipLimit: 30, ipWindow: 900 }
 };
 
 export class MfaError extends Error {
@@ -65,6 +67,12 @@ function deviceTtlSeconds(value) {
 function accountKeyGeneration(account) {
   const value = account && account.keyGeneration;
   return Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+function requireExplicitKind(kind) {
+  if (kind !== 'totp' && kind !== 'recovery') {
+    throw new MfaError('invalid_request', "kind must be 'totp' or 'recovery'", 400);
+  }
 }
 
 function sanitizeStoredName(value) {
@@ -156,6 +164,10 @@ export function createMfaService(config = {}) {
 
   function assertEnrollmentEnabled() {
     requireEnrollmentReady();
+  }
+
+  function assertEnabled() {
+    requireReady();
   }
 
   async function resolveAccount(account) {
@@ -425,9 +437,9 @@ export function createMfaService(config = {}) {
     };
   }
 
-  async function verify({ account, code, kind, ip } = {}) {
+  async function verify({ account, code, kind, ip, allowInactive = false } = {}) {
     const key = requireReady();
-    const stored = await resolveAccount(account);
+    const stored = allowInactive ? await requireStoredAccount(account) : await resolveAccount(account);
     const now = clock();
     await enforceRateLimit('verify', stored.id, ip, now);
     if (typeof code !== 'string' || code.length === 0 || code.length > 256) {
@@ -606,6 +618,99 @@ export function createMfaService(config = {}) {
     };
   }
 
+  // Phase 4 step-up: require the account's current account key plus a fresh
+  // TOTP or recovery code against the same account's active factor. Used by
+  // MFA management and billing portal issuance. Runs only after the caller has
+  // already authenticated a current device or the account key.
+  async function verifyStepUp({
+    account,
+    accountKey,
+    code,
+    kind,
+    ip,
+    allowInactive = false
+  } = {}) {
+    requireReady();
+    const stored = allowInactive
+      ? await requireStoredAccount(account)
+      : await resolveAccount(account);
+    if (typeof accountKey !== 'string' || accountKey.trim().length === 0) {
+      throw new MfaError('invalid_account_key', 'Account key is required', 401);
+    }
+    if (!secureEqual(sha256hex(accountKey.trim()), stored.keyHash)) {
+      throw new MfaError('invalid_account_key', 'Account key is incorrect', 401);
+    }
+    if (typeof code !== 'string' || code.length === 0 || code.length > 256) {
+      throw new MfaError('mfa_code_required', 'An authenticator or recovery code is required', 401);
+    }
+    requireExplicitKind(kind);
+    await enforceRateLimit('stepup', stored.id, ip, clock());
+    return verify({ account: stored, code, kind, ip, allowInactive });
+  }
+
+  // Phase 4 account recovery: the emailed single-use recovery token has already
+  // resolved the account, so a lost account key is not required. Require both
+  // the token-resolved account and a fresh TOTP code or unused recovery code
+  // bound to that same account. Strict accountKey step-up remains for MFA
+  // management and billing.
+  async function verifyResetFactor({ account, code, kind, ip } = {}) {
+    requireReady();
+    const stored = await resolveAccount(account);
+    if (typeof code !== 'string' || code.length === 0 || code.length > 256) {
+      throw new MfaError('mfa_code_required', 'An authenticator or recovery code is required', 401);
+    }
+    requireExplicitKind(kind);
+    await enforceRateLimit('stepup', stored.id, ip, clock());
+    return verify({ account: stored, code, kind, ip });
+  }
+
+  async function regenerateRecoveryCodes({ account, accountKey, code, kind, ip } = {}) {
+    requireReady();
+    const stored = await resolveAccount(account);
+    await enforceRateLimit('manage', stored.id, ip, clock());
+    const verified = await verifyStepUp({ account: stored, accountKey, code, kind, ip });
+    const codes = await recoveryCodes();
+    const codeHashes = [];
+    for (const recoveryCode of codes) {
+      codeHashes.push(await hashCode(stored.id, recoveryCode));
+    }
+    const batchId = randomBytes(16).toString('base64url');
+    const updated = await storage.replaceMfaRecoveryCodes({
+      factorId: verified.factorId,
+      accountId: stored.id,
+      expectedVersion: verified.version,
+      batchId,
+      codeHashes,
+      now: clock()
+    });
+    if (!updated) {
+      throw new MfaError('conflict', 'MFA state changed, try again', 409);
+    }
+    return { recoveryCodes: codes };
+  }
+
+  async function disableMfa({ account, accountKey, code, kind, ip } = {}) {
+    requireReady();
+    const stored = await resolveAccount(account);
+    await enforceRateLimit('manage', stored.id, ip, clock());
+    await verifyStepUp({ account: stored, accountKey, code, kind, ip });
+    const disabled = await storage.disableMfa(stored.id, clock());
+    if (!disabled) {
+      throw new MfaError('not_enrolled', 'MFA is not active for this account', 404);
+    }
+    return { ok: true };
+  }
+
+  async function revokeOtherDevices({ account, deviceId } = {}) {
+    const stored = await requireStoredAccount(account);
+    if (typeof deviceId !== 'string' || deviceId.length === 0 || deviceId.length > 128) {
+      throw new MfaError('invalid_request', 'Device id is required', 400);
+    }
+    const now = clock();
+    const revoked = await storage.revokeOtherDevices(stored.id, deviceId, now, 'revoked');
+    return { revoked };
+  }
+
   async function listDevices({ account, currentDeviceId } = {}) {
     const stored = await requireStoredAccount(account);
     const now = clock();
@@ -640,14 +745,20 @@ export function createMfaService(config = {}) {
   return {
     getStatus,
     assertEnrollmentEnabled,
+    assertEnabled,
     beginEnrollment,
     verifyEmailChallenge,
     confirmEnrollment,
     verify,
+    verifyStepUp,
+    verifyResetFactor,
+    regenerateRecoveryCodes,
+    disableMfa,
     startLogin,
     completeLogin,
     listDevices,
     revokeDevice,
+    revokeOtherDevices,
     logoutDevice
   };
 }

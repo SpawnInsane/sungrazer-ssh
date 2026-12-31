@@ -581,6 +581,76 @@ export function createD1Storage(db) {
         .first();
       return mapMfaFactor(row);
     },
+    async replaceMfaRecoveryCodes(params) {
+      const { factorId, accountId, expectedVersion, batchId, codeHashes, now } = params;
+      // Switch the active batch first so every old code stops working even if
+      // insertion below is interrupted; compare-and-swap on the version keeps
+      // concurrent regenerations from both reporting success.
+      const row = await db
+        .prepare(
+          "UPDATE mfa_factors SET recovery_batch_id = ?1, version = version + 1 " +
+            "WHERE id = ?2 AND account_id = ?3 AND status = 'active' AND version = ?4 RETURNING *"
+        )
+        .bind(batchId, factorId, accountId, expectedVersion)
+        .first();
+      if (!row) return null;
+      await db
+        .prepare('DELETE FROM mfa_recovery_codes WHERE account_id = ?1 AND factor_id = ?2')
+        .bind(accountId, factorId)
+        .run();
+      for (const codeHash of codeHashes) {
+        await db
+          .prepare(
+            'INSERT INTO mfa_recovery_codes (code_hash, factor_id, account_id, batch_id, used, created_at) ' +
+              'VALUES (?1, ?2, ?3, ?4, 0, ?5)'
+          )
+          .bind(codeHash, factorId, accountId, batchId, now)
+          .run();
+      }
+      return mapMfaFactor(row);
+    },
+    async disableMfa(accountId, now) {
+      // Marking the active factor disabled is the atomic gate: only one
+      // concurrent disable can transition it, and verification fails closed
+      // immediately afterwards.
+      const active = await db
+        .prepare(
+          "UPDATE mfa_factors SET status = 'disabled', version = version + 1 " +
+            "WHERE account_id = ?1 AND status = 'active' RETURNING id"
+        )
+        .bind(accountId)
+        .first();
+      if (!active) return false;
+      await db
+        .prepare(
+          "UPDATE mfa_factors SET status = 'disabled', version = version + 1 WHERE account_id = ?1 AND status = 'pending'"
+        )
+        .bind(accountId)
+        .run();
+      await db
+        .prepare('UPDATE mfa_email_challenges SET used = 1 WHERE account_id = ?1 AND used = 0')
+        .bind(accountId)
+        .run();
+      await db
+        .prepare('UPDATE mfa_recovery_codes SET used = 1 WHERE account_id = ?1 AND used = 0')
+        .bind(accountId)
+        .run();
+      await db
+        .prepare('UPDATE recovery_tokens SET used = 1 WHERE account_id = ?1 AND used = 0')
+        .bind(accountId)
+        .run();
+      await db
+        .prepare(
+          'UPDATE authorized_devices SET revoked_at = ?1, revoked_reason = ?2 WHERE account_id = ?3 AND revoked_at IS NULL'
+        )
+        .bind(now, 'mfa_disabled', accountId)
+        .run();
+      await db
+        .prepare('UPDATE device_login_challenges SET used = 1 WHERE account_id = ?1 AND used = 0')
+        .bind(accountId)
+        .run();
+      return true;
+    },
     async rotateAccountKey(id, keyHash, now, reason = 'reset') {
       const row = await db
         .prepare(
@@ -589,6 +659,16 @@ export function createD1Storage(db) {
         .bind(keyHash, id)
         .first();
       if (!row) return null;
+      await db
+        .prepare(
+          "UPDATE mfa_factors SET status = 'superseded' WHERE account_id = ?1 AND status = 'pending'"
+        )
+        .bind(id)
+        .run();
+      await db
+        .prepare('UPDATE mfa_email_challenges SET used = 1 WHERE account_id = ?1 AND used = 0')
+        .bind(id)
+        .run();
       await db
         .prepare(
           'UPDATE authorized_devices SET revoked_at = ?1, revoked_reason = ?2 WHERE account_id = ?3 AND revoked_at IS NULL'
@@ -714,6 +794,16 @@ export function createD1Storage(db) {
         )
         .bind(now, reason, accountId)
         .run();
+    },
+    async revokeOtherDevices(accountId, currentDeviceId, now, reason = 'revoked') {
+      const result = await db
+        .prepare(
+          'UPDATE authorized_devices SET revoked_at = ?1, revoked_reason = ?2 ' +
+            'WHERE account_id = ?3 AND id != ?4 AND revoked_at IS NULL'
+        )
+        .bind(now, reason, accountId, currentDeviceId)
+        .run();
+      return result && result.meta ? Number(result.meta.changes) : 0;
     },
     async touchDevice(id, accountId, now) {
       const row = await db

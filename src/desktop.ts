@@ -669,6 +669,8 @@ export interface SyncStatus {
   deviceName: string;
   includeCredentials: boolean;
   includeAgent: boolean;
+  /** True only when this computer is authorized with an MFA device token. */
+  mfaDeviceToken: boolean;
   lastSyncAt: string | null;
   lastResult: string | null;
 }
@@ -730,6 +732,54 @@ export type SyncMfaResponse =
   | SyncMfaLoginResult
   | SyncMfaVerifyResult;
 
+export type SyncDevicesAction =
+  | 'list'
+  | 'revoke'
+  | 'revokeOthers'
+  | 'logout'
+  | 'regenerate'
+  | 'disable';
+
+export interface SyncDevicesRequest {
+  action: SyncDevicesAction;
+  deviceId?: string;
+  accountKey?: string;
+  code?: string;
+  kind?: 'totp' | 'recovery';
+}
+
+export interface SyncDevice {
+  deviceId: string;
+  name: string;
+  current: boolean;
+  /** Epoch milliseconds when the device was authorized. */
+  createdAt: number;
+  /** Epoch milliseconds when the device authorization expires. */
+  expiresAt: number;
+}
+
+export interface SyncDeviceListResult {
+  devices: SyncDevice[];
+}
+
+export interface SyncDeviceMutationResult {
+  ok: true;
+}
+
+export interface SyncDeviceRevokeOthersResult {
+  revoked: number;
+}
+
+export interface SyncRecoveryCodesResult {
+  recoveryCodes: string[];
+}
+
+export type SyncDevicesResponse =
+  | SyncDeviceListResult
+  | SyncDeviceMutationResult
+  | SyncDeviceRevokeOthersResult
+  | SyncRecoveryCodesResult;
+
 export interface SyncRunResult {
   status: SyncStatus;
   pulled: number;
@@ -754,6 +804,11 @@ export function syncSetup(request: SyncSetup): Promise<SyncSetupResult> {
 export function syncMfa(request: SyncMfaRequest): Promise<SyncMfaResponse> {
   if (!isTauri()) throw new Error("Open the desktop app to set up multi-factor authentication.");
   return invoke("sync_mfa", { request });
+}
+
+export function syncDevices(request: SyncDevicesRequest): Promise<SyncDevicesResponse> {
+  if (!isTauri()) throw new Error("Open the desktop app to manage sync devices and MFA.");
+  return invoke("sync_devices", { request });
 }
 
 export function syncNow(): Promise<SyncRunResult> {

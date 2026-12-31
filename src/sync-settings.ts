@@ -1,5 +1,8 @@
 
 import type {
+  SyncDevice,
+  SyncDevicesRequest,
+  SyncDevicesResponse,
   SyncMfaRequest,
   SyncMfaResponse,
   SyncProvider,
@@ -157,10 +160,19 @@ export function syncRunSummary(result: SyncRunResult): string {
   return `Pulled ${result.pulled} · Pushed ${result.pushed} · Conflicts ${result.conflicts}`;
 }
 
+export function formatSyncDeviceDate(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "unknown";
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(ms));
+}
+
 export interface SyncSettingsDeps {
   syncStatus: () => Promise<SyncStatus>;
   syncSetup: (request: SyncSetup) => Promise<SyncSetupResult>;
   syncMfa: (request: SyncMfaRequest) => Promise<SyncMfaResponse>;
+  syncDevices: (request: SyncDevicesRequest) => Promise<SyncDevicesResponse>;
   renderMfaQr?: (uri: string) => Promise<string>;
   syncNow: () => Promise<SyncRunResult>;
   syncDisconnect: () => Promise<SyncStatus>;
@@ -241,6 +253,39 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
   const mfaRecoveryAck = get<HTMLInputElement>("sync-mfa-recovery-ack");
   const mfaRecoveryDone = get<HTMLButtonElement>("sync-mfa-recovery-done");
   const mfaCancelButton = get<HTMLButtonElement>("sync-mfa-cancel");
+  const accountNote = get<HTMLElement>("sync-account-note");
+  const accountArea = get<HTMLElement>("sync-account-area");
+  const devicesRefresh = get<HTMLButtonElement>("sync-devices-refresh");
+  const devicesStatus = get<HTMLElement>("sync-devices-status");
+  const devicesError = get<HTMLElement>("sync-devices-error");
+  const devicesList = get<HTMLElement>("sync-devices-list");
+  const devicesEmpty = get<HTMLElement>("sync-devices-empty");
+  const revokeOthersButton = get<HTMLButtonElement>("sync-revoke-others");
+  const logoutButton = get<HTMLButtonElement>("sync-logout-this-device");
+  const deviceConfirmDialog = get<HTMLDialogElement>("sync-device-confirm-dialog");
+  const deviceConfirmTitle = get<HTMLElement>("sync-device-confirm-title");
+  const deviceConfirmMessage = get<HTMLElement>("sync-device-confirm-message");
+  const deviceConfirmError = get<HTMLElement>("sync-device-confirm-error");
+  const deviceConfirmCancel = get<HTMLButtonElement>("sync-device-confirm-cancel");
+  const deviceConfirmSubmit = get<HTMLButtonElement>("sync-device-confirm-submit");
+  const mfaRegenerateButton = get<HTMLButtonElement>("sync-mfa-regenerate");
+  const mfaDisableButton = get<HTMLButtonElement>("sync-mfa-disable");
+  const mfaManageDialog = get<HTMLDialogElement>("sync-mfa-manage-dialog");
+  const mfaManageTitle = get<HTMLElement>("sync-mfa-manage-title");
+  const mfaManageError = get<HTMLElement>("sync-mfa-manage-error");
+  const mfaManageConfirmStep = get<HTMLElement>("sync-mfa-manage-confirm-step");
+  const mfaManageIntro = get<HTMLElement>("sync-mfa-manage-intro");
+  const mfaManageAccountKey = get<HTMLInputElement>("sync-mfa-manage-account-key");
+  const mfaManageCodeLabel = get<HTMLElement>("sync-mfa-manage-code-label");
+  const mfaManageCode = get<HTMLInputElement>("sync-mfa-manage-code");
+  const mfaManageUseRecovery = get<HTMLInputElement>("sync-mfa-manage-use-recovery");
+  const mfaManageSubmit = get<HTMLButtonElement>("sync-mfa-manage-submit");
+  const mfaManageCodesStep = get<HTMLElement>("sync-mfa-manage-codes-step");
+  const mfaManageCodesIntro = get<HTMLElement>("sync-mfa-manage-codes-intro");
+  const mfaManageRecoveryCodes = get<HTMLElement>("sync-mfa-manage-recovery-codes");
+  const mfaManageCodesAck = get<HTMLInputElement>("sync-mfa-manage-codes-ack");
+  const mfaManageDone = get<HTMLButtonElement>("sync-mfa-manage-done");
+  const mfaManageCancel = get<HTMLButtonElement>("sync-mfa-manage-cancel");
 
   const providerFields = [
     "sync-field-folder",
@@ -281,6 +326,310 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
   let mfaBusy = false;
   let authorizationId = "";
   let connectedHostedRelay = false;
+  let connectedMfaDevice = false;
+  const LEGACY_ACCOUNT_NOTE =
+    "This computer is signed in with its Sungrazer Sync account key. To manage signed-in devices and MFA, set up MFA, sign in with MFA, and connect this computer with that sign-in.";
+
+  let deviceListGeneration = 0;
+  let deviceListBusy = false;
+  let deviceNotice: string | null = null;
+  type DeviceConfirmAction = "revoke" | "revokeOthers" | "logout";
+  let deviceConfirmAction: DeviceConfirmAction | null = null;
+  let deviceConfirmDevice: SyncDevice | null = null;
+  let deviceActionGeneration = 0;
+  let deviceActionBusy = false;
+
+  type MfaManageMode = "regenerate" | "disable";
+  let mfaManageMode: MfaManageMode = "regenerate";
+  let mfaManageGeneration = 0;
+  let mfaManageBusy = false;
+
+  function showAccountNote(message: string | null): void {
+    if (message) {
+      accountNote.textContent = message;
+      accountNote.hidden = false;
+    } else {
+      accountNote.textContent = "";
+      accountNote.hidden = true;
+    }
+  }
+
+  function setDevicesError(message: string | null): void {
+    if (message) {
+      devicesError.textContent = message;
+      devicesError.hidden = false;
+    } else {
+      devicesError.textContent = "";
+      devicesError.hidden = true;
+    }
+  }
+
+  function renderDeviceNotice(): void {
+    if (deviceNotice) {
+      devicesStatus.textContent = deviceNotice;
+      devicesStatus.hidden = false;
+    } else {
+      devicesStatus.textContent = "";
+      devicesStatus.hidden = true;
+    }
+  }
+
+  function unexpectedResponse(): Error {
+    return new Error("The sync server returned an unexpected response.");
+  }
+
+  function parseDeviceList(result: SyncDevicesResponse): SyncDevice[] {
+    if (!("devices" in result) || !Array.isArray(result.devices)) throw unexpectedResponse();
+    const devices = result.devices;
+    if (
+      !devices.every(
+        (device) =>
+          typeof device?.deviceId === "string" &&
+          device.deviceId.length > 0 &&
+          typeof device.name === "string" &&
+          typeof device.current === "boolean" &&
+          typeof device.createdAt === "number" &&
+          Number.isFinite(device.createdAt) &&
+          typeof device.expiresAt === "number" &&
+          Number.isFinite(device.expiresAt),
+      )
+    ) {
+      throw unexpectedResponse();
+    }
+    return devices;
+  }
+
+  function isOkResult(result: SyncDevicesResponse): boolean {
+    return "ok" in result && result.ok === true;
+  }
+
+  function expectOk(result: SyncDevicesResponse): void {
+    if (!isOkResult(result)) throw unexpectedResponse();
+  }
+
+  function expectRecoveryCodes(result: SyncDevicesResponse): string[] {
+    if (
+      !("recoveryCodes" in result) ||
+      !Array.isArray(result.recoveryCodes) ||
+      result.recoveryCodes.length === 0 ||
+      !result.recoveryCodes.every((code) => typeof code === "string" && code.trim().length > 0)
+    ) {
+      throw unexpectedResponse();
+    }
+    return result.recoveryCodes;
+  }
+
+  function expectRevokedCount(result: SyncDevicesResponse): number {
+    if (
+      !("revoked" in result) ||
+      typeof result.revoked !== "number" ||
+      !Number.isInteger(result.revoked) ||
+      result.revoked < 0
+    ) {
+      throw unexpectedResponse();
+    }
+    return result.revoked;
+  }
+
+  function setDeviceControlsBusy(busy: boolean): void {
+    deviceListBusy = busy;
+    devicesRefresh.disabled = busy;
+  }
+
+  function renderDevices(devices: SyncDevice[]): void {
+    devicesEmpty.hidden = devices.length > 0;
+    devicesList.replaceChildren();
+    for (const device of devices) {
+      const item = document.createElement("li");
+      item.className = "sync-device";
+      const info = document.createElement("div");
+      info.className = "sync-device-info";
+      const titleRow = document.createElement("div");
+      titleRow.className = "sync-device-title";
+      const name = document.createElement("span");
+      name.className = "sync-device-name";
+      name.textContent = device.name.trim() || "Sync device";
+      titleRow.append(name);
+      if (device.current) {
+        const current = document.createElement("span");
+        current.className = "sync-device-current";
+        current.textContent = "This device";
+        titleRow.append(current);
+      }
+      info.append(titleRow);
+      const meta = document.createElement("span");
+      meta.className = "sync-device-meta";
+      meta.textContent = `Authorized ${formatSyncDeviceDate(device.createdAt)} · Access expires ${formatSyncDeviceDate(device.expiresAt)}`;
+      info.append(meta);
+      item.append(info);
+      if (!device.current) {
+        const revoke = document.createElement("button");
+        revoke.type = "button";
+        revoke.className = "button small secondary";
+        revoke.textContent = "Revoke";
+        revoke.dataset.deviceId = device.deviceId;
+        revoke.setAttribute("aria-label", `Revoke ${device.name.trim() || "device"}`);
+        revoke.addEventListener("click", () => openDeviceConfirm("revoke", device));
+        item.append(revoke);
+      }
+      devicesList.append(item);
+    }
+    renderDeviceNotice();
+  }
+
+  async function loadDevices(): Promise<void> {
+    if (!connectedMfaDevice) return;
+    const generation = ++deviceListGeneration;
+    setDeviceControlsBusy(true);
+    try {
+      const result = await deps.syncDevices({ action: "list" });
+      if (generation !== deviceListGeneration) return;
+      const devices = parseDeviceList(result);
+      setDevicesError(null);
+      renderDevices(devices);
+    } catch (reason) {
+      if (generation !== deviceListGeneration) return;
+      setDevicesError(errorMessage(reason));
+    } finally {
+      if (generation === deviceListGeneration) setDeviceControlsBusy(false);
+    }
+  }
+
+  function clearDeviceArea(): void {
+    deviceListGeneration += 1;
+    deviceNotice = null;
+    setDevicesError(null);
+    setDeviceControlsBusy(false);
+    devicesList.replaceChildren();
+    devicesEmpty.hidden = true;
+    renderDeviceNotice();
+  }
+
+  function resetDeviceConfirm(): void {
+    deviceConfirmAction = null;
+    deviceConfirmDevice = null;
+    deviceActionGeneration += 1;
+    deviceActionBusy = false;
+    deviceConfirmError.textContent = "";
+    deviceConfirmError.hidden = true;
+    deviceConfirmSubmit.disabled = false;
+    deviceConfirmCancel.disabled = false;
+  }
+
+  function closeDeviceConfirm(): void {
+    resetDeviceConfirm();
+    if (deviceConfirmDialog.open) deviceConfirmDialog.close();
+  }
+
+  function openDeviceConfirm(action: DeviceConfirmAction, device: SyncDevice | null = null): void {
+    if (!connectedMfaDevice) return;
+    resetDeviceConfirm();
+    deviceConfirmAction = action;
+    deviceConfirmDevice = device;
+    deviceNotice = null;
+    renderDeviceNotice();
+    setDevicesError(null);
+    showAccountNote(null);
+    let title = "Revoke device?";
+    let message = "";
+    let submitLabel = "Revoke device";
+    if (action === "revoke" && device) {
+      const name = device.name.trim() || "Sync device";
+      message = `Revoke access for “${name}”? That computer will need to sign in with MFA again before it can sync. Your synced data and the encrypted file at the sync location are not deleted.`;
+    } else if (action === "revokeOthers") {
+      title = "Sign out other devices?";
+      message = "Sign out every other device on this account? Only this computer stays signed in. Other computers will need to sign in with MFA again before they can sync; no synced data is deleted.";
+      submitLabel = "Sign out other devices";
+    } else if (action === "logout") {
+      title = "Sign out this device?";
+      message = "Sign out this computer and disconnect sync? Its device authorization is revoked, sync stops on this computer, and its sync key is removed. Devices, saved logins, AI agent settings, and workspace settings stay on this computer, and the encrypted file at the sync location is left alone. To sync here again, set up sync and sign in with MFA.";
+      submitLabel = "Sign out and disconnect";
+    } else {
+      return;
+    }
+    deviceConfirmTitle.textContent = title;
+    deviceConfirmMessage.textContent = message;
+    deviceConfirmSubmit.textContent = submitLabel;
+    if (!deviceConfirmDialog.open) deviceConfirmDialog.showModal();
+  }
+
+  function showMfaManageError(message: string | null): void {
+    if (message) {
+      mfaManageError.textContent = message;
+      mfaManageError.hidden = false;
+    } else {
+      mfaManageError.textContent = "";
+      mfaManageError.hidden = true;
+    }
+  }
+
+  function updateMfaManageCodeLabel(): void {
+    const recovery = mfaManageUseRecovery.checked;
+    mfaManageCodeLabel.textContent = recovery ? "MFA recovery code" : "Authentication code";
+    mfaManageCode.placeholder = recovery ? "Recovery code" : "6-digit code";
+  }
+
+  function resetMfaManageTransient(): void {
+    mfaManageGeneration += 1;
+    mfaManageBusy = false;
+    mfaManageAccountKey.value = "";
+    mfaManageCode.value = "";
+    mfaManageUseRecovery.checked = false;
+    updateMfaManageCodeLabel();
+    mfaManageRecoveryCodes.textContent = "";
+    mfaManageCodesIntro.textContent = "";
+    mfaManageCodesAck.checked = false;
+    mfaManageDone.disabled = true;
+    mfaManageConfirmStep.hidden = false;
+    mfaManageCodesStep.hidden = true;
+    mfaManageCancel.hidden = false;
+    mfaManageSubmit.disabled = false;
+    showMfaManageError(null);
+  }
+
+  function closeMfaManage(): void {
+    resetMfaManageTransient();
+    if (mfaManageDialog.open) mfaManageDialog.close();
+  }
+
+  function openMfaManage(mode: MfaManageMode): void {
+    if (!connectedMfaDevice) return;
+    resetMfaManageTransient();
+    mfaManageMode = mode;
+    showAccountNote(null);
+    if (mode === "regenerate") {
+      mfaManageTitle.textContent = "Regenerate MFA recovery codes";
+      mfaManageIntro.textContent = "Enter your account key and a fresh authenticator code (or an MFA recovery code). Regenerating immediately invalidates every earlier MFA recovery code. The ten new codes are shown once and are not stored by this app or the server.";
+      mfaManageSubmit.textContent = "Regenerate recovery codes";
+      mfaManageSubmit.className = "button primary";
+    } else {
+      mfaManageTitle.textContent = "Turn off MFA";
+      mfaManageIntro.textContent = "Enter your account key and a fresh authenticator code (or an MFA recovery code). Turning off MFA immediately invalidates your authenticator, every MFA recovery code, all pending enrollments, and signs out every device including this computer. This computer also disconnects from sync. Your synced data and the encrypted file at the sync location are not deleted. To sync here again, set up sync with your account key.";
+      mfaManageSubmit.textContent = "Turn off MFA";
+      mfaManageSubmit.className = "button danger";
+    }
+    if (!mfaManageDialog.open) mfaManageDialog.showModal();
+    mfaManageAccountKey.focus?.();
+  }
+
+  function showAccountMessage(message: string): void {
+    showAccountNote(message);
+  }
+
+  function showMfaManageCodes(codes: string[]): void {
+    mfaManageTitle.textContent = "Save your new recovery codes";
+    mfaManageCodesIntro.textContent = "These are your new MFA recovery codes. Every earlier MFA recovery code no longer works.";
+    mfaManageRecoveryCodes.textContent = codes.join("\n");
+    mfaManageCodesAck.checked = false;
+    mfaManageDone.disabled = true;
+    mfaManageConfirmStep.hidden = true;
+    mfaManageCodesStep.hidden = false;
+    mfaManageCancel.hidden = true;
+    mfaManageAccountKey.value = "";
+    mfaManageCode.value = "";
+    mfaManageUseRecovery.checked = false;
+    updateMfaManageCodeLabel();
+  }
 
   function showMfaError(message: string | null): void {
     if (message) {
@@ -459,16 +808,37 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
       summary.textContent = syncStatusSummary(status).join("\n");
       connectedHostedRelay =
         status.provider === "relay" && isHostedRelayUrl(status.target);
+      connectedMfaDevice = connectedHostedRelay && status.mfaDeviceToken === true;
       mfaStatusSetupButton.hidden = !connectedHostedRelay;
+      accountArea.hidden = !connectedMfaDevice;
       if (!connectedHostedRelay) {
+        mfaStatusNote.textContent = "";
+        mfaStatusNote.hidden = true;
+        clearDeviceArea();
+        closeDeviceConfirm();
+        closeMfaManage();
+      } else if (!connectedMfaDevice) {
+        clearDeviceArea();
+        closeDeviceConfirm();
+        closeMfaManage();
+        if (mfaStatusNote.hidden || !mfaStatusNote.textContent) {
+          mfaStatusNote.textContent = LEGACY_ACCOUNT_NOTE;
+          mfaStatusNote.hidden = false;
+        }
+      } else if (mfaStatusNote.textContent === LEGACY_ACCOUNT_NOTE) {
         mfaStatusNote.textContent = "";
         mfaStatusNote.hidden = true;
       }
     } else {
       connectedHostedRelay = false;
+      connectedMfaDevice = false;
       mfaStatusSetupButton.hidden = true;
       mfaStatusNote.textContent = "";
       mfaStatusNote.hidden = true;
+      accountArea.hidden = true;
+      clearDeviceArea();
+      closeDeviceConfirm();
+      closeMfaManage();
     }
   }
 
@@ -495,6 +865,7 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
       lastRefreshError = null;
       showError(null);
       renderStatus(status);
+      if (connectedMfaDevice) await loadDevices();
       return status;
     } catch (reason) {
       lastRefreshError = errorMessage(reason);
@@ -730,6 +1101,163 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
   mfaDialog.addEventListener("cancel", (event) => {
     event.preventDefault();
     cancelMfaFlow();
+  });
+
+  devicesRefresh.addEventListener("click", async () => {
+    if (deviceListBusy) return;
+    deviceNotice = null;
+    showAccountNote(null);
+    renderDeviceNotice();
+    await loadDevices();
+  });
+  revokeOthersButton.addEventListener("click", () => {
+    openDeviceConfirm("revokeOthers");
+  });
+  logoutButton.addEventListener("click", () => {
+    openDeviceConfirm("logout");
+  });
+  deviceConfirmCancel.addEventListener("click", () => {
+    closeDeviceConfirm();
+  });
+  deviceConfirmDialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeDeviceConfirm();
+  });
+
+  deviceConfirmSubmit.addEventListener("click", async () => {
+    if (!connectedMfaDevice || !deviceConfirmAction || deviceActionBusy) return;
+    const action = deviceConfirmAction;
+    const device = deviceConfirmDevice;
+    if (action === "revoke" && !device) return;
+    const request: SyncDevicesRequest = action === "revoke"
+      ? { action: "revoke", deviceId: device!.deviceId }
+      : { action };
+    const generation = deviceActionGeneration;
+    deviceActionBusy = true;
+    deviceConfirmSubmit.disabled = true;
+    deviceConfirmCancel.disabled = true;
+    deviceConfirmError.textContent = "";
+    deviceConfirmError.hidden = true;
+    try {
+      const result = await deps.syncDevices(request);
+      if (generation !== deviceActionGeneration) {
+        // The confirmation was cancelled or superseded while the request was
+        // in flight. Converge on server state without surfacing stale UI.
+        await refresh();
+        if (action === "logout") deps.onSyncApplied?.();
+        return;
+      }
+      let message: string;
+      if (action === "revokeOthers") {
+        const revoked = expectRevokedCount(result);
+        message = revoked === 0
+          ? "No other devices were signed in."
+          : `Signed out ${revoked} other ${revoked === 1 ? "device" : "devices"}.`;
+      } else {
+        expectOk(result);
+        message = action === "revoke"
+          ? `Access for “${device!.name.trim() || "Sync device"}” was revoked.`
+          : "This device was signed out and disconnected from sync. Set up sync again to reconnect.";
+      }
+      deviceConfirmDialog.close();
+      resetDeviceConfirm();
+      if (action === "logout") {
+        clearAuthorization();
+        showAccountMessage(message);
+      } else {
+        deviceNotice = message;
+      }
+      await refresh();
+      if (action === "logout") deps.onSyncApplied?.();
+    } catch (reason) {
+      if (generation !== deviceActionGeneration) return;
+      deviceActionBusy = false;
+      deviceConfirmSubmit.disabled = false;
+      deviceConfirmCancel.disabled = false;
+      deviceConfirmError.textContent = errorMessage(reason);
+      deviceConfirmError.hidden = false;
+    }
+  });
+
+  mfaRegenerateButton.addEventListener("click", () => {
+    openMfaManage("regenerate");
+  });
+  mfaDisableButton.addEventListener("click", () => {
+    openMfaManage("disable");
+  });
+  mfaManageUseRecovery.addEventListener("change", updateMfaManageCodeLabel);
+  mfaManageCodesAck.addEventListener("change", () => {
+    mfaManageDone.disabled = !mfaManageCodesAck.checked;
+  });
+  mfaManageCancel.addEventListener("click", () => {
+    closeMfaManage();
+  });
+  mfaManageDialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    // When replacement codes are on screen, do not discard them on Escape.
+    if (!mfaManageCodesStep.hidden) return;
+    closeMfaManage();
+  });
+  mfaManageDone.addEventListener("click", () => {
+    if (mfaManageCodesStep.hidden || !mfaManageCodesAck.checked) return;
+    closeMfaManage();
+    showAccountMessage("MFA recovery codes regenerated. Earlier MFA recovery codes no longer work.");
+  });
+  mfaManageSubmit.addEventListener("click", async () => {
+    if (!connectedMfaDevice || mfaManageBusy || !mfaManageCodesStep.hidden) return;
+    const key = mfaManageAccountKey.value.trim();
+    if (!key) {
+      showMfaManageError("Enter the account key.");
+      return;
+    }
+    const kind = mfaManageUseRecovery.checked ? "recovery" : "totp";
+    const code = mfaManageCode.value.trim();
+    if (!code) {
+      showMfaManageError(kind === "recovery" ? "Enter an MFA recovery code." : "Enter the authentication code.");
+      return;
+    }
+    if (kind === "totp" && !/^[0-9]{6}$/.test(code)) {
+      showMfaManageError("Enter the 6-digit code from your authenticator app.");
+      return;
+    }
+    showMfaManageError(null);
+    const mode = mfaManageMode;
+    const generation = mfaManageGeneration;
+    mfaManageBusy = true;
+    mfaManageSubmit.disabled = true;
+    try {
+      const result = await deps.syncDevices({ action: mode, accountKey: key, code, kind });
+      if (generation !== mfaManageGeneration) {
+        // Cancelled or superseded while in flight. Never show late recovery
+        // codes, but reflect a completed disable because the device was
+        // disconnected locally by the backend.
+        if (mode === "disable" && isOkResult(result)) {
+          clearAuthorization();
+          showAccountMessage("MFA is off and every device was signed out. This computer has been disconnected from sync. To sync here again, set up sync with your account key.");
+          await refresh();
+          deps.onSyncApplied?.();
+        }
+        return;
+      }
+      mfaManageBusy = false;
+      mfaManageSubmit.disabled = false;
+      if (mode === "regenerate") {
+        const codes = expectRecoveryCodes(result);
+        showMfaManageCodes(codes);
+      } else {
+        expectOk(result);
+        clearAuthorization();
+        closeMfaManage();
+        showAccountMessage("MFA is off and every device was signed out. This computer has been disconnected from sync. To sync here again, set up sync with your account key.");
+        await refresh();
+        deps.onSyncApplied?.();
+      }
+    } catch (reason) {
+      if (generation !== mfaManageGeneration) return;
+      mfaManageBusy = false;
+      mfaManageSubmit.disabled = false;
+      showMfaManageError(errorMessage(reason));
+    }
   });
 
   setupForm.addEventListener("submit", async (event) => {

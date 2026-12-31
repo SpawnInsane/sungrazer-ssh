@@ -931,6 +931,7 @@
               </header>
               <div class="settings-pane-body">
                 <p id="sync-setup-error" class="form-error" role="alert" hidden></p>
+                <p id="sync-account-note" class="settings-note" role="status" hidden></p>
 
                 <div id="sync-status-area" hidden>
                   <p id="sync-status-summary" class="sync-status-summary" role="status"></p>
@@ -941,6 +942,33 @@
                   </div>
                   <p class="settings-note" id="sync-mfa-status-note" hidden></p>
                   <p class="settings-note">Devices, saved logins, AI agent settings, and workspace settings stay on this computer after disconnecting; only syncing stops. The encrypted file at the sync location is left alone.</p>
+
+                  <section id="sync-account-area" class="sync-account-area" aria-label="Sungrazer Sync account" hidden>
+                    <div class="sync-account-section" aria-labelledby="sync-devices-heading">
+                      <div class="sync-section-header">
+                        <h4 id="sync-devices-heading">Signed-in devices</h4>
+                        <button type="button" class="button small secondary" id="sync-devices-refresh">Refresh</button>
+                      </div>
+                      <p class="settings-note">Computers authorized to sync with this Sungrazer Sync account. Revoking a device or signing out stops it from syncing; the encrypted file at the sync location and data already on that computer are not deleted.</p>
+                      <p id="sync-devices-status" class="settings-note" role="status" hidden></p>
+                      <p id="sync-devices-error" class="form-error" role="alert" hidden></p>
+                      <ul id="sync-devices-list" class="sync-devices-list" aria-label="Signed-in devices"></ul>
+                      <p id="sync-devices-empty" class="settings-note" hidden>No signed-in devices were found for this account.</p>
+                      <div class="inline-controls sync-device-actions">
+                        <button type="button" class="button secondary" id="sync-revoke-others">Sign out other devices</button>
+                        <button type="button" class="button danger" id="sync-logout-this-device">Sign out this device</button>
+                      </div>
+                    </div>
+                    <div class="sync-account-section" aria-labelledby="sync-mfa-management-heading">
+                      <h4 id="sync-mfa-management-heading">Two-factor authentication</h4>
+                      <p class="settings-note">Regenerate MFA recovery codes or turn off MFA for this account. Both need your account key and a fresh authenticator code or MFA recovery code. MFA recovery codes only sign a computer in when your authenticator app is unavailable, and each works once. They are different from the sync recovery code, which wraps the sync key and is needed to recover encrypted workspace data.</p>
+                      <p class="settings-note">Lost the account key? Enter your checkout email at <code>https://sync.sungrazer.dev/recover.html</code> to request a one-time recovery link; issuing a new key stops the old one from working.</p>
+                      <div class="inline-controls">
+                        <button type="button" class="button secondary" id="sync-mfa-regenerate">Regenerate recovery codes</button>
+                        <button type="button" class="button danger" id="sync-mfa-disable">Turn off MFA</button>
+                      </div>
+                    </div>
+                  </section>
                 </div>
 
                 <form id="sync-setup-form" class="dialog-fields sync-form">
@@ -1531,6 +1559,44 @@
       </div>
       <footer class="dialog-footer"><div class="dialog-actions">
         <button type="button" class="button secondary" id="sync-mfa-cancel">Cancel</button>
+      </div></footer>
+    </dialog>
+    <dialog id="sync-device-confirm-dialog" aria-labelledby="sync-device-confirm-title">
+      <header class="dialog-header"><h2 id="sync-device-confirm-title">Revoke device?</h2></header>
+      <div class="dialog-fields">
+        <p id="sync-device-confirm-message"></p>
+        <p id="sync-device-confirm-error" class="form-error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" id="sync-device-confirm-cancel">Cancel</button>
+        <button type="button" class="button danger" id="sync-device-confirm-submit">Revoke device</button>
+      </div></footer>
+    </dialog>
+    <dialog id="sync-mfa-manage-dialog" class="sync-mfa-dialog" aria-labelledby="sync-mfa-manage-title">
+      <header class="dialog-header"><h2 id="sync-mfa-manage-title">Regenerate MFA recovery codes</h2></header>
+      <div class="dialog-fields">
+        <p id="sync-mfa-manage-error" class="form-error" role="alert" hidden></p>
+        <div id="sync-mfa-manage-confirm-step" class="sync-mfa-step">
+          <p id="sync-mfa-manage-intro"></p>
+          <label>Account key<input id="sync-mfa-manage-account-key" type="password" autocomplete="off" spellcheck="false"></label>
+          <label><span id="sync-mfa-manage-code-label">Authentication code</span><input id="sync-mfa-manage-code" type="text" autocomplete="one-time-code" spellcheck="false"></label>
+          <label class="checkbox-line"><input type="checkbox" id="sync-mfa-manage-use-recovery"> Use an MFA recovery code instead</label>
+          <div class="inline-controls">
+            <button type="button" class="button primary" id="sync-mfa-manage-submit">Regenerate recovery codes</button>
+          </div>
+        </div>
+        <div id="sync-mfa-manage-codes-step" class="sync-mfa-step" hidden>
+          <p id="sync-mfa-manage-codes-intro"></p>
+          <pre id="sync-mfa-manage-recovery-codes" class="sync-mfa-recovery-codes" aria-label="New MFA recovery codes"></pre>
+          <p class="settings-note">These codes are shown once and are not stored by the app or the server.</p>
+          <label class="checkbox-line"><input type="checkbox" id="sync-mfa-manage-codes-ack"> I have saved these new recovery codes</label>
+          <div class="inline-controls">
+            <button type="button" class="button primary" id="sync-mfa-manage-done" disabled>Done</button>
+          </div>
+        </div>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" id="sync-mfa-manage-cancel">Cancel</button>
       </div></footer>
     </dialog>
     <script type="module" src="/src/main.ts"></script>

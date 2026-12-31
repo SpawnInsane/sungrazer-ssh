@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   assembleSyncSetup,
   bindSyncSettings,
+  formatSyncDeviceDate,
   syncProviderFieldIds,
   syncProviderLabel,
   syncProviderTag,
@@ -12,7 +13,13 @@ import {
   type SyncFormValues,
   type SyncSettingsDeps,
 } from "./sync-settings";
-import type { SyncMfaRequest, SyncMfaResponse, SyncStatus } from "./desktop";
+import type {
+  SyncDevicesRequest,
+  SyncDevicesResponse,
+  SyncMfaRequest,
+  SyncMfaResponse,
+  SyncStatus,
+} from "./desktop";
 
 const base: SyncFormValues = {
   provider: "folder",
@@ -234,6 +241,7 @@ describe("sync settings helpers", () => {
       deviceName: "",
       includeCredentials: false,
       includeAgent: false,
+      mfaDeviceToken: false,
       lastSyncAt: null,
       lastResult: null,
     };
@@ -247,6 +255,7 @@ describe("sync settings helpers", () => {
       deviceName: "Laptop",
       includeCredentials: true,
       includeAgent: true,
+      mfaDeviceToken: true,
       lastSyncAt: "2026-01-02T03:04:05Z",
       lastResult: "Synced: 2 pulled, 1 pushed",
     };
@@ -358,6 +367,39 @@ const syncElementIds = [
   "sync-mfa-recovery-ack",
   "sync-mfa-recovery-done",
   "sync-mfa-cancel",
+  "sync-account-note",
+  "sync-account-area",
+  "sync-devices-refresh",
+  "sync-devices-status",
+  "sync-devices-error",
+  "sync-devices-list",
+  "sync-devices-empty",
+  "sync-revoke-others",
+  "sync-logout-this-device",
+  "sync-device-confirm-dialog",
+  "sync-device-confirm-title",
+  "sync-device-confirm-message",
+  "sync-device-confirm-error",
+  "sync-device-confirm-cancel",
+  "sync-device-confirm-submit",
+  "sync-mfa-regenerate",
+  "sync-mfa-disable",
+  "sync-mfa-manage-dialog",
+  "sync-mfa-manage-title",
+  "sync-mfa-manage-error",
+  "sync-mfa-manage-confirm-step",
+  "sync-mfa-manage-intro",
+  "sync-mfa-manage-account-key",
+  "sync-mfa-manage-code-label",
+  "sync-mfa-manage-code",
+  "sync-mfa-manage-use-recovery",
+  "sync-mfa-manage-submit",
+  "sync-mfa-manage-codes-step",
+  "sync-mfa-manage-codes-intro",
+  "sync-mfa-manage-recovery-codes",
+  "sync-mfa-manage-codes-ack",
+  "sync-mfa-manage-done",
+  "sync-mfa-manage-cancel",
 ];
 
 class FakeElement {
@@ -368,6 +410,13 @@ class FakeElement {
   open = false;
   disabled = false;
   innerHTML = "";
+  className = "";
+  placeholder = "";
+  type = "";
+  tagName = "div";
+  dataset: Record<string, string> = {};
+  attributes = new Map<string, string>();
+  children: FakeElement[] = [];
   listeners = new Map<string, Array<(event: unknown) => unknown>>();
 
   constructor(readonly id: string) {}
@@ -383,6 +432,24 @@ class FakeElement {
       await handler(event);
     }
   }
+
+  append(...nodes: FakeElement[]): void {
+    this.children.push(...nodes);
+  }
+
+  replaceChildren(...nodes: FakeElement[]): void {
+    this.children = [...nodes];
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attributes.set(name, value);
+  }
+
+  removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
+  focus(): void {}
 
   showModal(): void {
     this.open = true;
@@ -403,11 +470,20 @@ function installSyncDom(omitId?: string): Map<string, FakeElement> {
   elements.get("sync-action-create")!.checked = true;
   (globalThis as unknown as { document: unknown }).document = {
     getElementById: (id: string) => elements.get(id) ?? null,
+    createElement: (tag: string) => {
+      const element = new FakeElement("");
+      element.tagName = tag.toLowerCase();
+      return element;
+    },
   };
   return elements;
 }
 
-function status(configured: boolean, provider: SyncStatus["provider"] = configured ? "folder" : null): SyncStatus {
+function status(
+  configured: boolean,
+  provider: SyncStatus["provider"] = configured ? "folder" : null,
+  mfaDeviceToken = provider === "relay",
+): SyncStatus {
   const target =
     provider === "relay" ? "https://sync.sungrazer.dev" : "/home/me/Sync";
   return {
@@ -418,6 +494,7 @@ function status(configured: boolean, provider: SyncStatus["provider"] = configur
     deviceName: configured ? "Laptop" : "",
     includeCredentials: false,
     includeAgent: false,
+    mfaDeviceToken,
     lastSyncAt: null,
     lastResult: null,
   };
@@ -436,6 +513,16 @@ function testDeps(overrides: Partial<SyncSettingsDeps> = {}): SyncSettingsDeps {
     syncNow: async () => ({ status: status(true), pulled: 0, pushed: 0, conflicts: 0 }),
     syncDisconnect: async () => status(false),
     syncMfa: async () => ({ enrollmentId: "enrollment-default" }),
+    syncDevices: async (request): Promise<SyncDevicesResponse> => {
+      switch (request.action) {
+        case "list": return { devices: [] };
+        case "revoke":
+        case "logout":
+        case "disable": return { ok: true };
+        case "revokeOthers": return { revoked: 0 };
+        case "regenerate": return { recoveryCodes: ["NEW-0001", "NEW-0002"] };
+      }
+    },
     renderMfaQr: async (uri) => `<svg data-uri="${uri}"></svg>`,
     ...overrides,
   };
@@ -445,6 +532,50 @@ function fillCreateForm(elements: Map<string, FakeElement>): void {
   elements.get("sync-folder")!.value = "/home/me/Sync";
   elements.get("sync-passphrase")!.value = "correct horse battery";
   elements.get("sync-passphrase-confirm")!.value = "correct horse battery";
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function trackSensitiveWrites(run: (writes: string[]) => Promise<void>): Promise<string[]> {
+  const writes: string[] = [];
+  const originalLocalStorage = (globalThis as unknown as { localStorage?: unknown }).localStorage;
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  (globalThis as unknown as { localStorage: unknown }).localStorage = {
+    setItem: (key: string) => { writes.push(key); },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      clipboard: { writeText: (text: string) => { writes.push(text); return Promise.resolve(); } },
+    },
+  });
+  try {
+    await run(writes);
+    return writes;
+  } finally {
+    (globalThis as unknown as { localStorage?: unknown }).localStorage = originalLocalStorage;
+    if (navigatorDescriptor) Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
+    else delete (globalThis as unknown as { navigator?: unknown }).navigator;
+  }
+}
+
+function descendantText(element: FakeElement): string {
+  return [element.textContent, ...element.children.flatMap((child) => [descendantText(child)])].join(" ");
+}
+
+function descendantButtons(element: FakeElement): FakeElement[] {
+  return [
+    ...(element.tagName === "button" ? [element] : []),
+    ...element.children.flatMap((child) => descendantButtons(child)),
+  ];
 }
 
 function submitForm(elements: Map<string, FakeElement>): Promise<void> {
@@ -1076,5 +1207,534 @@ describe("sync settings binding", () => {
     }));
     await hostedSettings.refresh();
     expect(hostedElements.get("sync-mfa-status-setup")!.hidden).toBe(false);
+  });
+
+  function hostedDeps(
+    devicesRequests: SyncDevicesRequest[],
+    overrides: Partial<SyncSettingsDeps> = {},
+  ): SyncSettingsDeps {
+    return testDeps({
+      syncStatus: async () => status(true, "relay"),
+      renderMfaQr: async (uri) => `<svg data-uri="${uri}"></svg>`,
+      syncDevices: async (request): Promise<SyncDevicesResponse> => {
+        devicesRequests.push(request);
+        switch (request.action) {
+          case "list":
+            return {
+              devices: [
+                {
+                  deviceId: "dev-current",
+                  name: "Demo Laptop",
+                  current: true,
+                  createdAt: 1_767_225_600_000,
+                  expiresAt: 1_798_761_600_000,
+                },
+                {
+                  deviceId: "dev-other",
+                  name: "Demo Desktop",
+                  current: false,
+                  createdAt: 1_767_312_000_000,
+                  expiresAt: 1_798_848_000_000,
+                },
+              ],
+            };
+          case "revoke":
+          case "logout":
+          case "disable":
+            return { ok: true };
+          case "revokeOthers":
+            return { revoked: 2 };
+          case "regenerate":
+            return {
+              recoveryCodes: Array.from(
+                { length: 10 },
+                (_, index) => `NEW-${String(index + 1).padStart(4, "0")}`,
+              ),
+            };
+        }
+      },
+      ...overrides,
+    });
+  }
+
+  async function connectedHosted(
+    devicesRequests: SyncDevicesRequest[],
+    overrides: Partial<SyncSettingsDeps> = {},
+  ): Promise<{ elements: Map<string, FakeElement>; handle: ReturnType<typeof bindSyncSettings> }> {
+    const elements = installSyncDom();
+    const handle = bindSyncSettings(hostedDeps(devicesRequests, overrides));
+    await handle.refresh();
+    return { elements, handle };
+  }
+
+  it("lists signed-in devices only for a connected hosted relay", async () => {
+    const requests: SyncDevicesRequest[] = [];
+    const { elements } = await connectedHosted(requests);
+    expect(requests).toEqual([{ action: "list" }]);
+    expect(elements.get("sync-account-area")!.hidden).toBe(false);
+    expect(elements.get("sync-mfa-regenerate")!.hidden).toBe(false);
+    expect(elements.get("sync-mfa-disable")!.hidden).toBe(false);
+    const rows = elements.get("sync-devices-list")!.children;
+    expect(rows).toHaveLength(2);
+    expect(descendantText(rows[0])).toContain("Demo Laptop");
+    expect(descendantText(rows[0])).toContain("This device");
+    expect(descendantButtons(rows[0])).toHaveLength(0);
+    expect(descendantText(rows[0])).toContain("Authorized");
+    expect(descendantText(rows[0])).toContain(formatSyncDeviceDate(1_767_225_600_000));
+    expect(descendantText(rows[1])).toContain("Demo Desktop");
+    expect(descendantText(rows[1])).not.toContain("This device");
+    expect(descendantButtons(rows[1])).toHaveLength(1);
+    expect(descendantButtons(rows[1])[0].textContent).toBe("Revoke");
+
+    const folderElements = installSyncDom();
+    const folderRequests: SyncDevicesRequest[] = [];
+    const folder = bindSyncSettings(testDeps({
+      syncStatus: async () => status(true, "folder"),
+      syncDevices: async (request) => {
+        folderRequests.push(request);
+        return { devices: [] };
+      },
+    }));
+    await folder.refresh();
+    expect(folderRequests).toEqual([]);
+    expect(folderElements.get("sync-account-area")!.hidden).toBe(true);
+  });
+
+  it("hides device management and does not send the account key for a legacy hosted connection", async () => {
+    const requests: SyncDevicesRequest[] = [];
+    const elements = installSyncDom();
+    const handle = bindSyncSettings(testDeps({
+      syncStatus: async () => status(true, "relay", false),
+      syncDevices: async (request) => {
+        requests.push(request);
+        return { devices: [] };
+      },
+    }));
+    await handle.refresh();
+    expect(requests).toEqual([]);
+    expect(elements.get("sync-account-area")!.hidden).toBe(true);
+    expect(elements.get("sync-mfa-status-setup")!.hidden).toBe(false);
+    expect(elements.get("sync-mfa-status-note")!.hidden).toBe(false);
+    expect(elements.get("sync-mfa-status-note")!.textContent).toContain("account key");
+    await elements.get("sync-logout-this-device")!.dispatch("click");
+    expect(elements.get("sync-device-confirm-dialog")!.open).toBe(false);
+    expect(requests).toEqual([]);
+    elements.get("sync-devices-refresh")!.dispatch("click");
+    expect(requests).toEqual([]);
+  });
+
+  it("confirms device revocation, refreshes status and list, and cancels without requesting", async () => {
+    const requests: SyncDevicesRequest[] = [];
+    let statusReads = 0;
+    const { elements } = await connectedHosted(requests, {
+      syncStatus: async () => {
+        statusReads += 1;
+        return status(true, "relay");
+      },
+    });
+    const beforeStatusReads = statusReads;
+    const otherRow = elements.get("sync-devices-list")!.children[1];
+    await descendantButtons(otherRow)[0].dispatch("click");
+    const dialog = elements.get("sync-device-confirm-dialog")!;
+    expect(dialog.open).toBe(true);
+    expect(elements.get("sync-device-confirm-title")!.textContent).toBe("Revoke device?");
+    expect(elements.get("sync-device-confirm-message")!.textContent).toContain("Demo Desktop");
+    expect(elements.get("sync-device-confirm-message")!.textContent).toContain("not deleted");
+    expect(elements.get("sync-device-confirm-submit")!.textContent).toBe("Revoke device");
+
+    await elements.get("sync-device-confirm-cancel")!.dispatch("click");
+    expect(dialog.open).toBe(false);
+    expect(requests).toEqual([{ action: "list" }]);
+
+    await descendantButtons(elements.get("sync-devices-list")!.children[1])[0].dispatch("click");
+    await elements.get("sync-device-confirm-submit")!.dispatch("click");
+    expect(requests).toEqual([
+      { action: "list" },
+      { action: "revoke", deviceId: "dev-other" },
+      { action: "list" },
+    ]);
+    expect(dialog.open).toBe(false);
+    expect(statusReads).toBe(beforeStatusReads + 1);
+    expect(elements.get("sync-devices-status")!.hidden).toBe(false);
+    expect(elements.get("sync-devices-status")!.textContent).toContain("Demo Desktop");
+    expect(elements.get("sync-devices-status")!.textContent).toContain("revoked");
+  });
+
+  it("confirms signing out other devices and shows the revoked count", async () => {
+    const requests: SyncDevicesRequest[] = [];
+    const { elements } = await connectedHosted(requests);
+    await elements.get("sync-revoke-others")!.dispatch("click");
+    expect(elements.get("sync-device-confirm-title")!.textContent).toBe("Sign out other devices?");
+    expect(elements.get("sync-device-confirm-message")!.textContent).toContain("every other device");
+    expect(elements.get("sync-device-confirm-submit")!.textContent).toBe("Sign out other devices");
+    await elements.get("sync-device-confirm-submit")!.dispatch("click");
+    expect(requests).toEqual([
+      { action: "list" },
+      { action: "revokeOthers" },
+      { action: "list" },
+    ]);
+    expect(elements.get("sync-devices-status")!.textContent).toBe("Signed out 2 other devices.");
+  });
+
+  it("signs out this device, disconnects local setup, explains reconnect and notifies sync applied", async () => {
+    const requests: SyncDevicesRequest[] = [];
+    let connected = true;
+    let applied = 0;
+    const { elements } = await connectedHosted(requests, {
+      syncStatus: async () => status(connected, connected ? "relay" : null),
+      syncDevices: async (request) => {
+        requests.push(request);
+        if (request.action === "list") {
+          return {
+            devices: [{ deviceId: "dev-current", name: "Demo Laptop", current: true, createdAt: 1, expiresAt: 2 }],
+          };
+        }
+        if (request.action === "logout") {
+          connected = false;
+          return { ok: true };
+        }
+        throw new Error(`unexpected ${request.action}`);
+      },
+      onSyncApplied: () => { applied += 1; },
+    });
+    await elements.get("sync-logout-this-device")!.dispatch("click");
+    expect(elements.get("sync-device-confirm-title")!.textContent).toBe("Sign out this device?");
+    const message = elements.get("sync-device-confirm-message")!.textContent;
+    expect(message).toContain("revoked");
+    expect(message).toContain("left alone");
+    expect(message).toContain("sign in with MFA");
+    expect(elements.get("sync-device-confirm-submit")!.textContent).toBe("Sign out and disconnect");
+    await elements.get("sync-device-confirm-submit")!.dispatch("click");
+    expect(requests).toEqual([{ action: "list" }, { action: "logout" }]);
+    expect(elements.get("sync-device-confirm-dialog")!.open).toBe(false);
+    expect(elements.get("sync-status-area")!.hidden).toBe(true);
+    expect(elements.get("sync-setup-form")!.hidden).toBe(false);
+    expect(elements.get("sync-account-area")!.hidden).toBe(true);
+    expect(elements.get("sync-account-note")!.hidden).toBe(false);
+    expect(elements.get("sync-account-note")!.textContent).toContain("signed out and disconnected");
+    expect(elements.get("sync-account-note")!.textContent).toContain("Set up sync again");
+    expect(applied).toBe(1);
+  });
+
+  it("ignores a cancelled device confirmation's late response and stale device lists", async () => {
+    const requests: SyncDevicesRequest[] = [];
+    const revoke = deferred<SyncDevicesResponse>();
+    const firstList = deferred<SyncDevicesResponse>();
+    let listCalls = 0;
+    let statusCalls = 0;
+    const elements = installSyncDom();
+    const handle = bindSyncSettings(testDeps({
+      syncStatus: async () => {
+        statusCalls += 1;
+        return statusCalls === 1 ? status(true, "relay") : status(true, "folder");
+      },
+      syncDevices: async (request) => {
+        requests.push(request);
+        if (request.action === "list") {
+          listCalls += 1;
+          if (listCalls === 1) return firstList.promise;
+          return { devices: [] };
+        }
+        if (request.action === "revoke") return revoke.promise;
+        return { ok: true };
+      },
+    }));
+    const firstRefresh = handle.refresh();
+    await Promise.resolve();
+    await Promise.resolve();
+    const secondRefresh = handle.refresh();
+    await secondRefresh;
+    expect(elements.get("sync-account-area")!.hidden).toBe(true);
+    firstList.resolve({
+      devices: [{ deviceId: "stale", name: "Stale Laptop", current: false, createdAt: 1, expiresAt: 2 }],
+    });
+    await firstRefresh;
+    expect(elements.get("sync-devices-list")!.children).toHaveLength(0);
+    expect(elements.get("sync-devices-error")!.hidden).toBe(true);
+
+    const requestsTwo: SyncDevicesRequest[] = [];
+    const { elements: connected } = await connectedHosted(requestsTwo, {
+      syncDevices: async (request) => {
+        requestsTwo.push(request);
+        if (request.action === "list") {
+          return { devices: [{ deviceId: "dev-other", name: "Other", current: false, createdAt: 1, expiresAt: 2 }] };
+        }
+        if (request.action === "revoke") return revoke.promise;
+        return { ok: true };
+      },
+    });
+    const row = connected.get("sync-devices-list")!.children[0];
+    await descendantButtons(row)[0].dispatch("click");
+    const pending = connected.get("sync-device-confirm-submit")!.dispatch("click");
+    connected.get("sync-device-confirm-dialog")!.dispatch("cancel", { preventDefault() {} });
+    revoke.resolve({ ok: true });
+    await pending;
+    expect(connected.get("sync-device-confirm-dialog")!.open).toBe(false);
+    expect(connected.get("sync-devices-status")!.hidden).toBe(true);
+    expect(connected.get("sync-device-confirm-error")!.hidden).toBe(true);
+  });
+
+  it("reports malformed device list and mutation responses as unexpected", async () => {
+    const elements = installSyncDom();
+    const handle = bindSyncSettings(testDeps({
+      syncStatus: async () => status(true, "relay"),
+      syncDevices: async (request) => {
+        if (request.action === "list") {
+          return { devices: [{ deviceId: "", name: "Bad", current: true, createdAt: 1, expiresAt: 2 }] } as unknown as SyncDevicesResponse;
+        }
+        return { ok: false } as unknown as SyncDevicesResponse;
+      },
+    }));
+    await handle.refresh();
+    expect(elements.get("sync-devices-error")!.hidden).toBe(false);
+    expect(elements.get("sync-devices-error")!.textContent).toContain("unexpected response");
+
+    const secondRequests: SyncDevicesRequest[] = [];
+    const second = installSyncDom();
+    const secondHandle = bindSyncSettings(testDeps({
+      syncStatus: async () => status(true, "relay"),
+      syncDevices: async (request) => {
+        secondRequests.push(request);
+        if (request.action === "list") return { devices: [] };
+        return { ok: false } as unknown as SyncDevicesResponse;
+      },
+    }));
+    await secondHandle.refresh();
+    await second.get("sync-revoke-others")!.dispatch("click");
+    await second.get("sync-device-confirm-submit")!.dispatch("click");
+    expect(second.get("sync-device-confirm-dialog")!.open).toBe(true);
+    expect(second.get("sync-device-confirm-error")!.hidden).toBe(false);
+    expect(second.get("sync-device-confirm-error")!.textContent).toContain("unexpected response");
+  });
+
+  it("regenerates MFA recovery codes once with confirmation, fresh factor, ack and no clipboard or storage writes", async () => {
+    const requests: SyncDevicesRequest[] = [];
+    await trackSensitiveWrites(async (writes) => {
+      const { elements } = await connectedHosted(requests);
+      requests.length = 0;
+      await elements.get("sync-mfa-regenerate")!.dispatch("click");
+      const dialog = elements.get("sync-mfa-manage-dialog")!;
+      expect(dialog.open).toBe(true);
+      expect(elements.get("sync-mfa-manage-title")!.textContent).toBe("Regenerate MFA recovery codes");
+      const intro = elements.get("sync-mfa-manage-intro")!.textContent;
+      expect(intro).toContain("invalidates");
+      expect(intro).toContain("shown once");
+      expect(elements.get("sync-mfa-manage-submit")!.textContent).toBe("Regenerate recovery codes");
+
+      await elements.get("sync-mfa-manage-submit")!.dispatch("click");
+      expect(elements.get("sync-mfa-manage-error")!.textContent).toBe("Enter the account key.");
+      elements.get("sync-mfa-manage-account-key")!.value = "demo-account-key";
+      elements.get("sync-mfa-manage-code")!.value = "12";
+      await elements.get("sync-mfa-manage-submit")!.dispatch("click");
+      expect(elements.get("sync-mfa-manage-error")!.textContent).toContain("6-digit");
+      expect(requests).toEqual([]);
+
+      elements.get("sync-mfa-manage-code")!.value = "123456";
+      await elements.get("sync-mfa-manage-submit")!.dispatch("click");
+      expect(requests).toEqual([{
+        action: "regenerate",
+        accountKey: "demo-account-key",
+        code: "123456",
+        kind: "totp",
+      }]);
+      expect(elements.get("sync-mfa-manage-confirm-step")!.hidden).toBe(true);
+      expect(elements.get("sync-mfa-manage-codes-step")!.hidden).toBe(false);
+      expect(elements.get("sync-mfa-manage-title")!.textContent).toBe("Save your new recovery codes");
+      const codes = elements.get("sync-mfa-manage-recovery-codes")!.textContent;
+      expect(codes).toContain("NEW-0001");
+      expect(codes).toContain("NEW-0010");
+      expect(elements.get("sync-mfa-manage-codes-intro")!.textContent).toContain("earlier");
+      expect(elements.get("sync-mfa-manage-account-key")!.value).toBe("");
+      expect(elements.get("sync-mfa-manage-code")!.value).toBe("");
+      expect(elements.get("sync-mfa-manage-use-recovery")!.checked).toBe(false);
+      expect(elements.get("sync-mfa-manage-cancel")!.hidden).toBe(true);
+      expect(elements.get("sync-mfa-manage-done")!.disabled).toBe(true);
+
+      await elements.get("sync-mfa-manage-done")!.dispatch("click");
+      expect(dialog.open).toBe(true);
+      let prevented = false;
+      await dialog.dispatch("cancel", { preventDefault() { prevented = true; } });
+      expect(prevented).toBe(true);
+      expect(dialog.open).toBe(true);
+      expect(elements.get("sync-mfa-manage-recovery-codes")!.textContent).toContain("NEW-0001");
+
+      elements.get("sync-mfa-manage-codes-ack")!.checked = true;
+      await elements.get("sync-mfa-manage-codes-ack")!.dispatch("change");
+      expect(elements.get("sync-mfa-manage-done")!.disabled).toBe(false);
+      await elements.get("sync-mfa-manage-done")!.dispatch("click");
+      expect(dialog.open).toBe(false);
+      expect(elements.get("sync-mfa-manage-recovery-codes")!.textContent).toBe("");
+      expect(elements.get("sync-mfa-manage-codes-step")!.hidden).toBe(true);
+      expect(elements.get("sync-mfa-manage-confirm-step")!.hidden).toBe(false);
+      expect(elements.get("sync-account-note")!.hidden).toBe(false);
+      expect(elements.get("sync-account-note")!.textContent).toContain("regenerated");
+      expect(elements.get("sync-account-note")!.textContent).toContain("no longer work");
+      expect(writes).toEqual([]);
+    });
+  });
+
+  it("sends an MFA recovery code as kind recovery when regenerating and cancels cleanly", async () => {
+    const requests: SyncDevicesRequest[] = [];
+    const { elements } = await connectedHosted(requests);
+    requests.length = 0;
+    await elements.get("sync-mfa-regenerate")!.dispatch("click");
+    elements.get("sync-mfa-manage-account-key")!.value = " account-key ";
+    elements.get("sync-mfa-manage-use-recovery")!.checked = true;
+    await elements.get("sync-mfa-manage-use-recovery")!.dispatch("change");
+    expect(elements.get("sync-mfa-manage-code-label")!.textContent).toBe("MFA recovery code");
+    elements.get("sync-mfa-manage-code")!.value = " DEMO-RECOVERY ";
+    await elements.get("sync-mfa-manage-submit")!.dispatch("click");
+    expect(requests).toEqual([{
+      action: "regenerate",
+      accountKey: "account-key",
+      code: "DEMO-RECOVERY",
+      kind: "recovery",
+    }]);
+    await elements.get("sync-mfa-manage-done")!.dispatch("click");
+    elements.get("sync-mfa-manage-account-key")!.value = "leftover-key";
+    elements.get("sync-mfa-manage-code")!.value = "654321";
+    await elements.get("sync-mfa-manage-cancel")!.dispatch("click");
+    expect(elements.get("sync-mfa-manage-dialog")!.open).toBe(false);
+    expect(elements.get("sync-mfa-manage-account-key")!.value).toBe("");
+    expect(elements.get("sync-mfa-manage-code")!.value).toBe("");
+    expect(elements.get("sync-mfa-manage-recovery-codes")!.textContent).toBe("");
+    expect(requests).toHaveLength(1);
+  });
+
+  it("turns off MFA with fresh factor, disconnects local setup, explains reconnect with account key and notifies sync applied", async () => {
+    const requests: SyncDevicesRequest[] = [];
+    let connected = true;
+    let applied = 0;
+    await trackSensitiveWrites(async (writes) => {
+      const { elements } = await connectedHosted(requests, {
+        syncStatus: async () => status(connected, connected ? "relay" : null),
+        syncDevices: async (request) => {
+          requests.push(request);
+          if (request.action === "list") {
+            return { devices: [{ deviceId: "dev-current", name: "Demo Laptop", current: true, createdAt: 1, expiresAt: 2 }] };
+          }
+          if (request.action === "disable") {
+            connected = false;
+            return { ok: true };
+          }
+          throw new Error(`unexpected ${request.action}`);
+        },
+        onSyncApplied: () => { applied += 1; },
+      });
+      requests.length = 0;
+      await elements.get("sync-mfa-disable")!.dispatch("click");
+      const dialog = elements.get("sync-mfa-manage-dialog")!;
+      expect(dialog.open).toBe(true);
+      expect(elements.get("sync-mfa-manage-title")!.textContent).toBe("Turn off MFA");
+      const intro = elements.get("sync-mfa-manage-intro")!.textContent;
+      expect(intro).toContain("every device");
+      expect(intro).toContain("disconnects from sync");
+      expect(intro).toContain("not deleted");
+      expect(elements.get("sync-mfa-manage-submit")!.textContent).toBe("Turn off MFA");
+
+      elements.get("sync-mfa-manage-account-key")!.value = "demo-account-key";
+      elements.get("sync-mfa-manage-code")!.value = "123456";
+      await elements.get("sync-mfa-manage-submit")!.dispatch("click");
+      expect(requests).toEqual([{
+        action: "disable",
+        accountKey: "demo-account-key",
+        code: "123456",
+        kind: "totp",
+      }]);
+      expect(dialog.open).toBe(false);
+      expect(elements.get("sync-status-area")!.hidden).toBe(true);
+      expect(elements.get("sync-setup-form")!.hidden).toBe(false);
+      expect(elements.get("sync-account-area")!.hidden).toBe(true);
+      expect(elements.get("sync-account-note")!.hidden).toBe(false);
+      const note = elements.get("sync-account-note")!.textContent;
+      expect(note).toContain("MFA is off");
+      expect(note).toContain("signed out");
+      expect(note).toContain("disconnected from sync");
+      expect(note).toContain("account key");
+      expect(elements.get("sync-mfa-manage-account-key")!.value).toBe("");
+      expect(elements.get("sync-mfa-manage-code")!.value).toBe("");
+      expect(elements.get("sync-mfa-manage-recovery-codes")!.textContent).toBe("");
+      expect(applied).toBe(1);
+      expect(writes).toEqual([]);
+    });
+  });
+
+  it("shows MFA disable errors in the dialog and keeps the connection state", async () => {
+    const requests: SyncDevicesRequest[] = [];
+    let applied = 0;
+    const { elements } = await connectedHosted(requests, {
+      syncDevices: async (request) => {
+        requests.push(request);
+        if (request.action === "list") return { devices: [] };
+        if (request.action === "disable") throw new Error("That code is not valid.");
+        return { ok: true };
+      },
+      onSyncApplied: () => { applied += 1; },
+    });
+    requests.length = 0;
+    await elements.get("sync-mfa-disable")!.dispatch("click");
+    elements.get("sync-mfa-manage-account-key")!.value = "demo-account-key";
+    elements.get("sync-mfa-manage-code")!.value = "000000";
+    await elements.get("sync-mfa-manage-submit")!.dispatch("click");
+    const dialog = elements.get("sync-mfa-manage-dialog")!;
+    expect(dialog.open).toBe(true);
+    expect(elements.get("sync-mfa-manage-error")!.hidden).toBe(false);
+    expect(elements.get("sync-mfa-manage-error")!.textContent).toBe("That code is not valid.");
+    expect(elements.get("sync-mfa-manage-submit")!.disabled).toBe(false);
+    expect(elements.get("sync-status-area")!.hidden).toBe(false);
+    expect(elements.get("sync-account-area")!.hidden).toBe(false);
+    expect(elements.get("sync-account-note")!.hidden).toBe(true);
+    expect(applied).toBe(0);
+  });
+
+  it("ignores late regenerated codes after cancellation and reflects a late disable success", async () => {
+    const requests: SyncDevicesRequest[] = [];
+    const regenerate = deferred<SyncDevicesResponse>();
+    const disable = deferred<SyncDevicesResponse>();
+    let connected = true;
+    await trackSensitiveWrites(async (writes) => {
+      const { elements } = await connectedHosted(requests, {
+        syncStatus: async () => status(connected, connected ? "relay" : null),
+        syncDevices: async (request) => {
+          requests.push(request);
+          if (request.action === "list") {
+            return { devices: [{ deviceId: "dev-current", name: "Demo Laptop", current: true, createdAt: 1, expiresAt: 2 }] };
+          }
+          if (request.action === "regenerate") return regenerate.promise;
+          if (request.action === "disable") {
+            connected = false;
+            return disable.promise;
+          }
+          return { ok: true };
+        },
+      });
+      await elements.get("sync-mfa-regenerate")!.dispatch("click");
+      elements.get("sync-mfa-manage-account-key")!.value = "demo-account-key";
+      elements.get("sync-mfa-manage-code")!.value = "123456";
+      const pendingRegenerate = elements.get("sync-mfa-manage-submit")!.dispatch("click");
+      await Promise.resolve();
+      await elements.get("sync-mfa-manage-cancel")!.dispatch("click");
+      expect(elements.get("sync-mfa-manage-dialog")!.open).toBe(false);
+      regenerate.resolve({ recoveryCodes: ["LATE-0001", "LATE-0002"] });
+      await pendingRegenerate;
+      expect(elements.get("sync-mfa-manage-dialog")!.open).toBe(false);
+      expect(elements.get("sync-mfa-manage-recovery-codes")!.textContent).toBe("");
+      expect(elements.get("sync-account-note")!.hidden).toBe(true);
+
+      await elements.get("sync-mfa-disable")!.dispatch("click");
+      elements.get("sync-mfa-manage-account-key")!.value = "demo-account-key";
+      elements.get("sync-mfa-manage-code")!.value = "654321";
+      const pendingDisable = elements.get("sync-mfa-manage-submit")!.dispatch("click");
+      await Promise.resolve();
+      await elements.get("sync-mfa-manage-cancel")!.dispatch("click");
+      expect(elements.get("sync-mfa-manage-dialog")!.open).toBe(false);
+      disable.resolve({ ok: true });
+      await pendingDisable;
+      expect(elements.get("sync-status-area")!.hidden).toBe(true);
+      expect(elements.get("sync-setup-form")!.hidden).toBe(false);
+      expect(elements.get("sync-account-note")!.hidden).toBe(false);
+      expect(elements.get("sync-account-note")!.textContent).toContain("MFA is off");
+      expect(writes).toEqual([]);
+    });
   });
 });
