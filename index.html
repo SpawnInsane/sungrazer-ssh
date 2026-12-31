@@ -295,12 +295,23 @@
         </div></footer>
       </form>
     </dialog>
+    <dialog id="backup-agent-confirm" aria-labelledby="backup-agent-confirm-title">
+      <header class="dialog-header"><h2 id="backup-agent-confirm-title">Restore AI agent settings?</h2></header>
+      <div class="dialog-fields">
+        <p id="backup-agent-confirm-text"></p>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" id="skip-backup-agent">Skip AI agent settings</button>
+        <button type="button" class="button primary" id="confirm-backup-agent">Restore AI agent settings</button>
+      </div></footer>
+    </dialog>
     <dialog id="device-export-dialog" aria-labelledby="device-export-title">
       <form id="device-export-form">
         <header class="dialog-header"><h2 id="device-export-title">Export devices</h2></header>
         <div class="dialog-fields">
           <p id="device-export-summary"></p>
           <label class="checkbox-line"><input type="checkbox" id="device-export-credentials"> Include passwords and saved logins</label>
+          <label class="checkbox-line"><input type="checkbox" id="device-export-agent"> Include AI agent settings and API keys</label>
           <p class="hint">Adds the saved logins used by the exported devices and every login in the vault, including usernames and passwords. The backup is encrypted with the passphrase you enter here.</p>
           <div id="device-export-passphrase-fields" class="field-row" hidden>
             <label>Passphrase<input id="device-export-passphrase" type="password" autocomplete="new-password" minlength="8" maxlength="1024"></label>
@@ -838,7 +849,7 @@
                     <button type="button" class="button primary" id="sync-now">Sync now</button>
                     <button type="button" class="button secondary" id="sync-disconnect">Disconnect</button>
                   </div>
-                  <p class="settings-note">Devices, saved logins, and workspace settings stay on this computer after disconnecting; only syncing stops. The encrypted file at the sync location is left alone.</p>
+                  <p class="settings-note">Devices, saved logins, AI agent settings, and workspace settings stay on this computer after disconnecting; only syncing stops. The encrypted file at the sync location is left alone.</p>
                 </div>
 
                 <form id="sync-setup-form" class="dialog-fields sync-form">
@@ -910,13 +921,18 @@
                     <p class="settings-note">Passwords are end-to-end encrypted inside the sync file and written to each computer's operating system credential store. When creating a sync this decides whether saved logins travel with it. When joining, tick or untick this box to match the existing sync: that setting was fixed when the sync was created.</p>
                   </div>
 
+                  <div id="sync-field-include-agent" class="settings-field">
+                    <label class="settings-check"><input type="checkbox" id="sync-include-agent"> Sync AI agent settings and API keys</label>
+                    <p class="settings-note">Encrypted inside the sync file and written to each computer's credential store. Decided when the sync is created; joining requires the same choice.</p>
+                  </div>
+
                   <div id="sync-join-only-note" class="sync-field-group" hidden>
                     <div id="sync-field-join-passphrase" class="settings-field">
                       <label for="sync-join-passphrase" id="sync-join-passphrase-label">Sync passphrase</label>
                       <input id="sync-join-passphrase" type="password" autocomplete="off">
                     </div>
                     <label class="settings-check"><input type="checkbox" id="sync-use-recovery-code"> Use the recovery code instead</label>
-                    <p class="settings-note">Joining adopts the synced library and workspace settings; devices and settings that exist only on this computer are added, and a backup of the local library and settings is saved first. Saved-login syncing must match the existing sync: tick Sync saved logins and passwords above if it already shares them.</p>
+                    <p class="settings-note">Joining adopts the synced library and workspace settings; devices and settings that exist only on this computer are added, and a backup of the local library and settings is saved first. Saved-login and AI agent syncing must match the existing sync: tick Sync saved logins and passwords and Sync AI agent settings and API keys above to match it.</p>
                   </div>
 
                   <div class="inline-controls">
@@ -933,6 +949,14 @@
               </header>
               <div class="settings-pane-body">
                 <p class="settings-note agent-egress-notice">Messages, the instructions file, and terminal output are sent to the configured endpoint when you use the agent.</p>
+                <div class="agent-pending-policy" id="agent-pending-policy" hidden>
+                  <p class="agent-pending-policy-title">A synced agent.md policy is waiting for review. The agent will not run until you confirm it.</p>
+                  <ul id="agent-pending-policy-changes" class="agent-pending-policy-changes"></ul>
+                  <div class="inline-controls">
+                    <button type="button" class="button small secondary" id="agent-discard-pending-policy">Discard</button>
+                    <button type="button" class="button small primary" id="agent-confirm-pending-policy">Confirm policy</button>
+                  </div>
+                </div>
                 <label class="settings-field">Provider profile
                   <select id="agent-provider">
                     <option value="">New provider</option>
@@ -1280,7 +1304,7 @@
     <dialog id="sync-disconnect-dialog" aria-labelledby="sync-disconnect-title">
       <header class="dialog-header"><h2 id="sync-disconnect-title">Disconnect sync?</h2></header>
       <div class="dialog-fields">
-        <p>This computer stops syncing and its sync key is removed. Devices, saved logins, and workspace settings stay on this computer, and the encrypted file at the sync location is left alone.</p>
+        <p>This computer stops syncing and its sync key is removed. Devices, saved logins, AI agent settings, and workspace settings stay on this computer, and the encrypted file at the sync location is left alone.</p>
       </div>
       <footer class="dialog-footer"><div class="dialog-actions">
         <button type="button" class="button secondary" id="sync-disconnect-cancel">Cancel</button>

@@ -28,6 +28,7 @@ const base: SyncFormValues = {
   joinPassphrase: "",
   deviceName: "",
   includeCredentials: false,
+  includeAgent: false,
   useRecoveryCode: false,
 };
 
@@ -111,6 +112,7 @@ describe("sync settings helpers", () => {
       passphrase: "correct horse battery",
       useRecoveryCode: false,
       includeCredentials: false,
+      includeAgent: false,
       deviceName: "Laptop",
     });
 
@@ -129,6 +131,7 @@ describe("sync settings helpers", () => {
       folder: null,
       relayUrl: null,
       includeCredentials: true,
+      includeAgent: false,
     });
 
     const relay = assembleSyncSetup({
@@ -147,23 +150,27 @@ describe("sync settings helpers", () => {
     });
   });
 
-  it("joins with the join passphrase and sends the operator's saved-login choice", () => {
+  it("joins with the join passphrase and sends the operator's saved-login and AI agent choices", () => {
     for (const includeCredentials of [false, true]) {
-      const request = assembleSyncSetup({
-        ...base,
-        action: "join",
-        passphrase: "create passphrase ignored",
-        passphraseConfirm: "different ignored too",
-        joinPassphrase: "shared passphrase",
-        useRecoveryCode: true,
-        includeCredentials,
-      });
-      expect(request).toMatchObject({
-        action: "join",
-        passphrase: "shared passphrase",
-        useRecoveryCode: true,
-        includeCredentials,
-      });
+      for (const includeAgent of [false, true]) {
+        const request = assembleSyncSetup({
+          ...base,
+          action: "join",
+          passphrase: "create passphrase ignored",
+          passphraseConfirm: "different ignored too",
+          joinPassphrase: "shared passphrase",
+          useRecoveryCode: true,
+          includeCredentials,
+          includeAgent,
+        });
+        expect(request).toMatchObject({
+          action: "join",
+          passphrase: "shared passphrase",
+          useRecoveryCode: true,
+          includeCredentials,
+          includeAgent,
+        });
+      }
     }
   });
 
@@ -175,6 +182,7 @@ describe("sync settings helpers", () => {
       username: null,
       deviceName: "",
       includeCredentials: false,
+      includeAgent: false,
       lastSyncAt: null,
       lastResult: null,
     };
@@ -187,6 +195,7 @@ describe("sync settings helpers", () => {
       username: null,
       deviceName: "Laptop",
       includeCredentials: true,
+      includeAgent: true,
       lastSyncAt: "2026-01-02T03:04:05Z",
       lastResult: "Synced: 2 pulled, 1 pushed",
     };
@@ -195,9 +204,15 @@ describe("sync settings helpers", () => {
     expect(lines).toContain("https://sync.sungrazer.dev");
     expect(lines).toContain("Device: Laptop");
     expect(lines).toContain("Saved logins sync: yes");
+    expect(lines).toContain("AI agent sync: yes");
     expect(lines).toContain("Workspace settings and data: synced");
     expect(lines.at(-1)).toContain("Last sync: 2026-01-02T03:04:05Z");
     expect(lines.at(-1)).toContain("Synced: 2 pulled, 1 pushed");
+
+    const noAgent = syncStatusSummary({ ...configured, includeCredentials: false, includeAgent: false });
+    expect(noAgent).toContain("Saved logins sync: no");
+    expect(noAgent).toContain("AI agent sync: no");
+    expect(noAgent.indexOf("AI agent sync: no")).toBe(noAgent.indexOf("Saved logins sync: no") + 1);
 
     const failed: SyncStatus = {
       ...configured,
@@ -237,6 +252,7 @@ const syncElementIds = [
   "sync-join-passphrase-label",
   "sync-use-recovery-code",
   "sync-include-credentials",
+  "sync-include-agent",
   "sync-browse-folder",
   "sync-now",
   "sync-disconnect",
@@ -258,6 +274,7 @@ const syncElementIds = [
   "sync-field-passphrase-confirm",
   "sync-create-only",
   "sync-field-include-credentials",
+  "sync-field-include-agent",
   "sync-field-join-passphrase",
   "sync-join-only-note",
 ];
@@ -315,6 +332,7 @@ function status(configured: boolean): SyncStatus {
     username: null,
     deviceName: configured ? "Laptop" : "",
     includeCredentials: false,
+    includeAgent: false,
     lastSyncAt: null,
     lastResult: null,
   };
@@ -374,11 +392,40 @@ describe("sync settings binding", () => {
     });
     bindSyncSettings(deps);
     expect(elements.get("sync-field-include-credentials")!.hidden).toBe(false);
+    expect(elements.get("sync-field-include-agent")!.hidden).toBe(false);
     elements.get("sync-folder")!.value = "/home/me/Sync";
     elements.get("sync-join-passphrase")!.value = "shared passphrase";
     elements.get("sync-include-credentials")!.checked = true;
+    elements.get("sync-include-agent")!.checked = true;
     await submitForm(elements);
-    expect(submitted).toMatchObject({ action: "join", includeCredentials: true });
+    expect(submitted).toMatchObject({ action: "join", includeCredentials: true, includeAgent: true });
+  });
+
+  it("starts with the AI agent checkbox unchecked and sends its checked state", async () => {
+    const elements = installSyncDom();
+    let submitted: { includeAgent?: boolean } | null = null;
+    const deps = testDeps({
+      syncSetup: async (request) => {
+        submitted = request;
+        return {
+          status: status(true),
+          pulled: 0,
+          pushed: 0,
+          conflicts: 0,
+          recoveryCode: null,
+        };
+      },
+    });
+    bindSyncSettings(deps);
+    expect(elements.get("sync-include-agent")!.checked).toBe(false);
+    expect(elements.get("sync-field-include-agent")!.hidden).toBe(false);
+    fillCreateForm(elements);
+    await submitForm(elements);
+    expect(submitted).toMatchObject({ includeAgent: false });
+
+    elements.get("sync-include-agent")!.checked = true;
+    await submitForm(elements);
+    expect(submitted).toMatchObject({ includeAgent: true });
   });
 
   it("refreshes status before showing the recovery code", async () => {

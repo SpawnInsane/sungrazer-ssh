@@ -10,7 +10,7 @@ import * as desktop from "./desktop";
 import type { Endpoint, KeyExchangePolicy, Profile, SerialOptions, SessionCipher, SessionKind, SshCapabilities } from "./desktop";
 import { icon, type Icon } from "./icons";
 import { bindDeviceManager } from "./device-library";
-import { bindDeviceExport } from "./device-export";
+import { bindDeviceExport, backupAgentConfirmText } from "./device-export";
 import { bindSavedSessions } from "./saved-sessions";
 import { bindSidebarLayout } from "./sidebar-layout";
 import { expandSendString, type SavedCommand } from "./command-library";
@@ -2239,19 +2239,30 @@ async function exportFingerprint(text: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+type BackupPassphraseKind = "logins" | "agent";
+
 /**
- * A version-2 backup encrypts its saved logins with a passphrase chosen at
- * export time. Ask until it unlocks, or skip to import the devices alone.
+ * A version-2 or version-3 backup encrypts its saved logins or AI agent
+ * settings with a passphrase chosen at export time. Ask until it unlocks, or
+ * skip to import the devices alone.
  */
-function askBackupPassphrase(wrong: boolean): Promise<string | null> {
+function askBackupPassphrase(wrong: boolean, kind: BackupPassphraseKind = "logins"): Promise<string | null> {
   const passphraseDialog = element<HTMLDialogElement>("backup-passphrase");
   const passphraseForm = element<HTMLFormElement>("backup-passphrase-form");
+  const title = element("backup-passphrase-title");
   const input = element<HTMLInputElement>("backup-passphrase-value");
   const error = element("backup-passphrase-error");
   const skip = element<HTMLButtonElement>("skip-backup-passphrase");
+  const agent = kind === "agent";
+  title.textContent = agent ? "AI agent settings passphrase" : "Saved login passphrase";
+  skip.textContent = agent ? "Skip AI agent settings" : "Skip logins";
   element("backup-passphrase-hint").textContent = wrong
-    ? "That passphrase did not unlock the saved logins. Try again, or skip to import the devices without them."
-    : "This backup includes saved logins protected with a passphrase. Enter it to restore them, or skip to import the devices without them.";
+    ? agent
+      ? "That passphrase did not unlock the AI agent settings. Try again, or skip to import the devices without them."
+      : "That passphrase did not unlock the saved logins. Try again, or skip to import the devices without them."
+    : agent
+      ? "This backup includes AI agent settings protected with a passphrase. Enter it to restore them, or skip to import the devices without them."
+      : "This backup includes saved logins protected with a passphrase. Enter it to restore them, or skip to import the devices without them.";
   error.hidden = true;
   input.value = "";
   passphraseDialog.showModal();
@@ -2269,7 +2280,9 @@ function askBackupPassphrase(wrong: boolean): Promise<string | null> {
       event.preventDefault();
       const value = input.value;
       if (!value) {
-        error.textContent = "Enter the backup passphrase, or skip the logins.";
+        error.textContent = agent
+          ? "Enter the backup passphrase, or skip the AI agent settings."
+          : "Enter the backup passphrase, or skip the logins.";
         error.hidden = false;
         return;
       }
@@ -2288,13 +2301,13 @@ function askBackupPassphrase(wrong: boolean): Promise<string | null> {
 
 async function unlockBackupCredentials(
   credentials: desktop.EncryptedBackupCredentials,
-): Promise<desktop.BackupCredentialImport | null> {
+): Promise<{ result: desktop.BackupCredentialImport; passphrase: string } | null> {
   let wrong = false;
   for (;;) {
     const passphrase = await askBackupPassphrase(wrong);
     if (passphrase === null) return null;
     try {
-      return await desktop.importBackupCredentials(passphrase, credentials);
+      return { result: await desktop.importBackupCredentials(passphrase, credentials), passphrase };
     } catch (error) {
       if (error instanceof desktop.BackupPassphraseError) {
         wrong = true;
@@ -2303,6 +2316,75 @@ async function unlockBackupCredentials(
       throw error;
     }
   }
+}
+
+function confirmBackupAgent(preview: desktop.BackupAgentPreview): Promise<boolean> {
+  const dialog = element<HTMLDialogElement>("backup-agent-confirm");
+  const text = element("backup-agent-confirm-text");
+  const skip = element<HTMLButtonElement>("skip-backup-agent");
+  const confirm = element<HTMLButtonElement>("confirm-backup-agent");
+  text.textContent = backupAgentConfirmText(preview);
+  dialog.showModal();
+  confirm.focus();
+  return new Promise((resolve) => {
+    const finish = (value: boolean) => {
+      skip.removeEventListener("click", onSkip);
+      confirm.removeEventListener("click", onConfirm);
+      dialog.removeEventListener("cancel", onCancel);
+      if (dialog.open) dialog.close();
+      resolve(value);
+    };
+    const onSkip = () => finish(false);
+    const onConfirm = () => finish(true);
+    const onCancel = (event: Event) => {
+      event.preventDefault();
+      finish(false);
+    };
+    skip.addEventListener("click", onSkip);
+    confirm.addEventListener("click", onConfirm);
+    dialog.addEventListener("cancel", onCancel);
+  });
+}
+
+/**
+ * Preview a backup's encrypted AI agent block, ask the operator to confirm the
+ * replacement, then restore it. Keys stay in the backend and are never shown.
+ */
+async function restoreBackupAgent(
+  agent: desktop.EncryptedBackupAgent,
+  knownPassphrase: string | null,
+): Promise<"restored" | "skipped" | "wrong-passphrase"> {
+  let secret: string | null = knownPassphrase;
+  let preview: desktop.BackupAgentPreview | null = null;
+  if (secret !== null) {
+    try {
+      preview = await desktop.previewBackupAgent(secret, agent);
+    } catch (error) {
+      if (error instanceof desktop.BackupPassphraseError) return "wrong-passphrase";
+      throw error;
+    }
+  } else {
+    let wrong = false;
+    for (;;) {
+      const entered = await askBackupPassphrase(wrong, "agent");
+      if (entered === null) return "skipped";
+      try {
+        preview = await desktop.previewBackupAgent(entered, agent);
+        secret = entered;
+        break;
+      } catch (error) {
+        if (error instanceof desktop.BackupPassphraseError) {
+          wrong = true;
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+  if (preview === null || secret === null) return "skipped";
+  if (!await confirmBackupAgent(preview)) return "skipped";
+  await desktop.importBackupAgent(secret, agent);
+  return "restored";
 }
 
 /**
@@ -2336,12 +2418,13 @@ importFile.addEventListener("change", async () => {
     const text = await readImportFile(file, (read, total) => reportImportProgress("reading", read, Math.max(total, 1)));
     reportImportProgress("parsing");
     await nextPaint();
-    const { devices, logins, bindings, backupCredentials, appearance } = parseDevices(text, file.name);
+    const { devices, logins, bindings, backupCredentials, backupAgent, appearance } = parseDevices(text, file.name);
     const source = await exportFingerprint(text);
     const slots = new Map<string, string | null>();
     let totalLogins = 0;
     let importedLogins = 0;
     let skippedLogins = 0;
+    let backupPassphrase: string | null = null;
     if (logins.length) {
       const stored = logins.filter((login) => login.secret).length;
       reportImportProgress("logins", 0, Math.max(stored, 1));
@@ -2356,8 +2439,10 @@ importFile.addEventListener("change", async () => {
       if (desktop.isDesktop()) {
         reportImportProgress("logins", 1, 1);
         paintImportProgress("logins", 1, 1, "Unlocking saved logins…");
-        const result = await unlockBackupCredentials(backupCredentials);
-        if (result) {
+        const unlocked = await unlockBackupCredentials(backupCredentials);
+        if (unlocked) {
+          backupPassphrase = unlocked.passphrase;
+          const result = unlocked.result;
           for (const [key, id] of Object.entries(result.ids)) slots.set(key, id);
           totalLogins += result.imported + result.skipped;
           importedLogins += result.imported;
@@ -2369,6 +2454,19 @@ importFile.addEventListener("change", async () => {
       } else {
         totalLogins += backupCredentials.count;
         skippedLogins += backupCredentials.count;
+      }
+    }
+    let agentNote = "";
+    if (backupAgent) {
+      if (desktop.isDesktop()) {
+        paintImportProgress("logins", 1, 1, "Checking AI agent settings…");
+        const outcome = await restoreBackupAgent(backupAgent, backupPassphrase);
+        if (outcome === "restored") agentNote = " AI agent settings were restored.";
+        else if (outcome === "wrong-passphrase") {
+          agentNote = " AI agent settings were not restored because the passphrase did not unlock them.";
+        }
+      } else {
+        agentNote = " AI agent settings were not restored; open the desktop app to restore them.";
       }
     }
     reportImportProgress("logins", 1, 1);
@@ -2414,7 +2512,7 @@ importFile.addEventListener("change", async () => {
       applyUiAppearance();
       refreshAppearanceSettings();
     }
-    message(`Imported ${added} ${added === 1 ? "device" : "devices"}${suffix}${appearance ? ` Appearance settings were applied.${schemeNote}` : ""}`);
+    message(`Imported ${added} ${added === 1 ? "device" : "devices"}${suffix}${appearance ? ` Appearance settings were applied.${schemeNote}` : ""}${agentNote}`);
     paintImportProgress("devices", 1, 1, "Import complete");
     // Let the full ring read as finished before the window goes away.
     if (importProgressOpen) await new Promise((resolve) => window.setTimeout(resolve, 260));
@@ -3281,6 +3379,8 @@ const agentSettings = bindAgentSettings({
   writeInstructions: (text) => desktop.writeAgentInstructions(text),
   createInstructionsTemplate: () => desktop.createAgentInstructionsTemplate(),
   openInstructions: () => desktop.openAgentInstructions(),
+  confirmPendingPolicy: () => desktop.agentConfirmPendingPolicy(),
+  discardPendingPolicy: () => desktop.agentDiscardPendingPolicy(),
 });
 
 const agentDock = bindAgentDock({

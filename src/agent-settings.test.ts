@@ -52,6 +52,8 @@ function sampleStatus(overrides: Partial<AgentStatus> = {}): AgentStatus {
     policy: null,
     policyError: null,
     providerDefaults: defaults,
+    pendingPolicy: null,
+    pendingPolicyChanges: [],
     ...overrides,
   };
 }
@@ -170,6 +172,10 @@ const agentElementIds = [
   "agent-instructions-text",
   "agent-save-instructions",
   "agent-policy-status",
+  "agent-pending-policy",
+  "agent-pending-policy-changes",
+  "agent-confirm-pending-policy",
+  "agent-discard-pending-policy",
 ];
 
 class FakeElement {
@@ -241,6 +247,8 @@ function testDeps(overrides: Partial<AgentSettingsDeps> = {}): AgentSettingsDeps
     writeInstructions: async () => sampleStatus(),
     createInstructionsTemplate: async () => sampleStatus(),
     openInstructions: async () => null,
+    confirmPendingPolicy: async () => sampleStatus(),
+    discardPendingPolicy: async () => sampleStatus(),
     confirm: () => true,
     ...overrides,
   };
@@ -604,5 +612,119 @@ describe("agent settings binding", () => {
       "Policy: confirm · 2 tools · 7 allow, 3 ask, 8 deny patterns",
     );
     expect(elements.get("agent-policy-status")!.classList.contains("form-error")).toBe(false);
+  });
+
+  it("hides the pending-policy banner when there is no synced policy waiting", async () => {
+    const elements = installAgentDom();
+    const banner = elements.get("agent-pending-policy")!;
+    banner.hidden = false;
+    const changes = elements.get("agent-pending-policy-changes")!;
+    changes.append(new FakeElement("li"));
+    const deps = testDeps({ status: async () => sampleStatus({ pendingPolicy: null }) });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+
+    expect(banner.hidden).toBe(true);
+    expect(changes.children).toEqual([]);
+  });
+
+  it("shows the pending-policy banner with its change lines when a synced policy waits", async () => {
+    const elements = installAgentDom();
+    const deps = testDeps({
+      status: async () => sampleStatus({
+        pendingPolicy: "autonomy: observe",
+        pendingPolicyChanges: ["autonomy: confirm -> observe", "deny: + rm -rf"],
+      }),
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+
+    const banner = elements.get("agent-pending-policy")!;
+    expect(banner.hidden).toBe(false);
+    const changes = elements.get("agent-pending-policy-changes")!;
+    expect(changes.children.map((item) => [item.id, item.textContent])).toEqual([
+      ["li", "autonomy: confirm -> observe"],
+      ["li", "deny: + rm -rf"],
+    ]);
+    expect(elements.get("agent-confirm-pending-policy")!.hidden).toBe(false);
+    expect(elements.get("agent-discard-pending-policy")!.hidden).toBe(false);
+
+    // A later status with no pending policy clears the list and hides the banner.
+    deps.status = async () => sampleStatus({ pendingPolicy: null });
+    await settings.refresh();
+    expect(banner.hidden).toBe(true);
+    expect(changes.children).toEqual([]);
+  });
+
+  it("confirms the pending policy, disables buttons while waiting, and re-renders the returned status", async () => {
+    const elements = installAgentDom();
+    let confirmed = 0;
+    let release: (() => void) | null = null;
+    const deps = testDeps({
+      status: async () => sampleStatus({
+        pendingPolicy: "autonomy: observe",
+        pendingPolicyChanges: ["autonomy: confirm -> observe"],
+      }),
+      confirmPendingPolicy: async () => {
+        confirmed += 1;
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return sampleStatus({ pendingPolicy: null, pendingPolicyChanges: [], policy: samplePolicy });
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+    expect(elements.get("agent-pending-policy")!.hidden).toBe(false);
+
+    const click = elements.get("agent-confirm-pending-policy")!.dispatch("click");
+    expect(elements.get("agent-confirm-pending-policy")!.disabled).toBe(true);
+    expect(elements.get("agent-discard-pending-policy")!.disabled).toBe(true);
+    release!();
+    await click;
+
+    expect(confirmed).toBe(1);
+    expect(elements.get("agent-pending-policy")!.hidden).toBe(true);
+    expect(elements.get("agent-pending-policy-changes")!.children).toEqual([]);
+    expect(elements.get("agent-confirm-pending-policy")!.disabled).toBe(false);
+    expect(elements.get("agent-discard-pending-policy")!.disabled).toBe(false);
+    expect(elements.get("agent-policy-status")!.textContent).toBe(
+      "Policy: confirm · 2 tools · 7 allow, 3 ask, 8 deny patterns",
+    );
+  });
+
+  it("discards the pending policy and surfaces errors through the policy status", async () => {
+    const elements = installAgentDom();
+    let discarded = 0;
+    let fail = false;
+    const deps = testDeps({
+      status: async () => sampleStatus({
+        pendingPolicy: "autonomy: observe",
+        pendingPolicyChanges: ["autonomy: confirm -> observe"],
+      }),
+      discardPendingPolicy: async () => {
+        discarded += 1;
+        if (fail) throw new Error("Could not discard the synced policy.");
+        return sampleStatus({ pendingPolicy: null, pendingPolicyChanges: [] });
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+
+    await elements.get("agent-discard-pending-policy")!.dispatch("click");
+    expect(discarded).toBe(1);
+    expect(elements.get("agent-pending-policy")!.hidden).toBe(true);
+
+    fail = true;
+    // Restore a pending policy in the UI so the error path is visible.
+    await elements.get("agent-reload-instructions")!.dispatch("click");
+    deps.status = async () => sampleStatus({ pendingPolicy: "autonomy: observe" });
+    await settings.refresh();
+    await elements.get("agent-discard-pending-policy")!.dispatch("click");
+
+    const policy = elements.get("agent-policy-status")!;
+    expect(policy.textContent).toBe("Could not discard the synced policy.");
+    expect(policy.classList.contains("form-error")).toBe(true);
+    expect(elements.get("agent-discard-pending-policy")!.disabled).toBe(false);
   });
 });

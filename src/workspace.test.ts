@@ -96,10 +96,105 @@ describe("device backups", () => {
   });
 
   it("rejects backups from newer formats", () => {
-    expect(() => parseDevices(JSON.stringify({ version: 3, devices: [] }), "backup.json"))
-      .toThrow(/version 1 or 2/);
+    expect(() => parseDevices(JSON.stringify({ version: 4, devices: [] }), "backup.json"))
+      .toThrow("Choose a Sungrazer SSH device backup with version 1, 2 or 3.");
+  });
+
+  it("reads the encrypted AI agent block from a version 3 backup", () => {
+    const imported = parseDevices(JSON.stringify({
+      version: 3,
+      devices: [{ name: "Core", host: "core.example" }],
+      agent: encryptedAgent(),
+    }), "backup.json");
+    expect(imported.devices.map(({ name }) => name)).toEqual(["Core"]);
+    expect(imported.backupCredentials).toBeUndefined();
+    expect(imported.backupAgent?.format).toBe("sungrazer-agent");
+    expect(imported.backupAgent?.count).toBe(2);
+  });
+
+  it("reads both credentials and library agent blocks from a version 3 backup", () => {
+    const imported = parseDevices(JSON.stringify({
+      version: 3,
+      devices: [{ name: "Core", host: "core.example", credentialKey: "backup:login:1" }],
+      credentials: encryptedCredentials(),
+      agent: encryptedAgent(),
+    }), "backup.json");
+    expect(imported.bindings).toEqual(["backup:login:1"]);
+    expect(imported.backupCredentials?.count).toBe(1);
+    expect(imported.backupAgent?.count).toBe(2);
+  });
+
+  it("keeps version 3 device-only and credentials-only backups working", () => {
+    const devicesOnly = parseDevices(JSON.stringify({
+      version: 3,
+      devices: [{ name: "Core", host: "core.example" }],
+    }), "backup.json");
+    expect(devicesOnly.backupAgent).toBeUndefined();
+    expect(devicesOnly.backupCredentials).toBeUndefined();
+
+    const credentialsOnly = parseDevices(JSON.stringify({
+      version: 3,
+      devices: [{ name: "Core", host: "core.example" }],
+      credentials: encryptedCredentials(),
+    }), "backup.json");
+    expect(credentialsOnly.backupCredentials?.count).toBe(1);
+    expect(credentialsOnly.backupAgent).toBeUndefined();
+  });
+
+  it("rejects an unsupported or malformed AI agent block", () => {
+    const backupWith = (agent: unknown) => JSON.stringify({
+      version: 3,
+      devices: [{ host: "core.example" }],
+      agent,
+    });
+    expect(() => parseDevices(backupWith({ ...encryptedAgent(), format: "sungrazer-credentials" }), "backup.json"))
+      .toThrow("This backup uses unsupported AI agent encryption.");
+    expect(() => parseDevices(backupWith({ ...encryptedAgent(), version: 2 }), "backup.json"))
+      .toThrow("This backup uses unsupported AI agent encryption.");
+    expect(() => parseDevices(backupWith({ ...encryptedAgent(), data: "" }), "backup.json"))
+      .toThrow("Invalid backup AI agent data.");
+    expect(() => parseDevices(backupWith({ ...encryptedAgent(), count: 5001 }), "backup.json"))
+      .toThrow("Invalid backup AI agent data.");
+    expect(() => parseDevices(backupWith({ ...encryptedAgent(), rounds: 0 }), "backup.json"))
+      .toThrow("Invalid backup AI agent data.");
+    expect(() => parseDevices(backupWith("not an object"), "backup.json"))
+      .toThrow("Invalid backup AI agent data.");
   });
 });
+
+function encryptedCredentials() {
+  return {
+    format: "sungrazer-credentials",
+    version: 1,
+    kdf: "bcrypt-pbkdf",
+    rounds: 16,
+    salt: "00112233445566778899aabbccddeeff",
+    iv: "ffeeddccbbaa99887766554433221100",
+    cipher: "aes-256-cbc",
+    mac: "hmac-sha256",
+    data: "00",
+    tag: "00",
+    exportId: "5c0d1d31-6a51-4a44-9d3f-6f4cf9a1e9a2",
+    count: 1,
+  };
+}
+
+function encryptedAgent() {
+  return {
+    format: "sungrazer-agent",
+    version: 1,
+    kdf: "bcrypt-pbkdf",
+    rounds: 16,
+    salt: "00112233445566778899aabbccddeeff",
+    iv: "ffeeddccbbaa99887766554433221100",
+    cipher: "aes-256-cbc",
+    mac: "hmac-sha256",
+    data: "11",
+    tag: "22",
+    exportId: "5c0d1d31-6a51-4a44-9d3f-6f4cf9a1e9a2",
+    count: 2,
+  };
+}
 
 describe("terminal preferences", () => {
   it("accepts the extended emulation list", () => {

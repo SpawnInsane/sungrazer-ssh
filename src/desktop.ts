@@ -168,11 +168,29 @@ export interface EncryptedBackupCredentials {
   count: number;
 }
 
+/** The encrypted AI agent block a version-3 device backup carries. */
+export interface EncryptedBackupAgent {
+  format: string;
+  version: number;
+  kdf: string;
+  rounds: number;
+  salt: string;
+  iv: string;
+  cipher: string;
+  mac: string;
+  data: string;
+  tag: string;
+  exportId: string;
+  /** Number of agent records in the encrypted payload. */
+  count: number;
+}
+
 export interface DeviceExportRequest {
   /** Device ids to export, or null for the whole library. */
   ids: string[] | null;
   redact: boolean;
   includeCredentials: boolean;
+  includeAgent: boolean;
   passphrase: string;
   /** Appearance settings carried in the backup, or null. */
   appearance?: ExportedAppearance | null;
@@ -182,6 +200,7 @@ export interface DeviceBackupExport {
   saved: boolean;
   devices: number;
   credentials: number;
+  agent: boolean;
 }
 
 export function exportDeviceBackup(request: DeviceExportRequest): Promise<DeviceBackupExport> {
@@ -190,6 +209,7 @@ export function exportDeviceBackup(request: DeviceExportRequest): Promise<Device
     ids: request.ids,
     redact: request.redact,
     includeCredentials: request.includeCredentials,
+    includeAgent: request.includeAgent,
     passphrase: request.passphrase,
     appearance: request.appearance ?? null,
   });
@@ -217,6 +237,39 @@ export async function importBackupCredentials(
   if (!isTauri()) throw new Error("Open the desktop app to import saved logins.");
   try {
     return await invoke("import_backup_credentials", { passphrase, credentials });
+  } catch (error) {
+    if (error === "wrong-passphrase") throw new BackupPassphraseError();
+    throw error;
+  }
+}
+
+/** What a backup's encrypted AI agent block holds, before restoring it. */
+export interface BackupAgentPreview {
+  profiles: number;
+  instructions: boolean;
+  keys: number;
+}
+
+export async function previewBackupAgent(
+  passphrase: string,
+  agent: EncryptedBackupAgent,
+): Promise<BackupAgentPreview> {
+  if (!isTauri()) throw new Error("Open the desktop app to restore AI agent settings.");
+  try {
+    return await invoke("preview_backup_agent", { passphrase, agent });
+  } catch (error) {
+    if (error === "wrong-passphrase") throw new BackupPassphraseError();
+    throw error;
+  }
+}
+
+export async function importBackupAgent(
+  passphrase: string,
+  agent: EncryptedBackupAgent,
+): Promise<BackupAgentPreview> {
+  if (!isTauri()) throw new Error("Open the desktop app to restore AI agent settings.");
+  try {
+    return await invoke("import_backup_agent", { passphrase, agent });
   } catch (error) {
     if (error === "wrong-passphrase") throw new BackupPassphraseError();
     throw error;
@@ -609,6 +662,7 @@ export interface SyncStatus {
   username: string | null;
   deviceName: string;
   includeCredentials: boolean;
+  includeAgent: boolean;
   lastSyncAt: string | null;
   lastResult: string | null;
 }
@@ -624,6 +678,7 @@ export interface SyncSetup {
   passphrase: string;
   useRecoveryCode: boolean;
   includeCredentials: boolean;
+  includeAgent: boolean;
   deviceName?: string | null;
 }
 
@@ -703,6 +758,10 @@ export interface AgentStatus {
   policy: AgentPolicySummary | null;
   policyError: string | null;
   providerDefaults: AgentProviderDefaults;
+  /** A synced policy waiting for operator review, or null. */
+  pendingPolicy?: string | null;
+  /** One line per change in the pending policy. */
+  pendingPolicyChanges?: string[];
 }
 
 export interface AgentInstructions {
@@ -768,6 +827,16 @@ export function createAgentInstructionsTemplate(): Promise<AgentStatus> {
 export function openAgentInstructions(): Promise<null> {
   if (!isTauri()) throw new Error("Open the desktop app to open the agent instructions file.");
   return invoke("agent_open_instructions");
+}
+
+export function agentConfirmPendingPolicy(): Promise<AgentStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to confirm the AI agent policy.");
+  return invoke("agent_confirm_pending_policy");
+}
+
+export function agentDiscardPendingPolicy(): Promise<AgentStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to discard the AI agent policy.");
+  return invoke("agent_discard_pending_policy");
 }
 
 export type ApprovalDecision = "runOnce" | "allowForRun" | "deny";

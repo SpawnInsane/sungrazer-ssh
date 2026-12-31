@@ -121,6 +121,8 @@ export interface AgentSettingsDeps {
   writeInstructions: (text: string) => Promise<AgentStatus>;
   createInstructionsTemplate: () => Promise<AgentStatus>;
   openInstructions: () => Promise<null>;
+  confirmPendingPolicy: () => Promise<AgentStatus>;
+  discardPendingPolicy: () => Promise<AgentStatus>;
   confirm?: (message: string) => boolean;
 }
 
@@ -155,6 +157,10 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
   const instructionsText = get<HTMLTextAreaElement>("agent-instructions-text");
   const saveInstructionsButton = get<HTMLButtonElement>("agent-save-instructions");
   const policyStatus = get("agent-policy-status");
+  const pendingPolicy = get("agent-pending-policy");
+  const pendingPolicyChanges = get<HTMLUListElement>("agent-pending-policy-changes");
+  const confirmPolicyButton = get<HTMLButtonElement>("agent-confirm-pending-policy");
+  const discardPolicyButton = get<HTMLButtonElement>("agent-discard-pending-policy");
 
   const confirm = deps.confirm ?? ((message: string) => window.confirm(message));
 
@@ -175,6 +181,27 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
   function showPolicyStatus(result: AgentFormattedPolicyStatus): void {
     policyStatus.textContent = result.text;
     policyStatus.classList.toggle("form-error", result.error);
+  }
+
+  function applyPendingPolicy(status: AgentStatus): void {
+    if (status.pendingPolicy == null) {
+      pendingPolicy.hidden = true;
+      pendingPolicyChanges.replaceChildren();
+      return;
+    }
+    pendingPolicy.hidden = false;
+    const lines = status.pendingPolicyChanges ?? [];
+    const items = lines.map((line) => {
+      const item = document.createElement("li");
+      item.textContent = line;
+      return item;
+    });
+    pendingPolicyChanges.replaceChildren(...items);
+  }
+
+  function setPendingButtonsDisabled(disabled: boolean): void {
+    confirmPolicyButton.disabled = disabled;
+    discardPolicyButton.disabled = disabled;
   }
 
   function setProviderControls(provider: AgentProvider | null): void {
@@ -256,6 +283,7 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
     if (provider) loadSavedProvider(status, provider);
     else resetNewProvider(status);
     showPolicyStatus(formatAgentPolicyStatus(status.policy, status.policyError));
+    applyPendingPolicy(status);
   }
 
   function applyInstructions(instructions: AgentInstructions): void {
@@ -411,6 +439,30 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
 
   reloadInstructionsButton.addEventListener("click", async () => {
     await refreshInstructions();
+  });
+
+  confirmPolicyButton.addEventListener("click", async () => {
+    setPendingButtonsDisabled(true);
+    try {
+      const status = await deps.confirmPendingPolicy();
+      applyStatus(status);
+    } catch (reason) {
+      showPolicyStatus({ text: errorMessage(reason), error: true });
+    } finally {
+      setPendingButtonsDisabled(false);
+    }
+  });
+
+  discardPolicyButton.addEventListener("click", async () => {
+    setPendingButtonsDisabled(true);
+    try {
+      const status = await deps.discardPendingPolicy();
+      applyStatus(status);
+    } catch (reason) {
+      showPolicyStatus({ text: errorMessage(reason), error: true });
+    } finally {
+      setPendingButtonsDisabled(false);
+    }
   });
 
   saveInstructionsButton.addEventListener("click", async () => {
