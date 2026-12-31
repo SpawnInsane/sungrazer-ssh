@@ -80,7 +80,7 @@ import {
 } from "./terminal-background";
 import { DEFAULT_BRIGHT_BOLD, DEFAULT_MINIMUM_CONTRAST_RATIO, colourSchemes } from "./terminal-schemes";
 import { conptyCompatibility, sessionUsesConpty, type ConptyCompatibility } from "./terminal-platform";
-import { beginConptyResize, finishConptyResize } from "./conpty-resize";
+import { beginConptyResize, finishConptyResize, type ConptyResizeGuard } from "./conpty-resize";
 import {
   createCustomScheme, EDITABLE_SLOTS, importScheme, isKnownScheme, MAX_CUSTOM_SCHEMES, mergeCustomSchemes, parseCustomSchemes,
   resetSchemeSlot, resolveSchemeWithCustom, schemeShareJson, setSchemeSlot, type CustomScheme, type EditableSlot,
@@ -210,6 +210,10 @@ interface Session extends SessionDescriptor {
   pendingInitial: (() => void) | null;
   pasteJob: PasteJob | null;
   decoder: TextDecoder;
+  resizeGuard: ConptyResizeGuard | null;
+  resizeTimer: number | null;
+  sentCols: number | null;
+  sentRows: number | null;
 }
 const sessions: Session[] = [];
 const selectedSessions = new Set<Session>();
@@ -855,15 +859,56 @@ function fitTerminals(focus = false) {
   if (focus) active?.terminal.focus();
 }
 
-/** Resize a terminal while keeping ConPTY's repaint aligned with xterm's reflow. */
+/** How long the terminal size must hold still before the PTY is resized. */
+const RESIZE_SETTLE_MS = 90;
+
+/**
+ * Resize a terminal locally. The PTY resize and ConPTY alignment wait for the
+ * size to settle, so a window drag cannot feed ConPTY every intermediate
+ * frame: it would drop rows from its screen and its repaints would race the
+ * local reflow, leaving blank gaps in the terminal.
+ */
 function resizeSessionTerminal(session: Session, resize: () => void) {
-  const guard = beginConptyResize(session.terminal);
+  const cols = session.terminal.cols;
+  const rows = session.terminal.rows;
+  // Anchor once per drag so the top line is compared with where the drag began.
+  const guard = session.resizeGuard ?? beginConptyResize(session.terminal);
   resize();
+  if (session.terminal.cols === cols && session.terminal.rows === rows) return;
+  session.resizeGuard = guard;
+  if (session.resizeTimer !== null) clearTimeout(session.resizeTimer);
+  session.resizeTimer = window.setTimeout(() => settleSessionResize(session), RESIZE_SETTLE_MS);
+}
+
+/** Realign xterm.js with ConPTY once the drag ends, then tell the PTY its new size. */
+function settleSessionResize(session: Session) {
+  session.resizeTimer = null;
+  const guard = session.resizeGuard;
+  session.resizeGuard = null;
+  if (session.removed || !session.id) return;
   finishConptyResize(
     session.terminal,
     guard,
     session.highlight.atBoundary() ? (data) => session.terminal.write(data) : null,
   );
+  void syncSessionSize(session);
+}
+
+/** Send the terminal's current size to the PTY when it differs from the last size sent. */
+function syncSessionSize(session: Session): Promise<void> {
+  const id = session.id;
+  if (!id || session.removed) return Promise.resolve();
+  const size = terminalSize(session);
+  if (session.sentCols === size.cols && session.sentRows === size.rows) return Promise.resolve();
+  return desktop.resizeSession(id, size).then(() => {
+    session.sentCols = size.cols;
+    session.sentRows = size.rows;
+  }).catch((error: unknown) => {
+    if (session.state === "open" && !session.removed) {
+      session.detail = errorMessage(error);
+      renderSessionStatus();
+    }
+  });
 }
 
 function queueInput(session: Session, bytes: Uint8Array) {
@@ -1053,6 +1098,7 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
     usingVault: useVault && Boolean(endpoint?.credentialId),
     highlight: createHighlighter(() => keywords.rules()),
     logonRunner: null, pendingInitial: null, pasteJob: null, decoder: new TextDecoder(),
+    resizeGuard: null, resizeTimer: null, sentCols: null, sentRows: null,
   };
   paneLabel.addEventListener("click", () => selectSession(session));
   bindContextMenu(paneLabel, paneLabel, (event, anchor) => showSessionMenu(event, anchor, session));
@@ -1089,19 +1135,13 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
     queueInput(session, new TextEncoder().encode(text));
   });
   terminal.onBinary((text) => queueInput(session, Uint8Array.from(text, (byte) => byte.charCodeAt(0))));
-  terminal.onResize((size) => {
-    if (session.id && !session.removed) {
-      void desktop.resizeSession(session.id, size).catch((error: unknown) => {
-        if (session.state === "open") {
-          session.detail = errorMessage(error);
-          renderSessionStatus();
-        }
-      });
-    }
-  });
+  // PTY resizes are sent by settleSessionResize(); see resizeSessionTerminal().
 
   if (session.usingVault) terminal.writeln("[Sungrazer SSH] Using a saved password. Verify the host key if prompted.");
-  void desktop.startSession(endpoint, kind, serial, session.usingVault, session.profileId, terminalSize(session), (event) => {
+  const startSize = terminalSize(session);
+  session.sentCols = startSize.cols;
+  session.sentRows = startSize.rows;
+  void desktop.startSession(endpoint, kind, serial, session.usingVault, session.profileId, startSize, (event) => {
     if (session.removed) return;
     if (event.type === "output") {
       const bytes = Uint8Array.from(atob(event.data), (byte) => byte.charCodeAt(0));
@@ -1141,12 +1181,7 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
       session.pendingInput = [];
       for (const chunk of queued) queueInput(session, chunk);
     }
-    void desktop.resizeSession(id, terminalSize(session)).catch((error: unknown) => {
-      if (session.state === "open" && !session.removed) {
-        session.detail = errorMessage(error);
-        renderSessionStatus();
-      }
-    });
+    void syncSessionSize(session);
     const logon = endpoint?.logon;
     const hasLogon = Boolean(logon && (logon.expectSend.length || logon.initialCommand || logon.sendInitialCarriageReturn));
     if (logon && hasLogon) {
@@ -1166,6 +1201,11 @@ function endSession(session: Session, detail: string) {
   if (session.state === "ended") return;
   session.state = "ended";
   session.id = null;
+  if (session.resizeTimer !== null) clearTimeout(session.resizeTimer);
+  session.resizeTimer = null;
+  session.resizeGuard = null;
+  session.sentCols = null;
+  session.sentRows = null;
   session.pendingInput = [];
   session.logging = false;
   session.logonRunner?.cancel();
@@ -1197,6 +1237,9 @@ async function disconnect(session: Session) {
 async function removeSession(session: Session) {
   if (session.removed) return;
   session.removed = true;
+  if (session.resizeTimer !== null) clearTimeout(session.resizeTimer);
+  session.resizeTimer = null;
+  session.resizeGuard = null;
   cancelPasteJob(session);
   selectedSessions.delete(session);
   const index = sessions.indexOf(session);

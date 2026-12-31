@@ -136,13 +136,96 @@ describe("ConPTY resize correction", () => {
     const beforeGuard = terminal.buffer.active;
     expect(beforeGuard.getLine(beforeGuard.baseY)?.isWrapped).toBe(true);
     expect(beforeGuard.getLine(beforeGuard.baseY + 1)?.isWrapped).toBe(true);
+    const continuation = [
+      beforeGuard.getLine(beforeGuard.baseY)?.translateToString(true),
+      beforeGuard.getLine(beforeGuard.baseY + 1)?.translateToString(true),
+    ];
     finishConptyResize(terminal, guard, (sequence) => { terminal.write(sequence); });
     await write(terminal, "");
-    const top = terminal.buffer.active.getLine(terminal.buffer.active.baseY);
+    const buffer = terminal.buffer.active;
+    const top = buffer.getLine(buffer.baseY);
     expect(top).toBeTruthy();
     expect(top?.isWrapped).toBe(false);
-    expect(top?.translateToString(true)).toBe("");
+    // Without ConPTY's repaint the guard rows hold copies of the continuation
+    // rows that moved into the scrollback instead of blank holes.
+    expect(buffer.getLine(buffer.baseY)?.translateToString(true)).toBe(continuation[0]);
+    expect(buffer.getLine(buffer.baseY + 1)?.translateToString(true)).toBe(continuation[1]);
     expect(numberedLines(terminal)).toEqual(shortLines);
+    terminal.dispose();
+  });
+
+  it("keeps guard copies free of blank holes when a later resize pushes them into the scrollback", async () => {
+    const shortLines = Array.from(
+      { length: 40 },
+      (_, index) => `L${String(index).padStart(3, "0")}-${"abcde".repeat(10)}`,
+    );
+    const terminal = new Terminal({
+      allowProposedApi: true,
+      cols: 24,
+      rows: 11,
+      scrollback: 500,
+      windowsPty: conptyCompatibility(26300),
+    });
+    terminal.loadAddon(new Unicode11Addon());
+    terminal.unicode.activeVersion = "11";
+    await write(terminal, `start\r\n${shortLines.join("\r\n")}\r\nprompt$ `);
+    const guard = beginConptyResize(terminal);
+    terminal.resize(17, 11);
+    // No ConPTY repaint arrives (coalesced during a drag); the guard copies stand in.
+    finishConptyResize(terminal, guard, (sequence) => { terminal.write(sequence); });
+    terminal.resize(17, 8);
+    await write(terminal, "");
+    const buffer = terminal.buffer.active;
+    for (let y = 0; y < buffer.length; y += 1) {
+      const line = buffer.getLine(y);
+      if (!line) break;
+      expect(line.translateToString(true)).not.toBe("");
+    }
+    terminal.dispose();
+  });
+
+  it("keeps the buffer intact through a drag burst with one settled correction", async () => {
+    const longLines = Array.from(
+      { length: 30 },
+      (_, index) => `D${String(index).padStart(3, "0")}-${"0123456789".repeat(5)}`,
+    );
+    const terminal = new Terminal({
+      allowProposedApi: true,
+      cols: 101,
+      rows: 24,
+      scrollback: 2000,
+      windowsPty: conptyCompatibility(26300),
+    });
+    terminal.loadAddon(new Unicode11Addon());
+    terminal.unicode.activeVersion = "11";
+    await write(terminal, `root@host:~# ${longLines.join("\r\n")}\r\nroot@host:~# `);
+    const snapshot = (): { length: number; baseY: number; cursor: string; rows: string[] } => {
+      const buffer = terminal.buffer.active;
+      const rows: string[] = [];
+      for (let y = 0; y < buffer.length; y += 1) {
+        const line = buffer.getLine(y);
+        if (!line) break;
+        rows.push(`${line.isWrapped ? "w" : " "}${line.translateToString(true)}`);
+      }
+      return {
+        length: buffer.length,
+        baseY: buffer.baseY,
+        cursor: `${buffer.cursorX},${buffer.cursorY}`,
+        rows,
+      };
+    };
+    const before = snapshot();
+    // A drag resizes xterm.js every frame; the PTY only learns the final size.
+    const guard = beginConptyResize(terminal);
+    for (const [cols, rows] of [
+      [96, 23], [90, 22], [84, 21], [78, 20], [72, 20], [66, 21],
+      [60, 22], [66, 22], [72, 23], [80, 24], [90, 24], [101, 24],
+    ]) {
+      terminal.resize(cols, rows);
+    }
+    finishConptyResize(terminal, guard, (sequence) => { terminal.write(sequence); });
+    await write(terminal, "");
+    expect(snapshot()).toEqual(before);
     terminal.dispose();
   });
 });

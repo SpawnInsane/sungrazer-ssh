@@ -36,6 +36,7 @@ export interface ConptyTerminal {
 
 interface InternalLine {
   isWrapped?: boolean;
+  clone?: () => InternalLine;
   getTrimmedLength?: () => number;
   getBg?: (column: number) => number;
 }
@@ -211,10 +212,11 @@ export function finishConptyResize(
 
 /**
  * When the top viewport row continues a line that started in the scrollback,
- * move the visible rows of that line into the scrollback and put blank rows at
- * the top of the viewport for ConPTY's repaint. The whole line stays intact
- * above, and ConPTY's repainted fragment lands on the blank rows instead of
- * over text.
+ * move the visible rows of that line into the scrollback and put copies of
+ * those rows at the top of the viewport for ConPTY's repaint. The whole line
+ * stays intact above, and ConPTY's repainted fragment lands on the copies
+ * instead of over text. The copies keep the screen free of blank holes even
+ * when a burst of resizes coalesces ConPTY's repaints.
  */
 function guardTopContinuation(terminal: ConptyTerminal, after: InternalBuffer): boolean {
   const top = after.lines.get(after.ybase);
@@ -237,6 +239,21 @@ function guardTopContinuation(terminal: ConptyTerminal, after: InternalBuffer): 
   const lengthBefore = lines.length;
   const savedY = normal.savedY;
   const ybase = normal.ybase;
+  // Copies of the continuation rows we are about to move into the scrollback.
+  // They stand in for the fragment ConPTY is expected to repaint, and with no
+  // blank cells they cannot leave gaps behind if that repaint is coalesced
+  // away or lands after another resize pushed the rows into the scrollback.
+  const copies: InternalLine[] = [];
+  for (let row = 0; row < count; row += 1) {
+    const line = lines.get(ybase + row);
+    if (!line || typeof line.clone !== "function") {
+      copies.length = 0;
+      break;
+    }
+    const copy = line.clone();
+    copy.isWrapped = false;
+    copies.push(copy);
+  }
   for (let moved = 0; moved < count; moved += 1) scroll(normal.getNullCell());
   const trimmed = lengthBefore + count - lines.length;
   const bottom = normal.ybase + terminal.rows;
@@ -244,7 +261,7 @@ function guardTopContinuation(terminal: ConptyTerminal, after: InternalBuffer): 
   for (let row = bottom - count; row < bottom; row += 1) blanks.push(lines.get(row));
   if (blanks.length !== count) return true;
   splice.call(lines, bottom - count, count);
-  splice.call(lines, normal.ybase, 0, ...blanks);
+  splice.call(lines, normal.ybase, 0, ...(copies.length === count ? copies : blanks));
   if (savedY !== undefined && normal.savedY !== undefined) {
     normal.savedY = Math.max(savedY - trimmed + (savedY >= ybase + count ? count : 0), 0);
   }
