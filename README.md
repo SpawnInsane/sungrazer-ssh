@@ -796,7 +796,11 @@ alongside an open SSH session.
   the custom provider appears in the dropdown by its name alongside OpenAI and
   Anthropic. **Fetch models** queries the endpoint's model list, **Test
   connection** sends one minimal request, and **Set active** chooses the
-  provider the agent uses. The API key is saved to the operating system
+  provider the agent uses. Both buttons also work before saving, using the
+  values currently in the form; when you edit a saved provider, a blank API
+  key field reuses the key already in the credential store, so you can list
+  models, test, or change the model and save without re-entering it. The API
+  key is saved to the operating system
   credential store under the agent service, is write-only from the settings
   pane and is never shown again after saving; **Clear key** removes it and
   **Delete** removes the provider.
