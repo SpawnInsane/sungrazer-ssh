@@ -1673,7 +1673,7 @@ mod tests {
             Some(profile_id),
             None,
             "netops".to_owned(),
-            "secret".to_owned(),
+            format!("synthetic-{}", Uuid::new_v4().simple()),
         )
         .unwrap();
 
@@ -1826,7 +1826,7 @@ mod tests {
             Some(unknown),
             None,
             "netops".to_owned(),
-            "secret".to_owned(),
+            format!("synthetic-{}", Uuid::new_v4().simple()),
         )
         .unwrap();
 
