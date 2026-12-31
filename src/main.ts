@@ -3399,6 +3399,7 @@ const agentDock = bindAgentDock({
   status: () => desktop.agentStatus(),
   deviceIdentity: (sessionId) => desktop.agentDeviceIdentity(sessionId),
   setPlatformOverride: (sessionId, platform) => desktop.setAgentPlatformOverride(sessionId, platform),
+  openExternalUrl: (url) => desktop.openExternalUrl(url),
   mcpPendingApprovals: () => desktop.mcpPendingApprovals(),
   approveMcp: (requestId, decision) => desktop.mcpApprove(requestId, decision),
   activeSession: () => {

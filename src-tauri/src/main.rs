@@ -18,6 +18,7 @@ mod command_actions;
 mod device_backup;
 mod diagnostics;
 mod exports;
+mod external_links;
 mod known_hosts;
 mod logging;
 mod mcp;
@@ -186,6 +187,7 @@ fn main() {
             updates::check_for_update,
             updates::open_release_page,
             updates::open_issue_page,
+            external_links::open_external_url,
             updates::install_update,
             updates::restart_app,
             window_appearance::set_window_appearance,

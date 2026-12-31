@@ -286,6 +286,7 @@ class FakeElement {
   disabled = false;
   type = "";
   textContent = "";
+  innerHTML = "";
   value = "";
   className = "";
   scrollTop = 0;
@@ -387,6 +388,7 @@ function testDeps(overrides: Partial<AgentDockDeps> = {}): AgentDockDeps {
     activeSession: () => edgeOne,
     mcpPendingApprovals: async () => [],
     approveMcp: async () => undefined,
+    openExternalUrl: async () => undefined,
     ...overrides,
   };
 }
@@ -638,7 +640,14 @@ describe("agent dock binding", () => {
     const turn = harness.turns[0];
     turn.onEvent({ type: "text", text: "Working on it" });
     expect(messages.children.at(-1)?.className).toBe("agent-message assistant");
-    expect(messages.children.at(-1)?.textContent).toBe("Working on it");
+    expect(messages.children.at(-1)?.innerHTML).toBe("<p>Working on it</p>");
+
+    turn.onEvent({ type: "text", text: "## Summary\n\n- **done**\n- `show version`" });
+    const markdown = messages.children.at(-1);
+    expect(markdown?.className).toBe("agent-message assistant");
+    expect(markdown?.innerHTML).toBe(
+      '<h2>Summary</h2><ul><li><strong>done</strong></li><li><code>show version</code></li></ul>',
+    );
 
     turn.onEvent({
       type: "toolStart",

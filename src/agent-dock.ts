@@ -6,6 +6,7 @@ import type {
   ApprovalDecision,
   McpPendingApproval,
 } from "./desktop";
+import { renderMarkdownHtml } from "./markdown";
 
 export interface AgentDockAttachment {
   id: string;
@@ -24,6 +25,7 @@ export interface AgentDockDeps {
   activeSession(): AgentDockAttachment | null;
   mcpPendingApprovals(): Promise<McpPendingApproval[]>;
   approveMcp(requestId: string, decision: ApprovalDecision): Promise<void>;
+  openExternalUrl(url: string): Promise<void>;
 }
 
 export interface AgentDockHandle {
@@ -287,10 +289,28 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     messages.scrollTop = messages.scrollHeight;
   }
 
+  function wireExternalLinks(container: HTMLElement): void {
+    if (typeof container.querySelectorAll !== "function") return;
+    const links = container.querySelectorAll<HTMLAnchorElement>("a[data-agent-link]");
+    for (const link of Array.from(links)) {
+      link.addEventListener("click", (event) => {
+        event.preventDefault();
+        const href = link.getAttribute("href") ?? "";
+        if (!href) return;
+        void deps.openExternalUrl(href).catch((reason) => showNotice(errorMessage(reason)));
+      });
+    }
+  }
+
   function appendBubble(kind: "user" | "assistant" | "error" | "note", text: string): void {
     const bubble = document.createElement("div");
     bubble.className = kind === "note" ? "agent-note" : `agent-message ${kind}`;
-    bubble.textContent = text;
+    if (kind === "assistant") {
+      bubble.innerHTML = renderMarkdownHtml(text);
+      wireExternalLinks(bubble);
+    } else {
+      bubble.textContent = text;
+    }
     messages.append(bubble);
     scrollToBottom();
   }

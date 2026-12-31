@@ -850,6 +850,11 @@ export function fetchAgentModelsDraft(draft: AgentProviderModelsDraft): Promise<
   });
 }
 
+export function openExternalUrl(url: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to open links.");
+  return invoke("open_external_url", { url }).then(() => undefined);
+}
+
 export function readAgentInstructions(): Promise<AgentInstructions> {
   if (!isTauri()) throw new Error("Open the desktop app to read the agent instructions.");
   return invoke("agent_read_instructions");
