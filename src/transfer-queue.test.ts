@@ -155,6 +155,45 @@ describe("file selection helpers", () => {
     ]);
   });
 
+  it("sanitizes malicious flattened relative paths into safe local names", () => {
+    const targets = selectionDownloadTargets([
+      { name: "passwd", relative: "x\\..\\..\\passwd", path: "/a/passwd", size: 1 },
+      { name: "passwd", relative: "a:b/c\td", path: "/b/passwd", size: 2 },
+    ], "C:\\Users\\me\\Downloads");
+    for (const target of targets) {
+      expect(validEntryName(target.name), target.name).toBe(true);
+      expect(target.name).not.toContain("\\");
+      expect(target.name).not.toContain(":");
+      expect(target.name).not.toContain("\t");
+      expect(target.localPath.startsWith("C:\\Users\\me\\Downloads\\")).toBe(true);
+      expect(target.localPath.slice("C:\\Users\\me\\Downloads\\".length)).toBe(target.name);
+    }
+    expect(targets.map((target) => target.name)).toEqual(["x_.._.._passwd", "a_b_c_d"]);
+  });
+
+  it("suffixes safely sanitized names when flattening makes them collide", () => {
+    const targets = selectionDownloadTargets([
+      { name: "a:b", relative: "dir/a:b", path: "/one/dir/a:b", size: 1 },
+      { name: "a:b", relative: "dir/a_b", path: "/two/dir/a:b", size: 2 },
+    ], "/tmp");
+    expect(targets.map((target) => target.name)).toEqual(["dir_a_b", "dir_a_b-2"]);
+    for (const target of targets) expect(validEntryName(target.name)).toBe(true);
+  });
+
+  it("bounds flattened relative names to the maximum component length", () => {
+    const longRelative = `${"segment/".repeat(60)}file.txt`;
+    const targets = selectionDownloadTargets([
+      { name: "file.txt", relative: longRelative, path: "/a/file.txt", size: 1 },
+      { name: "file.txt", relative: longRelative, path: "/b/file.txt", size: 2 },
+    ], "/tmp");
+    for (const target of targets) {
+      expect(validEntryName(target.name)).toBe(true);
+      expect([...target.name].length).toBeLessThanOrEqual(255);
+      expect(target.name.endsWith(".txt")).toBe(true);
+    }
+    expect(targets[0]!.name).not.toBe(targets[1]!.name);
+  });
+
   it("falls back to a numeric suffix when flattened names still collide", () => {
     const targets = selectionDownloadTargets([
       { name: "edge.cfg", relative: "a/edge.cfg", path: "/a/edge.cfg", size: 1 },

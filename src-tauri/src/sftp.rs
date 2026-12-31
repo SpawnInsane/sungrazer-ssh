@@ -71,6 +71,11 @@ const DOWNLOAD_WORKERS_DEFAULT: usize = 4;
 const MAX_DIFF_LINES: usize = 2000;
 const DIFF_CONTEXT: usize = 3;
 const MAX_EDIT_NAME: usize = 120;
+// Cap the Myers trace so a pathological diff falls back to a whole-file
+// replacement instead of allocating quadratic memory.
+const MAX_DIFF_D: usize = 4000;
+const MAX_DIFF_TRACE_CELLS: usize = 4_000_000;
+const REQUEST_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 // Folder search limits.
 const MAX_SEARCH_QUERY_CHARS: usize = 200;
@@ -217,10 +222,14 @@ fn parse_name_payload(payload: &[u8]) -> Result<(u32, Vec<NameEntry>), String> {
     }
     let mut entries = Vec::with_capacity(count.min(1024) as usize);
     for _ in 0..count {
-        let name = cursor.text()?;
-        let _long_name = cursor.text()?;
+        // SFTP names are arbitrary byte strings. Read both name fields as bytes
+        // so an unrepresentable name never tears down the whole connection.
+        let name_bytes = cursor.string()?;
+        let _long_name = cursor.string()?;
         let attrs = parse_attrs(&mut cursor)?;
-        entries.push(NameEntry { name, attrs });
+        if let Ok(name) = String::from_utf8(name_bytes) {
+            entries.push(NameEntry { name, attrs });
+        }
     }
     Ok((id, entries))
 }
@@ -386,6 +395,7 @@ enum Reply {
 enum Fail {
     Status(u32, String),
     Closed(String),
+    Interrupted,
 }
 
 impl Fail {
@@ -393,14 +403,30 @@ impl Fail {
         match self {
             Self::Status(code, detail) => status_message(code, &detail),
             Self::Closed(message) => message,
+            Self::Interrupted => "The file transfer was cancelled.".into(),
         }
     }
 }
 
 const UNEXPECTED_REPLY: &str = "The remote server sent an unexpected file transfer reply.";
 
+/// Kill handle for the OpenSSH child, separate from the operation mutex so a
+/// window close or cancelled transfer can unblock a stalled read.
+struct ConnectionKiller {
+    child: Mutex<Child>,
+}
+
+impl ConnectionKiller {
+    fn kill(&self) {
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 pub struct Connection {
-    child: Child,
+    killer: Arc<ConnectionKiller>,
     stdin: ChildStdin,
     packets: mpsc::Receiver<Vec<u8>>,
     stdout_thread: Option<thread::JoinHandle<()>>,
@@ -416,10 +442,63 @@ impl Drop for Connection {
     }
 }
 
+/// A connection shared by the application, with a lock-free kill handle.
+#[derive(Clone)]
+struct SharedConnection {
+    connection: Arc<Mutex<Connection>>,
+    killer: Arc<ConnectionKiller>,
+}
+
+impl SharedConnection {
+    fn new(connection: Connection) -> Self {
+        let killer = Arc::clone(&connection.killer);
+        Self {
+            connection: Arc::new(Mutex::new(connection)),
+            killer,
+        }
+    }
+
+    fn kill(&self) {
+        self.killer.kill();
+    }
+
+    fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Connection>> {
+        self.connection.lock()
+    }
+}
+
+impl std::ops::Deref for SharedConnection {
+    type Target = Mutex<Connection>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.connection
+    }
+}
+
+enum PacketWait {
+    Interrupted,
+    Closed,
+}
+
+fn wait_for_packet(
+    packets: &mpsc::Receiver<Vec<u8>>,
+    flags: &[&AtomicBool],
+) -> Result<Vec<u8>, PacketWait> {
+    loop {
+        if flags.iter().any(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(PacketWait::Interrupted);
+        }
+        match packets.recv_timeout(REQUEST_POLL_INTERVAL) {
+            Ok(packet) => return Ok(packet),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(PacketWait::Closed),
+        }
+    }
+}
+
 impl Connection {
     fn shutdown(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.killer.kill();
         if let Some(handle) = self.stderr_thread.take() {
             let _ = handle.join();
         }
@@ -492,6 +571,15 @@ impl Connection {
     }
 
     fn request(&mut self, kind: u8, payload: Vec<u8>) -> Result<Reply, Fail> {
+        self.request_interruptible(kind, payload, &[])
+    }
+
+    fn request_interruptible(
+        &mut self,
+        kind: u8,
+        payload: Vec<u8>,
+        flags: &[&AtomicBool],
+    ) -> Result<Reply, Fail> {
         self.next_id = self.next_id.wrapping_add(1);
         if self.next_id == 0 {
             self.next_id = 1;
@@ -505,9 +593,10 @@ impl Connection {
             return Err(Fail::Closed(message));
         }
         loop {
-            let packet = match self.packets.recv() {
+            let packet = match wait_for_packet(&self.packets, flags) {
                 Ok(packet) => packet,
-                Err(_) => {
+                Err(PacketWait::Interrupted) => return Err(Fail::Interrupted),
+                Err(PacketWait::Closed) => {
                     let message =
                         self.close_and_collect("The file transfer connection was closed.");
                     return Err(Fail::Closed(message));
@@ -611,10 +700,14 @@ impl Connection {
     }
 
     fn realpath(&mut self, path: &str) -> Result<String, String> {
+        self.realpath_with_flags(path, &[])
+    }
+
+    fn realpath_with_flags(&mut self, path: &str, flags: &[&AtomicBool]) -> Result<String, String> {
         let mut payload = Vec::new();
         put_str(&mut payload, path);
         match self
-            .request(SSH_FXP_REALPATH, payload)
+            .request_interruptible(SSH_FXP_REALPATH, payload, flags)
             .map_err(Fail::message)?
         {
             Reply::Name(entries) => entries
@@ -627,10 +720,14 @@ impl Connection {
     }
 
     fn opendir(&mut self, path: &str) -> Result<Vec<u8>, String> {
+        self.opendir_with_flags(path, &[])
+    }
+
+    fn opendir_with_flags(&mut self, path: &str, flags: &[&AtomicBool]) -> Result<Vec<u8>, String> {
         let mut payload = Vec::new();
         put_str(&mut payload, path);
         match self
-            .request(SSH_FXP_OPENDIR, payload)
+            .request_interruptible(SSH_FXP_OPENDIR, payload, flags)
             .map_err(Fail::message)?
         {
             Reply::Handle(handle) => Ok(handle),
@@ -639,9 +736,17 @@ impl Connection {
     }
 
     fn readdir_page(&mut self, handle: &[u8]) -> Result<Option<Vec<NameEntry>>, String> {
+        self.readdir_page_with_flags(handle, &[])
+    }
+
+    fn readdir_page_with_flags(
+        &mut self,
+        handle: &[u8],
+        flags: &[&AtomicBool],
+    ) -> Result<Option<Vec<NameEntry>>, String> {
         let mut payload = Vec::new();
         put_bytes(&mut payload, handle);
-        match self.request(SSH_FXP_READDIR, payload) {
+        match self.request_interruptible(SSH_FXP_READDIR, payload, flags) {
             Ok(Reply::Name(entries)) => Ok(Some(entries)),
             Ok(_) => Err(UNEXPECTED_REPLY.into()),
             Err(Fail::Status(1, _)) => Ok(None),
@@ -650,10 +755,18 @@ impl Connection {
     }
 
     fn close_handle(&mut self, handle: &[u8]) -> Result<(), String> {
+        self.close_handle_with_flags(handle, &[])
+    }
+
+    fn close_handle_with_flags(
+        &mut self,
+        handle: &[u8],
+        flags: &[&AtomicBool],
+    ) -> Result<(), String> {
         let mut payload = Vec::new();
         put_bytes(&mut payload, handle);
         match self
-            .request(SSH_FXP_CLOSE, payload)
+            .request_interruptible(SSH_FXP_CLOSE, payload, flags)
             .map_err(Fail::message)?
         {
             Reply::Ok => Ok(()),
@@ -662,22 +775,42 @@ impl Connection {
     }
 
     fn open(&mut self, path: &str, flags: u32) -> Result<Vec<u8>, String> {
+        self.open_interruptible(path, flags, &[])
+    }
+
+    fn open_interruptible(
+        &mut self,
+        path: &str,
+        flags: u32,
+        wait_flags: &[&AtomicBool],
+    ) -> Result<Vec<u8>, String> {
         let mut payload = Vec::new();
         put_str(&mut payload, path);
         put_u32(&mut payload, flags);
         put_u32(&mut payload, 0);
-        match self.request(SSH_FXP_OPEN, payload).map_err(Fail::message)? {
+        match self
+            .request_interruptible(SSH_FXP_OPEN, payload, wait_flags)
+            .map_err(Fail::message)?
+        {
             Reply::Handle(handle) => Ok(handle),
             _ => Err(UNEXPECTED_REPLY.into()),
         }
     }
 
     fn open_read(&mut self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        self.open_read_with_flags(path, &[])
+    }
+
+    fn open_read_with_flags(
+        &mut self,
+        path: &str,
+        flags: &[&AtomicBool],
+    ) -> Result<Option<Vec<u8>>, String> {
         let mut payload = Vec::new();
         put_str(&mut payload, path);
         put_u32(&mut payload, OPEN_READ);
         put_u32(&mut payload, 0);
-        match self.request(SSH_FXP_OPEN, payload) {
+        match self.request_interruptible(SSH_FXP_OPEN, payload, flags) {
             Ok(Reply::Handle(handle)) => Ok(Some(handle)),
             Ok(_) => Err(UNEXPECTED_REPLY.into()),
             Err(Fail::Status(2, _)) | Err(Fail::Status(10, _)) => Ok(None),
@@ -691,11 +824,21 @@ impl Connection {
         offset: u64,
         len: u32,
     ) -> Result<Option<Vec<u8>>, String> {
+        self.read_chunk_with_flags(handle, offset, len, &[])
+    }
+
+    fn read_chunk_with_flags(
+        &mut self,
+        handle: &[u8],
+        offset: u64,
+        len: u32,
+        flags: &[&AtomicBool],
+    ) -> Result<Option<Vec<u8>>, String> {
         let mut payload = Vec::new();
         put_bytes(&mut payload, handle);
         put_u64(&mut payload, offset);
         put_u32(&mut payload, len);
-        match self.request(SSH_FXP_READ, payload) {
+        match self.request_interruptible(SSH_FXP_READ, payload, flags) {
             Ok(Reply::Data(data)) if data.is_empty() => Ok(None),
             Ok(Reply::Data(data)) => Ok(Some(data)),
             Ok(_) => Err(UNEXPECTED_REPLY.into()),
@@ -705,12 +848,22 @@ impl Connection {
     }
 
     fn write_chunk(&mut self, handle: &[u8], offset: u64, data: &[u8]) -> Result<(), String> {
+        self.write_chunk_with_flags(handle, offset, data, &[])
+    }
+
+    fn write_chunk_with_flags(
+        &mut self,
+        handle: &[u8],
+        offset: u64,
+        data: &[u8],
+        wait_flags: &[&AtomicBool],
+    ) -> Result<(), String> {
         let mut payload = Vec::with_capacity(handle.len() + 12 + data.len());
         put_bytes(&mut payload, handle);
         put_u64(&mut payload, offset);
         put_bytes(&mut payload, data);
         match self
-            .request(SSH_FXP_WRITE, payload)
+            .request_interruptible(SSH_FXP_WRITE, payload, wait_flags)
             .map_err(Fail::message)?
         {
             Reply::Ok => Ok(()),
@@ -719,9 +872,17 @@ impl Connection {
     }
 
     fn stat_attrs(&mut self, path: &str) -> Result<Option<Attrs>, String> {
+        self.stat_attrs_with_flags(path, &[])
+    }
+
+    fn stat_attrs_with_flags(
+        &mut self,
+        path: &str,
+        flags: &[&AtomicBool],
+    ) -> Result<Option<Attrs>, String> {
         let mut payload = Vec::new();
         put_str(&mut payload, path);
-        match self.request(SSH_FXP_STAT, payload) {
+        match self.request_interruptible(SSH_FXP_STAT, payload, flags) {
             Ok(Reply::Attrs(attrs)) => Ok(Some(attrs)),
             Ok(_) => Err(UNEXPECTED_REPLY.into()),
             Err(Fail::Status(2, _)) | Err(Fail::Status(10, _)) => Ok(None),
@@ -881,8 +1042,11 @@ fn spawn_pipe(
         }
     };
 
+    let killer = Arc::new(ConnectionKiller {
+        child: Mutex::new(child),
+    });
     Ok(Connection {
-        child,
+        killer,
         stdin,
         packets,
         stdout_thread: Some(stdout_thread),
@@ -945,7 +1109,7 @@ struct ConnectionTemplate {
 
 #[derive(Default)]
 struct TransferState {
-    connections: HashMap<Uuid, Arc<Mutex<Connection>>>,
+    connections: HashMap<Uuid, SharedConnection>,
     cancellations: HashMap<Uuid, Arc<AtomicBool>>,
     edits: HashMap<Uuid, RemoteEdit>,
     /// Askpass prompts waiting for an answer from the File transfer pane.
@@ -963,7 +1127,7 @@ pub struct Transfers {
 }
 
 impl Transfers {
-    fn connection(&self, connection_id: &str) -> Result<Arc<Mutex<Connection>>, String> {
+    fn connection(&self, connection_id: &str) -> Result<SharedConnection, String> {
         let id = Uuid::parse_str(connection_id.trim())
             .map_err(|_| "The file transfer connection was closed.".to_owned())?;
         let state = self.inner.lock().map_err(|err| err.to_string())?;
@@ -1060,8 +1224,13 @@ impl Transfers {
                 ),
             );
         }
+        for connection in connections.values() {
+            // Kill each child first without taking its operation mutex so a
+            // stalled request is interrupted and releases the lock.
+            connection.kill();
+        }
         for connection in connections.into_values() {
-            if let Ok(mut connection) = connection.lock() {
+            if let Ok(mut connection) = connection.connection.lock() {
                 connection.shutdown();
             }
         }
@@ -1487,7 +1656,7 @@ fn connect_blocking(
         let mut state = transfers.inner.lock().map_err(|err| err.to_string())?;
         state
             .connections
-            .insert(id, Arc::new(Mutex::new(connection)));
+            .insert(id, SharedConnection::new(connection));
         state.templates.insert(id, template);
     }
     diagnostics::info_message(
@@ -1509,7 +1678,7 @@ fn open_worker_connection(
     transfers: &Transfers,
     app: &tauri::AppHandle,
     connection_id: &Uuid,
-) -> Result<Arc<Mutex<Connection>>, String> {
+) -> Result<SharedConnection, String> {
     let template = transfers
         .connection_template(connection_id)
         .ok_or_else(|| "The file transfer connection was closed.".to_owned())?;
@@ -1569,7 +1738,7 @@ fn open_worker_connection(
             return Err(err);
         }
     };
-    Ok(Arc::new(Mutex::new(connection)))
+    Ok(SharedConnection::new(connection))
 }
 
 #[tauri::command]
@@ -1601,7 +1770,8 @@ fn close_blocking(transfers: &Transfers, connection_id: &str) -> Result<(), Stri
     };
     transfers.clear_prompts();
     if let Some(connection) = connection {
-        if let Ok(mut connection) = connection.lock() {
+        connection.kill();
+        if let Ok(mut connection) = connection.connection.lock() {
             connection.shutdown();
         }
         let short = &id.simple().to_string()[..8];
@@ -1801,9 +1971,14 @@ fn search_blocking(
     let mut cancelled = false;
 
     let outcome = with_connection(&connection, |conn| {
-        let canonical = conn
-            .realpath(path)
-            .map_err(|err| format!("Could not search the folder: {err}"))?;
+        let canonical = match conn.realpath_with_flags(path, &[&cancel]) {
+            Ok(canonical) => canonical,
+            Err(_) if cancel.load(Ordering::Relaxed) => {
+                cancelled = true;
+                return Ok(path.to_owned());
+            }
+            Err(err) => return Err(format!("Could not search the folder: {err}")),
+        };
         let mut stack: Vec<(String, usize)> = vec![(canonical.clone(), 0)];
         while let Some((folder, depth)) = stack.pop() {
             if cancel.load(Ordering::Relaxed) {
@@ -1819,8 +1994,12 @@ fn search_blocking(
                 break;
             }
             let is_root = depth == 0;
-            let handle = match conn.opendir(&folder) {
+            let handle = match conn.opendir_with_flags(&folder, &[&cancel]) {
                 Ok(handle) => handle,
+                Err(_) if cancel.load(Ordering::Relaxed) => {
+                    cancelled = true;
+                    break;
+                }
                 Err(err) => {
                     if is_root {
                         return Err(format!("Could not search the folder: {err}"));
@@ -1833,7 +2012,7 @@ fn search_blocking(
             let mut subfolders: Vec<String> = Vec::new();
             let mut stop = false;
             loop {
-                match conn.readdir_page(&handle) {
+                match conn.readdir_page_with_flags(&handle, &[&cancel]) {
                     Ok(Some(page)) => {
                         for entry in page {
                             if entries_examined % SEARCH_CANCEL_CHECK == 0
@@ -1891,9 +2070,14 @@ fn search_blocking(
                         }
                     }
                     Ok(None) => break,
+                    Err(_) if cancel.load(Ordering::Relaxed) => {
+                        cancelled = true;
+                        stop = true;
+                        break;
+                    }
                     Err(err) => {
                         if is_root {
-                            let _ = conn.close_handle(&handle);
+                            let _ = conn.close_handle_with_flags(&handle, &[&cancel]);
                             return Err(format!("Could not search the folder: {err}"));
                         }
                         // Subfolder read errors are skipped; keep scanning.
@@ -1901,7 +2085,7 @@ fn search_blocking(
                     }
                 }
             }
-            let _ = conn.close_handle(&handle);
+            let _ = conn.close_handle_with_flags(&handle, &[&cancel]);
             if stop {
                 break;
             }
@@ -2069,10 +2253,14 @@ pub async fn sftp_download(
     .map_err(|_| "The download did not finish.".to_owned())?
 }
 
-fn remote_size(connection: &Mutex<Connection>, remote_path: &str) -> Result<u64, String> {
+fn remote_size(
+    connection: &Mutex<Connection>,
+    remote_path: &str,
+    cancel: &AtomicBool,
+) -> Result<u64, String> {
     with_connection(connection, |conn| {
         let attrs = conn
-            .stat_attrs(remote_path)
+            .stat_attrs_with_flags(remote_path, &[cancel])
             .map_err(|err| format!("Could not read the remote file {remote_path}: {err}"))?;
         match attrs {
             Some(attrs) => attrs
@@ -2132,6 +2320,159 @@ fn piece_resume_offset(piece_len: u64, seg_len: u64) -> u64 {
     if piece_len > seg_len { 0 } else { piece_len }
 }
 
+const SEGMENT_MANIFEST_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct SegmentManifest {
+    version: u32,
+    remote_path: String,
+    total: u64,
+    ranges: Vec<(u64, u64)>,
+}
+
+fn segment_manifest_path(local_path: &str) -> PathBuf {
+    PathBuf::from(format!("{local_path}.part.manifest"))
+}
+
+fn read_segment_manifest(path: &Path) -> Option<SegmentManifest> {
+    let bytes = fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn write_segment_manifest(path: &Path, manifest: &SegmentManifest) -> Result<(), String> {
+    let bytes = serde_json::to_vec(manifest)
+        .map_err(|err| format!("Could not record the download layout: {err}"))?;
+    let temp = PathBuf::from(format!(
+        "{}.tmp-{}",
+        path.display(),
+        Uuid::new_v4().simple()
+    ));
+    fs::write(&temp, &bytes)
+        .map_err(|err| format!("Could not record the download layout: {err}"))?;
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    if let Err(err) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("Could not record the download layout: {err}"));
+    }
+    Ok(())
+}
+
+fn local_part_prefix(local_path: &str) -> Option<(PathBuf, String)> {
+    let path = Path::new(local_path);
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    Some((parent, format!("{name}.part.")))
+}
+
+fn remove_stale_segment_pieces(local_path: &str, keep_below: usize) {
+    let Some((directory, prefix)) = local_part_prefix(local_path) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(&directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(suffix) = name.strip_prefix(&prefix) else {
+            continue;
+        };
+        if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(index) = suffix.parse::<usize>() else {
+            continue;
+        };
+        if index >= keep_below {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn prepare_segment_pieces(
+    local_path: &str,
+    remote_path: &str,
+    total: u64,
+    ranges: &[(u64, u64)],
+    resume: bool,
+) -> Result<(Vec<SegmentPiece>, u64), String> {
+    let expected = SegmentManifest {
+        version: SEGMENT_MANIFEST_VERSION,
+        remote_path: remote_path.to_owned(),
+        total,
+        ranges: ranges.to_vec(),
+    };
+    let manifest_path = segment_manifest_path(local_path);
+    let resume_valid = resume && read_segment_manifest(&manifest_path).as_ref() == Some(&expected);
+    if resume_valid {
+        remove_stale_segment_pieces(local_path, ranges.len());
+    } else {
+        remove_stale_segment_pieces(local_path, 0);
+        let _ = fs::remove_file(&manifest_path);
+    }
+    let mut pieces = Vec::with_capacity(ranges.len());
+    let mut offsets = Vec::with_capacity(ranges.len());
+    for (index, &(seg_start, seg_len)) in ranges.iter().enumerate() {
+        let path = piece_path(local_path, index);
+        let start_offset = if resume_valid {
+            match fs::metadata(&path) {
+                Ok(metadata) if metadata.is_file() => {
+                    let len = metadata.len();
+                    let start = piece_resume_offset(len, seg_len);
+                    if len > seg_len {
+                        OpenOptions::new()
+                            .create(true)
+                            .write(true)
+                            .truncate(true)
+                            .open(&path)
+                            .map_err(|err| {
+                                format!("Could not open the partial download segment: {err}")
+                            })?;
+                    }
+                    start
+                }
+                Ok(_) => {
+                    return Err("The partial download segment is not a regular file.".into());
+                }
+                Err(_) => {
+                    OpenOptions::new()
+                        .create(true)
+                        .write(true)
+                        .truncate(true)
+                        .open(&path)
+                        .map_err(|err| {
+                            format!("Could not open the partial download segment: {err}")
+                        })?;
+                    0
+                }
+            }
+        } else {
+            OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&path)
+                .map_err(|err| format!("Could not open the download segment: {err}"))?;
+            0
+        };
+        offsets.push(start_offset);
+        pieces.push(SegmentPiece {
+            index,
+            seg_start,
+            seg_len,
+            start_offset,
+            path,
+        });
+    }
+    write_segment_manifest(&manifest_path, &expected)?;
+    Ok((pieces, resumed_from(&offsets)))
+}
+
 fn resumed_from(offsets: &[u64]) -> u64 {
     offsets.iter().copied().fold(0u64, u64::saturating_add)
 }
@@ -2163,7 +2504,12 @@ enum WorkerOutcome {
     Stopped,
 }
 
-fn shutdown_workers(workers: &[Arc<Mutex<Connection>>]) {
+fn shutdown_workers(workers: &[SharedConnection]) {
+    // Kill every child first without waiting for operation locks so workers
+    // blocked in a read return promptly, then join their reader threads.
+    for worker in workers {
+        worker.kill();
+    }
     for worker in workers {
         if let Ok(mut connection) = worker.lock() {
             connection.shutdown();
@@ -2174,7 +2520,7 @@ fn shutdown_workers(workers: &[Arc<Mutex<Connection>>]) {
 fn segment_worker(
     transfers: &Transfers,
     connection_id: &Uuid,
-    worker: &Mutex<Connection>,
+    worker: &SharedConnection,
     remote_path: &str,
     piece: &SegmentPiece,
     total: u64,
@@ -2194,11 +2540,28 @@ fn segment_worker(
     if let Some(outcome) = stopped() {
         return Ok(outcome);
     }
-    let handle = with_connection(worker, |conn| conn.open_read(remote_path))
-        .map_err(|err| format!("Could not open the remote file {remote_path}: {err}"))?
-        .ok_or_else(|| {
-            format!("Could not open the remote file {remote_path}: No such file or directory")
-        })?;
+    let flags = [cancel, abort];
+    let handle = match with_connection(worker, |conn| {
+        conn.open_read_with_flags(remote_path, &flags)
+    }) {
+        Ok(Some(handle)) => handle,
+        Ok(None) => {
+            if let Some(outcome) = stopped() {
+                return Ok(outcome);
+            }
+            return Err(format!(
+                "Could not open the remote file {remote_path}: No such file or directory"
+            ));
+        }
+        Err(err) => {
+            if let Some(outcome) = stopped() {
+                return Ok(outcome);
+            }
+            return Err(format!(
+                "Could not open the remote file {remote_path}: {err}"
+            ));
+        }
+    };
     let seg_end = piece.seg_start + piece.seg_len;
     let mut offset = piece.seg_start + piece.start_offset;
     let result: Result<WorkerOutcome, String> = (|| {
@@ -2222,9 +2585,24 @@ fn segment_worker(
                 return Ok(outcome);
             }
             let want = (seg_end - offset).min(CHUNK as u64) as u32;
-            let chunk = with_connection(worker, |conn| conn.read_chunk(&handle, offset, want))
-                .map_err(|err| format!("Download segment {} could not read: {err}", piece.index))?;
+            let chunk = match with_connection(worker, |conn| {
+                conn.read_chunk_with_flags(&handle, offset, want, &flags)
+            }) {
+                Ok(chunk) => chunk,
+                Err(err) => {
+                    if let Some(outcome) = stopped() {
+                        return Ok(outcome);
+                    }
+                    return Err(format!(
+                        "Download segment {} could not read: {err}",
+                        piece.index
+                    ));
+                }
+            };
             let Some(data) = chunk else {
+                if let Some(outcome) = stopped() {
+                    return Ok(outcome);
+                }
                 return Err(format!(
                     "The remote file ended before the expected {total} bytes."
                 ));
@@ -2241,15 +2619,23 @@ fn segment_worker(
             .map_err(|err| format!("Could not finish writing the download segment: {err}"))?;
         Ok(WorkerOutcome::Done)
     })();
-    let closed = with_connection(worker, |conn| conn.close_handle(&handle));
+    let closed = with_connection(worker, |conn| conn.close_handle_with_flags(&handle, &flags));
     match result {
+        Ok(WorkerOutcome::Done) => {
+            closed?;
+            Ok(WorkerOutcome::Done)
+        }
         Ok(outcome) => {
-            if outcome == WorkerOutcome::Done {
-                closed?;
-            }
+            let _ = closed;
             Ok(outcome)
         }
-        Err(err) => Err(err),
+        Err(err) => {
+            if let Some(outcome) = stopped() {
+                Ok(outcome)
+            } else {
+                Err(err)
+            }
+        }
     }
 }
 
@@ -2307,7 +2693,7 @@ fn segmented_download(
     let ranges = segment_ranges(total, count);
     // Open the worker connections together so a high-latency link pays roughly
     // one handshake instead of one per worker.
-    let opened: Vec<Result<Arc<Mutex<Connection>>, String>> = std::thread::scope(|scope| {
+    let opened: Vec<Result<SharedConnection, String>> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..count)
             .map(|_| {
                 let worker_app = app.clone();
@@ -2323,7 +2709,7 @@ fn segmented_download(
             })
             .collect()
     });
-    let mut workers: Vec<Arc<Mutex<Connection>>> = Vec::with_capacity(count);
+    let mut workers: Vec<SharedConnection> = Vec::with_capacity(count);
     let mut failure: Option<String> = None;
     for result in opened {
         match result {
@@ -2340,63 +2726,7 @@ fn segmented_download(
         return Ok(SegmentedOutcome::Fallback(err));
     }
 
-    let prepared = (|| -> Result<(Vec<SegmentPiece>, u64), String> {
-        let mut pieces = Vec::with_capacity(count);
-        let mut offsets = Vec::with_capacity(count);
-        for (index, &(seg_start, seg_len)) in ranges.iter().enumerate() {
-            let path = piece_path(local_path, index);
-            let start_offset = if options.resume {
-                match fs::metadata(&path) {
-                    Ok(metadata) if metadata.is_file() => {
-                        let len = metadata.len();
-                        let start = piece_resume_offset(len, seg_len);
-                        if len > seg_len {
-                            OpenOptions::new()
-                                .create(true)
-                                .write(true)
-                                .truncate(true)
-                                .open(&path)
-                                .map_err(|err| {
-                                    format!("Could not open the partial download segment: {err}")
-                                })?;
-                        }
-                        start
-                    }
-                    Ok(_) => {
-                        return Err("The partial download segment is not a regular file.".into());
-                    }
-                    Err(_) => {
-                        OpenOptions::new()
-                            .create(true)
-                            .write(true)
-                            .truncate(true)
-                            .open(&path)
-                            .map_err(|err| {
-                                format!("Could not open the partial download segment: {err}")
-                            })?;
-                        0
-                    }
-                }
-            } else {
-                OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(true)
-                    .open(&path)
-                    .map_err(|err| format!("Could not open the download segment: {err}"))?;
-                0
-            };
-            offsets.push(start_offset);
-            pieces.push(SegmentPiece {
-                index,
-                seg_start,
-                seg_len,
-                start_offset,
-                path,
-            });
-        }
-        Ok((pieces, resumed_from(&offsets)))
-    })();
+    let prepared = prepare_segment_pieces(local_path, remote_path, total, &ranges, options.resume);
     let (pieces, resumed) = match prepared {
         Ok(prepared) => prepared,
         Err(err) => {
@@ -2419,7 +2749,7 @@ fn segmented_download(
     for piece in pieces.clone() {
         let sender = sender.clone();
         let transfers = transfers.clone();
-        let worker = Arc::clone(&workers[piece.index]);
+        let worker = workers[piece.index].clone();
         let remote = remote_path.to_owned();
         let cancel_flag = Arc::clone(cancel);
         let abort_flag = Arc::clone(&abort);
@@ -2432,7 +2762,7 @@ fn segmented_download(
                 let result = segment_worker(
                     &transfers,
                     &connection_instance,
-                    worker.as_ref(),
+                    &worker,
                     &remote,
                     &piece,
                     total,
@@ -2453,10 +2783,10 @@ fn segmented_download(
     }
     drop(sender);
     if let Some(err) = launch_error {
+        shutdown_workers(&workers);
         for handle in handles {
             let _ = handle.join();
         }
-        shutdown_workers(&workers);
         return Err(err);
     }
 
@@ -2465,6 +2795,7 @@ fn segmented_download(
     let mut first_error: Option<String> = None;
     let mut saw_cancelled = false;
     let mut last_emit = Instant::now();
+    let mut workers_shutdown = false;
     while finished < count {
         match receiver.recv_timeout(PROGRESS_INTERVAL) {
             Ok((index, result)) => {
@@ -2484,7 +2815,19 @@ fn segmented_download(
                     }
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // A cancellation or window close may happen while every worker
+                // is blocked in a stalled remote read. Kill them so their
+                // requests fail and the joins below cannot hang.
+                if !workers_shutdown
+                    && (cancel.load(Ordering::Relaxed)
+                        || !transfers.connection_alive(connection_id))
+                {
+                    abort.store(true, Ordering::Relaxed);
+                    shutdown_workers(&workers);
+                    workers_shutdown = true;
+                }
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 if first_error.is_none() {
                     first_error = Some("A download segment stopped unexpectedly.".into());
@@ -2503,14 +2846,17 @@ fn segmented_download(
             last_emit = Instant::now();
         }
     }
+    // Always shut worker connections down before joining their threads so a
+    // failed or cancelled segment cannot block the join in packets.recv().
+    if !workers_shutdown {
+        abort.store(true, Ordering::Relaxed);
+        shutdown_workers(&workers);
+    }
     for handle in handles {
         let _ = handle.join();
     }
 
     let outcome = (|| -> Result<SftpTransferResult, String> {
-        if let Some(message) = first_error {
-            return Err(message);
-        }
         let was_cancelled = saw_cancelled
             || cancel.load(Ordering::Relaxed)
             || !transfers.connection_alive(connection_id);
@@ -2526,6 +2872,9 @@ fn segmented_download(
                 resumed,
                 transferred,
             ));
+        }
+        if let Some(message) = first_error {
+            return Err(message);
         }
         let part_path = PathBuf::from(format!("{local_path}.part"));
         let (assembled, sha256) = assemble_segments(&pieces, &part_path)?;
@@ -2562,6 +2911,7 @@ fn segmented_download(
                 );
             }
         }
+        let _ = fs::remove_file(segment_manifest_path(local_path));
         send_progress(progress, "done", total, total);
         diagnostics::info_message(
             "sftp",
@@ -2571,7 +2921,6 @@ fn segmented_download(
         );
         Ok(SftpTransferResult::done(local_path, total, sha256, resumed))
     })();
-    shutdown_workers(&workers);
     Ok(SegmentedOutcome::Finished(outcome?))
 }
 
@@ -2609,7 +2958,13 @@ fn download_blocking(
         }
     }
 
-    let total = remote_size(&connection, remote_path)?;
+    let total = match remote_size(&connection, remote_path, &cancel) {
+        Ok(total) => total,
+        Err(_) if cancel.load(Ordering::Relaxed) => {
+            return Ok(SftpTransferResult::cancelled(local_path, 0, 0, 0));
+        }
+        Err(err) => return Err(err),
+    };
     let count = segment_count(total, download_worker_limit(options.workers));
     if count > 1 && !has_legacy_partial(local_path) {
         match segmented_download(
@@ -2636,10 +2991,19 @@ fn download_blocking(
         }
     }
 
-    let handle = with_connection(&connection, |conn| {
-        conn.open(remote_path, OPEN_READ)
-            .map_err(|err| format!("Could not open the remote file {remote_path}: {err}"))
-    })?;
+    let handle = match with_connection(&connection, |conn| {
+        conn.open_interruptible(remote_path, OPEN_READ, &[&cancel])
+    }) {
+        Ok(handle) => handle,
+        Err(_) if cancel.load(Ordering::Relaxed) => {
+            return Ok(SftpTransferResult::cancelled(local_path, total, 0, 0));
+        }
+        Err(err) => {
+            return Err(format!(
+                "Could not open the remote file {remote_path}: {err}"
+            ));
+        }
+    };
 
     let part_path = PathBuf::from(format!("{local_path}.part"));
     let mut start = 0u64;
@@ -2690,7 +3054,9 @@ fn download_blocking(
                 .read(&mut buffer[..want])
                 .map_err(|err| format!("Could not read the partial download: {err}"))?;
             if read == 0 {
-                let _ = with_connection(&connection, |conn| conn.close_handle(&handle));
+                let _ = with_connection(&connection, |conn| {
+                    conn.close_handle_with_flags(&handle, &[&cancel])
+                });
                 return Err("The partial download changed while it was being resumed.".into());
             }
             hasher.update(&buffer[..read]);
@@ -2701,7 +3067,9 @@ fn download_blocking(
     }
 
     if cancel.load(Ordering::Relaxed) {
-        let _ = with_connection(&connection, |conn| conn.close_handle(&handle));
+        let _ = with_connection(&connection, |conn| {
+            conn.close_handle_with_flags(&handle, &[&cancel])
+        });
         drop(part);
         return Ok(SftpTransferResult::cancelled(
             local_path, total, start, start,
@@ -2719,13 +3087,24 @@ fn download_blocking(
             break;
         }
         let want = (total - offset).min(CHUNK as u64) as u32;
-        let chunk = with_connection(&connection, |conn| conn.read_chunk(&handle, offset, want))?;
+        let chunk = match with_connection(&connection, |conn| {
+            conn.read_chunk_with_flags(&handle, offset, want, &[&cancel])
+        }) {
+            Ok(chunk) => chunk,
+            Err(_) if cancel.load(Ordering::Relaxed) => {
+                cancelled = true;
+                break;
+            }
+            Err(err) => return Err(err),
+        };
         let Some(data) = chunk else {
             short_read = true;
             break;
         };
         if offset + data.len() as u64 > total {
-            let _ = with_connection(&connection, |conn| conn.close_handle(&handle));
+            let _ = with_connection(&connection, |conn| {
+                conn.close_handle_with_flags(&handle, &[&cancel])
+            });
             return Err("The remote file changed while it was being downloaded.".into());
         }
         part.write_all(&data)
@@ -2744,7 +3123,9 @@ fn download_blocking(
     if cancelled {
         let _ = part.flush();
         drop(part);
-        let _ = with_connection(&connection, |conn| conn.close_handle(&handle));
+        let _ = with_connection(&connection, |conn| {
+            conn.close_handle_with_flags(&handle, &[&cancel])
+        });
         diagnostics::info_message(
             "sftp",
             format!("Download cancelled: {local_path} ({offset} of {total} bytes)"),
@@ -2810,6 +3191,271 @@ pub async fn sftp_upload(
     .map_err(|_| "The upload did not finish.".to_owned())?
 }
 
+fn remote_temp_path(remote_path: &str) -> String {
+    format!("{remote_path}.sgrz-upload-{}", Uuid::new_v4().simple())
+}
+
+fn remote_backup_path(remote_path: &str) -> String {
+    format!("{remote_path}.sgrz-backup-{}", Uuid::new_v4().simple())
+}
+
+trait RemoteFileOps {
+    fn open_write(&mut self, path: &str, truncate: bool) -> Result<Vec<u8>, String>;
+    fn write_chunk(&mut self, handle: &[u8], offset: u64, data: &[u8]) -> Result<(), String>;
+    fn close_handle(&mut self, handle: &[u8]) -> Result<(), String>;
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), String>;
+    fn remove_file(&mut self, path: &str) -> Result<(), String>;
+    fn stat_exists(&mut self, path: &str) -> Result<bool, String>;
+    fn replace_file(&mut self, temp: &str, dest: &str) -> Result<(), String> {
+        replace_remote_file_ops(self, temp, dest)
+    }
+}
+
+impl RemoteFileOps for Connection {
+    fn open_write(&mut self, path: &str, truncate: bool) -> Result<Vec<u8>, String> {
+        let mut flags = OPEN_WRITE | OPEN_CREAT;
+        if truncate {
+            flags |= OPEN_TRUNC;
+        }
+        self.open(path, flags)
+    }
+
+    fn write_chunk(&mut self, handle: &[u8], offset: u64, data: &[u8]) -> Result<(), String> {
+        Connection::write_chunk(self, handle, offset, data)
+    }
+
+    fn close_handle(&mut self, handle: &[u8]) -> Result<(), String> {
+        Connection::close_handle(self, handle)
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
+        Connection::rename(self, from, to)
+    }
+
+    fn remove_file(&mut self, path: &str) -> Result<(), String> {
+        Connection::remove_file(self, path)
+    }
+
+    fn stat_exists(&mut self, path: &str) -> Result<bool, String> {
+        self.stat_attrs(path).map(|attrs| attrs.is_some())
+    }
+}
+
+struct ConnectionFileOps<'a> {
+    connection: &'a Mutex<Connection>,
+    cancel: Option<&'a AtomicBool>,
+}
+
+impl RemoteFileOps for ConnectionFileOps<'_> {
+    fn open_write(&mut self, path: &str, truncate: bool) -> Result<Vec<u8>, String> {
+        let mut flags = OPEN_WRITE | OPEN_CREAT;
+        if truncate {
+            flags |= OPEN_TRUNC;
+        }
+        match self.cancel {
+            Some(cancel) => with_connection(self.connection, |conn| {
+                conn.open_interruptible(path, flags, &[cancel])
+            }),
+            None => with_connection(self.connection, |conn| conn.open(path, flags)),
+        }
+    }
+
+    fn write_chunk(&mut self, handle: &[u8], offset: u64, data: &[u8]) -> Result<(), String> {
+        match self.cancel {
+            Some(cancel) => with_connection(self.connection, |conn| {
+                conn.write_chunk_with_flags(handle, offset, data, &[cancel])
+            }),
+            None => with_connection(self.connection, |conn| {
+                conn.write_chunk(handle, offset, data)
+            }),
+        }
+    }
+
+    fn close_handle(&mut self, handle: &[u8]) -> Result<(), String> {
+        match self.cancel {
+            Some(cancel) => with_connection(self.connection, |conn| {
+                conn.close_handle_with_flags(handle, &[cancel])
+            }),
+            None => with_connection(self.connection, |conn| conn.close_handle(handle)),
+        }
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
+        with_connection(self.connection, |conn| conn.rename(from, to))
+    }
+
+    fn remove_file(&mut self, path: &str) -> Result<(), String> {
+        if self
+            .cancel
+            .map(|flag| flag.load(Ordering::Relaxed))
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        with_connection(self.connection, |conn| conn.remove_file(path))
+    }
+
+    fn stat_exists(&mut self, path: &str) -> Result<bool, String> {
+        with_connection(self.connection, |conn| {
+            conn.stat_attrs(path).map(|attrs| attrs.is_some())
+        })
+    }
+
+    fn replace_file(&mut self, temp: &str, dest: &str) -> Result<(), String> {
+        with_connection(self.connection, |conn| {
+            replace_remote_file_ops(conn, temp, dest)
+        })
+    }
+}
+
+fn replace_remote_file_ops<R: RemoteFileOps + ?Sized>(
+    ops: &mut R,
+    temp: &str,
+    dest: &str,
+) -> Result<(), String> {
+    match ops.rename(temp, dest) {
+        Ok(()) => Ok(()),
+        Err(first_error) => {
+            let existed = match ops.stat_exists(dest) {
+                Ok(existed) => existed,
+                Err(err) => {
+                    return Err(format!(
+                        "Could not replace the remote file: {first_error} ({err})"
+                    ));
+                }
+            };
+            if !existed {
+                return Err(format!("Could not replace the remote file: {first_error}"));
+            }
+            // SFTP v3 rename may refuse to overwrite. Move the old file aside
+            // so the new one can take its place, and restore it if that fails.
+            let backup = remote_backup_path(dest);
+            if let Err(err) = ops.rename(dest, &backup) {
+                return Err(format!(
+                    "Could not replace the remote file: {first_error} ({err})"
+                ));
+            }
+            match ops.rename(temp, dest) {
+                Ok(()) => {
+                    let _ = ops.remove_file(&backup);
+                    Ok(())
+                }
+                Err(err) => match ops.rename(&backup, dest) {
+                    Ok(()) => Err(format!("Could not replace the remote file: {err}")),
+                    Err(restore_err) => Err(format!(
+                        "Could not replace the remote file: {err}; the original could not be restored: {restore_err}"
+                    )),
+                },
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+enum TempUploadOutcome {
+    Completed { size: u64, sha256: String },
+    Cancelled { transferred: u64 },
+}
+
+/// Upload a local file to a unique remote temporary path, then replace the
+/// destination only after the upload closes successfully.
+fn upload_via_temp<R: RemoteFileOps + ?Sized>(
+    ops: &mut R,
+    dest: &str,
+    mut source: File,
+    expected_total: Option<u64>,
+    cancel: Option<&AtomicBool>,
+    mut on_chunk: impl FnMut(&[u8], u64) -> Result<(), String>,
+) -> Result<TempUploadOutcome, String> {
+    let is_cancelled = |cancel: Option<&AtomicBool>| {
+        cancel
+            .map(|flag| flag.load(Ordering::Relaxed))
+            .unwrap_or(false)
+    };
+    if is_cancelled(cancel) {
+        return Ok(TempUploadOutcome::Cancelled { transferred: 0 });
+    }
+    let temp = remote_temp_path(dest);
+    let handle = ops
+        .open_write(&temp, true)
+        .map_err(|err| format!("Could not write the remote file: {err}"))?;
+    let mut hasher = Sha256::new();
+    let mut offset = 0u64;
+    let mut cancelled = false;
+    let upload_result: Result<(), String> = (|| {
+        let mut buffer = vec![0u8; CHUNK];
+        loop {
+            if is_cancelled(cancel) {
+                cancelled = true;
+                break;
+            }
+            let read = source
+                .read(&mut buffer)
+                .map_err(|err| format!("Could not read the local file: {err}"))?;
+            if read == 0 {
+                break;
+            }
+            if let Some(total) = expected_total
+                && offset + read as u64 > total
+            {
+                return Err("The local file changed while it was being uploaded.".into());
+            }
+            ops.write_chunk(&handle, offset, &buffer[..read])?;
+            on_chunk(&buffer[..read], offset)?;
+            hasher.update(&buffer[..read]);
+            offset += read as u64;
+        }
+        Ok(())
+    })();
+    let closed = ops.close_handle(&handle);
+    if let Err(err) = upload_result {
+        let _ = closed;
+        if is_cancelled(cancel) {
+            // A cancelled request may be stuck on a stalled server; avoid
+            // another blocking request for cleanup.
+            let _ = ops.remove_file(&temp);
+            return Ok(TempUploadOutcome::Cancelled {
+                transferred: offset,
+            });
+        }
+        let _ = ops.remove_file(&temp);
+        return Err(err);
+    }
+    if let Err(err) = closed {
+        if is_cancelled(cancel) {
+            return Ok(TempUploadOutcome::Cancelled {
+                transferred: offset,
+            });
+        }
+        let _ = ops.remove_file(&temp);
+        return Err(err);
+    }
+    if is_cancelled(cancel) {
+        cancelled = true;
+    }
+    if cancelled {
+        let _ = ops.remove_file(&temp);
+        return Ok(TempUploadOutcome::Cancelled {
+            transferred: offset,
+        });
+    }
+    if let Some(total) = expected_total
+        && offset != total
+    {
+        let _ = ops.remove_file(&temp);
+        return Err("The local file changed while it was being uploaded.".into());
+    }
+    let sha256 = hex_encode(&hasher.finalize());
+    if let Err(err) = ops.replace_file(&temp, dest) {
+        let _ = ops.remove_file(&temp);
+        return Err(err);
+    }
+    Ok(TempUploadOutcome::Completed {
+        size: offset,
+        sha256,
+    })
+}
+
 fn upload_blocking(
     transfers: &Transfers,
     connection_id: &str,
@@ -2834,10 +3480,16 @@ fn upload_blocking(
     }
     let total = metadata.len();
 
-    let remote = with_connection(&connection, |conn| {
-        conn.stat_attrs(remote_path)
+    let remote = match with_connection(&connection, |conn| {
+        conn.stat_attrs_with_flags(remote_path, &[&cancel])
             .map_err(|err| format!("Could not check the remote file {remote_path}: {err}"))
-    })?;
+    }) {
+        Ok(remote) => remote,
+        Err(_) if cancel.load(Ordering::Relaxed) => {
+            return Ok(SftpTransferResult::cancelled(remote_path, total, 0, 0));
+        }
+        Err(err) => return Err(err),
+    };
     let remote_size = match remote {
         Some(attrs) => Some(
             attrs
@@ -2847,19 +3499,21 @@ fn upload_blocking(
         None => None,
     };
 
-    let mut start = 0u64;
-    let mut flags = OPEN_WRITE | OPEN_CREAT;
-    if let Some(size) = remote_size {
-        // Resume continues a partial upload; an explicit overwrite restarts
-        // from the beginning so an unrelated existing file is replaced whole.
-        if options.resume && !options.overwrite && size > 0 && size < total {
-            start = size;
-        } else if !options.overwrite {
-            return Ok(SftpTransferResult::exists(remote_path, size));
-        } else {
-            flags |= OPEN_TRUNC;
+    let (start, use_temp_replace) = match remote_size {
+        Some(size) => {
+            // Resume continues a partial upload; an explicit overwrite goes
+            // through a temporary remote file so the existing copy is never
+            // truncated before the new content has been written.
+            if options.overwrite {
+                (0, true)
+            } else if options.resume && size > 0 && size < total {
+                (size, false)
+            } else {
+                return Ok(SftpTransferResult::exists(remote_path, size));
+            }
         }
-    }
+        None => (0, options.overwrite),
+    };
 
     if cancel.load(Ordering::Relaxed) {
         return Ok(SftpTransferResult::cancelled(
@@ -2869,13 +3523,77 @@ fn upload_blocking(
             start,
         ));
     }
-    let handle = with_connection(&connection, |conn| {
-        conn.open(remote_path, flags).map_err(|err| {
-            format!("Could not open the remote file {remote_path} for writing: {err}")
-        })
-    })?;
-    let mut file =
-        File::open(&local).map_err(|err| format!("Could not open the local file: {err}"))?;
+    let file = File::open(&local).map_err(|err| format!("Could not open the local file: {err}"))?;
+
+    if use_temp_replace {
+        send_progress(progress, "progress", 0, total);
+        let mut last_emit = Instant::now();
+        let mut ops = ConnectionFileOps {
+            connection: &connection,
+            cancel: Some(&cancel),
+        };
+        let outcome = upload_via_temp(
+            &mut ops,
+            remote_path,
+            file,
+            Some(total),
+            Some(&cancel),
+            |data, chunk_offset| {
+                let already = chunk_offset + data.len() as u64;
+                if last_emit.elapsed() >= PROGRESS_INTERVAL {
+                    send_progress(progress, "progress", already, total);
+                    last_emit = Instant::now();
+                }
+                Ok(())
+            },
+        )?;
+        return match outcome {
+            TempUploadOutcome::Completed { size, sha256 } => {
+                if size != total {
+                    return Err("The local file changed while it was being uploaded.".into());
+                }
+                send_progress(progress, "done", total, total);
+                diagnostics::info_message(
+                    "sftp",
+                    format!("Upload finished: {remote_path} ({total} bytes)"),
+                );
+                Ok(SftpTransferResult::done(remote_path, total, sha256, 0))
+            }
+            TempUploadOutcome::Cancelled { transferred } => {
+                diagnostics::info_message(
+                    "sftp",
+                    format!("Upload cancelled: {remote_path} ({transferred} of {total} bytes)"),
+                );
+                Ok(SftpTransferResult::cancelled(
+                    remote_path,
+                    total,
+                    0,
+                    transferred,
+                ))
+            }
+        };
+    }
+
+    let flags = OPEN_WRITE | OPEN_CREAT;
+    let handle = match with_connection(&connection, |conn| {
+        conn.open_interruptible(remote_path, flags, &[&cancel])
+    }) {
+        Ok(handle) => handle,
+        Err(_) if cancel.load(Ordering::Relaxed) => {
+            return Ok(SftpTransferResult::cancelled(
+                remote_path,
+                total,
+                start,
+                start,
+            ));
+        }
+        Err(err) => {
+            return Err(format!(
+                "Could not open the remote file {remote_path} for writing: {err}"
+            ));
+        }
+    };
+    let mut file = file;
     let mut hasher = Sha256::new();
     if start > 0 {
         let mut remaining = start;
@@ -2886,7 +3604,9 @@ fn upload_blocking(
                 .read(&mut buffer[..want])
                 .map_err(|err| format!("Could not read the local file: {err}"))?;
             if read == 0 {
-                let _ = with_connection(&connection, |conn| conn.close_handle(&handle));
+                let _ = with_connection(&connection, |conn| {
+                    conn.close_handle_with_flags(&handle, &[&cancel])
+                });
                 return Err("The local file changed while it was being uploaded.".into());
             }
             hasher.update(&buffer[..read]);
@@ -2914,9 +3634,16 @@ fn upload_blocking(
             if offset + read as u64 > total {
                 return Err("The local file changed while it was being uploaded.".into());
             }
-            with_connection(&connection, |conn| {
-                conn.write_chunk(&handle, offset, &buffer[..read])
-            })?;
+            let write = with_connection(&connection, |conn| {
+                conn.write_chunk_with_flags(&handle, offset, &buffer[..read], &[&cancel])
+            });
+            if let Err(err) = write {
+                if cancel.load(Ordering::Relaxed) {
+                    cancelled = true;
+                    break;
+                }
+                return Err(err);
+            }
             hasher.update(&buffer[..read]);
             offset += read as u64;
             if last_emit.elapsed() >= PROGRESS_INTERVAL {
@@ -2926,16 +3653,18 @@ fn upload_blocking(
         }
         Ok(())
     })();
-    let closed = with_connection(&connection, |conn| conn.close_handle(&handle));
+    let closed = with_connection(&connection, |conn| {
+        conn.close_handle_with_flags(&handle, &[&cancel])
+    });
     if let Err(err) = upload_result {
         let _ = closed;
         return Err(err);
     }
-    closed?;
     if !cancelled && cancel.load(Ordering::Relaxed) {
         cancelled = true;
     }
     if cancelled {
+        let _ = closed;
         diagnostics::info_message(
             "sftp",
             format!("Upload cancelled: {remote_path} ({offset} of {total} bytes)"),
@@ -2947,6 +3676,7 @@ fn upload_blocking(
             offset,
         ));
     }
+    closed?;
     if offset != total {
         return Err("The local file changed while it was being uploaded.".into());
     }
@@ -3045,7 +3775,7 @@ pub async fn sftp_open_local_file(
 fn lookup_edit(
     transfers: &Transfers,
     edit_id: &str,
-) -> Result<(Uuid, RemoteEdit, Arc<Mutex<Connection>>), String> {
+) -> Result<(Uuid, RemoteEdit, SharedConnection), String> {
     let edit_uuid = Uuid::parse_str(edit_id.trim())
         .map_err(|_| "The remote edit is no longer open.".to_owned())?;
     let state = transfers.inner.lock().map_err(|err| err.to_string())?;
@@ -3341,52 +4071,42 @@ fn save_edit_blocking(
         }
     }
 
-    let handle = with_connection(&connection, |conn| {
-        conn.open(&edit.remote_path, OPEN_WRITE | OPEN_CREAT | OPEN_TRUNC)
-            .map_err(|err| format!("Could not write the remote file: {err}"))
-    })?;
-    let mut file = File::open(&edit.local_path)
-        .map_err(|err| format!("Could not read the local file: {err}"))?;
     let next_original = edit.temp_dir.join(format!("{}.new", edit.file_name));
+    // Open the local source and snapshot before touching the remote file.
+    let file = File::open(&edit.local_path)
+        .map_err(|err| format!("Could not read the local file: {err}"))?;
     let mut snapshot = File::create(&next_original)
         .map_err(|err| format!("Could not update the original copy: {err}"))?;
-    let mut hasher = Sha256::new();
-    let mut offset = 0u64;
-    let upload_result: Result<(), String> = (|| {
-        let mut buffer = vec![0u8; CHUNK];
-        loop {
-            let read = file
-                .read(&mut buffer)
-                .map_err(|err| format!("Could not read the local file: {err}"))?;
-            if read == 0 {
-                break;
-            }
-            with_connection(&connection, |conn| {
-                conn.write_chunk(&handle, offset, &buffer[..read])
-            })?;
+    let mut ops = ConnectionFileOps {
+        connection: &connection,
+        cancel: None,
+    };
+    let outcome = upload_via_temp(
+        &mut ops,
+        &edit.remote_path,
+        file,
+        None,
+        None,
+        |data, _offset| {
             snapshot
-                .write_all(&buffer[..read])
-                .map_err(|err| format!("Could not update the original copy: {err}"))?;
-            hasher.update(&buffer[..read]);
-            offset += read as u64;
+                .write_all(data)
+                .and_then(|_| snapshot.flush())
+                .map_err(|err| format!("Could not update the original copy: {err}"))
+        },
+    );
+    let (offset, sha256) = match outcome {
+        Ok(TempUploadOutcome::Completed { size, sha256 }) => (size, sha256),
+        Ok(TempUploadOutcome::Cancelled { .. }) => {
+            let _ = fs::remove_file(&next_original);
+            return Err("The remote edit save was cancelled.".into());
         }
-        Ok(())
-    })();
-    let closed = with_connection(&connection, |conn| conn.close_handle(&handle));
-    snapshot
-        .flush()
-        .map_err(|err| format!("Could not update the original copy: {err}"))?;
+        Err(err) => {
+            let _ = fs::remove_file(&next_original);
+            return Err(err);
+        }
+    };
+    let _ = snapshot.flush();
     drop(snapshot);
-    if let Err(err) = upload_result {
-        let _ = closed;
-        let _ = fs::remove_file(&next_original);
-        return Err(err);
-    }
-    if let Err(err) = closed {
-        let _ = fs::remove_file(&next_original);
-        return Err(err);
-    }
-    let sha256 = hex_encode(&hasher.finalize());
     if edit.original_path.exists() {
         fs::remove_file(&edit.original_path)
             .map_err(|err| format!("Could not update the original copy: {err}"))?;
@@ -3456,6 +4176,19 @@ fn fallback_ops(old_len: usize, new_len: usize) -> Vec<Op> {
     ops
 }
 
+struct TraceRow {
+    min_k: isize,
+    values: Vec<isize>,
+}
+
+fn trace_value(row: &TraceRow, k: isize) -> isize {
+    let delta = k - row.min_k;
+    if delta < 0 || delta % 2 != 0 {
+        return 0;
+    }
+    row.values.get((delta / 2) as usize).copied().unwrap_or(0)
+}
+
 fn diff_ops(old: &[&str], new: &[&str]) -> Vec<Op> {
     let n = old.len() as isize;
     let m = new.len() as isize;
@@ -3466,16 +4199,37 @@ fn diff_ops(old: &[&str], new: &[&str]) -> Vec<Op> {
         return (0..old.len()).map(Op::Delete).collect();
     }
     let max_d = (n + m) as usize;
-    let cap = 4000usize;
     let offset = max_d as isize;
     let mut v = vec![0isize; 2 * max_d + 1];
-    let mut trace: Vec<Vec<isize>> = Vec::new();
+    // Store only the active k range for each step instead of cloning the whole
+    // O(n+m) vector; this bounds the trace by O(D^2) and the cell budget below.
+    let mut trace: Vec<TraceRow> = Vec::new();
+    let mut trace_cells = 0usize;
     let mut found = false;
     for d in 0..=max_d {
-        if d > cap {
+        if d > MAX_DIFF_D {
             return fallback_ops(old.len(), new.len());
         }
-        trace.push(v.clone());
+        let row = if d == 0 {
+            TraceRow {
+                min_k: 0,
+                values: vec![0],
+            }
+        } else {
+            let d_i = d as isize;
+            let min_k = -(d_i - 1);
+            let mut values = Vec::with_capacity(d);
+            for step in 0..d {
+                let k = min_k + 2 * step as isize;
+                values.push(v[(k + offset) as usize]);
+            }
+            TraceRow { min_k, values }
+        };
+        if trace_cells.saturating_add(row.values.len()) > MAX_DIFF_TRACE_CELLS {
+            return fallback_ops(old.len(), new.len());
+        }
+        trace_cells += row.values.len();
+        trace.push(row);
         let d_i = d as isize;
         let mut k = -d_i;
         while k <= d_i {
@@ -3514,14 +4268,13 @@ fn diff_ops(old: &[&str], new: &[&str]) -> Vec<Op> {
     while d >= 0 {
         let snapshot = &trace[d as usize];
         let k = x - y;
-        let prev_k = if k == -d
-            || (k != d && snapshot[(k - 1 + offset) as usize] < snapshot[(k + 1 + offset) as usize])
-        {
-            k + 1
-        } else {
-            k - 1
-        };
-        let prev_x = snapshot[(prev_k + offset) as usize];
+        let prev_k =
+            if k == -d || (k != d && trace_value(snapshot, k - 1) < trace_value(snapshot, k + 1)) {
+                k + 1
+            } else {
+                k - 1
+            };
+        let prev_x = trace_value(snapshot, prev_k);
         let prev_y = prev_x - prev_k;
         while x > prev_x && y > prev_y {
             ops.push(Op::Equal((x - 1) as usize, (y - 1) as usize));
@@ -4266,5 +5019,393 @@ mod tests {
     fn connection_alive_is_false_for_unknown_ids() {
         let transfers = Transfers::default();
         assert!(!transfers.connection_alive(&Uuid::new_v4()));
+    }
+
+    #[test]
+    fn non_utf8_names_are_skipped_without_failing_parse() {
+        let mut payload = Vec::new();
+        put_u32(&mut payload, 11);
+        put_u32(&mut payload, 2);
+        let attrs = Attrs {
+            size: Some(5),
+            permissions: Some(0o100644),
+            mtime: None,
+        };
+        // First entry has a non-UTF-8 name and long_name: skip it, keep parsing.
+        put_bytes(&mut payload, b"bad\xffname.txt");
+        put_bytes(&mut payload, b"long\xfe");
+        payload.extend(attrs_bytes(&attrs));
+        // Second entry has a valid name and a non-UTF-8 long_name: parse it.
+        put_str(&mut payload, "good.txt");
+        put_bytes(&mut payload, b"long\xfd");
+        payload.extend(attrs_bytes(&attrs));
+
+        let (id, entries) = parse_name_payload(&payload).unwrap();
+        assert_eq!(id, 11);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "good.txt");
+        assert_eq!(entries[0].attrs, attrs);
+    }
+
+    #[test]
+    fn stalled_packet_wait_is_interrupted_by_cancel_flag() {
+        let (sender, receiver) = mpsc::channel::<Vec<u8>>();
+        let flag = Arc::new(AtomicBool::new(false));
+        let setter_flag = Arc::clone(&flag);
+        let setter = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(30));
+            setter_flag.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        let result = wait_for_packet(&receiver, &[&flag]);
+        assert!(matches!(result, Err(PacketWait::Interrupted)));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        setter.join().unwrap();
+        drop(sender);
+    }
+
+    fn sleeping_child() -> Child {
+        #[cfg(windows)]
+        {
+            let mut command = Command::new("ping");
+            command.args(["-n", "30", "127.0.0.1"]);
+            command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            command.spawn().expect("spawn sleeping child")
+        }
+        #[cfg(not(windows))]
+        {
+            let mut command = Command::new("sleep");
+            command.arg("30");
+            command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            command.spawn().expect("spawn sleeping child")
+        }
+    }
+
+    #[test]
+    fn killing_a_connection_does_not_wait_for_its_operation_lock() {
+        let mut child = sleeping_child();
+        let stdin = child.stdin.take().unwrap();
+        let killer = Arc::new(ConnectionKiller {
+            child: Mutex::new(child),
+        });
+        let (_sender, packets) = mpsc::channel();
+        let connection = Connection {
+            killer: Arc::clone(&killer),
+            stdin,
+            packets,
+            stdout_thread: None,
+            stderr_thread: None,
+            stderr: Arc::new(Mutex::new(String::new())),
+            next_id: 0,
+            _askpass: None,
+        };
+        let shared = SharedConnection::new(connection);
+        let guard = shared.lock().unwrap();
+        let started = Instant::now();
+        shared.kill();
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "kill must not wait for the connection operation lock"
+        );
+        drop(guard);
+    }
+
+    #[test]
+    fn segment_resume_is_bound_to_manifest_and_cleans_stale_pieces() {
+        let directory = tempfile::tempdir().unwrap();
+        let local = directory.path().join("file.bin");
+        let local_path = local.to_string_lossy().into_owned();
+        let old_ranges = segment_ranges(1000, 2);
+        let (pieces, resumed) =
+            prepare_segment_pieces(&local_path, "/remote/a.bin", 1000, &old_ranges, false).unwrap();
+        assert_eq!(pieces.len(), 2);
+        assert_eq!(resumed, 0);
+        fs::write(&pieces[0].path, vec![0xAA; 300]).unwrap();
+        let leftover = piece_path(&local_path, 9);
+        fs::write(&leftover, b"leftover").unwrap();
+
+        // Matching manifest resumes the existing prefix and drops extra pieces.
+        let (same, resumed) =
+            prepare_segment_pieces(&local_path, "/remote/a.bin", 1000, &old_ranges, true).unwrap();
+        assert_eq!(same[0].start_offset, 300);
+        assert_eq!(same[1].start_offset, 0);
+        assert_eq!(resumed, 300);
+        assert!(!leftover.exists());
+
+        // A changed remote size discards the stale partial piece.
+        let new_ranges = segment_ranges(1200, 2);
+        let (changed, resumed) =
+            prepare_segment_pieces(&local_path, "/remote/a.bin", 1200, &new_ranges, true).unwrap();
+        assert_eq!(resumed, 0);
+        assert_eq!(changed[0].start_offset, 0);
+        assert_eq!(fs::metadata(&changed[0].path).unwrap().len(), 0);
+
+        // A changed worker layout with the same total also discards old pieces.
+        fs::write(&changed[0].path, vec![0xBB; 100]).unwrap();
+        let layout_ranges = segment_ranges(1200, 3);
+        let (layout, resumed) =
+            prepare_segment_pieces(&local_path, "/remote/a.bin", 1200, &layout_ranges, true)
+                .unwrap();
+        assert_eq!(layout.len(), 3);
+        assert_eq!(resumed, 0);
+        assert!(layout.iter().all(|piece| piece.start_offset == 0));
+        assert_eq!(fs::metadata(&layout[0].path).unwrap().len(), 0);
+
+        // A changed remote path invalidates the layout even with equal ranges.
+        fs::write(&layout[1].path, vec![0xCC; 50]).unwrap();
+        let (moved, resumed) =
+            prepare_segment_pieces(&local_path, "/remote/b.bin", 1200, &layout_ranges, true)
+                .unwrap();
+        assert_eq!(resumed, 0);
+        assert_eq!(moved[1].start_offset, 0);
+    }
+
+    #[test]
+    fn large_all_changed_diff_falls_back_without_quadratic_trace() {
+        let old: Vec<String> = (0..10_000).map(|index| format!("old {index}")).collect();
+        let new: Vec<String> = (0..10_000).map(|index| format!("new {index}")).collect();
+        let old_refs: Vec<&str> = old.iter().map(String::as_str).collect();
+        let new_refs: Vec<&str> = new.iter().map(String::as_str).collect();
+        let ops = diff_ops(&old_refs, &new_refs);
+        assert_eq!(ops, fallback_ops(10_000, 10_000));
+    }
+
+    #[test]
+    fn large_mostly_equal_diff_stays_linear_in_changes() {
+        let old: Vec<String> = (0..10_000).map(|index| format!("line {index}")).collect();
+        let mut new = old.clone();
+        new[5000] = "changed 5000".into();
+        let old_refs: Vec<&str> = old.iter().map(String::as_str).collect();
+        let new_refs: Vec<&str> = new.iter().map(String::as_str).collect();
+        let ops = diff_ops(&old_refs, &new_refs);
+        assert_eq!(
+            ops.iter()
+                .filter(|op| matches!(op, Op::Equal(_, _)))
+                .count(),
+            9_999
+        );
+        assert_eq!(
+            ops.iter().filter(|op| matches!(op, Op::Delete(_))).count(),
+            1
+        );
+        assert_eq!(
+            ops.iter().filter(|op| matches!(op, Op::Insert(_))).count(),
+            1
+        );
+    }
+
+    struct FakeRemote {
+        files: HashMap<String, Vec<u8>>,
+        log: Vec<String>,
+        refuse_overwrite: bool,
+        fail_temp_rename: bool,
+        fail_writes_after: Option<usize>,
+        writes: usize,
+    }
+
+    impl FakeRemote {
+        fn new(refuse_overwrite: bool) -> Self {
+            Self {
+                files: HashMap::new(),
+                log: Vec::new(),
+                refuse_overwrite,
+                fail_temp_rename: false,
+                fail_writes_after: None,
+                writes: 0,
+            }
+        }
+
+        fn with_file(mut self, path: &str, data: &[u8]) -> Self {
+            self.files.insert(path.to_owned(), data.to_vec());
+            self
+        }
+    }
+
+    impl RemoteFileOps for FakeRemote {
+        fn open_write(&mut self, path: &str, truncate: bool) -> Result<Vec<u8>, String> {
+            self.log.push(format!("open {path} truncate={truncate}"));
+            if truncate || !self.files.contains_key(path) {
+                self.files.insert(path.to_owned(), Vec::new());
+            }
+            Ok(path.as_bytes().to_vec())
+        }
+
+        fn write_chunk(&mut self, handle: &[u8], offset: u64, data: &[u8]) -> Result<(), String> {
+            let path =
+                String::from_utf8(handle.to_vec()).map_err(|_| "invalid handle".to_owned())?;
+            self.log.push(format!("write {path}@{offset}"));
+            if let Some(limit) = self.fail_writes_after
+                && self.writes >= limit
+            {
+                return Err("simulated write failure".into());
+            }
+            self.writes += 1;
+            let file = self
+                .files
+                .get_mut(&path)
+                .ok_or_else(|| "missing handle".to_owned())?;
+            let start = offset as usize;
+            let end = start + data.len();
+            if file.len() < end {
+                file.resize(end, 0);
+            }
+            file[start..end].copy_from_slice(data);
+            Ok(())
+        }
+
+        fn close_handle(&mut self, handle: &[u8]) -> Result<(), String> {
+            let path =
+                String::from_utf8(handle.to_vec()).map_err(|_| "invalid handle".to_owned())?;
+            self.log.push(format!("close {path}"));
+            Ok(())
+        }
+
+        fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
+            self.log.push(format!("rename {from} -> {to}"));
+            if self.fail_temp_rename && from.contains(".sgrz-upload-") {
+                return Err("simulated rename failure".into());
+            }
+            if self.refuse_overwrite && self.files.contains_key(to) {
+                return Err("target exists".into());
+            }
+            let data = self
+                .files
+                .remove(from)
+                .ok_or_else(|| format!("missing {from}"))?;
+            self.files.insert(to.to_owned(), data);
+            Ok(())
+        }
+
+        fn remove_file(&mut self, path: &str) -> Result<(), String> {
+            self.log.push(format!("remove {path}"));
+            self.files.remove(path);
+            Ok(())
+        }
+
+        fn stat_exists(&mut self, path: &str) -> Result<bool, String> {
+            self.log.push(format!("stat {path}"));
+            Ok(self.files.contains_key(path))
+        }
+    }
+
+    #[test]
+    fn remote_replacement_handles_overwrite_and_restores_on_failure() {
+        let temp = "/r/file.sgrz-upload-1";
+
+        // Servers whose rename overwrites can replace directly.
+        let mut ops = FakeRemote::new(false).with_file("/r/file", b"old");
+        ops.files.insert(temp.into(), b"new".to_vec());
+        replace_remote_file_ops(&mut ops, temp, "/r/file").unwrap();
+        assert_eq!(ops.files.get("/r/file").unwrap(), b"new");
+        assert!(!ops.files.contains_key(temp));
+
+        // Servers that refuse overwrite move the original aside and replace it.
+        let mut ops = FakeRemote::new(true).with_file("/r/file", b"old");
+        ops.files.insert(temp.into(), b"new".to_vec());
+        replace_remote_file_ops(&mut ops, temp, "/r/file").unwrap();
+        assert_eq!(ops.files.get("/r/file").unwrap(), b"new");
+        assert!(!ops.files.contains_key(temp));
+        assert!(!ops.files.keys().any(|key| key.contains(".sgrz-backup-")));
+
+        // If the replacement rename still fails, the original is restored.
+        let mut ops = FakeRemote::new(true).with_file("/r/file", b"old");
+        ops.fail_temp_rename = true;
+        ops.files.insert(temp.into(), b"new".to_vec());
+        let err = replace_remote_file_ops(&mut ops, temp, "/r/file").unwrap_err();
+        assert!(err.contains("Could not replace"));
+        assert_eq!(ops.files.get("/r/file").unwrap(), b"old");
+        assert_eq!(ops.files.get(temp).unwrap(), b"new");
+        assert!(!ops.files.keys().any(|key| key.contains(".sgrz-backup-")));
+    }
+
+    #[test]
+    fn temp_upload_preserves_destination_until_success() {
+        let directory = tempfile::tempdir().unwrap();
+        let local = directory.path().join("local.txt");
+        fs::write(&local, b"hello world").unwrap();
+
+        // A failure while streaming (for example snapshot I/O) leaves the
+        // destination untouched and removes the remote temporary file.
+        let source = File::open(&local).unwrap();
+        let mut ops = FakeRemote::new(true).with_file("/r/file", b"old");
+        let err = upload_via_temp(&mut ops, "/r/file", source, Some(11), None, |_, _| {
+            Err("simulated snapshot failure".into())
+        })
+        .unwrap_err();
+        assert!(err.contains("simulated snapshot failure"));
+        assert_eq!(ops.files.get("/r/file").unwrap(), b"old");
+        assert!(!ops.files.keys().any(|key| key.contains(".sgrz-upload-")));
+        assert!(
+            ops.log
+                .iter()
+                .all(|entry| !entry.starts_with("open /r/file "))
+        );
+
+        // A write failure likewise never truncates the destination.
+        let source = File::open(&local).unwrap();
+        let mut ops = FakeRemote::new(false).with_file("/r/file", b"old");
+        ops.fail_writes_after = Some(0);
+        let err = upload_via_temp(&mut ops, "/r/file", source, Some(11), None, |_, _| Ok(()))
+            .unwrap_err();
+        assert!(err.contains("simulated write failure"));
+        assert_eq!(ops.files.get("/r/file").unwrap(), b"old");
+        assert!(!ops.files.keys().any(|key| key.contains(".sgrz-upload-")));
+
+        // Success writes the temporary file before replacing the destination.
+        let source = File::open(&local).unwrap();
+        let mut ops = FakeRemote::new(true).with_file("/r/file", b"old");
+        let outcome =
+            upload_via_temp(&mut ops, "/r/file", source, Some(11), None, |_, _| Ok(())).unwrap();
+        match outcome {
+            TempUploadOutcome::Completed { size, .. } => assert_eq!(size, 11),
+            _ => panic!("expected a completed upload"),
+        }
+        assert_eq!(ops.files.get("/r/file").unwrap(), b"hello world");
+        assert!(
+            !ops.files
+                .keys()
+                .any(|key| key.contains(".sgrz-upload-") || key.contains(".sgrz-backup-"))
+        );
+        assert!(
+            ops.log
+                .first()
+                .map(|entry| entry.starts_with("open /r/file.sgrz-upload-"))
+                .unwrap_or(false)
+        );
+        assert!(
+            ops.log
+                .iter()
+                .all(|entry| !entry.contains("open /r/file truncate=true"))
+        );
+
+        // Cancelling after a chunk removes the temporary file and keeps the old
+        // destination intact.
+        let cancel = AtomicBool::new(false);
+        let source = File::open(&local).unwrap();
+        let mut ops = FakeRemote::new(true).with_file("/r/file", b"old");
+        let outcome = upload_via_temp(
+            &mut ops,
+            "/r/file",
+            source,
+            Some(11),
+            Some(&cancel),
+            |_, _| {
+                cancel.store(true, Ordering::Relaxed);
+                Ok(())
+            },
+        )
+        .unwrap();
+        match outcome {
+            TempUploadOutcome::Cancelled { transferred } => assert_eq!(transferred, 11),
+            _ => panic!("expected a cancelled upload"),
+        }
+        assert_eq!(ops.files.get("/r/file").unwrap(), b"old");
+        assert!(!ops.files.keys().any(|key| key.contains(".sgrz-upload-")));
     }
 }

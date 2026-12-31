@@ -312,6 +312,27 @@ describe("mcp settings binding", () => {
     expect(status.classList.contains("form-error")).toBe(true);
   });
 
+  it("preserves an MCP status error reported while rotating the token", async () => {
+    const elements = installMcpDom();
+    const deps = testDeps({
+      regenerateMcpToken: async () => sampleMcp({
+        enabled: true,
+        running: false,
+        port: 51234,
+        error: "Port 51234 is already in use.",
+      }),
+    });
+    const settings = bindMcpSettings(deps);
+    await settings.refresh();
+    await elements.get("mcp-rotate")!.dispatch("click");
+
+    const status = elements.get("mcp-status")!;
+    expect(status.textContent).toContain("Port 51234 is already in use.");
+    expect(status.textContent).toContain("Token regenerated.");
+    expect(status.classList.contains("form-error")).toBe(true);
+    expect(elements.get("mcp-rotate")!.disabled).toBe(false);
+  });
+
   it("regenerates the MCP token, applies the status, and notes existing configs need the new token", async () => {
     const elements = installMcpDom();
     let rotated = 0;

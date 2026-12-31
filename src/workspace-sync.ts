@@ -138,6 +138,15 @@ function stripSnapshotCredentialIds(raw: string): string | null {
   return JSON.stringify(cleaned);
 }
 
+/** Identity of a session for matching a synced descriptor to a local login. */
+function sessionIdentity(session: unknown): string | null {
+  if (!isRecord(session) || !isRecord(session.endpoint)) return null;
+  const { name, endpoint } = session;
+  if (typeof name !== "string") return null;
+  if (typeof endpoint.host !== "string" || typeof endpoint.username !== "string") return null;
+  return JSON.stringify([name, endpoint.host, endpoint.username]);
+}
+
 /** Preserve local credential bindings on snapshots that came from sync. */
 function mergeSnapshotCredentialIds(remote: string, localRaw: string | null): string | null {
   let remoteParsed: unknown;
@@ -149,31 +158,37 @@ function mergeSnapshotCredentialIds(remote: string, localRaw: string | null): st
     return null;
   }
   if (!Array.isArray(remoteParsed)) return null;
-  const localByName = new Map<string, Record<string, unknown>>();
+  const localByName = new Map<string, Map<string, string>>();
   if (Array.isArray(localParsed)) {
     for (const snapshot of localParsed) {
-      if (isRecord(snapshot) && typeof snapshot.name === "string") localByName.set(snapshot.name, snapshot);
+      if (!isRecord(snapshot) || typeof snapshot.name !== "string" || !Array.isArray(snapshot.sessions)) continue;
+      const credentials = new Map<string, string>();
+      for (const session of snapshot.sessions) {
+        const identity = sessionIdentity(session);
+        if (!identity || !isRecord(session) || !isRecord(session.endpoint)) continue;
+        if (typeof session.endpoint.credentialId === "string") {
+          credentials.set(identity, session.endpoint.credentialId);
+        }
+      }
+      localByName.set(snapshot.name, credentials);
     }
   }
   const merged = remoteParsed.map((snapshot) => {
     if (!isRecord(snapshot) || typeof snapshot.name !== "string" || !Array.isArray(snapshot.sessions)) {
       return snapshot;
     }
-    const local = localByName.get(snapshot.name);
-    const localSessions = local && Array.isArray(local.sessions) ? local.sessions : [];
+    const localCredentials = localByName.get(snapshot.name);
     return {
       ...snapshot,
-      sessions: snapshot.sessions.map((session, index) => {
+      sessions: snapshot.sessions.map((session) => {
         if (!isRecord(session) || !isRecord(session.endpoint)) return session;
         const { credentialId: _remoteCredentialId, ...endpoint } = session.endpoint;
-        const localSession = localSessions[index];
-        const localEndpoint = isRecord(localSession) && isRecord(localSession.endpoint)
-          ? localSession.endpoint
-          : null;
-        if (!localEndpoint || typeof localEndpoint.credentialId !== "string") {
+        const identity = sessionIdentity(session);
+        const credentialId = identity ? localCredentials?.get(identity) : undefined;
+        if (typeof credentialId !== "string") {
           return { ...session, endpoint };
         }
-        return { ...session, endpoint: { ...endpoint, credentialId: localEndpoint.credentialId } };
+        return { ...session, endpoint: { ...endpoint, credentialId } };
       }),
     };
   });

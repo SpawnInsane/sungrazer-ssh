@@ -1151,7 +1151,7 @@ fn run_sync_loop_with_backend(
                 return Err(
                     "The sync file is missing at this location. Set up sync again to recreate it."
                         .to_string(),
-                )
+                );
             }
             Fetched::Present { bytes, etag } => {
                 let document = sync_model::decode_document(&bytes)?;
@@ -1243,9 +1243,14 @@ fn run_sync_loop_with_backend(
             // that only pulled remote changes (or found nothing) leaves the
             // remote document untouched, saving a request and a D1 write.
             document.records = records;
-            // Uploading rewrites an older version-2 document as the current
-            // version so joining a v2 sync upgrades it once settings change.
-            document.version = DOCUMENT_VERSION;
+            // Never bump a legacy envelope to version 4: the key wrap is
+            // authenticated with AAD labels chosen from the document version,
+            // so changing version 3 to 4 would make the stored data key
+            // unreadable. Version 2 may safely move to version 3 because both
+            // versions use the same credentials-only wrapping labels.
+            if document.version == 2 {
+                document.version = 3;
+            }
             document.include_agent = config.include_agent;
             let bytes = sync_model::encode_document(&document)?;
             crate::diagnostics::debug(
@@ -2128,10 +2133,7 @@ pub fn workspace_sync_update(
         .lock()
         .map_err(|_| "Could not lock sync.".to_string())?;
     // Changed key names only; workspace values can hold local settings data.
-    let keys: Vec<&str> = changes
-        .iter()
-        .map(|change| change.key.as_str())
-        .collect();
+    let keys: Vec<&str> = changes.iter().map(|change| change.key.as_str()).collect();
     crate::diagnostics::debug(
         "sync",
         format!(
@@ -3784,7 +3786,7 @@ mod tests {
                 r#"{"theme":"dark"}"#.to_string(),
             )]))
             .unwrap();
-        let (_key, envelope, _) =
+        let (key, envelope, recovery) =
             create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
         let legacy = SyncDocument {
             format: DOCUMENT_FORMAT.to_string(),
@@ -3805,8 +3807,32 @@ mod tests {
         assert!(result.run.status.configured);
         let stored = transport.stored.borrow().clone().unwrap();
         let document = sync_model::decode_document(&stored).unwrap();
-        assert_eq!(document.version, DOCUMENT_VERSION);
-        assert_eq!(document.version, 4);
+        assert_eq!(document.version, 3);
+        // The upgraded document must still unlock with the same envelope.
+        assert_eq!(
+            sync_crypto::unlock_envelope_with_options(
+                &document.envelope,
+                "correct horse battery",
+                document.version,
+                false,
+                false,
+            )
+            .unwrap()
+            .expose(),
+            key.expose()
+        );
+        assert_eq!(
+            sync_crypto::unlock_envelope_with_recovery_with_options(
+                &document.envelope,
+                &recovery,
+                document.version,
+                false,
+                false,
+            )
+            .unwrap()
+            .expose(),
+            key.expose()
+        );
         let workspace_id = crate::sync_workspace::workspace_uuid("terminal").to_string();
         assert!(
             document
@@ -3816,6 +3842,166 @@ mod tests {
         assert_eq!(
             manager.workspace.snapshot().unwrap().values["terminal"],
             r#"{"theme":"dark"}"#
+        );
+
+        // A fresh device can still join the upgraded document.
+        let base_b = directory.path().join("b");
+        fs::create_dir_all(&base_b).unwrap();
+        let manager_b = SyncManager::new(base_b.clone());
+        let profiles_b = Profiles::new(base_b.clone());
+        let vault_b = Vault::new(base_b);
+        let backend_b = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let joined = join_sync_with_backend_and_transport(
+            &manager_b,
+            &profiles_b,
+            &vault_b,
+            &join,
+            None,
+            &backend_b,
+            &transport,
+        )
+        .unwrap();
+        assert!(joined.run.status.configured);
+        assert_eq!(
+            manager_b.workspace.snapshot().unwrap().values["terminal"],
+            r#"{"theme":"dark"}"#
+        );
+    }
+
+    #[test]
+    fn legacy_version_three_document_keeps_its_version_and_unlocks_after_sync() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cloud");
+        fs::create_dir_all(&folder).unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base);
+        manager
+            .workspace
+            .bootstrap(BTreeMap::from([(
+                "terminal".to_string(),
+                r#"{"theme":"light"}"#.to_string(),
+            )]))
+            .unwrap();
+        let (key, envelope, recovery) =
+            create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
+        let legacy = SyncDocument {
+            format: DOCUMENT_FORMAT.to_string(),
+            version: 3,
+            include_credentials: false,
+            include_agent: false,
+            envelope,
+            records: BTreeMap::new(),
+        };
+        let transport = MemoryTransport::new();
+        *transport.stored.borrow_mut() = Some(sync_model::encode_document(&legacy).unwrap());
+        let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let join = join_request(&folder, "correct horse battery", false, false);
+        let result = join_sync_with_backend_and_transport(
+            &manager, &profiles, &vault, &join, None, &backend, &transport,
+        )
+        .unwrap();
+        assert!(result.run.status.configured);
+        let stored = transport.stored.borrow().clone().unwrap();
+        let document = sync_model::decode_document(&stored).unwrap();
+        assert_eq!(
+            document.version, 3,
+            "a version-3 envelope must not be bumped to version 4"
+        );
+        assert_eq!(
+            sync_crypto::unlock_envelope_with_options(
+                &document.envelope,
+                "correct horse battery",
+                document.version,
+                false,
+                false,
+            )
+            .unwrap()
+            .expose(),
+            key.expose()
+        );
+        assert_eq!(
+            sync_crypto::unlock_envelope_with_recovery_with_options(
+                &document.envelope,
+                &recovery,
+                document.version,
+                false,
+                false,
+            )
+            .unwrap()
+            .expose(),
+            key.expose()
+        );
+    }
+
+    #[test]
+    fn legacy_version_one_document_keeps_its_version_and_unlocks_after_sync() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cloud");
+        fs::create_dir_all(&folder).unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base);
+        manager
+            .workspace
+            .bootstrap(BTreeMap::from([(
+                "terminal".to_string(),
+                r#"{"theme":"dark"}"#.to_string(),
+            )]))
+            .unwrap();
+        let (key, envelope, recovery) =
+            create_legacy_envelope_with("correct horse battery", 8, 1, 1).unwrap();
+        let legacy = SyncDocument {
+            format: DOCUMENT_FORMAT.to_string(),
+            version: sync_model::LEGACY_DOCUMENT_VERSION,
+            include_credentials: false,
+            include_agent: false,
+            envelope,
+            records: BTreeMap::new(),
+        };
+        let transport = MemoryTransport::new();
+        *transport.stored.borrow_mut() = Some(sync_model::encode_document(&legacy).unwrap());
+        let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let join = join_request(&folder, "correct horse battery", false, false);
+        let result = join_sync_with_backend_and_transport(
+            &manager, &profiles, &vault, &join, None, &backend, &transport,
+        )
+        .unwrap();
+        assert!(result.run.status.configured);
+        let stored = transport.stored.borrow().clone().unwrap();
+        let document = sync_model::decode_document(&stored).unwrap();
+        assert_eq!(
+            document.version,
+            sync_model::LEGACY_DOCUMENT_VERSION,
+            "a version-1 envelope must keep its legacy AAD version"
+        );
+        assert_eq!(
+            sync_crypto::unlock_envelope_with_options(
+                &document.envelope,
+                "correct horse battery",
+                document.version,
+                false,
+                false,
+            )
+            .unwrap()
+            .expose(),
+            key.expose()
+        );
+        assert_eq!(
+            sync_crypto::unlock_envelope_with_recovery_with_options(
+                &document.envelope,
+                &recovery,
+                document.version,
+                false,
+                false,
+            )
+            .unwrap()
+            .expose(),
+            key.expose()
         );
     }
 

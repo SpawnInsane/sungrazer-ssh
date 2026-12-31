@@ -502,6 +502,30 @@ pub(crate) fn start_on_launch(app: AppHandle) {
     });
 }
 
+/// Removes a pending external approval if the waiting request is cancelled
+/// (for example when the connection task is dropped) before the operator
+/// resolves it. Without this, a dropped request would leave a stale approval
+/// card and an orphaned oneshot sender behind.
+struct PendingApprovalGuard<'a> {
+    manager: &'a McpManager,
+    agent: &'a AgentState,
+    notifier: Option<&'a dyn ApprovalNotifier>,
+    request_id: Uuid,
+}
+
+impl Drop for PendingApprovalGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self
+            .agent
+            .approve_request(self.request_id, ApprovalDecision::Deny);
+        if self.manager.take_pending(self.request_id).is_some()
+            && let Some(notifier) = self.notifier
+        {
+            notifier.resolved(self.request_id);
+        }
+    }
+}
+
 /// Resolve a pending external approval: remove the descriptor, tell the web
 /// view it resolved, and deliver the decision to the waiting task.
 fn resolve_pending_approval(
@@ -711,6 +735,7 @@ fn reason_phrase(status: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        408 => "Request Timeout",
         413 => "Payload Too Large",
         500 => "Internal Server Error",
         _ => "Error",
@@ -854,53 +879,65 @@ fn spawn_accept_loop(app: AppHandle, listener: TcpListener, port: u16, stop: Arc
 }
 
 async fn handle_connection(mut stream: TcpStream, port: u16, app: AppHandle) {
-    let _ = tokio::time::timeout(REQUEST_TIMEOUT, serve_connection(&mut stream, port, &app)).await;
+    let sessions = app.state::<Sessions>();
+    let agent = app.state::<AgentState>();
+    let manager = app.state::<McpManager>();
+    let notifier = TauriNotifier { app: app.clone() };
+    let surface = McpSurface {
+        sessions: sessions.inner(),
+        agent: agent.inner(),
+        manager: manager.inner(),
+        notifier: Some(&notifier),
+    };
+    serve_connection(&mut stream, port, &surface, REQUEST_TIMEOUT).await;
 }
 
 fn find_header_end(buffer: &[u8]) -> Option<usize> {
     buffer.windows(4).position(|window| window == b"\r\n\r\n")
 }
 
-async fn serve_connection(stream: &mut TcpStream, port: u16, app: &AppHandle) {
+/// Read and validate one HTTP request from `stream`. Returns `None` after
+/// writing an error response (or on a closed connection).
+async fn read_http_request(stream: &mut TcpStream, port: u16) -> Option<Vec<u8>> {
     let mut buffer: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 4096];
     let header_end = loop {
         if let Some(index) = find_header_end(&buffer) {
             if index > MAX_HEADER_BYTES {
                 write_error_response(stream, 400, "Request headers are too large.").await;
-                return;
+                return None;
             }
             break index;
         }
         if buffer.len() > MAX_HEADER_BYTES {
             write_error_response(stream, 400, "Request headers are too large.").await;
-            return;
+            return None;
         }
         match stream.read(&mut chunk).await {
-            Ok(0) => return,
+            Ok(0) => return None,
             Ok(read) => buffer.extend_from_slice(&chunk[..read]),
-            Err(_) => return,
+            Err(_) => return None,
         }
     };
     let head_text = match std::str::from_utf8(&buffer[..header_end]) {
         Ok(text) => text,
         Err(_) => {
             write_error_response(stream, 400, "Malformed request.").await;
-            return;
+            return None;
         }
     };
     let token = match read_token() {
         Ok(token) => token,
         Err(_) => {
             write_error_response(stream, 401, "Unauthorized.").await;
-            return;
+            return None;
         }
     };
     let request = match parse_request_head(head_text, port, &token) {
         Ok(request) => request,
         Err(error) => {
             write_error_response(stream, error.status, error.message).await;
-            return;
+            return None;
         }
     };
     drop(token);
@@ -912,25 +949,43 @@ async fn serve_connection(stream: &mut TcpStream, port: u16, app: &AppHandle) {
         match stream.read(&mut chunk).await {
             Ok(0) => {
                 write_error_response(stream, 400, "Incomplete request body.").await;
-                return;
+                return None;
             }
             Ok(read) => body.extend_from_slice(&chunk[..read]),
-            Err(_) => return,
+            Err(_) => return None,
         }
     }
     body.truncate(request.content_length);
+    Some(body)
+}
 
-    let sessions = app.state::<Sessions>();
-    let agent = app.state::<AgentState>();
-    let manager = app.state::<McpManager>();
-    let notifier = TauriNotifier { app: app.clone() };
-    let surface = McpSurface {
-        sessions: sessions.inner(),
-        agent: agent.inner(),
-        manager: manager.inner(),
-        notifier: Some(&notifier),
+/// Read one request under the short read timeout. The timeout deliberately
+/// covers only receiving the headers and body; handling a `tools/call` may
+/// wait for operator approval and command execution far longer than this.
+async fn read_http_request_with_timeout(
+    stream: &mut TcpStream,
+    port: u16,
+    request_timeout: Duration,
+) -> Option<Vec<u8>> {
+    match tokio::time::timeout(request_timeout, read_http_request(stream, port)).await {
+        Ok(body) => body,
+        Err(_) => {
+            write_error_response(stream, 408, "Request timed out.").await;
+            None
+        }
+    }
+}
+
+async fn serve_connection(
+    stream: &mut TcpStream,
+    port: u16,
+    surface: &McpSurface<'_>,
+    request_timeout: Duration,
+) {
+    let Some(body) = read_http_request_with_timeout(stream, port, request_timeout).await else {
+        return;
     };
-    match handle_payload(&surface, &body).await {
+    match handle_payload(surface, &body).await {
         Some(value) => match serde_json::to_vec(&value) {
             Ok(json) => write_http_response(stream, 200, JSON_CONTENT_TYPE, &json).await,
             Err(_) => {
@@ -1171,6 +1226,14 @@ impl McpSurface<'_> {
         let request_id = Uuid::new_v4();
         let (sender, mut receiver) = oneshot::channel();
         self.agent.insert_approval(request_id, sender)?;
+        // Disarmed only by leaving scope; on every exit path (including a
+        // cancelled future) the guard clears the pending descriptor and slot.
+        let _cleanup = PendingApprovalGuard {
+            manager: self.manager,
+            agent: self.agent,
+            notifier: self.notifier,
+            request_id,
+        };
         let session_name = self
             .sessions
             .agent_open_sessions()
@@ -1202,17 +1265,6 @@ impl McpSurface<'_> {
                 Err(_) => continue,
             }
         };
-        // Clear the slot if the waiter ended without a delivered decision.
-        let _ = self
-            .agent
-            .approve_request(request_id, ApprovalDecision::Deny);
-        // Only emit resolved when this task removed the descriptor itself;
-        // `mcp_approve` emits it when it removes the descriptor first.
-        if self.manager.take_pending(request_id).is_some()
-            && let Some(notifier) = self.notifier
-        {
-            notifier.resolved(request_id);
-        }
         Ok(decision)
     }
 }
@@ -2562,5 +2614,121 @@ Test policy body.
                 .unwrap_err(),
             "This approval request is no longer waiting."
         );
+    }
+
+    #[test]
+    fn dropping_a_cancelled_request_clears_its_pending_approval() {
+        tauri::async_runtime::block_on(async {
+            let fixture = Fixture::new();
+            fixture.write_instructions(CONFIRM_POLICY);
+            let (session, _received) = insert_echo_session(&fixture);
+            let notifier = RecordingNotifier::default();
+            let surface = fixture.surface(&notifier);
+            let payload = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "run_command", "arguments": run_arguments(session, "set hostname lab") }
+            })
+            .to_string();
+
+            struct NoopWake;
+            impl std::task::Wake for NoopWake {
+                fn wake(self: Arc<Self>) {}
+            }
+            let waker = std::task::Waker::from(Arc::new(NoopWake));
+            let mut cx = Context::from_waker(&waker);
+            let mut future: Pin<Box<dyn Future<Output = Option<Value>> + '_>> =
+                Box::pin(handle_payload(&surface, payload.as_bytes()));
+            assert!(
+                future.as_mut().poll(&mut cx).is_pending(),
+                "the request must stop at the approval wait"
+            );
+            let pending = fixture
+                .manager
+                .first_pending()
+                .expect("a pending approval card must exist while waiting");
+            assert_eq!(fixture.manager.pending_approvals().unwrap().len(), 1);
+
+            // Simulate the connection task being cancelled while awaiting approval.
+            drop(future);
+            assert!(fixture.manager.pending_approvals().unwrap().is_empty());
+            assert_eq!(
+                fixture
+                    .agent
+                    .approve_request(pending.id, ApprovalDecision::RunOnce)
+                    .unwrap_err(),
+                "This approval request is no longer waiting."
+            );
+            assert_eq!(&*notifier.resolved.lock().unwrap(), &vec![pending.id]);
+        });
+    }
+
+    #[test]
+    fn slow_approval_survives_the_request_read_timeout() {
+        let _keyring = crate::keyring_test_lock();
+        let _token = TokenGuard::fresh();
+        set_token_for_test(TEST_TOKEN).unwrap();
+        let fixture = Arc::new(Fixture::new());
+        fixture.write_instructions(CONFIRM_POLICY);
+        let (session, _received) = insert_echo_session(&fixture);
+        let notifier = Arc::new(RecordingNotifier::default());
+        let surface = McpSurface {
+            sessions: &fixture.sessions,
+            agent: &fixture.agent,
+            manager: &fixture.manager,
+            notifier: Some(&*notifier),
+        };
+        let resolver_fixture = fixture.clone();
+        let resolver_notifier = notifier.clone();
+        let resolver = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            loop {
+                if let Some(pending) = resolver_fixture.manager.first_pending() {
+                    // Delay far longer than the request read timeout, then
+                    // approve as the operator would.
+                    std::thread::sleep(Duration::from_millis(300));
+                    resolve_pending_approval(
+                        &resolver_fixture.manager,
+                        &resolver_fixture.agent,
+                        &*resolver_notifier,
+                        pending.id,
+                        ApprovalDecision::RunOnce,
+                    )
+                    .unwrap();
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "approval was never requested"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let response = tauri::async_runtime::block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let (mut server, _) = listener.accept().await.unwrap();
+            let payload = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "run_command", "arguments": run_arguments(session, "set hostname lab") }
+            })
+            .to_string();
+            let request = format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {TEST_TOKEN}\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n{payload}",
+                payload.len()
+            );
+            client.write_all(request.as_bytes()).await.unwrap();
+            serve_connection(&mut server, port, &surface, Duration::from_millis(50)).await;
+            let mut response = Vec::new();
+            client.read_to_end(&mut response).await.unwrap();
+            String::from_utf8(response).unwrap()
+        });
+        resolver.join().unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        assert!(response.contains("lab-switch#"), "{response}");
     }
 }
