@@ -2603,7 +2603,10 @@ impl TerminalSource for crate::ssh::Sessions {
     }
 }
 
-const MAX_MODEL_CALLS: usize = 8;
+/// Maximum model calls allowed in one operator turn. Multi-session work can
+/// legitimately need several tool rounds per attached session, so this leaves
+/// room for longer troubleshooting runs while still bounding runaway loops.
+const MAX_MODEL_CALLS: usize = 24;
 const MAX_REPLY_TOKENS: u32 = 2048;
 const MAX_HISTORY_BYTES: usize = 64 * 1024;
 const MAX_TOOL_RESULT_BYTES: usize = 16 * 1024;
@@ -3506,7 +3509,7 @@ async fn run_turn(
     crate::diagnostics::warn(LOG_TARGET, "Agent turn stopped at the model call limit");
     sink.emit(AgentEvent::Error {
         message: format!(
-            "The agent stopped after {MAX_MODEL_CALLS} model calls without finishing the request."
+            "The agent stopped after {MAX_MODEL_CALLS} model calls without finishing the request. Send \"continue\" to resume from here."
         ),
     });
     sink.emit(AgentEvent::TurnComplete { cancelled: false });
@@ -7737,7 +7740,7 @@ mod loop_tests {
     }
 
     #[test]
-    fn run_turn_stops_after_eight_model_calls() {
+    fn run_turn_stops_after_the_model_call_limit() {
         let profile = make_profile();
         let policy = make_policy("read_terminal", "confirm", "Body.");
         let terminal = FakeTerminal::new(b"line\n", false);
@@ -7771,8 +7774,9 @@ mod loop_tests {
         assert_eq!(
             events[events.len() - 2],
             AgentEvent::Error {
-                message: "The agent stopped after 8 model calls without finishing the request."
-                    .into(),
+                message: format!(
+                    "The agent stopped after {MAX_MODEL_CALLS} model calls without finishing the request. Send \"continue\" to resume from here."
+                ),
             }
         );
         assert_eq!(
