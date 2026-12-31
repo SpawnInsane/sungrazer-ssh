@@ -687,6 +687,13 @@ code {
   gap: 26px;
   align-items: center;
 }
+.card-filetransfer {
+  grid-column: span 12;
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: 26px;
+  align-items: center;
+}
 
 .card-kicker {
   font-family: var(--font-mono);
@@ -1082,6 +1089,137 @@ code {
   white-space: nowrap;
 }
 .ad-actions .ad-run { border-color: var(--accent-line); color: var(--accent); }
+
+/* file transfer demo */
+.ft-demo {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: #0a111b;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 18px 40px -26px #000;
+}
+.ftd-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(34, 48, 68, 0.8);
+}
+.ftd-head span { font-size: 11.5px; font-weight: 600; color: var(--text-strong); white-space: nowrap; }
+.ftd-head em {
+  font-style: normal;
+  font-size: 9.5px;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.ftd-search {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(34, 48, 68, 0.8);
+  background: rgba(17, 26, 38, 0.7);
+  color: var(--text);
+}
+.ftd-search span::before { content: "⌕ "; color: var(--dim); }
+.ftd-search em { font-style: normal; color: var(--dim); }
+.ftd-select { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.ftd-select > span:first-child { margin-right: auto; color: var(--cream); }
+.ftd-cta {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--accent-line);
+  background: rgba(107, 230, 183, 0.16);
+  color: var(--accent);
+  white-space: nowrap;
+}
+.ftd-ghost {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(34, 48, 68, 0.9);
+  background: var(--panel-2);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.ftd-file {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(34, 48, 68, 0.7);
+  background: rgba(17, 26, 38, 0.65);
+}
+.ftd-file span { display: flex; flex-direction: column; gap: 2px; color: var(--text); min-width: 0; }
+.ftd-file small { font-size: 9px; color: var(--dim); }
+.ftd-file em { font-style: normal; color: var(--dim); white-space: nowrap; }
+.ftd-file.is-selected {
+  border-color: var(--accent-line);
+  background: rgba(107, 230, 183, 0.09);
+}
+.ftd-queue {
+  display: grid;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(34, 48, 68, 0.8);
+}
+.ftd-qhead {
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+.ftd-qrow { display: flex; justify-content: space-between; gap: 8px; }
+.ftd-qrow span { color: var(--text); }
+.ftd-qrow b { font-weight: 600; color: var(--accent); }
+.ftd-check { font-size: 9.5px; color: var(--accent); }
+.ftd-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  overflow: hidden;
+}
+.ftd-track i {
+  display: block;
+  width: 61%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #2f9d7b, var(--accent));
+}
+.ftd-edit {
+  display: grid;
+  gap: 7px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(34, 48, 68, 0.8);
+}
+.ftd-edit-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ftd-edit-head span {
+  font-size: 10.5px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ftd-edit-head b { font-weight: 500; font-size: 10px; color: var(--amber); white-space: nowrap; }
+.ftd-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
 /* library */
 .library-layout {
@@ -1700,6 +1838,7 @@ code {
   .sync-tiers { grid-template-columns: minmax(0, 1fr); }
   .card-broadcast { grid-template-columns: minmax(0, 1fr); }
   .card-agent { grid-template-columns: minmax(0, 1fr); }
+  .card-filetransfer { grid-template-columns: minmax(0, 1fr); }
   .showcase-panel { grid-template-columns: minmax(0, 1fr); }
   .panel-copy { order: 1; }
   .panel-shot { order: 2; }
