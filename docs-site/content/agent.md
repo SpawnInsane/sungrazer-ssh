@@ -5,7 +5,7 @@ order: 36
 section: Guide
 ---
 
-The AI agent is an optional assistant that sits in a dock in the workspace and works alongside one open SSH session. You ask questions in the dock and the agent reads recent terminal output from that session and can run commands through the policy. Nothing is sent anywhere until you save a provider profile and send a message.
+The AI agent is an optional assistant that sits in a dock in the workspace and works alongside one or more open SSH sessions. You ask questions in the dock and the agent reads recent terminal output from the attached sessions and can run commands through the policy. Nothing is sent anywhere until you save a provider profile and send a message.
 
 ## Tools
 
@@ -13,10 +13,10 @@ The `tools` list in `agent.md` decides which tools the model may request. Any ot
 
 | Tool | Arguments | Behaviour |
 | --- | --- | --- |
-| `read_terminal` | `lines` (1–400, default 120) | Returns the most recent complete lines of the attached session's transcript, ANSI-stripped, capped at 16 KiB with a truncation marker when capped. |
-| `run_command` | `command` (up to 4,096 characters), optional `timeout_s` (5–120, default 20) | Evaluated against the policy in Rust, then typed into the attached session and its output captured. |
+| `read_terminal` | `lines` (1–400, default 120), optional `session` | Returns the most recent complete lines of the target session's transcript, ANSI-stripped, capped at 16 KiB with a truncation marker when capped. |
+| `run_command` | `command` (up to 4,096 characters), optional `timeout_s` (5–120, default 20), optional `session` | Evaluated against the policy in Rust, then typed into each target session and its output captured. |
 
-There is no raw shell, no file access, no session management, and no local action. `run_command` writes only into the attached open SSH session's existing session writer, never runs a program on this computer, and never opens another connection.
+The optional `session` argument accepts an attached session's name or id, or `"all"` for every attached session. When one session is attached it can be omitted; when several are attached it is required, so the model can target one session or all of them only when asked — it never broadcasts implicitly. Multi-session output is split into labelled sections and capped at 16 KiB overall, keeping every session heading visible. There is no raw shell, no file access, no session management, and no local action. `run_command` writes only into attached open SSH sessions' existing session writers, never runs a program on this computer, and never opens another connection.
 
 ## Configure a provider
 
@@ -96,13 +96,13 @@ Every `run_command` request is evaluated in Rust against the policy before anyth
 
 ## Approval cards
 
-In `confirm` and `auto` autonomy, a command that needs your decision pauses the turn and raises an approval card. The card shows the exact command and the attached session; it never shows a summary or a "similar command".
+In `confirm` and `auto` autonomy, a command that needs your decision pauses the turn and raises an approval card. The card shows the exact command and its target session; it never shows a summary or a "similar command". When `run_command` targets several attached sessions (or `"all"`), each target gets its own approval card and decision — approving one device never approves another.
 
-The three actions are **Run once**, **Allow for this run**, and **Deny**. **Allow for this run** adds the exact normalised command for the attached session to an in-memory set: it is never written to disk and is cleared when `agent.md` is saved or reloaded, the active provider changes, the session closes, or the app exits. A 120 s timeout, **Stop**, a cancelled turn, or a closed session counts as **Deny**. The model is told only the final decision.
+The three actions are **Run once**, **Allow for this run**, and **Deny**. **Allow for this run** adds the exact normalised command for that target session to an in-memory set: it is never written to disk, never shared with another attached session, and is cleared when `agent.md` is saved or reloaded, the active provider changes, the session closes, or the app exits. A 120 s timeout, **Stop**, a cancelled turn, or a closed session counts as **Deny**. The model is told only the final decision.
 
 ## Running a command
 
-1. The backend confirms the attached session is still open and is an SSH session that belongs to this conversation.
+1. The backend confirms every target session is still open and is an SSH session that belongs to this conversation.
 2. It waits for the session to be idle first; if the session is still receiving output it refuses with "session is busy" and returns that to the model instead of injecting input.
 3. It writes `<command>` with a carriage return through the existing session writer. Commands containing control characters are rejected.
 4. It waits until output has arrived and gone quiet, the session exits, the operator cancels, or the timeout elapses. Each command has a timeout of 5–120 s, default 20 s, from the tool's optional `timeout_s`.
@@ -117,11 +117,11 @@ The dock header shows an autonomy badge for the loaded policy: `read-only` and `
 ## Using the dock
 
 1. Open the agent dock from the workspace header.
-2. Attach it to an open SSH tab. Attachment happens only on an explicit operator action: sending the first message in the dock, or choosing **Attach to active tab**. Starting an attachment begins a fresh conversation.
-3. Ask a question in the composer. The agent can call `read_terminal` to read recent output from the attached session and, when `run_command` is listed in `tools`, propose a command that is checked against the policy and shown as an approval card when your decision is needed.
-4. Select **Stop** to cancel the current turn. A cancelled turn is discarded and is never stored in the conversation; a pending approval card is denied by **Stop**, a closed session, or its 120 s timeout.
+2. Attach it to an open SSH tab, or use **Attach to all open** or the session picker to attach several SSH tabs at once. Attachment happens only on an explicit operator action: sending the first message in an unattached tab, choosing **Attach to active tab**, or selecting sessions. Attaching a single tab resumes that tab's existing thread; attaching several tabs shares one thread across them (or resumes it if they are all already in the same thread).
+3. Ask a question in the composer. The agent can call `read_terminal` to read recent output from the attached session (or several when it passes `session: "all"`), and when `run_command` is listed in `tools`, propose a command that is checked against the policy and shown as an approval card per target session when your decision is needed.
+4. Select **Stop** to cancel the current turn. A cancelled turn is discarded and is never stored in the conversation; a pending approval card is denied by **Stop**, a closed session, or its 120 s timeout. **New conversation** clears the current thread while keeping its attached sessions.
 
-The dock belongs to one conversation and one attached session. Switching tabs does not silently retarget it; attaching to another tab starts a fresh conversation. Closing the attached session ends the attachment. Conversations and the per-session transcript tap live in memory only, are never written to disk, logs, exports, or sync, and are cleared when the app exits.
+Each SSH tab keeps its own chat thread: switching tabs shows that tab's history, and switching back restores that thread's messages, tool cards, and pending approvals. Attaching a tab that already has a thread resumes it instead of clearing it. When several tabs are attached to one shared thread, switching to any of those tabs shows the shared conversation. Closing a tab removes only that session's attachment; the thread and its history survive while another attached session remains, and the thread ends when its last session closes. Attaching tabs together snapshots the selected sessions — a tab opened later does not silently join. The dock shows an identity line and platform override for each attached session, and the composer and **Stop** apply to the active thread. Conversations, pending approvals, and the per-session transcript tap live in memory only, are never written to disk, logs, exports, or sync, and are cleared when the app exits.
 
 Agent replies render common Markdown: headings, paragraphs with line breaks, bold, italic, strikethrough, inline code, fenced code blocks with optional language labels, ordered and unordered lists (including nested lists), blockquotes, horizontal rules, tables, and links. Model text is treated as untrusted input: every text run is escaped, raw HTML is never injected, images are shown as links instead of being loaded, and only absolute http/https links become clickable — they open in the system browser through the `open_external_url` Rust command, which rejects every other scheme and malformed target. Links with other schemes stay as plain text. User messages, error banners, and tool output remain plain text.
 
@@ -267,7 +267,7 @@ The server exposes four tools over the open SSH sessions and offers no others.
 
 ## What this version does not do
 
-- The in-app agent cannot execute programs on this computer, write files, edit the device library or settings, or act on a session other than the one it is attached to; `run_command` types only into the attached open SSH session.
+- The in-app agent cannot execute programs on this computer, write files, edit the device library or settings, or act on any session that is not attached to its thread. It can target one attached session or all attached sessions when the model asks explicitly; it never broadcasts implicitly. `run_command` types only into attached open SSH sessions.
 - Only an open SSH session can be attached to the in-app agent. Local shell, serial, Telnet, and raw TCP sessions are not offered, and the in-app agent cannot list sessions; the MCP server's `list_sessions` tool can list open SSH sessions for an external harness.
 - Agent settings (`agent.json`, `agent.md`, and API keys) travel only when you opt in to the separate, default-off checkboxes in Sync settings or Export devices; otherwise they stay on this computer. Conversations never travel.
 - Conversations and terminal output reads stay in memory only; there is no saved conversation history.

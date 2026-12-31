@@ -20,6 +20,7 @@ import type {
   AgentProvider,
   AgentProviderDefaults,
   AgentStatus,
+  AgentThreadView,
   ApprovalDecision,
   McpPendingApproval,
 } from "./desktop";
@@ -89,6 +90,7 @@ function shellIdentity(): AgentDeviceIdentity {
 
 const edgeOne: AgentDockAttachment = { id: "s1", name: "edge-1", kind: "ssh" };
 const edgeTwo: AgentDockAttachment = { id: "s2", name: "edge-2", kind: "ssh" };
+const edgeThree: AgentDockAttachment = { id: "s3", name: "edge-3", kind: "ssh" };
 
 function mcpInfo(overrides: Partial<McpPendingApproval> = {}): McpPendingApproval {
   return {
@@ -100,11 +102,38 @@ function mcpInfo(overrides: Partial<McpPendingApproval> = {}): McpPendingApprova
   };
 }
 
+function approvalEvent(
+  overrides: Partial<Extract<AgentEvent, { type: "approvalRequest" }>> = {},
+): Extract<AgentEvent, { type: "approvalRequest" }> {
+  return {
+    type: "approvalRequest",
+    id: "a1",
+    callId: "t1",
+    command: "ls",
+    sessionId: "s1",
+    sessionName: "edge-1",
+    ...overrides,
+  };
+}
+
+function threadView(threadId: string, sessions: AgentDockAttachment[]): AgentThreadView {
+  return {
+    threadId,
+    sessions: sessions.map(({ id, name }) => ({ id, name })),
+  };
+}
+
 describe("agent dock pure helpers", () => {
-  it("formats the attachment chip", () => {
-    expect(agentDockChipText(null, false)).toBe("No session attached");
-    expect(agentDockChipText(edgeOne, false)).toBe("Attached to edge-1 · SSH");
-    expect(agentDockChipText(edgeOne, true)).toBe("edge-1 · session ended");
+  it("formats the attachment chip for none, one, and several sessions", () => {
+    expect(agentDockChipText([])).toBe("No session attached");
+    expect(agentDockChipText([edgeOne])).toBe("Attached to edge-1 · SSH");
+    expect(agentDockChipText([edgeOne, edgeTwo])).toBe(
+      "Attached to 2 sessions: edge-1, edge-2",
+    );
+    const many = [edgeOne, edgeTwo, edgeThree, { id: "s4", name: "edge-4", kind: "ssh" }, { id: "s5", name: "edge-5", kind: "ssh" }];
+    expect(agentDockChipText(many)).toBe(
+      "Attached to 5 sessions: edge-1, edge-2, edge-3, +2 more",
+    );
   });
 
   it("renders the autonomy badge from the parsed policy", () => {
@@ -131,48 +160,44 @@ describe("agent dock pure helpers", () => {
     expect(agentDockReady(readyStatus())).toBe(true);
   });
 
-  it("prioritises policy, provider, and ended-session notices", () => {
+  it("prioritises policy and provider notices", () => {
     expect(
       agentDockStatusNotice(
         readyStatus({ policyError: "Line 4: unknown policy key.", policy: null }),
-        null,
-        false,
       ),
     ).toBe("Line 4: unknown policy key.");
-    expect(agentDockStatusNotice(readyStatus({ policy: null }), null, false)).toBe(
+    expect(agentDockStatusNotice(readyStatus({ policy: null }))).toBe(
       "Create the agent instructions file in Settings → AI Agent.",
     );
-    expect(agentDockStatusNotice(readyStatus({ providers: [] }), null, false)).toBe(
+    expect(agentDockStatusNotice(readyStatus({ providers: [] }))).toBe(
       "Add and activate a model provider in Settings → AI Agent.",
     );
-    expect(agentDockStatusNotice(readyStatus({ active: null }), null, false)).toBe(
+    expect(agentDockStatusNotice(readyStatus({ active: null }))).toBe(
       "Add and activate a model provider in Settings → AI Agent.",
     );
-    expect(agentDockStatusNotice(readyStatus(), edgeOne, true)).toBe(
-      "The attached session ended. Attach to an active SSH tab to continue.",
-    );
-    expect(agentDockStatusNotice(readyStatus(), edgeOne, false)).toBe("");
+    expect(agentDockStatusNotice(readyStatus())).toBe("");
+    expect(agentDockStatusNotice(null)).toBe("");
   });
 
-  it("computes composer state for ready, busy, and ended sessions", () => {
-    expect(agentDockComposerState(true, false, false)).toEqual({
+  it("computes composer state for ready and busy threads", () => {
+    expect(agentDockComposerState(true, false)).toEqual({
       sendDisabled: false,
       stopHidden: true,
       inputDisabled: false,
     });
-    expect(agentDockComposerState(true, true, false)).toEqual({
+    expect(agentDockComposerState(true, true)).toEqual({
       sendDisabled: true,
       stopHidden: false,
       inputDisabled: true,
     });
-    expect(agentDockComposerState(false, false, false)).toEqual({
+    expect(agentDockComposerState(false, false)).toEqual({
       sendDisabled: true,
       stopHidden: true,
       inputDisabled: true,
     });
-    expect(agentDockComposerState(true, false, true)).toEqual({
+    expect(agentDockComposerState(false, true)).toEqual({
       sendDisabled: true,
-      stopHidden: true,
+      stopHidden: false,
       inputDisabled: true,
     });
   });
@@ -246,12 +271,16 @@ describe("agent dock pure helpers", () => {
         id: "a1",
         callId: "t1",
         command: "rm -rf /tmp/x",
+        sessionId: "s1",
+        sessionName: "edge-1",
       }),
     ).toEqual({
       kind: "approvalRequest",
       id: "a1",
       callId: "t1",
       command: "rm -rf /tmp/x",
+      sessionId: "s1",
+      sessionName: "edge-1",
     });
     expect(reduceAgentDockEvent({ type: "turnComplete", cancelled: true })).toEqual({
       kind: "turnComplete",
@@ -271,8 +300,15 @@ const dockElementIds = [
   "agent-dock-minimize",
   "agent-dock-chip",
   "agent-dock-attach",
+  "agent-dock-attach-all",
+  "agent-dock-new",
+  "agent-dock-sessions-picker",
+  "agent-dock-session-options",
+  "agent-dock-attach-selected",
+  "agent-dock-identity-row",
   "agent-dock-identity",
   "agent-dock-platform",
+  "agent-dock-extra-identities",
   "agent-dock-notice",
   "agent-dock-messages",
   "agent-dock-form",
@@ -284,6 +320,7 @@ const dockElementIds = [
 class FakeElement {
   hidden = false;
   disabled = false;
+  checked = false;
   type = "";
   textContent = "";
   innerHTML = "";
@@ -367,6 +404,7 @@ function installAgentDom(omitId?: string): Map<string, FakeElement> {
   elements.get("agent-dock-badge")!.hidden = true;
   elements.get("agent-dock-notice")!.hidden = true;
   elements.get("agent-dock-stop")!.hidden = true;
+  elements.get("agent-dock-extra-identities")!.hidden = true;
   elements.get("agent-dock-toggle")?.setAttribute("aria-pressed", "false");
   const documentLike = {
     getElementById: (id: string) => elements.get(id) ?? null,
@@ -385,7 +423,15 @@ function testDeps(overrides: Partial<AgentDockDeps> = {}): AgentDockDeps {
     status: async () => readyStatus(),
     deviceIdentity: async () => unknownIdentity(),
     setPlatformOverride: async () => unknownIdentity(),
+    attachSessions: async (sessions) =>
+      threadView(
+        `thread-${sessions.map((session) => session.id).join("-")}`,
+        sessions,
+      ),
+    threadForSession: async () => null,
+    sessionEnded: async () => undefined,
     activeSession: () => edgeOne,
+    openSessions: () => [edgeOne, edgeTwo],
     mcpPendingApprovals: async () => [],
     approveMcp: async () => undefined,
     openExternalUrl: async () => undefined,
@@ -394,7 +440,7 @@ function testDeps(overrides: Partial<AgentDockDeps> = {}): AgentDockDeps {
 }
 
 interface ChatTurn {
-  sessionId: string;
+  threadId: string;
   message: string;
   onEvent: (event: AgentEvent) => void;
   resolve: () => void;
@@ -403,9 +449,9 @@ interface ChatTurn {
 
 function chatHarness() {
   const turns: ChatTurn[] = [];
-  const chat: AgentDockDeps["chat"] = (sessionId, message, onEvent) =>
+  const chat: AgentDockDeps["chat"] = (threadId, message, onEvent) =>
     new Promise<void>((resolve, reject) => {
-      turns.push({ sessionId, message, onEvent, resolve, reject });
+      turns.push({ threadId, message, onEvent, resolve, reject });
     });
   return { chat, turns };
 }
@@ -532,13 +578,18 @@ describe("agent dock binding", () => {
   it("auto-attaches on the first send and sends the trimmed message", async () => {
     const elements = installAgentDom();
     const calls: Array<[string, string]> = [];
+    const attached: string[][] = [];
     const conversations: string[] = [];
     const deps = testDeps({
-      chat: async (sessionId, message) => {
-        calls.push([sessionId, message]);
+      attachSessions: async (sessions) => {
+        attached.push(sessions.map((session) => session.id));
+        return threadView("thread-s1", sessions);
       },
-      newConversation: async (sessionId) => {
-        conversations.push(sessionId);
+      chat: async (threadId, message) => {
+        calls.push([threadId, message]);
+      },
+      newConversation: async (threadId) => {
+        conversations.push(threadId);
       },
     });
     const handle = bindAgentDock(deps);
@@ -548,8 +599,9 @@ describe("agent dock binding", () => {
     await elements.get("agent-dock-form")!.dispatch("submit");
     await flush();
 
-    expect(conversations).toEqual(["s1"]);
-    expect(calls).toEqual([["s1", "show version"]]);
+    expect(attached).toEqual([["s1"]]);
+    expect(conversations).toEqual([]);
+    expect(calls).toEqual([["thread-s1", "show version"]]);
     expect(elements.get("agent-dock-chip")!.textContent).toBe("Attached to edge-1 · SSH");
     expect(input.value).toBe("");
     const messages = elements.get("agent-dock-messages")!;
@@ -565,6 +617,7 @@ describe("agent dock binding", () => {
     const elements = installAgentDom();
     let chats = 0;
     let conversations = 0;
+    let attaches = 0;
     const handle = bindAgentDock(
       testDeps({
         activeSession: () => null,
@@ -573,6 +626,10 @@ describe("agent dock binding", () => {
         },
         newConversation: async () => {
           conversations += 1;
+        },
+        attachSessions: async (sessions) => {
+          attaches += 1;
+          return threadView(`thread-${sessions[0].id}`, sessions);
         },
       }),
     );
@@ -584,6 +641,7 @@ describe("agent dock binding", () => {
 
     expect(chats).toBe(0);
     expect(conversations).toBe(0);
+    expect(attaches).toBe(0);
     expect(elements.get("agent-dock-notice")!.textContent).toBe(
       "Open an SSH session in the active tab to attach the agent.",
     );
@@ -597,8 +655,8 @@ describe("agent dock binding", () => {
     const calls: Array<[string, string]> = [];
     const handle = bindAgentDock(
       testDeps({
-        chat: async (sessionId, message) => {
-          calls.push([sessionId, message]);
+        chat: async (threadId, message) => {
+          calls.push([threadId, message]);
         },
       }),
     );
@@ -616,7 +674,7 @@ describe("agent dock binding", () => {
 
     await input.dispatch("keydown", { key: "Enter", ctrlKey: true });
     await flush();
-    expect(calls).toEqual([["s1", "hello"]]);
+    expect(calls).toEqual([["thread-s1", "hello"]]);
   });
 
   it("appends assistant text, tool cards with output, errors, and turn completion", async () => {
@@ -700,15 +758,15 @@ describe("agent dock binding", () => {
     await flush();
   });
 
-  it("calls cancel only while a turn is busy and keeps busy until turn completion", async () => {
+  it("calls cancel only while the active thread is busy and keeps busy until turn completion", async () => {
     const elements = installAgentDom();
     const harness = chatHarness();
     const cancelled: string[] = [];
     const handle = bindAgentDock(
       testDeps({
         chat: harness.chat,
-        cancel: async (sessionId) => {
-          cancelled.push(sessionId);
+        cancel: async (threadId) => {
+          cancelled.push(threadId);
         },
       }),
     );
@@ -726,7 +784,7 @@ describe("agent dock binding", () => {
 
     await stop.dispatch("click");
     await flush();
-    expect(cancelled).toEqual(["s1"]);
+    expect(cancelled).toEqual(["thread-s1"]);
     expect(stop.hidden).toBe(false);
     expect(send.disabled).toBe(true);
 
@@ -737,9 +795,10 @@ describe("agent dock binding", () => {
     await flush();
   });
 
-  it("reattaches to a different active tab with a fresh conversation and ignores late events", async () => {
+  it("attaches to a different active tab, cancels the busy thread, and ignores late events on the visible thread", async () => {
     const elements = installAgentDom();
     const harness = chatHarness();
+    const attached: string[][] = [];
     const conversations: string[] = [];
     const cancelled: string[] = [];
     let active: AgentDockAttachment | null = edgeOne;
@@ -747,11 +806,15 @@ describe("agent dock binding", () => {
       testDeps({
         chat: harness.chat,
         activeSession: () => active,
-        newConversation: async (sessionId) => {
-          conversations.push(sessionId);
+        attachSessions: async (sessions) => {
+          attached.push(sessions.map((session) => session.id));
+          return threadView(`thread-${sessions.map((session) => session.id).join("-")}`, sessions);
         },
-        cancel: async (sessionId) => {
-          cancelled.push(sessionId);
+        newConversation: async (threadId) => {
+          conversations.push(threadId);
+        },
+        cancel: async (threadId) => {
+          cancelled.push(threadId);
         },
       }),
     );
@@ -762,7 +825,8 @@ describe("agent dock binding", () => {
 
     await elements.get("agent-dock-attach")!.dispatch("click");
     await flush();
-    expect(conversations).toEqual(["s1"]);
+    expect(attached).toEqual([["s1"]]);
+    expect(conversations).toEqual([]);
     expect(chip.textContent).toBe("Attached to edge-1 · SSH");
     expect(notice.textContent).toBe("Attached to edge-1.");
 
@@ -780,8 +844,9 @@ describe("agent dock binding", () => {
     active = edgeTwo;
     await elements.get("agent-dock-attach")!.dispatch("click");
     await flush();
-    expect(cancelled).toEqual(["s1"]);
-    expect(conversations).toEqual(["s1", "s2"]);
+    expect(cancelled).toEqual(["thread-s1"]);
+    expect(attached).toEqual([["s1"], ["s2"]]);
+    expect(conversations).toEqual([]);
     expect(chip.textContent).toBe("Attached to edge-2 · SSH");
     expect(notice.textContent).toBe("Attached to edge-2.");
     expect(messages.children).toHaveLength(0);
@@ -798,7 +863,474 @@ describe("agent dock binding", () => {
     expect(chip.textContent).toBe("Attached to edge-2 · SSH");
   });
 
-  it("marks the attached session ended, disables the composer, and shows the ended notice", async () => {
+  it("attaches to all open sessions, shows the multi-session chip and notices, and renders extra identities", async () => {
+    const elements = installAgentDom();
+    const attached: string[][] = [];
+    const seenIdentities: string[] = [];
+    const handle = bindAgentDock(
+      testDeps({
+        openSessions: () => [edgeOne, edgeTwo],
+        attachSessions: async (sessions) => {
+          attached.push(sessions.map((session) => session.id));
+          return threadView("thread-s1-s2", sessions);
+        },
+        deviceIdentity: async (sessionId) => {
+          seenIdentities.push(sessionId);
+          return sessionId === "s1" ? showIdentity() : shellIdentity();
+        },
+      }),
+    );
+    await handle.refreshStatus();
+    await elements.get("agent-dock-attach-all")!.dispatch("click");
+    await flush();
+
+    expect(attached).toEqual([["s1", "s2"]]);
+    expect(elements.get("agent-dock-chip")!.textContent).toBe(
+      "Attached to 2 sessions: edge-1, edge-2",
+    );
+    expect(elements.get("agent-dock-notice")!.textContent).toBe(
+      "Attached to 2 sessions: edge-1, edge-2.",
+    );
+    expect(seenIdentities.sort()).toEqual(["s1", "s2"]);
+    expect(elements.get("agent-dock-identity")!.textContent).toBe(
+      "Show-style CLI 17.9 · detected by banner",
+    );
+    const extra = elements.get("agent-dock-extra-identities")!;
+    expect(extra.hidden).toBe(false);
+    expect(extra.children).toHaveLength(1);
+    const row = extra.children[0];
+    expect(row.className).toBe("agent-dock-identity-row agent-dock-extra-identity");
+    expect(row.children[0].className).toBe("agent-dock-identity");
+    expect(row.children[0].textContent).toContain("edge-2");
+    expect(row.children[0].textContent).toContain("Shell · set manually");
+    expect(row.children[1].className).toBe("agent-dock-platform");
+    expect(row.children[1].value).toBe("shell");
+    expect(row.children[1].disabled).toBe(false);
+  });
+
+  it("shows a notice when attaching to all finds no open sessions", async () => {
+    const elements = installAgentDom();
+    let attaches = 0;
+    const handle = bindAgentDock(
+      testDeps({
+        openSessions: () => [],
+        attachSessions: async (sessions) => {
+          attaches += 1;
+          return threadView("thread-none", sessions);
+        },
+      }),
+    );
+    await handle.refreshStatus();
+    await elements.get("agent-dock-attach-all")!.dispatch("click");
+    await flush();
+    expect(attaches).toBe(0);
+    expect(elements.get("agent-dock-notice")!.textContent).toBe(
+      "No active SSH sessions to attach.",
+    );
+    expect(elements.get("agent-dock-chip")!.textContent).toBe("No session attached");
+  });
+
+  it("renders the session picker with checkboxes and attaches only the checked subset", async () => {
+    const elements = installAgentDom();
+    const attached: string[][] = [];
+    const handle = bindAgentDock(
+      testDeps({
+        openSessions: () => [edgeOne, edgeTwo],
+        attachSessions: async (sessions) => {
+          attached.push(sessions.map((session) => session.id));
+          return threadView(`thread-${sessions.map((session) => session.id).join("-")}`, sessions);
+        },
+      }),
+    );
+    await handle.refreshStatus();
+    const options = elements.get("agent-dock-session-options")!;
+    await elements.get("agent-dock-sessions-picker")!.dispatch("toggle");
+    expect(options.children).toHaveLength(2);
+    expect(options.children[0].className).toBe("agent-dock-session-option");
+    expect(options.children[0].children[0].type).toBe("checkbox");
+    expect(options.children[0].children[0].value).toBe("s1");
+    expect(options.children[0].children[1].textContent).toBe("edge-1");
+    expect(options.children[1].children[0].value).toBe("s2");
+
+    await elements.get("agent-dock-attach-selected")!.dispatch("click");
+    await flush();
+    expect(attached).toEqual([]);
+    expect(elements.get("agent-dock-notice")!.textContent).toBe("Select at least one session.");
+
+    options.children[1].children[0].checked = true;
+    await elements.get("agent-dock-attach-selected")!.dispatch("click");
+    await flush();
+    expect(attached).toEqual([["s2"]]);
+    expect(elements.get("agent-dock-chip")!.textContent).toBe("Attached to edge-2 · SSH");
+    expect(elements.get("agent-dock-notice")!.textContent).toBe("Attached to edge-2.");
+  });
+
+  it("applies a platform override to an extra attached session", async () => {
+    const elements = installAgentDom();
+    const overrides: Array<[string, string | null]> = [];
+    const handle = bindAgentDock(
+      testDeps({
+        attachSessions: async (sessions) => threadView("thread-s1-s2", sessions),
+        deviceIdentity: async (sessionId) => (sessionId === "s1" ? showIdentity() : unknownIdentity()),
+        setPlatformOverride: async (sessionId, platform) => {
+          overrides.push([sessionId, platform]);
+          return showIdentity();
+        },
+      }),
+    );
+    await handle.refreshStatus();
+    await elements.get("agent-dock-attach-all")!.dispatch("click");
+    await flush();
+
+    const extra = elements.get("agent-dock-extra-identities")!;
+    const select = extra.children[0].children[1];
+    select.value = "show-cli";
+    await select.dispatch("change");
+    await flush();
+
+    expect(overrides).toEqual([["s2", "show-cli"]]);
+    expect(elements.get("agent-dock-identity")!.textContent).toBe(
+      "Show-style CLI 17.9 · detected by banner",
+    );
+    expect(elements.get("agent-dock-extra-identities")!.children[0].children[0].textContent).toContain(
+      "Show-style CLI 17.9 · detected by banner",
+    );
+  });
+
+  it("attaches all sessions as a snapshot; a later tab does not silently join", async () => {
+    const elements = installAgentDom();
+    const attached: string[][] = [];
+    let open: AgentDockAttachment[] = [edgeOne, edgeTwo];
+    let active: AgentDockAttachment = edgeOne;
+    let threadFor: AgentThreadView | null = null;
+    const handle = bindAgentDock(
+      testDeps({
+        activeSession: () => active,
+        openSessions: () => open,
+        attachSessions: async (sessions) => {
+          attached.push(sessions.map((session) => session.id));
+          threadFor = threadView("thread-s1-s2", sessions);
+          return threadFor;
+        },
+        threadForSession: async (sessionId) =>
+          threadFor && threadFor.sessions.some((session) => session.id === sessionId)
+            ? threadFor
+            : null,
+      }),
+    );
+    await handle.refreshStatus();
+    await elements.get("agent-dock-attach-all")!.dispatch("click");
+    await flush();
+    expect(attached).toEqual([["s1", "s2"]]);
+
+    open = [edgeOne, edgeTwo, edgeThree];
+    active = edgeThree;
+    await handle.tabChanged();
+    await flush();
+    expect(attached).toEqual([["s1", "s2"]]);
+    expect(elements.get("agent-dock-chip")!.textContent).toBe("No session attached");
+    expect(elements.get("agent-dock-messages")!.children).toHaveLength(0);
+  });
+
+  it("switches active tabs into their mounted threads without starting new conversations and restores history", async () => {
+    const elements = installAgentDom();
+    const harness = chatHarness();
+    const conversations: string[] = [];
+    let active: AgentDockAttachment | null = edgeOne;
+    const mounted = new Map<string, AgentThreadView>([
+      ["s1", threadView("thread-s1", [edgeOne])],
+      ["s2", threadView("thread-s2", [edgeTwo])],
+    ]);
+    const handle = bindAgentDock(
+      testDeps({
+        chat: harness.chat,
+        activeSession: () => active,
+        threadForSession: async (sessionId) => mounted.get(sessionId) ?? null,
+        newConversation: async (threadId) => {
+          conversations.push(threadId);
+        },
+      }),
+    );
+    await handle.refreshStatus();
+    const messages = elements.get("agent-dock-messages")!;
+    const chip = elements.get("agent-dock-chip")!;
+
+    handle.tabChanged();
+    await flush();
+    expect(chip.textContent).toBe("Attached to edge-1 · SSH");
+
+    elements.get("agent-dock-input")!.value = "hello tab one";
+    await elements.get("agent-dock-form")!.dispatch("submit");
+    await flush();
+    const turn = harness.turns[0];
+    expect(turn.threadId).toBe("thread-s1");
+    turn.onEvent({ type: "turnComplete", cancelled: false });
+    turn.resolve();
+    await flush();
+    expect(messages.children.map((node) => node.textContent)).toEqual(["hello tab one"]);
+
+    active = edgeTwo;
+    handle.tabChanged();
+    await flush();
+    expect(chip.textContent).toBe("Attached to edge-2 · SSH");
+    expect(messages.children).toHaveLength(0);
+
+    active = edgeOne;
+    handle.tabChanged();
+    await flush();
+    expect(chip.textContent).toBe("Attached to edge-1 · SSH");
+    expect(messages.children.map((node) => node.textContent)).toEqual(["hello tab one"]);
+    expect(conversations).toEqual([]);
+  });
+
+  it("resumes an existing thread returned by attachSessions without clearing its history", async () => {
+    const elements = installAgentDom();
+    const harness = chatHarness();
+    const attached: string[][] = [];
+    let active: AgentDockAttachment = edgeOne;
+    let attaches = 0;
+    const handle = bindAgentDock(
+      testDeps({
+        chat: harness.chat,
+        activeSession: () => active,
+        attachSessions: async (sessions) => {
+          attaches += 1;
+          attached.push(sessions.map((session) => session.id));
+          return attaches === 1
+            ? threadView("shared-thread", [edgeOne])
+            : threadView("shared-thread", [edgeOne, edgeTwo]);
+        },
+      }),
+    );
+    const turn = await startTurn(elements, harness, handle, "keep me");
+    expect(turn.threadId).toBe("shared-thread");
+    turn.onEvent({ type: "turnComplete", cancelled: false });
+    turn.resolve();
+    await flush();
+    const messages = elements.get("agent-dock-messages")!;
+    expect(messages.children.map((node) => node.textContent)).toEqual(["keep me"]);
+
+    active = edgeTwo;
+    await elements.get("agent-dock-attach")!.dispatch("click");
+    await flush();
+    expect(attached).toEqual([["s1"], ["s2"]]);
+    expect(elements.get("agent-dock-chip")!.textContent).toBe(
+      "Attached to 2 sessions: edge-1, edge-2",
+    );
+    expect(messages.children.map((node) => node.textContent)).toEqual(["keep me"]);
+  });
+
+  it("keeps background thread events in its cached nodes and shows them when switching back", async () => {
+    const elements = installAgentDom();
+    const harness = chatHarness();
+    let active: AgentDockAttachment | null = edgeOne;
+    const mounted = new Map<string, AgentThreadView>([
+      ["s1", threadView("thread-s1", [edgeOne])],
+      ["s2", threadView("thread-s2", [edgeTwo])],
+    ]);
+    const handle = bindAgentDock(
+      testDeps({
+        chat: harness.chat,
+        activeSession: () => active,
+        threadForSession: async (sessionId) => mounted.get(sessionId) ?? null,
+      }),
+    );
+    await handle.refreshStatus();
+    const messages = elements.get("agent-dock-messages")!;
+
+    handle.tabChanged();
+    await flush();
+    elements.get("agent-dock-input")!.value = "background task";
+    await elements.get("agent-dock-form")!.dispatch("submit");
+    await flush();
+    const turn = harness.turns[0];
+    expect(turn.threadId).toBe("thread-s1");
+    turn.onEvent({ type: "text", text: "partial reply" });
+    expect(messages.children).toHaveLength(2);
+
+    active = edgeTwo;
+    handle.tabChanged();
+    await flush();
+    expect(messages.children).toHaveLength(0);
+
+    turn.onEvent({ type: "text", text: "background reply" });
+    expect(messages.children).toHaveLength(0);
+    expect(elements.get("agent-dock-send")!.disabled).toBe(false);
+
+    active = edgeOne;
+    handle.tabChanged();
+    await flush();
+    expect(elements.get("agent-dock-send")!.disabled).toBe(true);
+    expect(elements.get("agent-dock-stop")!.hidden).toBe(false);
+    expect(messages.children.map((node) => node.innerHTML || node.textContent)).toEqual([
+      "background task",
+      "<p>partial reply</p>",
+      "<p>background reply</p>",
+    ]);
+
+    turn.onEvent({ type: "turnComplete", cancelled: false });
+    turn.resolve();
+    await flush();
+    expect(elements.get("agent-dock-send")!.disabled).toBe(false);
+    expect(elements.get("agent-dock-stop")!.hidden).toBe(true);
+  });
+
+  it("clears only the current thread on New conversation and preserves other threads, attachment, and MCP cards", async () => {
+    const elements = installAgentDom();
+    const harness = chatHarness();
+    let active: AgentDockAttachment | null = edgeOne;
+    const conversations: string[] = [];
+    const mounted = new Map<string, AgentThreadView>([
+      ["s1", threadView("thread-s1", [edgeOne])],
+      ["s2", threadView("thread-s2", [edgeTwo])],
+    ]);
+    const handle = bindAgentDock(
+      testDeps({
+        chat: harness.chat,
+        activeSession: () => active,
+        threadForSession: async (sessionId) => mounted.get(sessionId) ?? null,
+        newConversation: async (threadId) => {
+          conversations.push(threadId);
+        },
+      }),
+    );
+    await handle.refreshStatus();
+    const messages = elements.get("agent-dock-messages")!;
+
+    handle.tabChanged();
+    await flush();
+    elements.get("agent-dock-input")!.value = "first thread";
+    await elements.get("agent-dock-form")!.dispatch("submit");
+    await flush();
+    const firstTurn = harness.turns[0];
+    firstTurn.onEvent({ type: "turnComplete", cancelled: false });
+    firstTurn.resolve();
+    await flush();
+
+    active = edgeTwo;
+    handle.tabChanged();
+    await flush();
+    elements.get("agent-dock-input")!.value = "second thread";
+    await elements.get("agent-dock-form")!.dispatch("submit");
+    await flush();
+    const secondTurn = harness.turns[1];
+    secondTurn.onEvent({ type: "turnComplete", cancelled: false });
+    secondTurn.resolve();
+    await flush();
+
+    active = edgeOne;
+    handle.tabChanged();
+    await flush();
+    handle.mcpApprovalRequested(mcpInfo());
+    const mcpCard = messages.children.at(-1)!;
+
+    await elements.get("agent-dock-new")!.dispatch("click");
+    await flush();
+
+    expect(conversations).toEqual(["thread-s1"]);
+    expect(elements.get("agent-dock-notice")!.textContent).toBe("New conversation.");
+    expect(elements.get("agent-dock-chip")!.textContent).toBe("Attached to edge-1 · SSH");
+    expect(messages.children).toHaveLength(1);
+    expect(messages.children[0]).toBe(mcpCard);
+
+    active = edgeTwo;
+    handle.tabChanged();
+    await flush();
+    expect(messages.children.includes(mcpCard)).toBe(true);
+    expect(messages.children[0].textContent).toBe("second thread");
+  });
+
+  it("cancels and invalidates a busy current thread when starting a new conversation", async () => {
+    const elements = installAgentDom();
+    const harness = chatHarness();
+    const cancelled: string[] = [];
+    const conversations: string[] = [];
+    const handle = bindAgentDock(
+      testDeps({
+        chat: harness.chat,
+        cancel: async (threadId) => {
+          cancelled.push(threadId);
+        },
+        newConversation: async (threadId) => {
+          conversations.push(threadId);
+        },
+      }),
+    );
+    const turn = await startTurn(elements, harness, handle, "working");
+    const messages = elements.get("agent-dock-messages")!;
+    expect(messages.children).toHaveLength(1);
+
+    await elements.get("agent-dock-new")!.dispatch("click");
+    await flush();
+    expect(cancelled).toEqual(["thread-s1"]);
+    expect(conversations).toEqual(["thread-s1"]);
+    expect(messages.children).toHaveLength(0);
+    expect(elements.get("agent-dock-send")!.disabled).toBe(false);
+    expect(elements.get("agent-dock-stop")!.hidden).toBe(true);
+
+    turn.onEvent({ type: "text", text: "late reply" });
+    expect(messages.children).toHaveLength(0);
+    turn.resolve();
+    await flush();
+  });
+
+  it("shows newConversation errors when starting a new conversation", async () => {
+    const elements = installAgentDom();
+    const handle = bindAgentDock(
+      testDeps({
+        newConversation: async () => {
+          throw "Conversation could not start.";
+        },
+      }),
+    );
+    await handle.refreshStatus();
+    await elements.get("agent-dock-attach")!.dispatch("click");
+    await flush();
+    await elements.get("agent-dock-new")!.dispatch("click");
+    await flush();
+    expect(elements.get("agent-dock-notice")!.textContent).toBe(
+      "Conversation could not start.",
+    );
+    expect(elements.get("agent-dock-notice")!.hidden).toBe(false);
+    expect(elements.get("agent-dock-chip")!.textContent).toBe("Attached to edge-1 · SSH");
+  });
+
+  it("shows attachSessions errors when attaching", async () => {
+    const elements = installAgentDom();
+    bindAgentDock(
+      testDeps({
+        attachSessions: async () => {
+          throw "Attach failed.";
+        },
+      }),
+    );
+    await elements.get("agent-dock-attach")!.dispatch("click");
+    await flush();
+    expect(elements.get("agent-dock-notice")!.textContent).toBe("Attach failed.");
+    expect(elements.get("agent-dock-notice")!.hidden).toBe(false);
+    expect(elements.get("agent-dock-chip")!.textContent).toBe("No session attached");
+  });
+
+  it("notifies the backend when a session ends and ignores rejected notifications", async () => {
+    const elements = installAgentDom();
+    const ended: string[] = [];
+    const handle = bindAgentDock(
+      testDeps({
+        sessionEnded: async (sessionId) => {
+          ended.push(sessionId);
+          throw "backend unavailable";
+        },
+      }),
+    );
+    await handle.refreshStatus();
+    await elements.get("agent-dock-attach")!.dispatch("click");
+    await flush();
+    handle.sessionEnded("s1");
+    await flush();
+    expect(ended).toEqual(["s1"]);
+  });
+
+  it("clears the thread when its last session ends", async () => {
     const elements = installAgentDom();
     const handle = bindAgentDock(testDeps());
     await handle.refreshStatus();
@@ -811,17 +1343,74 @@ describe("agent dock binding", () => {
     expect(chip.textContent).toBe("Attached to edge-1 · SSH");
 
     handle.sessionEnded("s1");
-    expect(chip.textContent).toBe("edge-1 · session ended");
+    expect(chip.textContent).toBe("No session attached");
     expect(elements.get("agent-dock-notice")!.textContent).toBe(
       "The attached session ended. Attach to an active SSH tab to continue.",
     );
     expect(elements.get("agent-dock-notice")!.hidden).toBe(false);
-    expect(elements.get("agent-dock-send")!.disabled).toBe(true);
-    expect(elements.get("agent-dock-input")!.disabled).toBe(true);
+    expect(elements.get("agent-dock-send")!.disabled).toBe(false);
+    expect(elements.get("agent-dock-input")!.disabled).toBe(false);
     expect(elements.get("agent-dock-stop")!.hidden).toBe(true);
+    expect(elements.get("agent-dock-identity-row")!.hidden).toBe(true);
+    expect(elements.get("agent-dock-extra-identities")!.hidden).toBe(true);
+    expect(elements.get("agent-dock-platform")!.disabled).toBe(true);
   });
 
-  it("shows an approval card with the exact command, session name, and buttons", async () => {
+  it("keeps a multi-session thread when one session ends and disables only its approval buttons", async () => {
+    const elements = installAgentDom();
+    const harness = chatHarness();
+    const approvals: Array<[string, ApprovalDecision]> = [];
+    const handle = bindAgentDock(
+      testDeps({
+        chat: harness.chat,
+        attachSessions: async (sessions) => threadView("thread-s1-s2", sessions),
+        approve: async (requestId, decision) => {
+          approvals.push([requestId, decision]);
+        },
+      }),
+    );
+    await handle.refreshStatus();
+    await elements.get("agent-dock-attach-all")!.dispatch("click");
+    await flush();
+    const messages = elements.get("agent-dock-messages")!;
+    const turn = await startTurn(elements, harness, handle);
+    turn.onEvent({
+      type: "toolStart",
+      id: "t1",
+      tool: "run_command",
+      summary: '{"command":"ls"}',
+    });
+    turn.onEvent(approvalEvent({ id: "a1", callId: "t1", command: "ls", sessionId: "s1", sessionName: "edge-1" }));
+    const firstCard = messages.children.at(-1)!;
+    turn.onEvent(approvalEvent({ id: "a2", callId: "t1", command: "ls", sessionId: "s2", sessionName: "edge-2" }));
+    const secondCard = messages.children.at(-1)!;
+    const firstButtons = firstCard.children[3].children;
+    const secondButtons = secondCard.children[3].children;
+    expect(firstCard.children[2].textContent).toBe("Session: edge-1");
+    expect(secondCard.children[2].textContent).toBe("Session: edge-2");
+
+    handle.sessionEnded("s1");
+
+    expect(elements.get("agent-dock-chip")!.textContent).toBe("Attached to edge-2 · SSH");
+    expect(elements.get("agent-dock-notice")!.textContent).toBe(
+      "edge-1 ended. Still attached to edge-2.",
+    );
+    expect(messages.children.includes(firstCard)).toBe(true);
+    for (const button of firstButtons) expect(button.disabled).toBe(true);
+    for (const button of secondButtons) expect(button.disabled).toBe(false);
+
+    await firstButtons[0].dispatch("click");
+    await flush();
+    expect(approvals).toEqual([]);
+
+    await secondButtons[0].dispatch("click");
+    await flush();
+    expect(approvals).toEqual([["a2", "runOnce"]]);
+    turn.resolve();
+    await flush();
+  });
+
+  it("shows an approval card with the exact command, event session name, and buttons", async () => {
     const elements = installAgentDom();
     const harness = chatHarness();
     const handle = bindAgentDock(testDeps({ chat: harness.chat }));
@@ -836,7 +1425,7 @@ describe("agent dock binding", () => {
     });
     const toolCard = messages.children.at(-1)!;
     const command = "rm -rf /tmp/x && echo 'done'";
-    turn.onEvent({ type: "approvalRequest", id: "a1", callId: "t1", command });
+    turn.onEvent(approvalEvent({ id: "a1", callId: "t1", command, sessionId: "s1", sessionName: "edge-1" }));
 
     expect(toolCard.children[0].children[2].textContent).toBe("Awaiting approval");
     const card = messages.children.at(-1)!;
@@ -858,6 +1447,80 @@ describe("agent dock binding", () => {
     expect(actions.children[2].className).toBe("button small danger");
     expect(actions.children[2].textContent).toBe("Deny");
     expect(messages.scrollTop).toBe(messages.scrollHeight);
+  });
+
+  it("uses the approval event's sessionName for a second attached session", async () => {
+    const elements = installAgentDom();
+    const harness = chatHarness();
+    const handle = bindAgentDock(
+      testDeps({
+        chat: harness.chat,
+        attachSessions: async (sessions) => threadView("thread-s1-s2", sessions),
+      }),
+    );
+    await handle.refreshStatus();
+    await elements.get("agent-dock-attach-all")!.dispatch("click");
+    await flush();
+    const messages = elements.get("agent-dock-messages")!;
+    const turn = await startTurn(elements, harness, handle);
+    turn.onEvent({
+      type: "toolStart",
+      id: "t1",
+      tool: "run_command",
+      summary: '{"command":"ls"}',
+    });
+    turn.onEvent(approvalEvent({ id: "a2", callId: "t1", command: "ls", sessionId: "s2", sessionName: "edge-2" }));
+    const card = messages.children.at(-1)!;
+    expect(card.children[2].textContent).toBe("Session: edge-2");
+    turn.resolve();
+    await flush();
+  });
+
+  it("renders one approval card per multi-session approval request and approves them separately", async () => {
+    const elements = installAgentDom();
+    const harness = chatHarness();
+    const approvals: Array<[string, ApprovalDecision]> = [];
+    const handle = bindAgentDock(
+      testDeps({
+        chat: harness.chat,
+        attachSessions: async (sessions) => threadView("thread-s1-s2", sessions),
+        approve: async (requestId, decision) => {
+          approvals.push([requestId, decision]);
+        },
+      }),
+    );
+    await handle.refreshStatus();
+    await elements.get("agent-dock-attach-all")!.dispatch("click");
+    await flush();
+    const messages = elements.get("agent-dock-messages")!;
+    const turn = await startTurn(elements, harness, handle);
+    turn.onEvent({
+      type: "toolStart",
+      id: "t1",
+      tool: "run_command",
+      summary: '{"command":"uptime"}',
+    });
+    turn.onEvent(approvalEvent({ id: "a1", callId: "t1", command: "uptime", sessionId: "s1", sessionName: "edge-1" }));
+    turn.onEvent(approvalEvent({ id: "a2", callId: "t1", command: "uptime", sessionId: "s2", sessionName: "edge-2" }));
+    const cards = messages.children.filter((node) => node.className === "agent-approval-card");
+    expect(cards).toHaveLength(2);
+    expect(cards[0].children[2].textContent).toBe("Session: edge-1");
+    expect(cards[1].children[2].textContent).toBe("Session: edge-2");
+
+    await cards[0].children[3].children[2].dispatch("click");
+    await flush();
+    expect(approvals).toEqual([["a1", "deny"]]);
+    for (const button of cards[0].children[3].children) expect(button.disabled).toBe(true);
+    for (const button of cards[1].children[3].children) expect(button.disabled).toBe(false);
+
+    await cards[1].children[3].children[0].dispatch("click");
+    await flush();
+    expect(approvals).toEqual([
+      ["a1", "deny"],
+      ["a2", "runOnce"],
+    ]);
+    turn.resolve();
+    await flush();
   });
 
   it("sends each approval decision, disables the buttons, and updates the tool card", async () => {
@@ -887,7 +1550,7 @@ describe("agent dock binding", () => {
         summary: '{"command":"ls"}',
       });
       const toolCard = messages.children.at(-1)!;
-      turn.onEvent({ type: "approvalRequest", id: "a1", callId: "t1", command: "ls" });
+      turn.onEvent(approvalEvent({ id: "a1", callId: "t1", command: "ls" }));
       const card = messages.children.at(-1)!;
       const buttons = card.children[3].children;
 
@@ -920,7 +1583,7 @@ describe("agent dock binding", () => {
       summary: '{"command":"ls"}',
     });
     const toolCard = messages.children.at(-1)!;
-    turn.onEvent({ type: "approvalRequest", id: "a1", callId: "t1", command: "ls" });
+    turn.onEvent(approvalEvent({ id: "a1", callId: "t1", command: "ls" }));
     const card = messages.children.at(-1)!;
     const buttons = card.children[3].children;
 
@@ -947,7 +1610,7 @@ describe("agent dock binding", () => {
       summary: '{"command":"ls"}',
     });
     const toolCard = messages.children.at(-1)!;
-    turn.onEvent({ type: "approvalRequest", id: "a1", callId: "t1", command: "ls" });
+    turn.onEvent(approvalEvent({ id: "a1", callId: "t1", command: "ls" }));
     const card = messages.children.at(-1)!;
 
     turn.onEvent({ type: "toolEnd", id: "t1", status: "denied", output: null });
@@ -967,8 +1630,8 @@ describe("agent dock binding", () => {
     const handle = bindAgentDock(
       testDeps({
         chat: harness.chat,
-        cancel: async (sessionId) => {
-          cancelled.push(sessionId);
+        cancel: async (threadId) => {
+          cancelled.push(threadId);
         },
       }),
     );
@@ -980,12 +1643,12 @@ describe("agent dock binding", () => {
       tool: "run_command",
       summary: '{"command":"ls"}',
     });
-    turn.onEvent({ type: "approvalRequest", id: "a1", callId: "t1", command: "ls" });
+    turn.onEvent(approvalEvent({ id: "a1", callId: "t1", command: "ls" }));
     const card = messages.children.at(-1)!;
 
     await elements.get("agent-dock-stop")!.dispatch("click");
     await flush();
-    expect(cancelled).toEqual(["s1"]);
+    expect(cancelled).toEqual(["thread-s1"]);
 
     turn.onEvent({ type: "turnComplete", cancelled: true });
     expect(messages.children.includes(card)).toBe(false);
@@ -995,76 +1658,56 @@ describe("agent dock binding", () => {
     await flush();
   });
 
-  it("disables pending approval buttons when the attached session ends", async () => {
-    const elements = installAgentDom();
-    const harness = chatHarness();
-    const approvals: Array<[string, ApprovalDecision]> = [];
-    const handle = bindAgentDock(
-      testDeps({
-        chat: harness.chat,
-        approve: async (requestId, decision) => {
-          approvals.push([requestId, decision]);
-        },
-      }),
-    );
-    const turn = await startTurn(elements, harness, handle);
-    const messages = elements.get("agent-dock-messages")!;
-    turn.onEvent({
-      type: "toolStart",
-      id: "t1",
-      tool: "run_command",
-      summary: '{"command":"ls"}',
-    });
-    turn.onEvent({ type: "approvalRequest", id: "a1", callId: "t1", command: "ls" });
-    const card = messages.children.at(-1)!;
-    const buttons = card.children[3].children;
-
-    handle.sessionEnded("s1");
-
-    for (const button of buttons) expect(button.disabled).toBe(true);
-    expect(messages.children.includes(card)).toBe(true);
-
-    await buttons[0].dispatch("click");
-    await flush();
-    expect(approvals).toEqual([]);
-  });
-
-  it("clears pending approval state when attaching to another tab", async () => {
+  it("keeps a background thread's approval card and allows approving after switching back", async () => {
     const elements = installAgentDom();
     const harness = chatHarness();
     const approvals: Array<[string, ApprovalDecision]> = [];
     let active: AgentDockAttachment | null = edgeOne;
+    const mounted = new Map<string, AgentThreadView>([
+      ["s1", threadView("thread-s1", [edgeOne])],
+      ["s2", threadView("thread-s2", [edgeTwo])],
+    ]);
     const handle = bindAgentDock(
       testDeps({
         chat: harness.chat,
         activeSession: () => active,
+        threadForSession: async (sessionId) => mounted.get(sessionId) ?? null,
         approve: async (requestId, decision) => {
           approvals.push([requestId, decision]);
         },
       }),
     );
-    const turn = await startTurn(elements, harness, handle);
+    await handle.refreshStatus();
     const messages = elements.get("agent-dock-messages")!;
+    handle.tabChanged();
+    await flush();
+    elements.get("agent-dock-input")!.value = "check";
+    await elements.get("agent-dock-form")!.dispatch("submit");
+    await flush();
+    const turn = harness.turns[0];
     turn.onEvent({
       type: "toolStart",
       id: "t1",
       tool: "run_command",
       summary: '{"command":"ls"}',
     });
-    turn.onEvent({ type: "approvalRequest", id: "a1", callId: "t1", command: "ls" });
+    turn.onEvent(approvalEvent({ id: "a1", callId: "t1", command: "ls" }));
     const card = messages.children.at(-1)!;
-    const buttons = card.children[3].children;
 
     active = edgeTwo;
-    await elements.get("agent-dock-attach")!.dispatch("click");
+    handle.tabChanged();
     await flush();
-
     expect(messages.children).toHaveLength(0);
-    expect(elements.get("agent-dock-chip")!.textContent).toBe("Attached to edge-2 · SSH");
+    expect(elements.get("agent-dock-send")!.disabled).toBe(false);
 
-    await buttons[0].dispatch("click");
+    active = edgeOne;
+    handle.tabChanged();
     await flush();
-    expect(approvals).toEqual([]);
+    expect(messages.children.includes(card)).toBe(true);
+    const buttons = card.children[3].children;
+    await buttons[1].dispatch("click");
+    await flush();
+    expect(approvals).toEqual([["a1", "allowForRun"]]);
     turn.resolve();
     await flush();
   });
@@ -1096,24 +1739,6 @@ describe("agent dock binding", () => {
     const messages = elements.get("agent-dock-messages")!;
     expect(messages.children).toHaveLength(1);
     expect(messages.children[0].className).toBe("agent-message user");
-  });
-
-  it("shows newConversation errors when attaching", async () => {
-    const elements = installAgentDom();
-    bindAgentDock(
-      testDeps({
-        newConversation: async () => {
-          throw "Conversation could not start.";
-        },
-      }),
-    );
-    await elements.get("agent-dock-attach")!.dispatch("click");
-    await flush();
-    expect(elements.get("agent-dock-notice")!.textContent).toBe(
-      "Conversation could not start.",
-    );
-    expect(elements.get("agent-dock-notice")!.hidden).toBe(false);
-    expect(elements.get("agent-dock-chip")!.textContent).toBe("Attached to edge-1 · SSH");
   });
 
   it("reports a status failure as a notice and keeps the composer disabled", async () => {
@@ -1252,7 +1877,7 @@ describe("agent dock binding", () => {
     await flush();
   });
 
-  it("resets identity on re-attach and ignores a stale earlier identity response", async () => {
+  it("ignores a stale earlier identity response when attaching to another tab", async () => {
     const elements = installAgentDom();
     let active: AgentDockAttachment | null = edgeOne;
     let resolveFirst: ((value: AgentDeviceIdentity) => void) | null = null;
@@ -1286,21 +1911,22 @@ describe("agent dock binding", () => {
     expect(elements.get("agent-dock-platform")!.value).toBe("shell");
   });
 
-  it("keeps the identity label but disables the platform select when the session ends", async () => {
+  it("shows a notice and skips chat when no SSH session is active even with no attached thread", async () => {
     const elements = installAgentDom();
-    const handle = bindAgentDock(testDeps({ deviceIdentity: async () => showIdentity() }));
-    await handle.refreshStatus();
-    await elements.get("agent-dock-attach")!.dispatch("click");
-    await flush();
-
-    const select = elements.get("agent-dock-platform")!;
-    expect(select.disabled).toBe(false);
-    handle.sessionEnded("s1");
-
-    expect(elements.get("agent-dock-identity")!.textContent).toBe(
-      "Show-style CLI 17.9 · detected by banner",
+    const handle = bindAgentDock(
+      testDeps({
+        activeSession: () => null,
+      }),
     );
-    expect(select.disabled).toBe(true);
+    await handle.refreshStatus();
+    expect(elements.get("agent-dock-identity-row")!.hidden).toBe(true);
+    expect(elements.get("agent-dock-extra-identities")!.hidden).toBe(true);
+    elements.get("agent-dock-input")!.value = "hello";
+    await elements.get("agent-dock-form")!.dispatch("submit");
+    await flush();
+    expect(elements.get("agent-dock-notice")!.textContent).toBe(
+      "Open an SSH session in the active tab to attach the agent.",
+    );
   });
 
   it("appends an MCP approval card with the title, exact command, session name, and buttons", () => {
@@ -1483,7 +2109,7 @@ describe("agent dock binding", () => {
     expect(elements.get("agent-dock-notice")!.hidden).toBe(true);
   });
 
-  it("keeps pending MCP approval cards when the conversation completes or is cleared", async () => {
+  it("keeps pending MCP approval cards when the conversation completes or the thread changes", async () => {
     const elements = installAgentDom();
     const harness = chatHarness();
     let active: AgentDockAttachment | null = edgeOne;
@@ -1505,7 +2131,7 @@ describe("agent dock binding", () => {
       tool: "run_command",
       summary: '{"command":"ls"}',
     });
-    turn.onEvent({ type: "approvalRequest", id: "a1", callId: "t1", command: "ls" });
+    turn.onEvent(approvalEvent({ id: "a1", callId: "t1", command: "ls" }));
     const conversationCard = messages.children.at(-1)!;
     expect(messages.children.includes(mcpCard)).toBe(true);
 
@@ -1521,6 +2147,37 @@ describe("agent dock binding", () => {
 
     expect(elements.get("agent-dock-chip")!.textContent).toBe("Attached to edge-2 · SSH");
     expect(messages.children).toHaveLength(1);
+    expect(messages.children.includes(mcpCard)).toBe(true);
+  });
+
+  it("keeps global MCP approval cards visible across tab and thread switches", async () => {
+    const elements = installAgentDom();
+    let active: AgentDockAttachment | null = edgeOne;
+    const mounted = new Map<string, AgentThreadView>([
+      ["s1", threadView("thread-s1", [edgeOne])],
+      ["s2", threadView("thread-s2", [edgeTwo])],
+    ]);
+    const handle = bindAgentDock(
+      testDeps({
+        activeSession: () => active,
+        threadForSession: async (sessionId) => mounted.get(sessionId) ?? null,
+      }),
+    );
+    await handle.refreshStatus();
+    const messages = elements.get("agent-dock-messages")!;
+    handle.tabChanged();
+    await flush();
+    handle.mcpApprovalRequested(mcpInfo());
+    const mcpCard = messages.children.at(-1)!;
+
+    active = edgeTwo;
+    handle.tabChanged();
+    await flush();
+    expect(messages.children.includes(mcpCard)).toBe(true);
+
+    active = edgeOne;
+    handle.tabChanged();
+    await flush();
     expect(messages.children.includes(mcpCard)).toBe(true);
   });
 
