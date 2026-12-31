@@ -1,4 +1,4 @@
-import type { AgentEvent, AgentPolicySummary, AgentStatus } from "./desktop";
+import type { AgentEvent, AgentPolicySummary, AgentStatus, ApprovalDecision } from "./desktop";
 
 export interface AgentDockAttachment {
   id: string;
@@ -10,6 +10,7 @@ export interface AgentDockDeps {
   chat(sessionId: string, message: string, onEvent: (event: AgentEvent) => void): Promise<void>;
   cancel(sessionId: string): Promise<void>;
   newConversation(sessionId: string): Promise<void>;
+  approve(requestId: string, decision: ApprovalDecision): Promise<void>;
   status(): Promise<AgentStatus>;
   activeSession(): AgentDockAttachment | null;
 }
@@ -37,9 +38,17 @@ export interface AgentDockComposerState {
 export type AgentDockEventOp =
   | { kind: "text"; text: string }
   | { kind: "toolStart"; id: string; tool: string; summary: string; statusLabel: string }
+  | { kind: "approvalRequest"; id: string; callId: string; command: string }
   | { kind: "toolEnd"; id: string; status: string; statusLabel: string; output: string | null }
   | { kind: "turnComplete"; cancelled: boolean }
   | { kind: "error"; message: string };
+
+interface PendingApproval {
+  requestId: string;
+  callId: string;
+  card: HTMLElement;
+  buttons: HTMLButtonElement[];
+}
 
 export function agentDockChipText(
   attached: AgentDockAttachment | null,
@@ -109,6 +118,8 @@ export function agentDockToolStatusLabel(status: string): string {
       return "Failed";
     case "denied":
       return "Denied";
+    case "awaiting approval":
+      return "Awaiting approval";
     default:
       return status;
   }
@@ -125,6 +136,13 @@ export function reduceAgentDockEvent(event: AgentEvent): AgentDockEventOp {
         tool: event.tool,
         summary: event.summary,
         statusLabel: "Running…",
+      };
+    case "approvalRequest":
+      return {
+        kind: "approvalRequest",
+        id: event.id,
+        callId: event.callId,
+        command: event.command,
       };
     case "toolEnd":
       return {
@@ -170,6 +188,7 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
   let epoch = 0;
   let flashNotice: string | null = null;
   const toolCards = new Map<string, { card: HTMLElement; state: HTMLElement }>();
+  const pendingApprovals = new Map<string, PendingApproval>();
 
   function errorMessage(reason: unknown): string {
     return reason instanceof Error ? reason.message : String(reason);
@@ -224,6 +243,7 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
   }
 
   function clearConversation(): void {
+    pendingApprovals.clear();
     messages.replaceChildren();
     toolCards.clear();
   }
@@ -272,6 +292,88 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     scrollToBottom();
   }
 
+  function removePendingApproval(requestId: string): void {
+    const pending = pendingApprovals.get(requestId);
+    if (!pending) return;
+    pendingApprovals.delete(requestId);
+    pending.card.remove();
+  }
+
+  function removePendingApprovalsForCall(callId: string): void {
+    for (const [requestId, pending] of [...pendingApprovals]) {
+      if (pending.callId === callId) removePendingApproval(requestId);
+    }
+  }
+
+  function clearPendingApprovals(): void {
+    for (const requestId of [...pendingApprovals.keys()]) removePendingApproval(requestId);
+  }
+
+  async function decideApproval(
+    pending: PendingApproval,
+    decision: ApprovalDecision,
+  ): Promise<void> {
+    if (pendingApprovals.get(pending.requestId) !== pending) return;
+    if (pending.buttons.every((button) => button.disabled)) return;
+    for (const button of pending.buttons) button.disabled = true;
+    try {
+      await deps.approve(pending.requestId, decision);
+    } catch (reason) {
+      if (pendingApprovals.get(pending.requestId) !== pending) return;
+      if (!attachedEnded) {
+        for (const button of pending.buttons) button.disabled = false;
+      }
+      showNotice(errorMessage(reason));
+      return;
+    }
+    if (pendingApprovals.get(pending.requestId) !== pending) return;
+    const tool = toolCards.get(pending.callId);
+    if (tool) tool.state.textContent = decision === "deny" ? "Denied" : "Approved…";
+    scrollToBottom();
+  }
+
+  function appendApprovalCard(id: string, callId: string, command: string): void {
+    const card = document.createElement("div");
+    card.className = "agent-approval-card";
+    card.dataset.approvalId = id;
+
+    const title = document.createElement("div");
+    title.className = "agent-approval-title";
+    title.textContent = "Approval required";
+
+    const commandElement = document.createElement("pre");
+    commandElement.className = "agent-approval-command";
+    commandElement.textContent = command;
+
+    const device = document.createElement("div");
+    device.className = "agent-approval-device";
+    device.textContent = `Session: ${attached?.name ?? "unknown"}`;
+
+    const actions = document.createElement("div");
+    actions.className = "agent-approval-actions";
+
+    const pending: PendingApproval = { requestId: id, callId, card, buttons: [] };
+    const addButton = (label: string, className: string, decision: ApprovalDecision): void => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `button small ${className}`;
+      button.textContent = label;
+      button.addEventListener("click", () => {
+        void decideApproval(pending, decision);
+      });
+      pending.buttons.push(button as HTMLButtonElement);
+      actions.append(button);
+    };
+    addButton("Run once", "primary", "runOnce");
+    addButton("Allow for this run", "secondary", "allowForRun");
+    addButton("Deny", "danger", "deny");
+
+    card.append(title, commandElement, device, actions);
+    pendingApprovals.set(id, pending);
+    messages.append(card);
+    scrollToBottom();
+  }
+
   function handleEvent(event: AgentEvent): void {
     const op = reduceAgentDockEvent(event);
     switch (op.kind) {
@@ -281,10 +383,18 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
       case "toolStart":
         appendToolCard(op.id, op.tool, op.summary, op.statusLabel);
         break;
+      case "approvalRequest": {
+        const tool = toolCards.get(op.callId);
+        if (tool) tool.state.textContent = agentDockToolStatusLabel("awaiting approval");
+        appendApprovalCard(op.id, op.callId, op.command);
+        break;
+      }
       case "toolEnd":
+        removePendingApprovalsForCall(op.id);
         finishToolCard(op.id, op.statusLabel, op.output);
         break;
       case "turnComplete":
+        clearPendingApprovals();
         busy = false;
         renderComposer();
         if (op.cancelled) appendBubble("note", "Stopped.");
@@ -418,6 +528,9 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
   function sessionEnded(sessionId: string): void {
     if (!attached || attached.id !== sessionId) return;
     attachedEnded = true;
+    for (const pending of pendingApprovals.values()) {
+      for (const button of pending.buttons) button.disabled = true;
+    }
     flashNotice = null;
     renderChip();
     renderNotice();

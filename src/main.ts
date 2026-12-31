@@ -3287,6 +3287,7 @@ const agentDock = bindAgentDock({
   chat: (sessionId, message, onEvent) => desktop.agentChat(sessionId, message, onEvent),
   cancel: (sessionId) => desktop.cancelAgentChat(sessionId),
   newConversation: (sessionId) => desktop.newAgentConversation(sessionId),
+  approve: (requestId, decision) => desktop.approveAgentRequest(requestId, decision),
   status: () => desktop.agentStatus(),
   activeSession: () => {
     if (active && active.state === "open" && active.id && active.kind === "ssh") {

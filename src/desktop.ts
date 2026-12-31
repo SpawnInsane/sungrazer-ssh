@@ -770,9 +770,12 @@ export function openAgentInstructions(): Promise<null> {
   return invoke("agent_open_instructions");
 }
 
+export type ApprovalDecision = "runOnce" | "allowForRun" | "deny";
+
 export type AgentEvent =
   | { type: "text"; text: string }
   | { type: "toolStart"; id: string; tool: string; summary: string }
+  | { type: "approvalRequest"; id: string; callId: string; command: string }
   | { type: "toolEnd"; id: string; status: string; output: string | null }
   | { type: "turnComplete"; cancelled: boolean }
   | { type: "error"; message: string };
@@ -795,6 +798,14 @@ export function cancelAgentChat(sessionId: string): Promise<void> {
 export function newAgentConversation(sessionId: string): Promise<void> {
   if (!isTauri()) return Promise.reject(new Error("Open the desktop app to use the AI agent."));
   return invoke<null>("agent_new_conversation", { sessionId }).then(() => undefined);
+}
+
+export function approveAgentRequest(
+  requestId: string,
+  decision: ApprovalDecision,
+): Promise<void> {
+  if (!isTauri()) return Promise.reject(new Error("Open the desktop app to use the AI agent."));
+  return invoke<null>("agent_approve", { requestId, decision }).then(() => undefined);
 }
 
 /** Which fields of a saved login a Credentials function sends. */

@@ -1720,6 +1720,32 @@ dialog::backdrop { background: var(--backdrop); }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.agent-approval-card {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--warn-border);
+  border-radius: 9px;
+  background: var(--warn-bg);
+  font-size: 12.5px;
+}
+.agent-approval-title { font-weight: 650; color: var(--warn); }
+.agent-approval-command {
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--field-deep);
+  color: var(--text-strong);
+  font-family: ui-monospace, monospace;
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.agent-approval-device { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.agent-approval-actions { display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+.agent-approval-actions .button:disabled { opacity: .5; cursor: default; }
 .agent-dock-form {
   display: grid;
   gap: 8px;

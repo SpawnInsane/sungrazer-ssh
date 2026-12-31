@@ -18,6 +18,7 @@ import type {
   AgentProvider,
   AgentProviderDefaults,
   AgentStatus,
+  ApprovalDecision,
 } from "./desktop";
 
 const defaults: AgentProviderDefaults = {
@@ -153,6 +154,7 @@ describe("agent dock pure helpers", () => {
     expect(agentDockToolStatusLabel("blocked")).toBe("Blocked");
     expect(agentDockToolStatusLabel("failed")).toBe("Failed");
     expect(agentDockToolStatusLabel("denied")).toBe("Denied");
+    expect(agentDockToolStatusLabel("awaiting approval")).toBe("Awaiting approval");
     expect(agentDockToolStatusLabel("queued")).toBe("queued");
   });
 
@@ -184,6 +186,19 @@ describe("agent dock pure helpers", () => {
       statusLabel: "Done",
       output: "ok",
     });
+    expect(
+      reduceAgentDockEvent({
+        type: "approvalRequest",
+        id: "a1",
+        callId: "t1",
+        command: "rm -rf /tmp/x",
+      }),
+    ).toEqual({
+      kind: "approvalRequest",
+      id: "a1",
+      callId: "t1",
+      command: "rm -rf /tmp/x",
+    });
     expect(reduceAgentDockEvent({ type: "turnComplete", cancelled: true })).toEqual({
       kind: "turnComplete",
       cancelled: true,
@@ -213,12 +228,14 @@ const dockElementIds = [
 class FakeElement {
   hidden = false;
   disabled = false;
+  type = "";
   textContent = "";
   value = "";
   className = "";
   scrollTop = 0;
   scrollHeight = 0;
   focused = false;
+  parent: FakeElement | null = null;
   readonly dataset: Record<string, string> = {};
   readonly children: FakeElement[] = [];
   readonly attributes = new Map<string, string>();
@@ -251,12 +268,23 @@ class FakeElement {
   }
 
   append(...nodes: FakeElement[]): void {
+    for (const node of nodes) node.parent = this;
     this.children.push(...nodes);
   }
 
   replaceChildren(...nodes: FakeElement[]): void {
+    for (const child of this.children) child.parent = null;
     this.children.length = 0;
+    for (const node of nodes) node.parent = this;
     this.children.push(...nodes);
+  }
+
+  remove(): void {
+    const parent = this.parent;
+    if (!parent) return;
+    const index = parent.children.indexOf(this);
+    if (index >= 0) parent.children.splice(index, 1);
+    this.parent = null;
   }
 
   setAttribute(name: string, value: string): void {
@@ -296,6 +324,7 @@ function testDeps(overrides: Partial<AgentDockDeps> = {}): AgentDockDeps {
     chat: async () => undefined,
     cancel: async () => undefined,
     newConversation: async () => undefined,
+    approve: async () => undefined,
     status: async () => readyStatus(),
     activeSession: () => edgeOne,
     ...overrides,
@@ -321,6 +350,19 @@ function chatHarness() {
 
 function flush(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+async function startTurn(
+  elements: Map<string, FakeElement>,
+  harness: ReturnType<typeof chatHarness>,
+  handle: ReturnType<typeof bindAgentDock>,
+  message = "run",
+): Promise<ChatTurn> {
+  await handle.refreshStatus();
+  elements.get("agent-dock-input")!.value = message;
+  await elements.get("agent-dock-form")!.dispatch("submit");
+  await flush();
+  return harness.turns[harness.turns.length - 1];
 }
 
 describe("agent dock markup contract", () => {
@@ -708,6 +750,254 @@ describe("agent dock binding", () => {
     expect(elements.get("agent-dock-send")!.disabled).toBe(true);
     expect(elements.get("agent-dock-input")!.disabled).toBe(true);
     expect(elements.get("agent-dock-stop")!.hidden).toBe(true);
+  });
+
+  it("shows an approval card with the exact command, session name, and buttons", async () => {
+    const elements = installAgentDom();
+    const harness = chatHarness();
+    const handle = bindAgentDock(testDeps({ chat: harness.chat }));
+    const turn = await startTurn(elements, harness, handle);
+    const messages = elements.get("agent-dock-messages")!;
+
+    turn.onEvent({
+      type: "toolStart",
+      id: "t1",
+      tool: "run_command",
+      summary: '{"command":"rm -rf /tmp/x"}',
+    });
+    const toolCard = messages.children.at(-1)!;
+    const command = "rm -rf /tmp/x && echo 'done'";
+    turn.onEvent({ type: "approvalRequest", id: "a1", callId: "t1", command });
+
+    expect(toolCard.children[0].children[2].textContent).toBe("Awaiting approval");
+    const card = messages.children.at(-1)!;
+    expect(card.className).toBe("agent-approval-card");
+    expect(card.dataset.approvalId).toBe("a1");
+    expect(card.children[0].className).toBe("agent-approval-title");
+    expect(card.children[0].textContent).toBe("Approval required");
+    expect(card.children[1].className).toBe("agent-approval-command");
+    expect(card.children[1].tagOrId).toBe("pre");
+    expect(card.children[1].textContent).toBe(command);
+    expect(card.children[2].className).toBe("agent-approval-device");
+    expect(card.children[2].textContent).toBe("Session: edge-1");
+    const actions = card.children[3];
+    expect(actions.children).toHaveLength(3);
+    expect(actions.children[0].className).toBe("button small primary");
+    expect(actions.children[0].textContent).toBe("Run once");
+    expect(actions.children[1].className).toBe("button small secondary");
+    expect(actions.children[1].textContent).toBe("Allow for this run");
+    expect(actions.children[2].className).toBe("button small danger");
+    expect(actions.children[2].textContent).toBe("Deny");
+    expect(messages.scrollTop).toBe(messages.scrollHeight);
+  });
+
+  it("sends each approval decision, disables the buttons, and updates the tool card", async () => {
+    const cases: Array<{ index: number; decision: ApprovalDecision; state: string }> = [
+      { index: 0, decision: "runOnce", state: "Approved…" },
+      { index: 1, decision: "allowForRun", state: "Approved…" },
+      { index: 2, decision: "deny", state: "Denied" },
+    ];
+    for (const { index, decision, state } of cases) {
+      const elements = installAgentDom();
+      const harness = chatHarness();
+      const approvals: Array<[string, ApprovalDecision]> = [];
+      const handle = bindAgentDock(
+        testDeps({
+          chat: harness.chat,
+          approve: async (requestId, choice) => {
+            approvals.push([requestId, choice]);
+          },
+        }),
+      );
+      const turn = await startTurn(elements, harness, handle);
+      const messages = elements.get("agent-dock-messages")!;
+      turn.onEvent({
+        type: "toolStart",
+        id: "t1",
+        tool: "run_command",
+        summary: '{"command":"ls"}',
+      });
+      const toolCard = messages.children.at(-1)!;
+      turn.onEvent({ type: "approvalRequest", id: "a1", callId: "t1", command: "ls" });
+      const card = messages.children.at(-1)!;
+      const buttons = card.children[3].children;
+
+      await buttons[index].dispatch("click");
+      await flush();
+
+      expect(approvals).toEqual([["a1", decision]]);
+      for (const button of buttons) expect(button.disabled).toBe(true);
+      expect(toolCard.children[0].children[2].textContent).toBe(state);
+    }
+  });
+
+  it("shows a notice and re-enables the buttons when approval is rejected", async () => {
+    const elements = installAgentDom();
+    const harness = chatHarness();
+    const handle = bindAgentDock(
+      testDeps({
+        chat: harness.chat,
+        approve: async () => {
+          throw "Request is no longer waiting.";
+        },
+      }),
+    );
+    const turn = await startTurn(elements, harness, handle);
+    const messages = elements.get("agent-dock-messages")!;
+    turn.onEvent({
+      type: "toolStart",
+      id: "t1",
+      tool: "run_command",
+      summary: '{"command":"ls"}',
+    });
+    const toolCard = messages.children.at(-1)!;
+    turn.onEvent({ type: "approvalRequest", id: "a1", callId: "t1", command: "ls" });
+    const card = messages.children.at(-1)!;
+    const buttons = card.children[3].children;
+
+    await buttons[0].dispatch("click");
+    await flush();
+
+    expect(elements.get("agent-dock-notice")!.textContent).toBe("Request is no longer waiting.");
+    expect(elements.get("agent-dock-notice")!.hidden).toBe(false);
+    for (const button of buttons) expect(button.disabled).toBe(false);
+    expect(messages.children.includes(card)).toBe(true);
+    expect(toolCard.children[0].children[2].textContent).toBe("Awaiting approval");
+  });
+
+  it("removes the approval card on ToolEnd and applies the final tool status", async () => {
+    const elements = installAgentDom();
+    const harness = chatHarness();
+    const handle = bindAgentDock(testDeps({ chat: harness.chat }));
+    const turn = await startTurn(elements, harness, handle);
+    const messages = elements.get("agent-dock-messages")!;
+    turn.onEvent({
+      type: "toolStart",
+      id: "t1",
+      tool: "run_command",
+      summary: '{"command":"ls"}',
+    });
+    const toolCard = messages.children.at(-1)!;
+    turn.onEvent({ type: "approvalRequest", id: "a1", callId: "t1", command: "ls" });
+    const card = messages.children.at(-1)!;
+
+    turn.onEvent({ type: "toolEnd", id: "t1", status: "denied", output: null });
+
+    expect(messages.children.includes(card)).toBe(false);
+    expect(toolCard.children[0].children[2].textContent).toBe("Denied");
+
+    turn.onEvent({ type: "turnComplete", cancelled: false });
+    turn.resolve();
+    await flush();
+  });
+
+  it("removes pending approval cards on turnComplete and cancel still stops the turn", async () => {
+    const elements = installAgentDom();
+    const harness = chatHarness();
+    const cancelled: string[] = [];
+    const handle = bindAgentDock(
+      testDeps({
+        chat: harness.chat,
+        cancel: async (sessionId) => {
+          cancelled.push(sessionId);
+        },
+      }),
+    );
+    const turn = await startTurn(elements, harness, handle);
+    const messages = elements.get("agent-dock-messages")!;
+    turn.onEvent({
+      type: "toolStart",
+      id: "t1",
+      tool: "run_command",
+      summary: '{"command":"ls"}',
+    });
+    turn.onEvent({ type: "approvalRequest", id: "a1", callId: "t1", command: "ls" });
+    const card = messages.children.at(-1)!;
+
+    await elements.get("agent-dock-stop")!.dispatch("click");
+    await flush();
+    expect(cancelled).toEqual(["s1"]);
+
+    turn.onEvent({ type: "turnComplete", cancelled: true });
+    expect(messages.children.includes(card)).toBe(false);
+    expect(messages.children.at(-1)?.className).toBe("agent-note");
+    expect(messages.children.at(-1)?.textContent).toBe("Stopped.");
+    turn.resolve();
+    await flush();
+  });
+
+  it("disables pending approval buttons when the attached session ends", async () => {
+    const elements = installAgentDom();
+    const harness = chatHarness();
+    const approvals: Array<[string, ApprovalDecision]> = [];
+    const handle = bindAgentDock(
+      testDeps({
+        chat: harness.chat,
+        approve: async (requestId, decision) => {
+          approvals.push([requestId, decision]);
+        },
+      }),
+    );
+    const turn = await startTurn(elements, harness, handle);
+    const messages = elements.get("agent-dock-messages")!;
+    turn.onEvent({
+      type: "toolStart",
+      id: "t1",
+      tool: "run_command",
+      summary: '{"command":"ls"}',
+    });
+    turn.onEvent({ type: "approvalRequest", id: "a1", callId: "t1", command: "ls" });
+    const card = messages.children.at(-1)!;
+    const buttons = card.children[3].children;
+
+    handle.sessionEnded("s1");
+
+    for (const button of buttons) expect(button.disabled).toBe(true);
+    expect(messages.children.includes(card)).toBe(true);
+
+    await buttons[0].dispatch("click");
+    await flush();
+    expect(approvals).toEqual([]);
+  });
+
+  it("clears pending approval state when attaching to another tab", async () => {
+    const elements = installAgentDom();
+    const harness = chatHarness();
+    const approvals: Array<[string, ApprovalDecision]> = [];
+    let active: AgentDockAttachment | null = edgeOne;
+    const handle = bindAgentDock(
+      testDeps({
+        chat: harness.chat,
+        activeSession: () => active,
+        approve: async (requestId, decision) => {
+          approvals.push([requestId, decision]);
+        },
+      }),
+    );
+    const turn = await startTurn(elements, harness, handle);
+    const messages = elements.get("agent-dock-messages")!;
+    turn.onEvent({
+      type: "toolStart",
+      id: "t1",
+      tool: "run_command",
+      summary: '{"command":"ls"}',
+    });
+    turn.onEvent({ type: "approvalRequest", id: "a1", callId: "t1", command: "ls" });
+    const card = messages.children.at(-1)!;
+    const buttons = card.children[3].children;
+
+    active = edgeTwo;
+    await elements.get("agent-dock-attach")!.dispatch("click");
+    await flush();
+
+    expect(messages.children).toHaveLength(0);
+    expect(elements.get("agent-dock-chip")!.textContent).toBe("Attached to edge-2 · SSH");
+
+    await buttons[0].dispatch("click");
+    await flush();
+    expect(approvals).toEqual([]);
+    turn.resolve();
+    await flush();
   });
 
   it("shows a pre-flight chat rejection as a notice and clears busy", async () => {
