@@ -1280,6 +1280,21 @@
         <button type="button" class="button primary" data-dismiss="transfer-diff-dialog">Close</button>
       </div></footer>
     </dialog>
+    <dialog id="transfer-auth-dialog" class="transfer-auth-dialog" aria-labelledby="transfer-auth-title">
+      <form id="transfer-auth-form">
+        <header class="dialog-header"><h2 id="transfer-auth-title">Sign in</h2></header>
+        <div class="dialog-fields">
+          <pre id="transfer-auth-prompt"></pre>
+          <p class="hint">The file transfer connection signs in separately from the terminal.</p>
+          <label>Authentication response<input id="transfer-auth-input" type="password" maxlength="4096" autocomplete="off" spellcheck="false" aria-label="Authentication response"></label>
+          <p class="form-error" id="transfer-auth-error" role="alert" hidden></p>
+        </div>
+        <footer class="dialog-footer"><div class="dialog-actions">
+          <button type="button" class="button secondary" id="transfer-auth-cancel">Cancel</button>
+          <button type="submit" class="button primary" id="transfer-auth-submit">Sign in</button>
+        </div></footer>
+      </form>
+    </dialog>
     <dialog id="command-folder-dialog" aria-labelledby="command-folder-title">
       <form id="command-folder-form">
         <header class="dialog-header"><h2 id="command-folder-title">New folder</h2></header>

@@ -1018,6 +1018,14 @@ export interface SftpConnection {
   home: string;
 }
 
+export interface SftpAuthPrompt {
+  id: string;
+  host: string;
+  prompt: string;
+  /** True for a hidden password-style response; false for a visible prompt such as an OTP. */
+  secret: boolean;
+}
+
 export type SftpEntryKind = "file" | "directory" | "symlink" | "other";
 
 export interface SftpEntry {
@@ -1062,6 +1070,11 @@ export function sftpConnect(
 ): Promise<SftpConnection> {
   if (!isTauri()) throw new Error("Open the desktop app to use file transfer.");
   return invoke("sftp_connect", { endpoint, useVault, profileId });
+}
+
+export function sftpAnswerPrompt(promptId: string, answer: string | null): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to answer authentication prompts.");
+  return invoke("sftp_answer_prompt", { promptId, answer });
 }
 
 export function sftpList(connectionId: string, path: string): Promise<SftpListing> {

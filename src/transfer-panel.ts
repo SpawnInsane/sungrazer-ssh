@@ -1,6 +1,7 @@
+import { listen } from "@tauri-apps/api/event";
 import * as desktop from "./desktop";
 import type {
-  Endpoint, RemoteEditDiff, RemoteEditStatus, SftpEntry, SftpTransferProgress, SessionKind,
+  Endpoint, RemoteEditDiff, RemoteEditStatus, SftpAuthPrompt, SftpEntry, SftpTransferProgress, SessionKind,
 } from "./desktop";
 import { icon, type Icon } from "./icons";
 import {
@@ -138,6 +139,14 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
   const diffNote = get("transfer-diff-note");
   const diffOutput = get("transfer-diff-output");
 
+  const authDialog = get<HTMLDialogElement>("transfer-auth-dialog");
+  const authForm = get<HTMLFormElement>("transfer-auth-form");
+  const authTitle = get("transfer-auth-title");
+  const authPrompt = get("transfer-auth-prompt");
+  const authInput = get<HTMLInputElement>("transfer-auth-input");
+  const authCancel = get<HTMLButtonElement>("transfer-auth-cancel");
+  const authError = get("transfer-auth-error");
+
   let isVisible = false;
   let connectionId: string | null = null;
   let connectionKey: string | null = null;
@@ -158,6 +167,8 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
   let reconcileAgain = false;
   let reconcileForce = false;
   let panelWidth = readStoredWidth();
+  const authQueue: SftpAuthPrompt[] = [];
+  let currentAuth: SftpAuthPrompt | null = null;
 
   function setStatus(text: string): void {
     statusLine.textContent = text;
@@ -176,6 +187,8 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
   async function releaseConnection(): Promise<void> {
     connectToken += 1;
     connectingKey = null;
+    const hadPrompts = cancelPendingPrompts();
+    if (hadPrompts) restoreFocusAfterPrompt();
     stopPolling();
     const running = jobs.find((job) => job.state === "running");
     if (running) {
@@ -937,6 +950,101 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     resolve?.(null);
   });
 
+  // ---- authentication prompts -------------------------------------------
+
+  function hasActiveTransferSession(): boolean {
+    return connectingKey !== null || connectionId !== null;
+  }
+
+  function answerPromptSilently(promptId: string, answer: string | null): void {
+    try {
+      void desktop.sftpAnswerPrompt(promptId, answer).catch(() => {
+        // The backend may already have closed this prompt.
+      });
+    } catch {
+      // The browser preview has no backend to answer.
+    }
+  }
+
+  function restoreFocusAfterPrompt(): void {
+    if (currentAuth || authDialog.open) return;
+    if (document.querySelector("dialog[open]")) return;
+    actions.focusSession();
+  }
+
+  function showNextAuthPrompt(): void {
+    if (currentAuth) return;
+    while (authQueue.length) {
+      const next = authQueue.shift()!;
+      if (!isVisible || !hasActiveTransferSession()) {
+        answerPromptSilently(next.id, null);
+        continue;
+      }
+      currentAuth = next;
+      authTitle.textContent = `Sign in to ${next.host}`;
+      authPrompt.textContent = next.prompt;
+      authInput.type = next.secret ? "password" : "text";
+      authInput.value = "";
+      authError.hidden = true;
+      authError.textContent = "";
+      authDialog.showModal();
+      authInput.focus();
+      return;
+    }
+  }
+
+  function enqueueAuthPrompt(prompt: SftpAuthPrompt): void {
+    if (!isVisible || !hasActiveTransferSession()) {
+      answerPromptSilently(prompt.id, null);
+      return;
+    }
+    authQueue.push(prompt);
+    showNextAuthPrompt();
+  }
+
+  function finishCurrentPrompt(answer: string | null): void {
+    const prompt = currentAuth;
+    if (!prompt) return;
+    currentAuth = null;
+    if (authDialog.open) authDialog.close();
+    answerPromptSilently(prompt.id, answer);
+    showNextAuthPrompt();
+    restoreFocusAfterPrompt();
+  }
+
+  function cancelPendingPrompts(): boolean {
+    const pending: SftpAuthPrompt[] = [];
+    if (currentAuth) pending.push(currentAuth);
+    pending.push(...authQueue.splice(0));
+    const wasOpen = authDialog.open;
+    currentAuth = null;
+    if (authDialog.open) authDialog.close();
+    for (const prompt of pending) answerPromptSilently(prompt.id, null);
+    return wasOpen || pending.length > 0;
+  }
+
+  authForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!currentAuth) return;
+    const value = authInput.value;
+    if (!value.length) {
+      authError.textContent = "Enter a value or Cancel.";
+      authError.hidden = false;
+      authInput.focus();
+      return;
+    }
+    finishCurrentPrompt(value);
+  });
+  authCancel.addEventListener("click", () => finishCurrentPrompt(null));
+  authDialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    finishCurrentPrompt(null);
+  });
+  authDialog.addEventListener("close", () => {
+    if (authDialog.open) return;
+    if (currentAuth) finishCurrentPrompt(null);
+  });
+
   function confirmAction(options: { title: string; message: string; confirmLabel: string }): Promise<boolean> {
     confirmTitle.textContent = options.title;
     confirmMessage.textContent = options.message;
@@ -1098,6 +1206,7 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
       setStatus("Save or discard remote edits before closing File transfer.");
       return;
     }
+    const hadPrompts = cancelPendingPrompts();
     isVisible = false;
     panel.hidden = true;
     expandButton.hidden = false;
@@ -1105,6 +1214,7 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     shell.style.removeProperty("--command-dock-width");
     syncPressed();
     if (panel.contains(document.activeElement)) actions.focusSession();
+    else if (hadPrompts) restoreFocusAfterPrompt();
   }
 
   closeButton.addEventListener("click", hidePanel);
@@ -1194,6 +1304,14 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
   });
 
   // ---- initial state ----------------------------------------------------
+
+  try {
+    void listen<SftpAuthPrompt>("sftp-auth-prompt", (event) => enqueueAuthPrompt(event.payload)).catch(() => {
+      // The browser preview has no Tauri event bridge.
+    });
+  } catch {
+    // The browser preview has no Tauri event bridge.
+  }
 
   panel.hidden = true;
   expandButton.hidden = false;

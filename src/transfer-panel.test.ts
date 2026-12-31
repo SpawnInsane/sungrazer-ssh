@@ -19,6 +19,8 @@ describe("File transfer panel markup", () => {
       "transfer-delete-dialog", "transfer-delete-title", "transfer-delete-name",
       "transfer-delete-confirm", "transfer-delete-error",
       "transfer-diff-dialog", "transfer-diff-title", "transfer-diff-note", "transfer-diff-output",
+      "transfer-auth-dialog", "transfer-auth-form", "transfer-auth-title", "transfer-auth-prompt",
+      "transfer-auth-input", "transfer-auth-error", "transfer-auth-cancel", "transfer-auth-submit",
     ];
     for (const id of required) {
       expect(indexHtml, id).toContain(`id="${id}"`);
@@ -35,5 +37,22 @@ describe("File transfer panel markup", () => {
   it("offers the Tools menu entry", () => {
     expect(indexHtml).toContain('id="open-transfer"');
     expect(indexHtml).toContain("File transfer");
+  });
+
+  it("marks up the authentication prompt dialog", () => {
+    expect(indexHtml).toContain('id="transfer-auth-dialog"');
+    expect(indexHtml).toContain('aria-labelledby="transfer-auth-title"');
+    expect(indexHtml).toContain('<h2 id="transfer-auth-title">');
+    expect(indexHtml).toContain('id="transfer-auth-prompt"');
+    const input = indexHtml.match(/<input[^>]*id="transfer-auth-input"[^>]*>/)?.[0] ?? "";
+    expect(input).toContain('type="password"');
+    expect(input).toContain('maxlength="4096"');
+    expect(input).toContain('autocomplete="off"');
+    expect(input).toContain('spellcheck="false"');
+    expect(input).toContain('aria-label="Authentication response"');
+    expect(indexHtml).toMatch(/id="transfer-auth-error"[^>]*\bhidden\b/);
+    expect(indexHtml).toMatch(/id="transfer-auth-cancel"[^>]*>Cancel</);
+    expect(indexHtml).toMatch(/id="transfer-auth-submit"[^>]*>Sign in</);
+    expect(indexHtml).toContain("signs in separately from the terminal");
   });
 });
