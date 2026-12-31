@@ -53,6 +53,7 @@ import { protocolInfo } from "./protocols";
 import { importLabel, importPercent, ringOffset, type ImportStage } from "./import-progress";
 import { syncProgressLabel, syncProgressPercent, type SyncProgressStage } from "./sync-progress";
 import { describeCipher, describeKeyExchange } from "./session-cipher";
+import { mountReadiness } from "./readiness-dashboard";
 import { importLogins } from "./import-logins";
 import { actionsForChord, chordFromEvent, loadBindings, shortcutDefinitions, type ShortcutBindings } from "./shortcuts";
 import { bindShortcutSettings } from "./shortcut-settings";
@@ -138,6 +139,8 @@ const layoutPicker = element<HTMLSelectElement>("layout");
 const settingsButton = element<HTMLButtonElement>("open-settings");
 const toolsMenu = element<HTMLDetailsElement>("tools-menu");
 const manager = element<HTMLDialogElement>("session-manager");
+const readinessDialog = element<HTMLDialogElement>("crypto-readiness-dialog");
+const readiness = mountReadiness(element("crypto-readiness-root"));
 const findBar = element<HTMLFormElement>("find-bar");
 const findTerm = element<HTMLInputElement>("find-term");
 const findCase = element<HTMLInputElement>("find-case");
@@ -160,10 +163,20 @@ let editing: Profile | null = null;
 let dialogMode: "quick" | "device" | "defaults" = "quick";
 let connectionDefaults = readStored<Partial<Pick<Endpoint, "username" | "port" | "options" | "terminal">>>(keys.defaults, {});
 let sshCapabilitiesPromise: Promise<SshCapabilities | null> | null = null;
+let sshCapabilities: SshCapabilities | null = null;
 
-async function loadSshCapabilities(): Promise<SshCapabilities | null> {
-  sshCapabilitiesPromise ??= desktop.sshCapabilities().catch(() => null);
+function loadSshCapabilities(): Promise<SshCapabilities | null> {
+  sshCapabilitiesPromise ??= desktop.sshCapabilities().catch(() => null).then((capabilities) => {
+    sshCapabilities = capabilities;
+    refreshReadiness();
+    return capabilities;
+  });
   return sshCapabilitiesPromise;
+}
+
+/** Push the latest saved devices and local client capabilities to the readiness view. */
+function refreshReadiness(): void {
+  readiness.refresh(profiles, sshCapabilities);
 }
 let libraryError = "";
 let layout: Layout = "tabs";
@@ -210,6 +223,10 @@ interface Session extends SessionDescriptor {
   logPending: boolean;
   logSettings: LogSettings;
   cipher: SessionCipher | null;
+  /** Cipher events after the initial negotiation, which count as rekeys. */
+  rekeyCount: number;
+  /** Cipher events that arrived before the session id was known. */
+  pendingCiphers: SessionCipher[];
   received: Uint8Array;
   receivedTotal: number;
   inputHistory: string[];
@@ -323,6 +340,7 @@ function setProfiles(next: Profile[]) {
   for (const profile of next) profileGroups.set(profile.id, profile.group);
   profileRevision++;
   libraryError = "";
+  refreshReadiness();
 }
 
 async function refreshDevices() {
@@ -427,6 +445,7 @@ function fillConnectionForm(
     else field.value = String(value ?? "");
   }
   (form.elements.namedItem("keyExchange") as HTMLSelectElement).value = template.options?.keyExchange ?? "default";
+  (form.elements.namedItem("hostKeyPolicy") as HTMLSelectElement).value = template.options?.hostKeyPolicy ?? "default";
   for (const key of Object.keys(terminalFields) as (keyof typeof terminalFields)[]) {
     const field = form.elements.namedItem(terminalFields[key]) as HTMLInputElement | HTMLSelectElement;
     const value = template.terminal?.[key];
@@ -489,14 +508,11 @@ function updateProfileFields() {
 quickSave.addEventListener("change", updateProfileFields);
 
 function renderKeyExchangeHint() {
-  const select = form.elements.namedItem("keyExchange") as HTMLSelectElement;
   const hint = element("key-exchange-hint");
   void loadSshCapabilities().then((capabilities) => {
-    const { text, offered } = describeKeyExchange(capabilities);
-    for (const option of Array.from(select.options)) {
-      if (option.value.startsWith("post-quantum")) option.disabled = !offered;
-    }
-    if (!offered && select.value !== "default") select.value = "default";
+    const { text } = describeKeyExchange(capabilities);
+    // The hint describes the local client only. Every option stays available
+    // so the operator can override the preference for this destination.
     hint.textContent = text;
   });
 }
@@ -588,6 +604,7 @@ form.addEventListener("submit", async (event) => {
       keepAlive: number("keepAlive"), socksPort: number("socksPort"),
       compression: fields.has("compression"), forwardAgent: fields.has("forwardAgent"), forwardX11: fields.has("forwardX11"),
       keyExchange: value("keyExchange") as KeyExchangePolicy,
+      hostKeyPolicy: value("hostKeyPolicy") as KeyExchangePolicy,
       tcpForward: forwardDirection.value ? {
         direction: forwardDirection.value === "remote" ? "remote" : "local", targetHost: value("forwardHost"),
         listenPort: Number(value("listenPort")), targetPort: Number(value("targetPort")),
@@ -777,6 +794,33 @@ function terminalSize(session: Session) {
   return { cols: session.terminal.cols, rows: session.terminal.rows };
 }
 
+/** Send one negotiated cipher update to the readiness dashboard by saved device ID, never by label. */
+function observeCipher(session: Session, cipher: SessionCipher): void {
+  if (!session.endpoint) return;
+  if (!session.id) {
+    // The channel can deliver the first cipher event before startSession resolves.
+    session.pendingCiphers.push(cipher);
+    return;
+  }
+  readiness.observe(session.id, session.profileId, session.name, session.endpoint, cipher);
+}
+
+/** Extra badge-tooltip lines the negotiated cipher alone cannot show. */
+function cipherNotes(session: Session): string[] {
+  const notes: string[] = [];
+  if (session.endpoint?.options?.jumpHost?.trim()) {
+    notes.push(
+      "Jump chain: Unverified — this session connects through a jump host; the jump hop's cryptographic algorithms are not reported here.",
+    );
+  }
+  if (session.rekeyCount > 0) {
+    notes.push(
+      `Rekey count: ${session.rekeyCount} ${session.rekeyCount === 1 ? "rekey" : "rekeys"} since the connection opened (subsequent cipher updates).`,
+    );
+  }
+  return notes;
+}
+
 function renderSessionStatus() {
   const count = sessions.filter((session) => session.state === "open").length;
   element("session-count").textContent = `${count} open ${count === 1 ? "session" : "sessions"}`;
@@ -787,14 +831,15 @@ function renderSessionStatus() {
   status.title = status.textContent;
   const cipher = active ? describeCipher(active.kind, active.cipher) : null;
   cipherBadge.hidden = !cipher;
-  if (cipher) {
+  if (active && cipher) {
+    const detail = [cipher.detail, ...cipherNotes(active)].join("\n");
     cipherGlyph.innerHTML = icon(cipher.state === "none" ? "unlock" : "lock");
     cipherLabel.textContent = cipher.label;
     cipherSafety.hidden = !cipher.postQuantum;
     cipherBadge.dataset.cipher = cipher.state;
     cipherBadge.dataset.postQuantum = String(cipher.postQuantum);
-    cipherBadge.title = cipher.detail;
-    cipherBadge.setAttribute("aria-label", `${cipher.label} hash algorithm${cipher.postQuantum ? ", post-quantum safe" : ""}. ${cipher.detail.replace(/\n+/g, ". ")}`);
+    cipherBadge.title = detail;
+    cipherBadge.setAttribute("aria-label", `${cipher.label} hash algorithm${cipher.postQuantum ? ", post-quantum key exchange" : ""}. ${detail.replace(/\n+/g, ". ")}`);
   }
   sessionAction.hidden = !active || active.state === "starting" || active.state === "stopping";
   sessionAction.textContent = active?.state === "ended" ? "Reconnect" : "Disconnect";
@@ -1287,6 +1332,8 @@ function openSession(
     endpoint, name, originalName: name, kind, serial, pane, terminal, fit, find, webgl: null, ligatures: null, state: "starting", detail: `Starting ${sessionKinds[kind]}`,
     id: null, removed: false, inputQueue: Promise.resolve(), pendingInput: [], logging: false, logPath: null, logPending: false,
     cipher: null,
+    rekeyCount: 0,
+    pendingCiphers: [],
     logSettings: endpoint?.logging ?? defaultLogSettings(),
     received: new Uint8Array(), receivedTotal: 0, inputHistory: [],
     profileId,
@@ -1359,7 +1406,9 @@ function openSession(
       if (active === session) renderSessionStatus();
     } else if (event.type === "cipher") {
       if (event.software) session.highlight.observeSoftware(event.software);
+      if (session.cipher) session.rekeyCount += 1;
       session.cipher = event.cipher;
+      observeCipher(session, event.cipher);
       if (active === session) renderSessionStatus();
     } else {
       endSession(session, session.state === "stopping"
@@ -1368,6 +1417,7 @@ function openSession(
     }
   }).then((id) => {
     if (session.removed) {
+      readiness.closeSession(id);
       void desktop.closeSession(id).catch((error: unknown) => console.error(error));
       return;
     }
@@ -1375,6 +1425,11 @@ function openSession(
     session.id = id;
     session.state = "open";
     session.detail = kind === "local" ? "Local shell open" : `${sessionKinds[kind]} session open`;
+    if (session.pendingCiphers.length) {
+      const pending = session.pendingCiphers;
+      session.pendingCiphers = [];
+      for (const cipher of pending) observeCipher(session, cipher);
+    }
     renderSessions();
     if (session.pendingInput.length) {
       const queued = session.pendingInput;
@@ -1416,7 +1471,10 @@ function endSession(session: Session, detail: string) {
   session.detail = detail;
   session.terminal.writeln(`\r\n[Sungrazer SSH] ${detail}`);
   renderSessions();
-  if (endedId) agentDock.sessionEnded(endedId);
+  if (endedId) {
+    readiness.closeSession(endedId);
+    agentDock.sessionEnded(endedId);
+  }
   transferPanel?.onSessionChange();
 }
 
@@ -1428,6 +1486,7 @@ async function disconnect(session: Session) {
   renderSessions();
   try {
     await desktop.closeSession(id);
+    readiness.closeSession(id);
   } catch (error) {
     if (session.state === "stopping" && !session.removed) {
       session.state = "open";
@@ -1464,7 +1523,10 @@ async function removeSession(session: Session, keepLoginMemory = false) {
       status.textContent = errorMessage(error);
     }
   }
-  if (removedId) agentDock.sessionEnded(removedId);
+  if (removedId) {
+    readiness.closeSession(removedId);
+    agentDock.sessionEnded(removedId);
+  }
 }
 
 function reconnectSession(session: Session, useVault = session.usingVault) {
@@ -3764,6 +3826,12 @@ const notesText = element<HTMLTextAreaElement>("notes-text");
 element("open-notes").addEventListener("click", () => {
   notesText.value = readStored(keys.notes, "");
   element<HTMLDialogElement>("notes-dialog").showModal();
+});
+element("open-crypto-readiness").addEventListener("click", () => {
+  // Opening always shows the latest saved devices and local client support.
+  void loadSshCapabilities();
+  refreshReadiness();
+  readinessDialog.showModal();
 });
 notesText.addEventListener("input", () => {
   localStorage.setItem(keys.notes, JSON.stringify(notesText.value));

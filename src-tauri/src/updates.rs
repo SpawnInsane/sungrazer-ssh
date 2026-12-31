@@ -20,6 +20,12 @@ const RELEASE_PAGE_PREFIX: &str = "https://github.com/SpawnInsane/sungrazer-ssh/
 const ISSUE_FORM_PREFIX: &str = "https://github.com/SpawnInsane/sungrazer-ssh/issues/new?";
 const STABLE_MANIFEST: &str = "https://github.com/SpawnInsane/sungrazer-ssh/releases/latest/download/latest.json";
 const RELEASE_DOWNLOAD: &str = "https://github.com/SpawnInsane/sungrazer-ssh/releases/download";
+const PQ_MANIFEST_FILE: &str = "latest-v2.json";
+const MAX_PQ_MANIFEST_BYTES: usize = 512 * 1024;
+/// Opt-in ML-DSA-65 update trust. The value is the raw standard-base64
+/// public key compiled into the build; any value, including an empty string,
+/// requires both the Tauri signature and the ML-DSA-65 signature.
+const UPDATE_MLDSA65_PUBLIC_KEY: Option<&str> = option_env!("SUNGRAZER_UPDATE_MLDSA65_PUBLIC_KEY");
 
 #[derive(Debug, Deserialize, PartialEq)]
 struct Release {
@@ -304,6 +310,156 @@ fn newest_release_tag(releases: &[Release]) -> Option<&str> {
         .map(|(_, tag)| tag)
 }
 
+fn version_without_v(tag: &str) -> Option<String> {
+    let version = tag.strip_prefix('v').unwrap_or(tag);
+    (parse_version(version).is_some() && !version.starts_with('v')).then(|| version.to_string())
+}
+
+fn pq_verification_required(public_key: Option<&str>) -> bool {
+    public_key.is_some()
+}
+
+fn current_update_platform() -> Result<String, String> {
+    tauri_plugin_updater::target().ok_or_else(|| "This platform cannot install updates.".to_string())
+}
+
+/// The ML-DSA manifest is published next to the `latest.json` manifest the
+/// updater actually trusts, so prerelease downloads stay on their pinned tag.
+fn pq_manifest_url(trusted_manifest: &tauri::Url) -> Result<tauri::Url, String> {
+    if trusted_manifest.scheme() != "https"
+        || trusted_manifest.host_str().is_none()
+        || !trusted_manifest.username().is_empty()
+        || trusted_manifest.password().is_some()
+        || trusted_manifest.query().is_some()
+        || trusted_manifest.fragment().is_some()
+    {
+        return Err("Could not build the update verification address.".into());
+    }
+    let directory = trusted_manifest
+        .path()
+        .strip_suffix("/latest.json")
+        .filter(|directory| !directory.is_empty())
+        .ok_or_else(|| "Could not build the update verification address.".to_string())?;
+    let mut sibling = trusted_manifest.clone();
+    sibling.set_path(&format!("{directory}/{PQ_MANIFEST_FILE}"));
+    Ok(sibling)
+}
+
+fn validate_pq_selection(
+    version: &str,
+    current: &str,
+    include_prereleases: bool,
+    pinned_version: Option<&str>,
+) -> Result<(), String> {
+    if version.is_empty() || version.starts_with(['v', 'V']) || version.trim() != version {
+        return Err("The update version is not in canonical form.".into());
+    }
+    let Some(selected) = parse_version(version) else {
+        return Err("The update version is not in canonical form.".into());
+    };
+    let Some(running) = parse_version(current) else {
+        return Err("The running version is not in canonical form.".into());
+    };
+    if compare(&selected, &running) != Ordering::Greater {
+        return Err("The update is not newer than the running version.".into());
+    }
+    match (include_prereleases, pinned_version) {
+        (true, Some(expected)) => {
+            if expected != version {
+                return Err("The update does not match the selected release tag.".into());
+            }
+        }
+        (true, None) => return Err("The update channel has no selected release tag.".into()),
+        (false, Some(_)) => return Err("The stable update channel received a pinned release.".into()),
+        (false, None) => {
+            if selected.prerelease.is_some() {
+                return Err("The stable update channel cannot install a prerelease.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn append_bounded_manifest_chunk(bytes: &mut Vec<u8>, chunk: &[u8], limit: usize) -> Result<(), String> {
+    if bytes.len().checked_add(chunk.len()).is_none_or(|length| length > limit) {
+        return Err("The update verification manifest is too large.".into());
+    }
+    bytes.extend_from_slice(chunk);
+    Ok(())
+}
+
+fn pq_http_client() -> Result<reqwest::Client, String> {
+    let redirect = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.url().scheme() != "https" {
+            attempt.error("update manifest redirect left https")
+        } else if attempt.previous().len() > 5 {
+            attempt.error("too many update manifest redirects")
+        } else {
+            attempt.follow()
+        }
+    });
+    reqwest::Client::builder()
+        .user_agent(format!("Sungrazer-SSH/{}", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(redirect)
+        .build()
+        .map_err(|_| "Could not start the update verification request.".to_string())
+}
+
+async fn fetch_pq_manifest(url: &tauri::Url) -> Result<Vec<u8>, String> {
+    if url.scheme() != "https" || url.host_str().is_none() {
+        return Err("The update verification address is not https.".into());
+    }
+    crate::diagnostics::debug(
+        "updates",
+        format!("update verification request: GET {url} (timeout 15s, limit {MAX_PQ_MANIFEST_BYTES} bytes)"),
+    );
+    let client = pq_http_client()?;
+    let mut response = client
+        .get(url.clone())
+        .send()
+        .await
+        .map_err(|_| "Could not reach GitHub to read the update verification manifest.".to_string())?;
+    let status = response.status();
+    if response.url().scheme() != "https" {
+        return Err("The update verification request did not stay on https.".into());
+    }
+    crate::diagnostics::debug(
+        "updates",
+        format!(
+            "update verification response: HTTP {}, content length: {}",
+            status.as_u16(),
+            response
+                .content_length()
+                .map(|length| length.to_string())
+                .unwrap_or_else(|| "unknown".to_string())
+        ),
+    );
+    if !status.is_success() {
+        return Err(format!("GitHub answered the update verification request with status {}.", status.as_u16()));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_PQ_MANIFEST_BYTES as u64)
+    {
+        return Err("The update verification manifest is too large.".into());
+    }
+    let mut bytes = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => append_bounded_manifest_chunk(&mut bytes, &chunk, MAX_PQ_MANIFEST_BYTES)?,
+            Ok(None) => break,
+            Err(_) => return Err("Could not read the update verification manifest.".into()),
+        }
+    }
+    crate::diagnostics::debug(
+        "updates",
+        format!("update verification manifest downloaded: {} bytes", bytes.len()),
+    );
+    Ok(bytes)
+}
+
 /// Download and install the newest release after the operator confirms it.
 ///
 /// The package is verified against the updater public key before it runs.
@@ -315,32 +471,50 @@ pub async fn install_update(
     include_prereleases: bool,
     progress: Channel<InstallProgress>,
 ) -> Result<String, String> {
-    let endpoint = if include_prereleases {
+    let (endpoint, pinned_version) = if include_prereleases {
         let releases = fetch_releases().await?;
         let tag = newest_release_tag(&releases)
             .ok_or_else(|| "GitHub has no published release to install.".to_string())?
             .to_string();
+        let version = version_without_v(&tag)
+            .ok_or_else(|| "GitHub returned a release tag this app cannot use.".to_string())?;
         crate::diagnostics::debug(
             "updates",
             format!("install update: newest published tag {tag}"),
         );
-        manifest_endpoint(Some(&tag))?
+        (manifest_endpoint(Some(&tag))?, Some(version))
     } else {
-        manifest_endpoint(None)?
+        (manifest_endpoint(None)?, None)
+    };
+    let pq_public_key = UPDATE_MLDSA65_PUBLIC_KEY;
+    let pq_required = pq_verification_required(pq_public_key);
+    if pq_required && pq_public_key == Some("") {
+        return Err("The configured ML-DSA update public key is empty.".into());
+    }
+    let platform = if pq_required {
+        Some(current_update_platform()?)
+    } else {
+        None
     };
     crate::diagnostics::debug(
         "updates",
         format!(
-            "install update: manifest {} (include prereleases: {include_prereleases}, running {})",
+            "install update: manifest {} (include prereleases: {include_prereleases}, running {}, PQ required: {pq_required})",
             endpoint.as_str(),
             env!("CARGO_PKG_VERSION")
         ),
     );
 
-    let updater = app
+    let builder = app
         .updater_builder()
-        .endpoints(vec![endpoint])
-        .and_then(|builder| builder.build())
+        .endpoints(vec![endpoint.clone()])
+        .map_err(|_| "Could not prepare the update installer.".to_string())?;
+    let builder = match &platform {
+        Some(platform) => builder.target(platform.clone()),
+        None => builder,
+    };
+    let updater = builder
+        .build()
         .map_err(|_| "Could not prepare the update installer.".to_string())?;
     let Some(update) = updater.check().await.map_err(|err| {
         let message = "Could not read the published update manifest.".to_string();
@@ -353,6 +527,14 @@ pub async fn install_update(
     };
 
     let version = update.version.clone();
+    if pq_required {
+        validate_pq_selection(
+            &version,
+            env!("CARGO_PKG_VERSION"),
+            include_prereleases,
+            pinned_version.as_deref(),
+        )?;
+    }
     crate::diagnostics::debug(
         "updates",
         format!(
@@ -362,6 +544,82 @@ pub async fn install_update(
     );
     crate::diagnostics::info_message("updates", format!("Installing update {version}"));
     let _ = progress.send(InstallProgress::Started { version: version.clone() });
+
+    if pq_required {
+        let public_key = pq_public_key.ok_or_else(|| "The configured ML-DSA update public key is missing.".to_string())?;
+        let platform = platform.as_deref().ok_or_else(|| "Could not determine the update platform.".to_string())?;
+        let download_progress = progress.clone();
+        let installed = version.clone();
+        // Byte totals for the debug trail; chunk callbacks are not logged one by one.
+        let downloaded_bytes = Arc::new(AtomicU64::new(0));
+        let total_logged = Arc::new(AtomicBool::new(false));
+        let chunk_bytes = Arc::clone(&downloaded_bytes);
+        let chunk_total_logged = Arc::clone(&total_logged);
+        let finish_bytes = Arc::clone(&downloaded_bytes);
+        let artifact = update
+            .download(
+                move |chunk, total| {
+                    chunk_bytes.fetch_add(chunk as u64, AtomicOrdering::Relaxed);
+                    if let Some(total) = total {
+                        if !chunk_total_logged.swap(true, AtomicOrdering::Relaxed) {
+                            crate::diagnostics::debug(
+                                "updates",
+                                format!("update download size: {total} bytes"),
+                            );
+                        }
+                    }
+                    let _ = download_progress.send(InstallProgress::Downloading {
+                        chunk: chunk as u64,
+                        total,
+                    });
+                },
+                move || {
+                    crate::diagnostics::debug(
+                        "updates",
+                        format!(
+                            "update download finished for {installed}: {} bytes; verifying ML-DSA manifest before install",
+                            finish_bytes.load(AtomicOrdering::Relaxed)
+                        ),
+                    );
+                },
+            )
+            .await
+            .map_err(|error| {
+                crate::diagnostics::debug("updates", format!("update download failed: {error}"));
+                format!("Could not download the update: {error}")
+            })?;
+        let manifest_url = pq_manifest_url(&endpoint)?;
+        crate::diagnostics::debug(
+            "updates",
+            format!("install update: verifying against {manifest_url}"),
+        );
+        let manifest = fetch_pq_manifest(&manifest_url).await.map_err(|err| {
+            crate::diagnostics::error("updates", format!("update verification manifest failed: {err}"));
+            err
+        })?;
+        crate::update_bridge::verify(
+            &manifest,
+            public_key,
+            &version,
+            platform,
+            update.download_url.as_str(),
+            &artifact,
+        )
+        .map_err(|err| {
+            crate::diagnostics::error("updates", "update ML-DSA verification failed");
+            format!("Could not verify the update: {err}")
+        })?;
+        let _ = progress.send(InstallProgress::Installing {
+            version: version.clone(),
+        });
+        update.install(&artifact).map_err(|error| {
+            crate::diagnostics::debug("updates", format!("update install failed: {error}"));
+            format!("Could not install the update: {error}")
+        })?;
+        crate::diagnostics::debug("updates", format!("update installer launched for {version}"));
+        return Ok(version);
+    }
+
     let download_progress = progress.clone();
     let install_progress = progress.clone();
     let installed = version.clone();
@@ -509,5 +767,69 @@ mod tests {
         assert!(!valid_issue_url("https://github.com/SpawnInsane/sungrazer-ssh/issues/new?body=<script>"));
         assert!(!valid_issue_url("https://github.com/SpawnInsane/sungrazer-ssh/issues/new?body=a#fragment"));
         assert!(!valid_issue_url("javascript:alert(1)"));
+    }
+
+    #[test]
+    fn opt_in_pq_policy_requires_pq_even_for_an_empty_key() {
+        assert!(!pq_verification_required(None));
+        assert!(pq_verification_required(Some("")));
+        assert!(pq_verification_required(Some("cHVibGlj")));
+    }
+
+    #[test]
+    fn builds_latest_v2_sibling_of_the_trusted_manifest() {
+        let stable = manifest_endpoint(None).unwrap();
+        assert_eq!(
+            pq_manifest_url(&stable).unwrap().as_str(),
+            "https://github.com/SpawnInsane/sungrazer-ssh/releases/latest/download/latest-v2.json"
+        );
+        let prerelease = manifest_endpoint(Some("v0.2.0-rc.1")).unwrap();
+        assert_eq!(
+            pq_manifest_url(&prerelease).unwrap().as_str(),
+            "https://github.com/SpawnInsane/sungrazer-ssh/releases/download/v0.2.0-rc.1/latest-v2.json"
+        );
+        assert_eq!(version_without_v("v0.2.0-rc.1").as_deref(), Some("0.2.0-rc.1"));
+        assert_eq!(version_without_v("0.2.0").as_deref(), Some("0.2.0"));
+        assert_eq!(version_without_v("latest"), None);
+        assert_eq!(version_without_v("vv0.2.0"), None);
+    }
+
+    #[test]
+    fn rejects_unsafe_or_non_sibling_pq_manifest_addresses() {
+        for address in [
+            "http://github.com/SpawnInsane/sungrazer-ssh/releases/latest/download/latest.json",
+            "https://user@github.com/SpawnInsane/sungrazer-ssh/releases/latest/download/latest.json",
+            "https://github.com/SpawnInsane/sungrazer-ssh/releases/latest/download/latest.json?x=1",
+            "https://github.com/SpawnInsane/sungrazer-ssh/releases/latest/download/latest.json#fragment",
+            "https://github.com/SpawnInsane/sungrazer-ssh/releases/latest/download/latest-v2.json",
+            "https://github.com/latest.json",
+        ] {
+            assert!(pq_manifest_url(&tauri::Url::parse(address).unwrap()).is_err(), "{address}");
+        }
+    }
+
+    #[test]
+    fn validates_intended_pq_version_channel_and_newer() {
+        assert!(validate_pq_selection("0.2.0", "0.1.0", false, None).is_ok());
+        assert!(validate_pq_selection("0.2.0-rc.1", "0.1.0", true, Some("0.2.0-rc.1")).is_ok());
+        assert!(validate_pq_selection("0.2.0", "0.1.0", true, Some("0.2.0")).is_ok());
+
+        assert!(validate_pq_selection("v0.2.0", "0.1.0", false, None).is_err());
+        assert!(validate_pq_selection("0.1.0", "0.1.0", false, None).is_err());
+        assert!(validate_pq_selection("0.1.0", "0.2.0", false, None).is_err());
+        assert!(validate_pq_selection("0.2.0-rc.1", "0.1.0", false, None).is_err());
+        assert!(validate_pq_selection("0.2.0", "0.1.0", true, Some("0.2.1")).is_err());
+        assert!(validate_pq_selection("0.2.0", "0.1.0", true, None).is_err());
+        assert!(validate_pq_selection("0.2.0", "0.1.0", false, Some("0.2.0")).is_err());
+        assert!(validate_pq_selection("latest", "0.1.0", false, None).is_err());
+    }
+
+    #[test]
+    fn bounds_the_pq_manifest_body() {
+        let mut bytes = Vec::new();
+        append_bounded_manifest_chunk(&mut bytes, b"1234", 4).unwrap();
+        assert!(append_bounded_manifest_chunk(&mut bytes, b"x", 4).is_err());
+        assert_eq!(bytes, b"1234");
+        assert!(append_bounded_manifest_chunk(&mut bytes, b"", 4).is_ok());
     }
 }

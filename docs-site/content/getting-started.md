@@ -5,14 +5,14 @@ order: 10
 section: Guide
 ---
 
-Sungrazer SSH is a desktop workspace for routers, switches, firewalls, and other hosts. It keeps a whole network reachable from one window: a device library organised in folders, SSH, SFTP, Telnet, raw TCP and serial consoles, many sessions at once in tabs, columns or rows, broadcast commands, logon automation, and a live security badge that names how each session is protected. The backend is Rust with Tauri 2, the terminal front end is xterm.js, and passwords live in the operating system credential store instead of in a spreadsheet.
+Sungrazer SSH is a desktop workspace for routers, switches, firewalls, and other hosts. It keeps a whole network reachable from one window: a device library organised in folders, SSH, SFTP, Telnet, raw TCP and serial consoles, many sessions at once in tabs, columns or rows, broadcast commands, logon automation, a live security badge that displays OpenSSH debug telemetry, and a passive **Tools → Cryptographic readiness** dashboard of this run's last observations. The backend is Rust with Tauri 2, the terminal front end is xterm.js, and passwords live in the operating system credential store instead of in a spreadsheet.
 
 ## Requirements
 
 | Requirement | Notes |
 | --- | --- |
 | OS | Any modern OS supported by SSH. |
-| OpenSSH client | `ssh` and `sftp` must be on your `PATH`. On Windows, enable the **OpenSSH Client** optional feature if `ssh -V` fails. Win32-OpenSSH 9.9 or newer enables post-quantum key exchange. |
+| OpenSSH client | `ssh` and `sftp` must be on your `PATH`. On Windows, enable the **OpenSSH Client** optional feature if `ssh -V` fails. Post-quantum key exchange depends on what the installed OpenSSH client supports; the device editor gives a hint about that local client, not the destination server, and leaves the per-destination key-exchange options available as an override. |
 | Build from source | Node.js 24 with npm, a stable Rust toolchain, and the platform-specific [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). |
 
 ## Install from GitHub Releases
@@ -60,8 +60,8 @@ The window is organized as follows:
 
 - **Device Manager** — the left rail listing saved devices, folders, and terminals.
 - **Workspace header** — shows the selected device, the layout picker, and the **Find**, **Tools**, and gear buttons.
-- **Status bar** — shows the current terminal's negotiated security details (cipher, MAC, key exchange, host key algorithm) and a **PQ Safe** badge for post-quantum key exchange.
-- **Tools / Find / gear** — the **gear** opens Settings (terminal settings, shortcuts, connection defaults, Command Dock, keyword highlighting, credential vault, known hosts, import/export, diagnostics, updates). **Tools** holds local shells, serial consoles, the command window, the byte inspector, the input composer, session logs, transcripts, and the scratchpad. **Find** (`Ctrl+F`) opens the terminal search bar.
+- **Status bar** — displays OpenSSH `debug1:` telemetry read through the session PTY: cipher, MAC, key exchange, and host key algorithm, and a **PQ Key Exchange** badge when the displayed key exchange is a post-quantum hybrid. That telemetry is display-only, not trustworthy attestation because remote output can imitate those lines; it reports key exchange only and does not verify the host signature or user authentication.
+- **Tools / Find / gear** — the **gear** opens Settings (terminal settings, shortcuts, connection defaults, Command Dock, keyword highlighting, credential vault, known hosts, import/export, diagnostics, updates). **Tools** holds local shells, serial consoles, the command window, the Cryptographic readiness dashboard, the byte inspector, the input composer, session logs, transcripts, and the scratchpad. **Find** (`Ctrl+F`) opens the terminal search bar.
 - **Save / disconnect** — right-click the tab to save, disconnect, reconnect, or close a session.
 
 ### Device Manager
@@ -74,7 +74,9 @@ The header holds the **gear** (Settings) button, the **Tools** menu, and **Find*
 
 ### Status bar
 
-The status bar names the cipher, MAC or key-exchange hash, key exchange, and host key algorithm in use, turns amber on CBC, 3DES, RC4, MD5, or SHA-1, and labels Telnet, raw TCP, and serial as **Unencrypted**. Hover it to see per-direction encryption, key exchange, and host key algorithm.
+The status bar displays OpenSSH `debug1:` telemetry read through the session PTY: cipher, MAC or key-exchange hash, key exchange, and host key algorithm, an amber warning on legacy algorithms (CBC, 3DES, RC4, MD5, or SHA-1), and **Unencrypted** on Telnet, raw TCP, and serial. That telemetry is for display only, not trustworthy attestation — remote output can imitate `debug1:` lines, so treat it as a best-effort indicator rather than proof of what was negotiated. Hover it to see per-direction encryption, key exchange, server authentication (the host key algorithm), and a **PQ Key Exchange** line when the displayed key exchange is a post-quantum hybrid — ML-KEM or SNTRUP. That line covers key exchange only; host signatures are shown separately without verification, and user authentication is marked unverified. Legacy amber warnings are separate from migration guidance: the tooltip adds a NIST deprecation advisory for standalone Ed25519 and P-256 host signatures and P-256 ECDH, but not for hybrids, P-384, P-521, RSA-SHA2, ML-DSA, or ML-KEM (see the [NIST Crypto Transitions project](https://csrc.nist.gov/projects/crypto-transitions)). Unknown algorithms are marked unverified.
+
+Each SSH device can also set **SSH options → Server authentication** (`options.hostKeyPolicy`) to **OpenSSH default**, **Post-quantum preferred**, or **Post-quantum only**. The explicit policies recognize exactly the composite ML-DSA host signatures `ssh-mldsa44-ed25519`, `ssh-mldsa44-ed25519-cert-v01@openssh.com`, `ssh-mldsa87-p384`, and `ssh-mldsa87-p384-cert-v01@openssh.com` — standalone ML-DSA names do not qualify. **Post-quantum preferred** puts available qualifying composites first and keeps the destination's full effective host-key list as fallback even when none is available; **Post-quantum only** fails closed when none is available. The policy applies to SSH/SFTP sessions and File transfer connections for the final destination, not jump hosts or user login, and does not change host trust or `known_hosts`. **Tools → Cryptographic readiness** lists this run's last displayed telemetry per saved SSH/SFTP device, including **Unseen** devices, with user authentication unverified and filtered CSV/JSON exports that carry only device names, groups, protocols, findings, statuses, jump-hop statuses, counts, and timestamps; see [Cryptographic inventory and migration](crypto-transition.md) for details.
 
 ## Keyboard shortcuts
 

@@ -37,6 +37,7 @@ mod sync_model;
 mod sync_transport;
 mod sync_workspace;
 mod telnet;
+mod update_bridge;
 mod updates;
 mod vault;
 mod window_appearance;

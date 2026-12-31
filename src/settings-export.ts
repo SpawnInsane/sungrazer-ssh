@@ -329,12 +329,15 @@ export function parseSettingsExport(text: string): DeviceImport {
       identityFile: identity.length <= 4096 && !identity.includes("\"") ? identity : "",
       certificateFile: "",
       jumpHost: "",
+      keyExchange: "default",
+      hostKeyPolicy: "default",
       keepAlive: null,
       socksPort: null,
       compression: value(session.node, "Compression") === "1",
       forwardAgent: value(session.node, "Agent Forwarding") === "1",
       forwardX11: false,
       tcpForward: null,
+      forwards: [],
     };
     devices.push({
       key: session.key,
@@ -369,7 +372,11 @@ export function parseSettingsExport(text: string): DeviceImport {
   return {
     devices: devices.map(({ fields }) => {
       const options = fields.options;
-      if (options && (options.identityFile || options.jumpHost || options.compression || options.forwardAgent)) return fields;
+      if (options && (
+        options.identityFile || options.jumpHost || options.compression || options.forwardAgent
+        || options.keyExchange !== "default" || options.hostKeyPolicy !== "default"
+        || options.forwards?.length
+      )) return fields;
       const { options: _options, ...rest } = fields;
       return rest;
     }),

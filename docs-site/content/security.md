@@ -78,6 +78,20 @@ When a new host is connected:
 5. Legacy devices that offer only `ssh-rsa` (SHA-1 signed RSA) trigger a **single retry** with `HostKeyAlgorithms=+ssh-rsa` added (`src-tauri/src/ssh.rs:400-401`). If the server also offers modern algorithms, the retry is skipped — only truly legacy-only devices fall back to `ssh-rsa`.
 6. **DSA (`ssh-dss`)** keys are **refused entirely** — current OpenSSH no longer supports them, and the app does not re-enable them (`SECURITY.md:498-499`).
 
+## Server authentication (host signatures)
+
+Each SSH device can constrain the host-key algorithms OpenSSH negotiates, stored as `options.hostKeyPolicy` (`default`, `post-quantum`, or `post-quantum-only`) under **SSH options → Server authentication**:
+
+| Policy | Behavior |
+| --- | --- |
+| **OpenSSH default** (`default`) | Leaves host-key algorithm selection to the local OpenSSH client. |
+| **Post-quantum preferred** (`post-quantum`) | Places the destination's effective supported composite ML-DSA host signatures first, then keeps the destination's full effective host-key list as fallback, even when no supported composite is available. |
+| **Post-quantum only** (`post-quantum-only`) | Passes only those supported composite ML-DSA algorithms and refuses to connect when the destination's effective configuration offers none. |
+
+The qualifying composite signatures are exactly `ssh-mldsa44-ed25519`, `ssh-mldsa44-ed25519-cert-v01@openssh.com`, `ssh-mldsa87-p384`, and `ssh-mldsa87-p384-cert-v01@openssh.com`; standalone ML-DSA names and other combinations are excluded. The app resolves an explicit policy with `ssh -G` for the exact destination (host, port, user, identity, certificate, and connection options), so destination-specific `Host`/`Match` configuration and the local client's effective view are respected; the list never comes from the server. It applies to SSH and SFTP sessions and File transfer connections for the final destination. It does not cover explicit jump hosts or user login.
+
+The policy chooses which host-signature algorithms may be negotiated; it does not change host-key trust. The first-use host-key confirmation dialog, changed-host-key rejection, and `~/.ssh/known_hosts` behavior remain unchanged, and OpenSSH still verifies the negotiated key. The app does not itself verify a signature, add, pin, or trust a host key, or relax host-key verification, and requiring ML-DSA host signatures is not a compliance claim.
+
 ## Post-quantum key exchange
 
 Per-device key exchange policy is set under **SSH options → Key exchange**:
@@ -88,11 +102,21 @@ Per-device key exchange policy is set under **SSH options → Key exchange**:
 | **Post-quantum preferred** | Places every post-quantum method the client offers first, with classical methods as fallback. |
 | **Post-quantum only** | Refuses to connect unless a post-quantum method is negotiated. |
 
-The installed OpenSSH client determines which methods are available. OpenSSH 9.9 and newer prefer `mlkem768x25519-sha256` (a hybrid of ML-KEM-768 with X25519) whenever the server supports it too. The Windows inbox client (9.5p2) supports no post-quantum methods; installing Win32-OpenSSH 9.9 or newer is required (`README:62-64`, `post_quantum.rs:198-202`).
+The installed OpenSSH client determines which methods are available. The app asks the local client with `ssh -G` for that destination's effective configuration (host, port, user, and connection options), on both SSH and SFTP connections, so destination-specific OpenSSH configuration is respected. The device editor shows a generic hint about what the local client offers; it is not definitive about the destination server, and every key-exchange option remains available as a per-destination override. ML-KEM (for example `mlkem768x25519-sha256`) and SNTRUP (`sntrup761x25519-sha512`) are distinct post-quantum hybrids, and the badge displays whichever one appears in OpenSSH's `debug1:` telemetry (display-only, not trustworthy attestation).
 
-When a post-quantum hybrid key exchange is negotiated, the status bar badge turns **teal with a "PQ Safe"** line. Its tooltip reports the key exchange and host key algorithm separately; a host key proved with ML-DSA is marked as post-quantum in the tooltip (`README:316-319`).
+When OpenSSH's `debug1:` telemetry reports a post-quantum hybrid key exchange, the status bar badge turns **teal with a "PQ Key Exchange"** line. That telemetry is read through the session PTY; it is display-only, not trustworthy attestation because remote output can imitate `debug1:` lines. The line reports the displayed key exchange only — not the host signature or user authentication. Its tooltip reports key exchange and server authentication (the displayed host key algorithm, including ML-DSA) separately, with advisory text but without verifying the signature, and marks user authentication as unverified; neither the host key nor user keys become post-quantum because the key exchange is hybrid.
 
-**What the app controls**: the per-device key exchange policy. **What the app does not control**: the actual cipher or key exchange negotiated — that is decided by the system OpenSSH client based on its own build and the server's offerings.
+Amber legacy warnings (CBC, 3DES, RC4, MD5, SHA-1, legacy key exchange, `ssh-rsa`, `ssh-dss`) are separate from migration guidance for classical key exchange and authentication. Other classical algorithms receive a generic migration advisory, the tooltip adds a NIST deprecation advisory for standalone Ed25519 and P-256 host signatures (including certificate and security-key variants) and P-256 ECDH but not hybrids, P-384, P-521, RSA-SHA2, ML-DSA, or ML-KEM; unknown algorithms are marked unverified. See the [NIST Crypto Transitions project](https://csrc.nist.gov/projects/crypto-transitions). These advisories are guidance, not a compliance claim.
+
+**What the app controls**: the per-device key exchange policy, the per-device server-authentication host-signature policy, and an optional process-wide `SUNGRAZER_SSH_POLICY=require-mlkem` launch policy for the final SSH/SFTP destination (not jump hosts, host signatures, or user authentication). **What the app does not control**: the actual cipher, key exchange, or host key negotiated — that is decided by the system OpenSSH client based on its own build and the server's offerings, and OpenSSH performs the host-signature verification. The badge and dashboard only display OpenSSH `debug1:` telemetry from the session PTY; that is not trustworthy attestation because remote output can imitate those lines.
+
+## Cryptographic readiness dashboard
+
+**Tools → Cryptographic readiness** is a passive, in-memory dashboard of this run's last observations. It summarizes the local OpenSSH client (version and its post-quantum key-exchange and ML-DSA host-key offers), then lists saved SSH and SFTP devices with the displayed key exchange, the server-authentication host-key algorithm, last-observed time, observation and rekey counts, explicit jump hops marked unverified, and user authentication always marked unverified because transport observations do not show how the operator signed in. Saved SSH/SFTP devices with no observation from this run appear as **Unseen** rather than inferred from configured policy; active SSH/SFTP sessions are listed separately.
+
+The dashboard opens no connections and runs no probes; it reads only OpenSSH `debug1:` telemetry the app already received through session PTYs during SSH/SFTP sessions in this run. That telemetry is local debug output for display only, not trustworthy attestation: remote output can imitate `debug1:` lines, so the dashboard is not proof of what was negotiated. It keeps only the latest observation per device in memory until the app exits and does not write observations to disk, logs, backups, or sync. Rekey observations are best-effort, and explicit jump hops are listed as unverified and not independently observed. Export CSV and Export JSON write the filtered rows shown (which can include unseen devices) to a file the operator chooses; exports carry device names, groups, protocols, findings, statuses, jump-hop statuses, counts, and timestamps, and omit host addresses, usernames, jump-host names, descriptions, credentials, identity paths, and session labels. The dashboard reports algorithms and migration advisories; it is not a signature verifier, audit, certification, or compliance report.
+
+See [Cryptographic inventory and migration](crypto-transition.md) for the exact algorithm registry, OS matrix, data-at-rest inventory, and the opt-in compile-time `SUNGRAZER_UPDATE_MLDSA65_PUBLIC_KEY` update bridge.
 
 ## Keyword highlighting and regular-expression safety
 
@@ -106,6 +130,7 @@ Sungrazer SSH uses in-place, signed updates:
 - Each release publishes a signed `latest.json` manifest alongside the installer assets. The update flow downloads and verifies the manifest before downloading the installer.
 - In-place updates require **explicit operator confirmation** in the updates dialog. After confirmation, the signed installer is downloaded over HTTPS and verified against the compiled public key; execution aborts on any signature mismatch.
 - The updater private key exists only as a release secret, never in the repository or frontend.
+- **Optional ML-DSA-65 bridge:** a build compiled with `SUNGRAZER_UPDATE_MLDSA65_PUBLIC_KEY` also requires an ML-DSA-65 signature in a sibling `latest-v2.json` alongside the existing Tauri minisign check, and fails closed if the v2 manifest is missing or invalid. It is off unless set at compile time and is not part of a production rollout. See [Cryptographic inventory and migration](crypto-transition.md#compile-time-update-verification-sungrazerupdatemldsa65publickey).
 
 ## Log redaction of credential-shaped values
 
@@ -126,7 +151,7 @@ The **File transfer** pane runs the system OpenSSH client as `ssh -s <destinatio
 ## Unprotected data
 
 - **Log files**: `logs/sungrazer.log` contains connection attempts, negotiated algorithms, and errors, but credential values are redacted. Raw session logs (operator-chosen) may contain sensitive text echoed by the remote host.
-- **Terminal output**: On SSH and SFTP, the badge reports the negotiated cipher and MAC; however, the terminal display itself is not redacted. On Telnet, raw TCP, and serial consoles, the badge labels the session **Unencrypted** — all data, including any credentials echoed by the remote host, crosses the network in clear text.
+- **Terminal output**: On SSH and SFTP, the badge displays the cipher and MAC from `debug1:` telemetry (display-only, not trustworthy attestation); however, the terminal display itself is not redacted. On Telnet, raw TCP, and serial consoles, the badge labels the session **Unencrypted** — all data, including any credentials echoed by the remote host, crosses the network in clear text.
 - **Unencrypted transports**: Telnet, raw TCP, and serial sessions have no encryption. The status bar badge labels these **Unencrypted**.
 
 ## Agent reply rendering boundary

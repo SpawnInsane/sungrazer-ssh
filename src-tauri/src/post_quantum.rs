@@ -52,6 +52,23 @@ impl SshCapabilities {
         }
     }
 
+    /// Only the client's effective ML-KEM hybrid key exchanges, in the
+    /// destination's own order. Every other family (SNTRUP, classical, or an
+    /// unknown name) is excluded.
+    pub fn mlkem_hybrid_only(&self) -> Option<String> {
+        let mut list: Vec<String> = Vec::new();
+        for name in &self.kex {
+            if is_mlkem_hybrid(name) {
+                push_unique(&mut list, name);
+            }
+        }
+        if list.is_empty() {
+            None
+        } else {
+            Some(list.join(","))
+        }
+    }
+
     /// Post-quantum methods first, then every classical method the client
     /// offers by default as a fallback. The fallbacks come from the client's
     /// own effective defaults (`ssh -G`), not `ssh -Q kex`, which also lists
@@ -65,6 +82,44 @@ impl SshCapabilities {
             push_unique(&mut list, name);
         }
         for name in &self.kex {
+            push_unique(&mut list, name);
+        }
+        Some(list.join(","))
+    }
+
+    /// Only the destination's effective composite ML-DSA host key algorithms,
+    /// in its own order. Standalone ML-DSA, unknown names, and names outside
+    /// the effective `hostkeyalgorithms` list are excluded.
+    pub fn post_quantum_host_key_only(&self) -> Option<String> {
+        let mut list: Vec<String> = Vec::new();
+        for name in &self.host_key_algorithms {
+            if is_composite_mldsa_host_key(name) {
+                push_unique(&mut list, name);
+            }
+        }
+        if list.is_empty() {
+            None
+        } else {
+            Some(list.join(","))
+        }
+    }
+
+    /// The effective composite ML-DSA host key algorithms first, then every
+    /// host key algorithm from the destination's `ssh -G` list as fallback.
+    /// When the destination offers no composite ML-DSA algorithm, the whole
+    /// effective list is kept as the fallback instead of failing or using a
+    /// cached list for another host.
+    pub fn preferred_host_keys(&self) -> Option<String> {
+        if self.host_key_algorithms.is_empty() {
+            return None;
+        }
+        let mut list: Vec<String> = Vec::new();
+        for name in &self.host_key_algorithms {
+            if is_composite_mldsa_host_key(name) {
+                push_unique(&mut list, name);
+            }
+        }
+        for name in &self.host_key_algorithms {
             push_unique(&mut list, name);
         }
         Some(list.join(","))
@@ -199,14 +254,50 @@ pub fn probe(program: &str) -> SshCapabilities {
     SshCapabilities::default()
 }
 
+/// Probe the effective client settings for one destination. `destination_args`
+/// are the target and target-specific options as they will be passed to the
+/// session command; `-G` is prepended here. The probe invokes exactly the
+/// `program` the session will run: it never retries another PATH candidate,
+/// and it never logs the destination arguments. Unlike [`probe`], which asks
+/// about `localhost` for the editor's generic hint, this never substitutes
+/// another host's algorithm list when the destination cannot be inspected.
+pub fn probe_destination(program: &str, destination_args: &[String]) -> Option<SshCapabilities> {
+    let mut args = Vec::with_capacity(destination_args.len() + 1);
+    args.push("-G".to_owned());
+    args.extend(destination_args.iter().cloned());
+    let arg_refs = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let capabilities = inspect_args(program, &arg_refs)?;
+    crate::diagnostics::debug(
+        "post-quantum",
+        format!("using OpenSSH client {program} for destination probe"),
+    );
+    Some(capabilities)
+}
+
 fn inspect(program: &str) -> Option<SshCapabilities> {
     let version = version_of(program)?;
     let config = run_probe(program, &["-G", "localhost"], PROBE_TIMEOUT)
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
         .unwrap_or_default();
-    let kex = config_list(&config, "kexalgorithms");
-    let host_key_algorithms = config_list(&config, "hostkeyalgorithms");
+    Some(capabilities_from_config(version, &config))
+}
+
+fn inspect_args(program: &str, args: &[&str]) -> Option<SshCapabilities> {
+    let version = version_of(program)?;
+    let output = run_probe(program, args, PROBE_TIMEOUT)
+        .filter(|output| output.status.success())?;
+    let config = String::from_utf8_lossy(&output.stdout);
+    let capabilities = capabilities_from_config(version, &config);
+    if capabilities.kex.is_empty() {
+        return None;
+    }
+    Some(capabilities)
+}
+
+fn capabilities_from_config(version: String, config: &str) -> SshCapabilities {
+    let kex = config_list(config, "kexalgorithms");
+    let host_key_algorithms = config_list(config, "hostkeyalgorithms");
     let post_quantum_kex = kex
         .iter()
         .filter(|name| is_post_quantum_kex(name))
@@ -217,13 +308,13 @@ fn inspect(program: &str) -> Option<SshCapabilities> {
         .filter(|name| is_post_quantum_host_key(name))
         .cloned()
         .collect();
-    Some(SshCapabilities {
+    SshCapabilities {
         version,
         kex,
         host_key_algorithms,
         post_quantum_kex,
         post_quantum_host_keys,
-    })
+    }
 }
 
 /// Read the one-line version banner. `ssh -V` writes it to stderr.
@@ -281,16 +372,74 @@ fn config_list(config: &str, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Enterprise SSH key-exchange policy selected by `SUNGRAZER_SSH_POLICY`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SshPolicy {
+    /// No enterprise restriction; each device keeps its own key exchange choice.
+    #[default]
+    Default,
+    /// Only exact registry ML-KEM hybrid key exchanges may be used.
+    RequireMlKem,
+}
+
+impl SshPolicy {
+    /// Read the policy from the process environment. An empty value is unset;
+    /// any nonempty value other than the exact supported token fails closed.
+    pub fn from_env() -> Result<Self, String> {
+        let value = std::env::var("SUNGRAZER_SSH_POLICY").ok();
+        Self::parse(value.as_deref())
+    }
+
+    fn parse(value: Option<&str>) -> Result<Self, String> {
+        match value {
+            None | Some("") => Ok(Self::Default),
+            Some("require-mlkem") => Ok(Self::RequireMlKem),
+            Some(_) => Err(
+                "SUNGRAZER_SSH_POLICY has an unrecognized value. Supported policy: require-mlkem."
+                    .into(),
+            ),
+        }
+    }
+}
+
+/// The shared exact-name algorithm registry. Unknown names stay unknown: a
+/// name is never guessed from a family substring.
+fn algorithm_family(name: &str) -> Option<&'static str> {
+    static REGISTRY: OnceLock<std::collections::HashMap<String, String>> = OnceLock::new();
+    let registry = REGISTRY.get_or_init(|| {
+        serde_json::from_str(include_str!("../../crypto-registry.json")).unwrap_or_default()
+    });
+    registry.get(name).map(String::as_str)
+}
+
 /// Hybrid key agreement that combines a post-quantum KEM with a classical one.
 pub fn is_post_quantum_kex(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    name.contains("mlkem") || name.contains("sntrup")
+    matches!(algorithm_family(name), Some("ML-KEM" | "SNTRUP"))
+}
+
+/// An exact registry ML-KEM hybrid key exchange. Unknown names, SNTRUP, and
+/// classical algorithms are not accepted.
+pub fn is_mlkem_hybrid(name: &str) -> bool {
+    matches!(algorithm_family(name), Some("ML-KEM"))
 }
 
 /// Host key algorithms that sign with ML-DSA (FIPS 204), optionally hybridised
 /// with Ed25519.
 pub fn is_post_quantum_host_key(name: &str) -> bool {
-    name.to_ascii_lowercase().contains("mldsa")
+    matches!(algorithm_family(name), Some("ML-DSA"))
+}
+
+/// Exact OpenSSH composite ML-DSA host signatures eligible for the strict
+/// host-key policy. Standalone ML-DSA names and other experimental or
+/// unsupported combinations are deliberately excluded.
+pub fn is_composite_mldsa_host_key(name: &str) -> bool {
+    matches!(
+        name,
+        "ssh-mldsa44-ed25519"
+            | "ssh-mldsa44-ed25519-cert-v01@openssh.com"
+            | "ssh-mldsa87-p384"
+            | "ssh-mldsa87-p384-cert-v01@openssh.com"
+    ) && matches!(algorithm_family(name), Some("ML-DSA"))
 }
 
 #[tauri::command]
@@ -458,5 +607,364 @@ hostkeyalgorithms ssh-ed25519,rsa-sha2-512
         assert!(!is_post_quantum_kex("curve25519-sha256"));
         assert!(is_post_quantum_host_key("ssh-mldsa44-ed25519"));
         assert!(!is_post_quantum_host_key("ssh-ed25519"));
+    }
+
+    #[test]
+    fn only_exact_registered_names_are_post_quantum() {
+        assert!(is_post_quantum_kex("mlkem1024nistp384-sha384"));
+        assert!(is_post_quantum_kex("mlkem768x25519-sha256@openssh.com"));
+        assert!(!is_post_quantum_kex("MLKEM768X25519-SHA256"));
+        assert!(!is_post_quantum_kex("something-mlkem-ish"));
+        assert!(!is_post_quantum_kex("mlkem768x25519-sha256-extra"));
+        assert!(!is_post_quantum_kex("not-sntrup761x25519-sha512"));
+        assert!(!is_post_quantum_kex(""));
+        assert!(is_post_quantum_host_key("ssh-mldsa44"));
+        assert!(is_post_quantum_host_key("ssh-mldsa65-ed25519"));
+        assert!(is_post_quantum_host_key("ssh-mldsa87-cert-v01@openssh.com"));
+        assert!(!is_post_quantum_host_key("ssh-mldsa44-ed25519-extra"));
+        assert!(!is_post_quantum_host_key("not-ssh-mldsa44"));
+        assert!(!is_post_quantum_host_key("ML-DSA"));
+        assert!(!is_post_quantum_host_key(""));
+        assert!(is_post_quantum_host_key(
+            "ssh-mldsa44-ed25519-cert-v01@openssh.com"
+        ));
+        assert!(!is_post_quantum_host_key(
+            "ssh-mldsa65-ed25519-cert-v01@openssh.com"
+        ));
+        assert!(!is_post_quantum_host_key(
+            "ssh-mldsa87-ed25519-cert-v01@openssh.com"
+        ));
+        assert!(is_post_quantum_host_key("ssh-mldsa87-p384"));
+        assert!(is_post_quantum_host_key(
+            "ssh-mldsa87-p384-cert-v01@openssh.com"
+        ));
+        assert!(!is_post_quantum_host_key(
+            "ssh-mldsa44-ed25519-cert-v01@openssh.com-extra"
+        ));
+        for unsupported in [
+            "ssh-mldsa44-p384",
+            "ssh-mldsa65-p384",
+            "ssh-mldsa87-p384-extra",
+            "ssh-mldsa87-ed448",
+        ] {
+            assert!(
+                !is_post_quantum_host_key(unsupported),
+                "{unsupported} must stay unknown"
+            );
+        }
+    }
+
+    #[test]
+    fn only_actual_openssh_composite_signatures_qualify_for_strict_host_policy() {
+        for name in [
+            "ssh-mldsa44-ed25519",
+            "ssh-mldsa44-ed25519-cert-v01@openssh.com",
+            "ssh-mldsa87-p384",
+            "ssh-mldsa87-p384-cert-v01@openssh.com",
+        ] {
+            assert!(is_composite_mldsa_host_key(name), "{name}");
+        }
+        for name in [
+            "ssh-mldsa44",
+            "ssh-mldsa44-cert-v01@openssh.com",
+            "ssh-mldsa65",
+            "ssh-mldsa65-ed25519",
+            "ssh-mldsa87",
+            "ssh-mldsa87-ed25519",
+            "ssh-mldsa87-ed25519-cert-v01@openssh.com",
+            "ssh-mldsa44-ed25519@openssh.com",
+            "ssh-mldsa44-p384",
+            "ssh-mldsa65-p384",
+            "ssh-mldsa87-p384@openssh.com",
+            "ssh-mldsa44-ed25519-extra",
+            "ssh-ed25519",
+            "",
+        ] {
+            assert!(
+                !is_composite_mldsa_host_key(name),
+                "{name} must not qualify as a composite host signature"
+            );
+        }
+    }
+
+    #[test]
+    fn host_key_policies_use_only_the_effective_list_and_keep_preferred_fallback() {
+        let capabilities = SshCapabilities {
+            version: "10.6p1".into(),
+            kex: config_list(MODERN, "kexalgorithms"),
+            host_key_algorithms: vec![
+                "ssh-ed25519-cert-v01@openssh.com".into(),
+                "ssh-ed25519".into(),
+                "ssh-mldsa44-ed25519-cert-v01@openssh.com".into(),
+                "ssh-mldsa44-ed25519".into(),
+                "ssh-mldsa65-ed25519".into(),
+                "ssh-mldsa87-p384".into(),
+                "ssh-mldsa87-p384-cert-v01@openssh.com".into(),
+                "ssh-mldsa44-ed25519-extra".into(),
+                "ssh-mldsa44-p384".into(),
+                "rsa-sha2-512".into(),
+            ],
+            post_quantum_kex: vec!["mlkem768x25519-sha256".into()],
+            post_quantum_host_keys: vec![
+                "ssh-mldsa44-ed25519-cert-v01@openssh.com".into(),
+                "ssh-mldsa44-ed25519".into(),
+                "ssh-mldsa87-p384".into(),
+                "ssh-mldsa87-p384-cert-v01@openssh.com".into(),
+                "ssh-mldsa44".into(),
+            ],
+        };
+        assert_eq!(
+            capabilities.post_quantum_host_key_only().as_deref(),
+            Some(
+                "ssh-mldsa44-ed25519-cert-v01@openssh.com,ssh-mldsa44-ed25519,ssh-mldsa87-p384,ssh-mldsa87-p384-cert-v01@openssh.com"
+            )
+        );
+        assert_eq!(
+            capabilities.preferred_host_keys().as_deref(),
+            Some(
+                "ssh-mldsa44-ed25519-cert-v01@openssh.com,ssh-mldsa44-ed25519,ssh-mldsa87-p384,ssh-mldsa87-p384-cert-v01@openssh.com,ssh-ed25519-cert-v01@openssh.com,ssh-ed25519,ssh-mldsa65-ed25519,ssh-mldsa44-ed25519-extra,ssh-mldsa44-p384,rsa-sha2-512"
+            )
+        );
+
+        let classical = SshCapabilities {
+            host_key_algorithms: vec!["ssh-ed25519".into(), "rsa-sha2-512".into()],
+            post_quantum_host_keys: vec!["ssh-mldsa44-ed25519".into()],
+            ..SshCapabilities::default()
+        };
+        assert_eq!(classical.post_quantum_host_key_only(), None);
+        assert_eq!(
+            classical.preferred_host_keys().as_deref(),
+            Some("ssh-ed25519,rsa-sha2-512")
+        );
+
+        let cached_only = SshCapabilities {
+            host_key_algorithms: Vec::new(),
+            post_quantum_host_keys: vec!["ssh-mldsa44-ed25519".into()],
+            ..SshCapabilities::default()
+        };
+        assert_eq!(cached_only.post_quantum_host_key_only(), None);
+        assert_eq!(cached_only.preferred_host_keys(), None);
+    }
+
+    #[test]
+    fn mlkem_hybrids_are_the_exact_registry_family_and_exclude_other_families() {
+        for name in [
+            "mlkem768x25519-sha256",
+            "mlkem768x25519-sha256@openssh.com",
+            "mlkem768nistp256-sha256",
+            "mlkem1024nistp384-sha384",
+        ] {
+            assert!(is_mlkem_hybrid(name), "{name}");
+        }
+        for name in [
+            "sntrup761x25519-sha512",
+            "sntrup761x25519-sha512@openssh.com",
+            "curve25519-sha256",
+            "MLKEM768X25519-SHA256",
+            "mlkem768x25519-sha256-extra",
+            "something-mlkem-ish",
+            "ssh-mldsa44",
+            "",
+        ] {
+            assert!(!is_mlkem_hybrid(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn mlkem_hybrid_only_keeps_effective_order_and_drops_every_other_family() {
+        let capabilities = SshCapabilities {
+            version: "10.0p2".into(),
+            kex: vec![
+                "sntrup761x25519-sha512".into(),
+                "mlkem1024nistp384-sha384".into(),
+                "curve25519-sha256".into(),
+                "mlkem768x25519-sha256".into(),
+                "mlkem1024nistp384-sha384".into(),
+                "mlkem768x25519-sha256-extra".into(),
+            ],
+            host_key_algorithms: Vec::new(),
+            post_quantum_kex: vec!["sntrup761x25519-sha512".into()],
+            post_quantum_host_keys: Vec::new(),
+        };
+        assert_eq!(
+            capabilities.mlkem_hybrid_only().as_deref(),
+            Some("mlkem1024nistp384-sha384,mlkem768x25519-sha256")
+        );
+        let no_mlkem = SshCapabilities {
+            kex: vec![
+                "sntrup761x25519-sha512".into(),
+                "curve25519-sha256".into(),
+            ],
+            post_quantum_kex: vec!["sntrup761x25519-sha512".into()],
+            ..SshCapabilities::default()
+        };
+        assert_eq!(no_mlkem.mlkem_hybrid_only(), None);
+    }
+
+    #[test]
+    fn ssh_policy_parsing_accepts_only_empty_or_require_mlkem() {
+        assert_eq!(SshPolicy::parse(None), Ok(SshPolicy::Default));
+        assert_eq!(SshPolicy::parse(Some("")), Ok(SshPolicy::Default));
+        assert_eq!(
+            SshPolicy::parse(Some("require-mlkem")),
+            Ok(SshPolicy::RequireMlKem)
+        );
+        for value in [
+            "Require-MLKEM",
+            "require-mlkem ",
+            " require-mlkem",
+            " ",
+            "fips",
+            "mlkem",
+        ] {
+            let error = SshPolicy::parse(Some(value)).unwrap_err();
+            assert!(error.contains("SUNGRAZER_SSH_POLICY"), "{error}");
+            assert!(error.contains("require-mlkem"), "{error}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probes_the_destination_arguments_instead_of_localhost() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let program = dir.path().join("fake-ssh");
+        let args_file = dir.path().join("args");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"-V\" ]; then echo 'OpenSSH_10.0p2, OpenSSL 3.5.10' >&2; exit 0; fi\nprintf '%s\\n' \"$@\" > '{}'\nprintf 'kexalgorithms mlkem768x25519-sha256,curve25519-sha256\\nhostkeyalgorithms ssh-ed25519\\n'\n",
+                args_file.display()
+            ),
+        )
+        .expect("fake ssh script");
+        let mut permissions = std::fs::metadata(&program).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&program, permissions).unwrap();
+
+        let args = vec![
+            "-p".to_string(),
+            "2222".to_string(),
+            "--".to_string(),
+            "router".to_string(),
+        ];
+        let capabilities = probe_destination(program.to_str().unwrap(), &args)
+            .expect("the destination probe should succeed");
+        assert_eq!(capabilities.version, "10.0p2");
+        assert_eq!(capabilities.kex, ["mlkem768x25519-sha256", "curve25519-sha256"]);
+        assert_eq!(capabilities.post_quantum_kex, ["mlkem768x25519-sha256"]);
+        let recorded = std::fs::read_to_string(&args_file).unwrap();
+        let lines: Vec<&str> = recorded.lines().collect();
+        assert_eq!(lines, ["-G", "-p", "2222", "--", "router"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_destination_probe_is_not_treated_as_the_generic_list() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let program = dir.path().join("failing-ssh");
+        std::fs::write(
+            &program,
+            "#!/bin/sh\nif [ \"$1\" = \"-V\" ]; then echo 'OpenSSH_10.0p2, OpenSSL 3.5.10' >&2; exit 0; fi\nexit 1\n",
+        )
+        .expect("fake ssh script");
+        let mut permissions = std::fs::metadata(&program).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&program, permissions).unwrap();
+
+        assert!(
+            probe_destination(program.to_str().unwrap(), &["--".into(), "router".into()])
+                .is_none()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn destination_probe_never_retries_another_path_candidate() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct PathGuard(Option<std::ffi::OsString>);
+        impl Drop for PathGuard {
+            fn drop(&mut self) {
+                if let Some(path) = self.0.take() {
+                    // SAFETY: this test holds the process PATH only around the probe.
+                    unsafe { std::env::set_var("PATH", path) };
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let name = format!("sungrazer-probe-{}", std::process::id());
+        let first_program = first.join(&name);
+        let second_program = second.join(&name);
+        let first_marker = dir.path().join("first-ran");
+        let second_marker = dir.path().join("second-ran");
+        std::fs::write(
+            &first_program,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"-V\" ]; then echo 'OpenSSH_10.0p2, OpenSSL 3.5.10' >&2; exit 0; fi\necho ran > '{}'\nexit 1\n",
+                first_marker.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &second_program,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"-V\" ]; then echo 'OpenSSH_10.0p2, OpenSSL 3.5.10' >&2; exit 0; fi\necho ran > '{}'\nprintf 'kexalgorithms mlkem768x25519-sha256,curve25519-sha256\\nhostkeyalgorithms ssh-ed25519\\n'\n",
+                second_marker.display()
+            ),
+        )
+        .unwrap();
+        for program in [&first_program, &second_program] {
+            let mut permissions = std::fs::metadata(program).unwrap().permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(program, permissions).unwrap();
+        }
+
+        let original_path = std::env::var_os("PATH");
+        let mut paths = vec![first.clone(), second.clone()];
+        paths.extend(std::env::split_paths(original_path.as_deref().unwrap_or_default()));
+        // SAFETY: the guard restores PATH before this test returns.
+        unsafe { std::env::set_var("PATH", std::env::join_paths(paths).unwrap()) };
+        let _guard = PathGuard(original_path);
+        let capabilities = probe_destination(&name, &["--".into(), "router".into()]);
+        assert!(
+            capabilities.is_none(),
+            "the session's resolved program fails, so the probe must fail too"
+        );
+        assert!(
+            !second_marker.exists(),
+            "the probe must not retry another PATH candidate"
+        );
+        assert!(first_marker.exists(), "the resolved program should be invoked");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn destination_probe_without_a_key_exchange_list_is_a_probe_failure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let program = dir.path().join("empty-ssh");
+        std::fs::write(
+            &program,
+            "#!/bin/sh\nif [ \"$1\" = \"-V\" ]; then echo 'OpenSSH_10.0p2, OpenSSL 3.5.10' >&2; exit 0; fi\nprintf 'hostname router\\n'\n",
+        )
+        .unwrap();
+        let mut permissions = std::fs::metadata(&program).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&program, permissions).unwrap();
+
+        assert!(
+            probe_destination(program.to_str().unwrap(), &["--".into(), "router".into()])
+                .is_none()
+        );
     }
 }
