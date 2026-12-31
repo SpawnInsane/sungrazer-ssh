@@ -350,11 +350,10 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     });
     const movedDevices = devices.filter((entry) => entry.parent !== parent);
     if (!relocations.length && !movedDevices.length) return;
-    if (state.keywordProfiles) {
-      for (const { from, to } of relocations) renameKeywordProfiles(state.keywordProfiles, from, to);
-    }
+    const keywordProfiles = planKeywordRelocations(relocations);
     await actions.moveEntries(relocations.map(({ from }) => from), movedDevices.map(({ key }) => key.slice(7)), parent);
     for (const { from, to } of relocations) renameMetadata(from, to);
+    commitKeywordRelocations(keywordProfiles);
     for (const entry of movedDevices) {
       rememberFolder(entry.parent);
       const orderKey = `/${entry.parent}`;
@@ -591,6 +590,19 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     else name.select();
   }
 
+  function planKeywordRelocations(relocations: { from: string; to: string }[]) {
+    let profiles = state.keywordProfiles;
+    for (const { from, to } of relocations) {
+      if (profiles) profiles = renameKeywordProfiles(profiles, from, to);
+    }
+    return profiles;
+  }
+
+  function commitKeywordRelocations(profiles: DeviceLibraryState["keywordProfiles"]) {
+    if (profiles && Object.keys(profiles).length) state.keywordProfiles = profiles;
+    else delete state.keywordProfiles;
+  }
+
   function renameMetadata(from: string, to: string) {
     const remap = (path: string) => withinFolder(path, from) ? to + path.slice(from.length) : path;
     state.folders = state.folders.map(remap);
@@ -615,11 +627,6 @@ export function bindSavedSessions(actions: SavedSessionActions) {
       const key = `folder:${to}`;
       state.order[fromParent] = (state.order[fromParent] ?? []).filter((entry) => entry !== key);
       state.order[toParent] = [...(state.order[toParent] ?? []).filter((entry) => entry !== key), key];
-    }
-    if (state.keywordProfiles) {
-      const renamed = renameKeywordProfiles(state.keywordProfiles, from, to);
-      if (Object.keys(renamed).length) state.keywordProfiles = renamed;
-      else delete state.keywordProfiles;
     }
   }
 
@@ -774,20 +781,14 @@ export function bindSavedSessions(actions: SavedSessionActions) {
       showError(formError, "This destination makes a subfolder path longer than 60 characters.");
       return;
     }
-    if (renamePath && state.keywordProfiles) {
-      try {
-        renameKeywordProfiles(state.keywordProfiles, renamePath, path);
-      } catch (error) {
-        showError(formError, error);
-        return;
-      }
-    }
     save.disabled = true;
     showError(formError);
     try {
       if (renamePath) {
+        const keywordProfiles = planKeywordRelocations([{ from: renamePath, to: path }]);
         await actions.renameFolder(renamePath, path);
         renameMetadata(renamePath, path);
+        commitKeywordRelocations(keywordProfiles);
         if (cutPath && withinFolder(cutPath, renamePath)) cutPath = "";
       } else {
         rememberFolder(path);

@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { bindSavedSessions } from "./saved-sessions";
 import type { Profile } from "./desktop";
 import { keys } from "./workspace";
+import { openContextMenu } from "./context-menu";
+
+vi.mock("./context-menu", () => ({ bindContextMenu: vi.fn(), openContextMenu: vi.fn() }));
 
 class FakeClassList {
   private values = new Set<string>();
@@ -43,7 +46,7 @@ class FakeElement {
     this.listeners.set(type, list);
   }
   dispatch(type: string, event: any = {}) {
-    for (const listener of this.listeners.get(type) ?? []) listener(event);
+    return Promise.all((this.listeners.get(type) ?? []).map((listener) => listener(event)));
   }
   setAttribute() {}
   append(...nodes: Array<FakeElement | string>) {
@@ -60,6 +63,8 @@ class FakeElement {
   matches() { return false; }
   focus() {}
   select() {}
+  showModal() { this.open = true; }
+  close() { this.open = false; }
   getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
   add(option: FakeElement) { this.options.push(option); }
 }
@@ -95,8 +100,8 @@ function setup(initialProfiles: Profile[], stored?: unknown) {
   const actions = {
     list: () => profiles,
     refresh: async () => {},
-    renameFolder: async () => {},
-    moveEntries: async () => {},
+    renameFolder: vi.fn(async (_from: string, _to: string) => {}),
+    moveEntries: vi.fn(async (_folders: string[], _ids: string[], _destination: string) => {}),
     deleteFolders: async () => {},
     addDevice: () => {},
     connect: () => {},
@@ -114,12 +119,43 @@ function setup(initialProfiles: Profile[], stored?: unknown) {
     editKeywords: () => {},
   };
   const sessions = bindSavedSessions(actions);
-  return { sessions, storage, getElement, setProfiles: (next: Profile[]) => { profiles = next; } };
+  return { sessions, storage, getElement, actions, setProfiles: (next: Profile[]) => { profiles = next; } };
 }
 
 describe("saved sessions keyword assignments", () => {
   beforeEach(() => {
     vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  it.each(["rename", "move", "failed move", "colliding move"] as const)("keeps persisted folder assignments consistent with a %s", async (operation) => {
+    const original = { "folder:Lab": "off", "folder:Lab/Core": "global" };
+    const collision = operation === "colliding move" ? { "folder:Storage/Lab/Core": "off" } : {};
+    const { sessions, storage, getElement, actions } = setup([], {
+      folders: ["Lab", "Lab/Core", "Storage"], collapsed: [], order: {},
+      keywordProfiles: { ...original, ...collision },
+    });
+    sessions.render();
+    const header = getElement("devices").children[0].children[0];
+    expect(header.children[0].title).toBe("Lab");
+    await header.children[1].dispatch("click");
+    const label = operation === "rename" ? "Rename folder…" : "Move selection…";
+    await vi.mocked(openContextMenu).mock.lastCall![3].flat().find((item) => item.label === label)!.run();
+    getElement("device-folder-name").value = "Network";
+    getElement("device-folder-parent").value = "Storage";
+    if (operation === "failed move") actions.moveEntries.mockRejectedValueOnce(new Error("Move failed"));
+    await getElement("device-folder-form").dispatch("submit", { preventDefault() {} });
+
+    if (operation === "rename") expect(actions.renameFolder).toHaveBeenCalledWith("Lab", "Network");
+    else if (operation === "colliding move") {
+      expect(actions.moveEntries).not.toHaveBeenCalled();
+      expect(getElement("device-folder-error").textContent).toMatch(/keyword assignment already exists/i);
+    }
+    else expect(actions.moveEntries).toHaveBeenCalledWith(["Lab"], [], "Storage");
+    const folder = operation === "rename" ? "Network" : operation === "move" ? "Storage/Lab" : "Lab";
+    const expected = { [`folder:${folder}`]: "off", [`folder:${folder}/Core`]: "global", ...collision };
+    expect(JSON.parse(storage.get(keys.deviceLibrary)!).keywordProfiles).toEqual(expected);
+    expect(sessions.keywordChoice(`folder:${folder}/Core`)).toBe("global");
   });
 
   it("stores, reads and clears choices while persisting the device library state", () => {
