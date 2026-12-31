@@ -1197,7 +1197,11 @@ async function runSessionLoginQueue(): Promise<void> {
       await desktop.answerSessionPrompt(prompt.id, result.answer, result.remember).catch(() => {
         answered = false;
       });
-      if (!answered) continue;
+      if (!answered) {
+        await desktop.answerSessionPrompt(prompt.id, null, false).catch(() => {});
+        message("The sign-in response could not be sent. The sign-in was cancelled.");
+        continue;
+      }
       if (result.save) void saveSessionLoginFromPrompt(prompt, result.answer);
     }
   } finally {

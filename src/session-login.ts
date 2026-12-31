@@ -7,7 +7,7 @@ const MAX_LOGIN_NAME_LENGTH = 80;
 export function loginAnswerError(value: string): string | null {
   if (!value.length) return "Enter a response or Cancel.";
   if (value.length > MAX_ANSWER_LENGTH) return "Use a response of at most 1,023 characters.";
-  if (/[\u0000\r\n]/.test(value)) return "The response cannot contain line breaks or null characters.";
+  if (/[\u0000-\u001F\u007F-\u009F]/.test(value)) return "The response cannot contain control characters.";
   return null;
 }
 
