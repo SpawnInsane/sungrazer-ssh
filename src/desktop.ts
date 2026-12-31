@@ -905,6 +905,53 @@ export function approveAgentRequest(
   return invoke<null>("agent_approve", { requestId, decision }).then(() => undefined);
 }
 
+export interface McpStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  url: string | null;
+  error: string | null;
+}
+
+export interface McpPendingApproval {
+  id: string;
+  session: string;
+  sessionName: string;
+  command: string;
+}
+
+export type McpConfigKind = "http" | "stdio";
+
+function mcpFallbackStatus(): McpStatus {
+  return { enabled: false, running: false, port: 47125, url: null, error: null };
+}
+
+export function mcpStatus(): Promise<McpStatus> {
+  return isTauri() ? invoke("mcp_status") : Promise.resolve(mcpFallbackStatus());
+}
+
+export function mcpUpdateConfig(enabled: boolean, port: number): Promise<McpStatus> {
+  return isTauri() ? invoke("mcp_update_config", { enabled, port }) : Promise.resolve(mcpFallbackStatus());
+}
+
+export function mcpCopyConfig(kind: McpConfigKind): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  return invoke<null>("mcp_copy_config", { kind }).then(() => undefined);
+}
+
+export function mcpRegenerateToken(): Promise<McpStatus> {
+  return isTauri() ? invoke("mcp_regenerate_token") : Promise.resolve(mcpFallbackStatus());
+}
+
+export function mcpPendingApprovals(): Promise<McpPendingApproval[]> {
+  return isTauri() ? invoke("mcp_pending_approvals") : Promise.resolve([]);
+}
+
+export function mcpApprove(requestId: string, decision: ApprovalDecision): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  return invoke<null>("mcp_approve", { requestId, decision }).then(() => undefined);
+}
+
 /** Which fields of a saved login a Credentials function sends. */
 export type SavedCredentialFields = "username" | "password" | "username-and-password";
 

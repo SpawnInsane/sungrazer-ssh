@@ -21,6 +21,7 @@ import type {
   AgentProviderDefaults,
   AgentStatus,
   ApprovalDecision,
+  McpPendingApproval,
 } from "./desktop";
 
 const defaults: AgentProviderDefaults = {
@@ -85,6 +86,16 @@ function shellIdentity(): AgentDeviceIdentity {
 
 const edgeOne: AgentDockAttachment = { id: "s1", name: "edge-1", kind: "ssh" };
 const edgeTwo: AgentDockAttachment = { id: "s2", name: "edge-2", kind: "ssh" };
+
+function mcpInfo(overrides: Partial<McpPendingApproval> = {}): McpPendingApproval {
+  return {
+    id: "m1",
+    session: "s9",
+    sessionName: "edge-9",
+    command: "rm -rf /tmp/x",
+    ...overrides,
+  };
+}
 
 describe("agent dock pure helpers", () => {
   it("formats the attachment chip", () => {
@@ -371,6 +382,8 @@ function testDeps(overrides: Partial<AgentDockDeps> = {}): AgentDockDeps {
     deviceIdentity: async () => unknownIdentity(),
     setPlatformOverride: async () => unknownIdentity(),
     activeSession: () => edgeOne,
+    mcpPendingApprovals: async () => [],
+    approveMcp: async () => undefined,
     ...overrides,
   };
 }
@@ -1276,5 +1289,242 @@ describe("agent dock binding", () => {
       "Show-style CLI 17.9 · detected by banner",
     );
     expect(select.disabled).toBe(true);
+  });
+
+  it("appends an MCP approval card with the title, exact command, session name, and buttons", () => {
+    const elements = installAgentDom();
+    const handle = bindAgentDock(testDeps());
+    const messages = elements.get("agent-dock-messages")!;
+    const command = "rm -rf /tmp/x && echo 'done'";
+
+    handle.mcpApprovalRequested(mcpInfo({ command }));
+
+    const card = messages.children.at(-1)!;
+    expect(card.className).toBe("agent-approval-card");
+    expect(card.dataset.approvalId).toBe("m1");
+    expect(card.children[0].className).toBe("agent-approval-title");
+    expect(card.children[0].textContent).toBe("Approval required (MCP client)");
+    expect(card.children[1].className).toBe("agent-approval-command");
+    expect(card.children[1].tagOrId).toBe("pre");
+    expect(card.children[1].textContent).toBe(command);
+    expect(card.children[2].className).toBe("agent-approval-device");
+    expect(card.children[2].textContent).toBe("Session: edge-9");
+    expect(card.children[3].className).toBe("agent-approval-state");
+    expect(card.children[3].hidden).toBe(true);
+    const actions = card.children[4];
+    expect(actions.className).toBe("agent-approval-actions");
+    expect(actions.children).toHaveLength(3);
+    expect(actions.children[0].className).toBe("button small primary");
+    expect(actions.children[0].textContent).toBe("Run once");
+    expect(actions.children[1].className).toBe("button small secondary");
+    expect(actions.children[1].textContent).toBe("Allow for this run");
+    expect(actions.children[2].className).toBe("button small danger");
+    expect(actions.children[2].textContent).toBe("Deny");
+    expect(messages.scrollTop).toBe(messages.scrollHeight);
+  });
+
+  it("does not append a second MCP card for an id already shown", () => {
+    const elements = installAgentDom();
+    const handle = bindAgentDock(testDeps());
+    const messages = elements.get("agent-dock-messages")!;
+
+    handle.mcpApprovalRequested(mcpInfo());
+    handle.mcpApprovalRequested(mcpInfo({ command: "other" }));
+
+    expect(messages.children).toHaveLength(1);
+    expect(messages.children[0].children[1].textContent).toBe("rm -rf /tmp/x");
+  });
+
+  it("dispatches each MCP approval decision, disables the buttons, and sets the state label", async () => {
+    const cases: Array<{ index: number; decision: ApprovalDecision; state: string }> = [
+      { index: 0, decision: "runOnce", state: "Approved…" },
+      { index: 1, decision: "allowForRun", state: "Approved…" },
+      { index: 2, decision: "deny", state: "Denied" },
+    ];
+    for (const { index, decision, state } of cases) {
+      const elements = installAgentDom();
+      const approvals: Array<[string, ApprovalDecision]> = [];
+      const handle = bindAgentDock(
+        testDeps({
+          approveMcp: async (requestId, choice) => {
+            approvals.push([requestId, choice]);
+          },
+        }),
+      );
+      const messages = elements.get("agent-dock-messages")!;
+      handle.mcpApprovalRequested(mcpInfo());
+      const card = messages.children.at(-1)!;
+      const buttons = card.children[4].children;
+
+      await buttons[index].dispatch("click");
+      await flush();
+
+      expect(approvals).toEqual([["m1", decision]]);
+      for (const button of buttons) expect(button.disabled).toBe(true);
+      expect(messages.children.includes(card)).toBe(true);
+      expect(card.children[3].hidden).toBe(false);
+      expect(card.children[3].textContent).toBe(state);
+    }
+  });
+
+  it("disables the MCP approval buttons immediately while the decision is in flight", async () => {
+    const elements = installAgentDom();
+    let release: (() => void) | null = null;
+    const handle = bindAgentDock(
+      testDeps({
+        approveMcp: async () => {
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        },
+      }),
+    );
+    const messages = elements.get("agent-dock-messages")!;
+    handle.mcpApprovalRequested(mcpInfo());
+    const card = messages.children.at(-1)!;
+    const buttons = card.children[4].children;
+
+    const click = buttons[0].dispatch("click");
+    for (const button of buttons) expect(button.disabled).toBe(true);
+    expect(card.children[3].hidden).toBe(true);
+    release!();
+    await click;
+    await flush();
+
+    for (const button of buttons) expect(button.disabled).toBe(true);
+    expect(card.children[3].textContent).toBe("Approved…");
+  });
+
+  it("re-enables the MCP approval buttons and shows a notice when the decision is rejected", async () => {
+    const elements = installAgentDom();
+    const handle = bindAgentDock(
+      testDeps({
+        approveMcp: async () => {
+          throw "Approval is no longer waiting.";
+        },
+      }),
+    );
+    const messages = elements.get("agent-dock-messages")!;
+    handle.mcpApprovalRequested(mcpInfo());
+    const card = messages.children.at(-1)!;
+    const buttons = card.children[4].children;
+
+    await buttons[0].dispatch("click");
+    await flush();
+
+    const notice = elements.get("agent-dock-notice")!;
+    expect(notice.textContent).toBe("Approval is no longer waiting.");
+    expect(notice.hidden).toBe(false);
+    for (const button of buttons) expect(button.disabled).toBe(false);
+    expect(messages.children.includes(card)).toBe(true);
+    expect(card.children[3].hidden).toBe(true);
+    expect(card.children[3].textContent).toBe("");
+  });
+
+  it("removes an MCP approval card when it is resolved", () => {
+    const elements = installAgentDom();
+    const handle = bindAgentDock(testDeps());
+    const messages = elements.get("agent-dock-messages")!;
+
+    handle.mcpApprovalRequested(mcpInfo());
+    const card = messages.children.at(-1)!;
+    handle.mcpApprovalResolved("other");
+    expect(messages.children.includes(card)).toBe(true);
+
+    handle.mcpApprovalResolved("m1");
+    expect(messages.children.includes(card)).toBe(false);
+    expect(messages.children).toHaveLength(0);
+  });
+
+  it("renders pending MCP approvals when the dock opens without duplicating shown ids", async () => {
+    const elements = installAgentDom();
+    const later = mcpInfo({ id: "m2", sessionName: "edge-10", command: "show version" });
+    const handle = bindAgentDock(
+      testDeps({
+        mcpPendingApprovals: async () => [mcpInfo(), later],
+      }),
+    );
+    const messages = elements.get("agent-dock-messages")!;
+
+    handle.mcpApprovalRequested(mcpInfo());
+    handle.open();
+    await flush();
+
+    expect(messages.children.map((card) => card.dataset.approvalId)).toEqual(["m1", "m2"]);
+    expect(messages.children[1].children[2].textContent).toBe("Session: edge-10");
+    expect(messages.children[1].children[1].textContent).toBe("show version");
+  });
+
+  it("ignores MCP pending approval load errors when the dock opens", async () => {
+    const elements = installAgentDom();
+    const handle = bindAgentDock(
+      testDeps({
+        mcpPendingApprovals: async () => {
+          throw "Pending approvals are unavailable.";
+        },
+      }),
+    );
+    handle.open();
+    await flush();
+
+    expect(elements.get("agent-dock-messages")!.children).toHaveLength(0);
+    expect(elements.get("agent-dock-notice")!.hidden).toBe(true);
+  });
+
+  it("keeps pending MCP approval cards when the conversation completes or is cleared", async () => {
+    const elements = installAgentDom();
+    const harness = chatHarness();
+    let active: AgentDockAttachment | null = edgeOne;
+    const handle = bindAgentDock(
+      testDeps({
+        chat: harness.chat,
+        activeSession: () => active,
+        newConversation: async () => undefined,
+      }),
+    );
+    const messages = elements.get("agent-dock-messages")!;
+    handle.mcpApprovalRequested(mcpInfo());
+    const mcpCard = messages.children.at(-1)!;
+
+    const turn = await startTurn(elements, harness, handle);
+    turn.onEvent({
+      type: "toolStart",
+      id: "t1",
+      tool: "run_command",
+      summary: '{"command":"ls"}',
+    });
+    turn.onEvent({ type: "approvalRequest", id: "a1", callId: "t1", command: "ls" });
+    const conversationCard = messages.children.at(-1)!;
+    expect(messages.children.includes(mcpCard)).toBe(true);
+
+    turn.onEvent({ type: "turnComplete", cancelled: false });
+    expect(messages.children.includes(conversationCard)).toBe(false);
+    expect(messages.children.includes(mcpCard)).toBe(true);
+    turn.resolve();
+    await flush();
+
+    active = edgeTwo;
+    await elements.get("agent-dock-attach")!.dispatch("click");
+    await flush();
+
+    expect(elements.get("agent-dock-chip")!.textContent).toBe("Attached to edge-2 · SSH");
+    expect(messages.children).toHaveLength(1);
+    expect(messages.children.includes(mcpCard)).toBe(true);
+  });
+
+  it("does not disable pending MCP approval buttons when the attached session ends", async () => {
+    const elements = installAgentDom();
+    const handle = bindAgentDock(testDeps());
+    await handle.refreshStatus();
+    await elements.get("agent-dock-attach")!.dispatch("click");
+    await flush();
+    handle.mcpApprovalRequested(mcpInfo());
+    const card = elements.get("agent-dock-messages")!.children.at(-1)!;
+    const buttons = card.children[4].children;
+
+    handle.sessionEnded("s1");
+
+    for (const button of buttons) expect(button.disabled).toBe(false);
+    expect(elements.get("agent-dock-messages")!.children.includes(card)).toBe(true);
   });
 });

@@ -1529,6 +1529,20 @@ dialog::backdrop { background: var(--backdrop); }
 .agent-pending-policy .inline-controls { margin-top: 0; justify-content: flex-end; }
 .agent-pending-policy .button:disabled { opacity: .5; cursor: default; }
 #agent-provider-status:empty, #agent-policy-status:empty { display: none; }
+.agent-mcp-section {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.agent-mcp-section .settings-note { margin: 0; }
+.agent-mcp-section .settings-field { max-width: 150px; }
+#agent-mcp-port { width: 110px; max-width: 100%; }
+#agent-mcp-status:empty { display: none; }
+#agent-mcp-status:not(.form-error) { color: var(--text-soft); }
+.agent-mcp-section .inline-controls { margin-top: 0; }
+.agent-mcp-section .button:disabled { opacity: .5; cursor: default; }
 #agent-instructions-text {
   display: block;
   width: 100%;
@@ -1810,6 +1824,8 @@ dialog::backdrop { background: var(--backdrop); }
   overflow-wrap: anywhere;
 }
 .agent-approval-device { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.agent-approval-state { color: var(--text-soft); font-size: 11.5px; font-weight: 650; }
+.agent-approval-state[hidden] { display: none; }
 .agent-approval-actions { display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
 .agent-approval-actions .button:disabled { opacity: .5; cursor: default; }
 .agent-dock-form {

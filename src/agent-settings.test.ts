@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import indexHtml from "../index.html?raw";
 import {
   agentDefaultBaseUrl,
   agentKeyStateText,
@@ -6,7 +7,9 @@ import {
   bindAgentSettings,
   buildAgentProviderInput,
   formatAgentPolicyStatus,
+  formatMcpStatus,
   normalizeAgentKey,
+  parseMcpPort,
   switchAgentProviderType,
   type AgentSettingsDeps,
 } from "./agent-settings";
@@ -16,6 +19,7 @@ import type {
   AgentProvider,
   AgentProviderDefaults,
   AgentStatus,
+  McpStatus,
 } from "./desktop";
 
 const defaults: AgentProviderDefaults = {
@@ -63,6 +67,17 @@ function sampleInstructions(overrides: Partial<AgentInstructions> = {}): AgentIn
     path: "/home/me/.config/sungrazer/agent.md",
     exists: false,
     text: "",
+    ...overrides,
+  };
+}
+
+function sampleMcp(overrides: Partial<McpStatus> = {}): McpStatus {
+  return {
+    enabled: false,
+    running: false,
+    port: 47125,
+    url: null,
+    error: null,
     ...overrides,
   };
 }
@@ -147,6 +162,37 @@ describe("agent settings helpers", () => {
     expect(agentKeyStateText(true)).toBe("API key saved in the OS credential store.");
     expect(agentKeyStateText(false)).toBe("No API key saved.");
   });
+
+  it("validates the MCP port range", () => {
+    expect(parseMcpPort("1024")).toBe(1024);
+    expect(parseMcpPort(" 51234 ")).toBe(51234);
+    expect(parseMcpPort("65535")).toBe(65535);
+    expect(parseMcpPort("1023")).toBeNull();
+    expect(parseMcpPort("65536")).toBeNull();
+    expect(parseMcpPort("80")).toBeNull();
+    expect(parseMcpPort("")).toBeNull();
+    expect(parseMcpPort("abc")).toBeNull();
+    expect(parseMcpPort("12.5")).toBeNull();
+    expect(parseMcpPort("-1")).toBeNull();
+  });
+
+  it("formats the MCP server status for off, running, and error states", () => {
+    expect(formatMcpStatus(sampleMcp())).toEqual({ text: "MCP server is off.", error: false });
+    expect(
+      formatMcpStatus(
+        sampleMcp({ enabled: true, running: true, port: 51234, url: "http://127.0.0.1:51234/mcp" }),
+      ),
+    ).toEqual({ text: "Listening on http://127.0.0.1:51234/mcp", error: false });
+    expect(
+      formatMcpStatus(
+        sampleMcp({ enabled: true, running: false, port: 51234, error: "Port 51234 is already in use." }),
+      ),
+    ).toEqual({ text: "Port 51234 is already in use.", error: true });
+    expect(formatMcpStatus(sampleMcp({ enabled: true }))).toEqual({
+      text: "MCP server is not running.",
+      error: false,
+    });
+  });
 });
 
 const agentElementIds = [
@@ -176,11 +222,28 @@ const agentElementIds = [
   "agent-pending-policy-changes",
   "agent-confirm-pending-policy",
   "agent-discard-pending-policy",
+  "agent-mcp-enabled",
+  "agent-mcp-port",
+  "agent-mcp-save",
+  "agent-mcp-status",
+  "agent-mcp-copy-http",
+  "agent-mcp-copy-stdio",
+  "agent-mcp-rotate",
 ];
+
+describe("agent settings markup contract", () => {
+  it("keeps every agent settings element id present and unique in index.html", () => {
+    const ids = [...indexHtml.matchAll(/\bid=["']([^"']+)["']/g)].map((match) => match[1]);
+    for (const id of agentElementIds) {
+      expect(ids.filter((candidate) => candidate === id)).toHaveLength(1);
+    }
+  });
+});
 
 class FakeElement {
   hidden = false;
   disabled = false;
+  checked = false;
   textContent = "";
   value = "";
   listeners = new Map<string, Array<(event: unknown) => unknown>>();
@@ -249,6 +312,10 @@ function testDeps(overrides: Partial<AgentSettingsDeps> = {}): AgentSettingsDeps
     openInstructions: async () => null,
     confirmPendingPolicy: async () => sampleStatus(),
     discardPendingPolicy: async () => sampleStatus(),
+    mcpStatus: async () => sampleMcp(),
+    updateMcp: async () => sampleMcp(),
+    copyMcpConfig: async () => undefined,
+    regenerateMcpToken: async () => sampleMcp(),
     confirm: () => true,
     ...overrides,
   };
@@ -726,5 +793,206 @@ describe("agent settings binding", () => {
     expect(policy.textContent).toBe("Could not discard the synced policy.");
     expect(policy.classList.contains("form-error")).toBe(true);
     expect(elements.get("agent-discard-pending-policy")!.disabled).toBe(false);
+  });
+
+  it("renders the MCP server status for off, running, and bind-error states", async () => {
+    const elements = installAgentDom();
+    let current = sampleMcp();
+    const deps = testDeps({ mcpStatus: async () => current });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+
+    const status = elements.get("agent-mcp-status")!;
+    expect(status.textContent).toBe("MCP server is off.");
+    expect(status.classList.contains("form-error")).toBe(false);
+    expect(elements.get("agent-mcp-enabled")!.checked).toBe(false);
+    expect(elements.get("agent-mcp-port")!.value).toBe("47125");
+
+    current = sampleMcp({
+      enabled: true,
+      running: true,
+      port: 51234,
+      url: "http://127.0.0.1:51234/mcp",
+    });
+    await settings.refresh();
+    expect(status.textContent).toBe("Listening on http://127.0.0.1:51234/mcp");
+    expect(status.classList.contains("form-error")).toBe(false);
+    expect(elements.get("agent-mcp-enabled")!.checked).toBe(true);
+    expect(elements.get("agent-mcp-port")!.value).toBe("51234");
+
+    current = sampleMcp({
+      enabled: true,
+      running: false,
+      port: 51234,
+      error: "Port 51234 is already in use.",
+    });
+    await settings.refresh();
+    expect(status.textContent).toBe("Port 51234 is already in use.");
+    expect(status.classList.contains("form-error")).toBe(true);
+  });
+
+  it("surfaces MCP status errors without breaking the rest of the pane", async () => {
+    const elements = installAgentDom();
+    const deps = testDeps({
+      status: async () => sampleStatus({ providers: [sampleProvider()], active: "p1" }),
+      readInstructions: async () => sampleInstructions({ exists: true, text: "rule" }),
+      mcpStatus: async () => {
+        throw "MCP status is unavailable.";
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+
+    const mcpStatus = elements.get("agent-mcp-status")!;
+    expect(mcpStatus.textContent).toBe("MCP status is unavailable.");
+    expect(mcpStatus.classList.contains("form-error")).toBe(true);
+    expect(elements.get("agent-provider-label")!.value).toBe("Primary");
+    expect(elements.get("agent-instructions-text")!.value).toBe("rule");
+  });
+
+  it("saves MCP settings with the checkbox and port, disabling Save while waiting", async () => {
+    const elements = installAgentDom();
+    const calls: Array<[boolean, number]> = [];
+    let release: (() => void) | null = null;
+    const deps = testDeps({
+      updateMcp: async (enabled, port) => {
+        calls.push([enabled, port]);
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return sampleMcp({
+          enabled,
+          running: enabled,
+          port,
+          url: enabled ? `http://127.0.0.1:${port}/mcp` : null,
+        });
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+
+    elements.get("agent-mcp-enabled")!.checked = true;
+    elements.get("agent-mcp-port")!.value = "52000";
+    const click = elements.get("agent-mcp-save")!.dispatch("click");
+    expect(elements.get("agent-mcp-save")!.disabled).toBe(true);
+    release!();
+    await click;
+
+    expect(calls).toEqual([[true, 52000]]);
+    expect(elements.get("agent-mcp-save")!.disabled).toBe(false);
+    expect(elements.get("agent-mcp-status")!.textContent).toBe(
+      "Listening on http://127.0.0.1:52000/mcp",
+    );
+    expect(elements.get("agent-mcp-port")!.value).toBe("52000");
+  });
+
+  it("shows an error and does not call updateMcp for an invalid port", async () => {
+    const elements = installAgentDom();
+    let calls = 0;
+    const deps = testDeps({
+      updateMcp: async () => {
+        calls += 1;
+        return sampleMcp();
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+    elements.get("agent-mcp-enabled")!.checked = true;
+
+    for (const port of ["80", "65536", "abc", "1.5", ""]) {
+      elements.get("agent-mcp-port")!.value = port;
+      await elements.get("agent-mcp-save")!.dispatch("click");
+      const status = elements.get("agent-mcp-status")!;
+      expect(status.textContent).toBe("Enter a port between 1024 and 65535.");
+      expect(status.classList.contains("form-error")).toBe(true);
+    }
+    expect(calls).toBe(0);
+    expect(elements.get("agent-mcp-save")!.disabled).toBe(false);
+  });
+
+  it("shows updateMcp bind failures through the MCP status line", async () => {
+    const elements = installAgentDom();
+    const deps = testDeps({
+      updateMcp: async () => {
+        throw "Port 51234 is already in use.";
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+    elements.get("agent-mcp-port")!.value = "51234";
+    await elements.get("agent-mcp-save")!.dispatch("click");
+
+    const status = elements.get("agent-mcp-status")!;
+    expect(status.textContent).toBe("Port 51234 is already in use.");
+    expect(status.classList.contains("form-error")).toBe(true);
+    expect(elements.get("agent-mcp-save")!.disabled).toBe(false);
+  });
+
+  it("copies the HTTP and stdio client configurations with a confirmation notice", async () => {
+    const elements = installAgentDom();
+    const copied: string[] = [];
+    const deps = testDeps({
+      copyMcpConfig: async (kind) => {
+        copied.push(kind);
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+
+    await elements.get("agent-mcp-copy-http")!.dispatch("click");
+    expect(elements.get("agent-mcp-status")!.textContent).toBe(
+      "Copied the HTTP client configuration.",
+    );
+    expect(elements.get("agent-mcp-status")!.classList.contains("form-error")).toBe(false);
+
+    await elements.get("agent-mcp-copy-stdio")!.dispatch("click");
+    expect(elements.get("agent-mcp-status")!.textContent).toBe(
+      "Copied the stdio client configuration.",
+    );
+    expect(copied).toEqual(["http", "stdio"]);
+  });
+
+  it("shows copy failures through the MCP status line", async () => {
+    const elements = installAgentDom();
+    const deps = testDeps({
+      copyMcpConfig: async () => {
+        throw "Clipboard is unavailable.";
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+    await elements.get("agent-mcp-copy-http")!.dispatch("click");
+
+    const status = elements.get("agent-mcp-status")!;
+    expect(status.textContent).toBe("Clipboard is unavailable.");
+    expect(status.classList.contains("form-error")).toBe(true);
+  });
+
+  it("regenerates the MCP token, applies the status, and notes existing configs need the new token", async () => {
+    const elements = installAgentDom();
+    let rotated = 0;
+    const deps = testDeps({
+      regenerateMcpToken: async () => {
+        rotated += 1;
+        return sampleMcp({
+          enabled: true,
+          running: true,
+          port: 51234,
+          url: "http://127.0.0.1:51234/mcp",
+        });
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+    await elements.get("agent-mcp-rotate")!.dispatch("click");
+
+    expect(rotated).toBe(1);
+    expect(elements.get("agent-mcp-status")!.textContent).toBe(
+      "Token regenerated. Copy the HTTP client configuration again.",
+    );
+    expect(elements.get("agent-mcp-status")!.classList.contains("form-error")).toBe(false);
+    expect(elements.get("agent-mcp-enabled")!.checked).toBe(true);
+    expect(elements.get("agent-mcp-port")!.value).toBe("51234");
+    expect(elements.get("agent-mcp-rotate")!.disabled).toBe(false);
   });
 });

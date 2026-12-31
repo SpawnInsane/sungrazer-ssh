@@ -7,6 +7,8 @@ import type {
   AgentProviderProtocol,
   AgentStatus,
   AgentTestResult,
+  McpConfigKind,
+  McpStatus,
 } from "./desktop";
 
 export const AGENT_PROVIDER_TYPES: ReadonlyArray<{ value: AgentProviderProtocol; label: string }> = [
@@ -123,7 +125,35 @@ export interface AgentSettingsDeps {
   openInstructions: () => Promise<null>;
   confirmPendingPolicy: () => Promise<AgentStatus>;
   discardPendingPolicy: () => Promise<AgentStatus>;
+  mcpStatus: () => Promise<McpStatus>;
+  updateMcp: (enabled: boolean, port: number) => Promise<McpStatus>;
+  copyMcpConfig: (kind: McpConfigKind) => Promise<void>;
+  regenerateMcpToken: () => Promise<McpStatus>;
   confirm?: (message: string) => boolean;
+}
+
+export const MCP_PORT_MIN = 1024;
+export const MCP_PORT_MAX = 65535;
+
+/** Parse the MCP port field; only whole numbers in 1024-65535 are accepted. */
+export function parseMcpPort(value: string): number | null {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const port = Number(trimmed);
+  if (!Number.isInteger(port) || port < MCP_PORT_MIN || port > MCP_PORT_MAX) return null;
+  return port;
+}
+
+export function formatMcpStatus(status: McpStatus): AgentFormattedPolicyStatus {
+  if (status.running) {
+    const url = status.url ?? `http://127.0.0.1:${status.port}`;
+    return { text: `Listening on ${url}`, error: false };
+  }
+  if (status.enabled) {
+    if (status.error) return { text: status.error, error: true };
+    return { text: "MCP server is not running.", error: false };
+  }
+  return { text: "MCP server is off.", error: false };
 }
 
 export function bindAgentSettings(deps: AgentSettingsDeps) {
@@ -161,6 +191,13 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
   const pendingPolicyChanges = get<HTMLUListElement>("agent-pending-policy-changes");
   const confirmPolicyButton = get<HTMLButtonElement>("agent-confirm-pending-policy");
   const discardPolicyButton = get<HTMLButtonElement>("agent-discard-pending-policy");
+  const mcpEnabled = get<HTMLInputElement>("agent-mcp-enabled");
+  const mcpPort = get<HTMLInputElement>("agent-mcp-port");
+  const mcpSaveButton = get<HTMLButtonElement>("agent-mcp-save");
+  const mcpStatusLine = get("agent-mcp-status");
+  const mcpCopyHttpButton = get<HTMLButtonElement>("agent-mcp-copy-http");
+  const mcpCopyStdioButton = get<HTMLButtonElement>("agent-mcp-copy-stdio");
+  const mcpRotateButton = get<HTMLButtonElement>("agent-mcp-rotate");
 
   const confirm = deps.confirm ?? ((message: string) => window.confirm(message));
 
@@ -181,6 +218,18 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
   function showPolicyStatus(result: AgentFormattedPolicyStatus): void {
     policyStatus.textContent = result.text;
     policyStatus.classList.toggle("form-error", result.error);
+  }
+
+  function showMcpStatusText(text: string, isError = false): void {
+    mcpStatusLine.textContent = text;
+    mcpStatusLine.classList.toggle("form-error", isError);
+  }
+
+  function applyMcpStatus(status: McpStatus): void {
+    mcpEnabled.checked = status.enabled;
+    mcpPort.value = String(status.port);
+    const formatted = formatMcpStatus(status);
+    showMcpStatusText(formatted.text, formatted.error);
   }
 
   function applyPendingPolicy(status: AgentStatus): void {
@@ -303,6 +352,15 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
     }
   }
 
+  async function refreshMcp(): Promise<void> {
+    try {
+      const status = await deps.mcpStatus();
+      applyMcpStatus(status);
+    } catch (reason) {
+      showMcpStatusText(errorMessage(reason), true);
+    }
+  }
+
   async function refresh(): Promise<void> {
     try {
       const status = await deps.status();
@@ -311,6 +369,7 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
       showProviderStatus(errorMessage(reason), true);
     }
     await refreshInstructions();
+    await refreshMcp();
   }
 
   providerSelect.addEventListener("change", () => {
@@ -476,6 +535,54 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
       showPolicyStatus(formatAgentPolicyStatus(status.policy, status.policyError));
     } catch (reason) {
       showPolicyStatus({ text: errorMessage(reason), error: true });
+    }
+  });
+
+  mcpSaveButton.addEventListener("click", async () => {
+    const port = parseMcpPort(mcpPort.value);
+    if (port === null) {
+      showMcpStatusText(`Enter a port between ${MCP_PORT_MIN} and ${MCP_PORT_MAX}.`, true);
+      return;
+    }
+    mcpSaveButton.disabled = true;
+    try {
+      const status = await deps.updateMcp(mcpEnabled.checked, port);
+      applyMcpStatus(status);
+    } catch (reason) {
+      showMcpStatusText(errorMessage(reason), true);
+    } finally {
+      mcpSaveButton.disabled = false;
+    }
+  });
+
+  mcpCopyHttpButton.addEventListener("click", async () => {
+    try {
+      await deps.copyMcpConfig("http");
+      showMcpStatusText("Copied the HTTP client configuration.");
+    } catch (reason) {
+      showMcpStatusText(errorMessage(reason), true);
+    }
+  });
+
+  mcpCopyStdioButton.addEventListener("click", async () => {
+    try {
+      await deps.copyMcpConfig("stdio");
+      showMcpStatusText("Copied the stdio client configuration.");
+    } catch (reason) {
+      showMcpStatusText(errorMessage(reason), true);
+    }
+  });
+
+  mcpRotateButton.addEventListener("click", async () => {
+    mcpRotateButton.disabled = true;
+    try {
+      const status = await deps.regenerateMcpToken();
+      applyMcpStatus(status);
+      showMcpStatusText("Token regenerated. Copy the HTTP client configuration again.");
+    } catch (reason) {
+      showMcpStatusText(errorMessage(reason), true);
+    } finally {
+      mcpRotateButton.disabled = false;
     }
   });
 

@@ -1,4 +1,11 @@
-import type { AgentDeviceIdentity, AgentEvent, AgentPolicySummary, AgentStatus, ApprovalDecision } from "./desktop";
+import type {
+  AgentDeviceIdentity,
+  AgentEvent,
+  AgentPolicySummary,
+  AgentStatus,
+  ApprovalDecision,
+  McpPendingApproval,
+} from "./desktop";
 
 export interface AgentDockAttachment {
   id: string;
@@ -15,6 +22,8 @@ export interface AgentDockDeps {
   deviceIdentity(sessionId: string): Promise<AgentDeviceIdentity>;
   setPlatformOverride(sessionId: string, platform: string | null): Promise<AgentDeviceIdentity>;
   activeSession(): AgentDockAttachment | null;
+  mcpPendingApprovals(): Promise<McpPendingApproval[]>;
+  approveMcp(requestId: string, decision: ApprovalDecision): Promise<void>;
 }
 
 export interface AgentDockHandle {
@@ -23,6 +32,8 @@ export interface AgentDockHandle {
   toggle(): void;
   refreshStatus(): Promise<void>;
   sessionEnded(sessionId: string): void;
+  mcpApprovalRequested(info: McpPendingApproval): void;
+  mcpApprovalResolved(id: string): void;
 }
 
 export interface AgentDockBadge {
@@ -50,6 +61,13 @@ interface PendingApproval {
   callId: string;
   card: HTMLElement;
   buttons: HTMLButtonElement[];
+}
+
+interface PendingMcpApproval {
+  info: McpPendingApproval;
+  card: HTMLElement;
+  buttons: HTMLButtonElement[];
+  state: HTMLElement;
 }
 
 export function agentDockChipText(
@@ -216,6 +234,7 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
   let overridePending = false;
   const toolCards = new Map<string, { card: HTMLElement; state: HTMLElement }>();
   const pendingApprovals = new Map<string, PendingApproval>();
+  const pendingMcpApprovals = new Map<string, PendingMcpApproval>();
 
   function errorMessage(reason: unknown): string {
     return reason instanceof Error ? reason.message : String(reason);
@@ -278,8 +297,11 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
 
   function clearConversation(): void {
     pendingApprovals.clear();
-    messages.replaceChildren();
     toolCards.clear();
+    // MCP approvals belong to external clients, not the conversation turn, so
+    // their cards survive a clear and are re-attached after the log empties.
+    const mcpCards = [...pendingMcpApprovals.values()].map((pending) => pending.card);
+    messages.replaceChildren(...mcpCards);
   }
 
   function appendToolCard(id: string, tool: string, summary: string, statusLabel: string): void {
@@ -406,6 +428,94 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     pendingApprovals.set(id, pending);
     messages.append(card);
     scrollToBottom();
+  }
+
+  function removeMcpApproval(id: string): void {
+    const pending = pendingMcpApprovals.get(id);
+    if (!pending) return;
+    pendingMcpApprovals.delete(id);
+    pending.card.remove();
+  }
+
+  async function decideMcpApproval(
+    pending: PendingMcpApproval,
+    decision: ApprovalDecision,
+  ): Promise<void> {
+    if (pendingMcpApprovals.get(pending.info.id) !== pending) return;
+    if (pending.buttons.every((button) => button.disabled)) return;
+    for (const button of pending.buttons) button.disabled = true;
+    try {
+      await deps.approveMcp(pending.info.id, decision);
+    } catch (reason) {
+      if (pendingMcpApprovals.get(pending.info.id) !== pending) return;
+      for (const button of pending.buttons) button.disabled = false;
+      showNotice(errorMessage(reason));
+      return;
+    }
+    if (pendingMcpApprovals.get(pending.info.id) !== pending) return;
+    pending.state.hidden = false;
+    pending.state.textContent = decision === "deny" ? "Denied" : "Approved…";
+    scrollToBottom();
+  }
+
+  function appendMcpApprovalCard(info: McpPendingApproval): void {
+    if (pendingMcpApprovals.has(info.id)) return;
+    const card = document.createElement("div");
+    card.className = "agent-approval-card";
+    card.dataset.approvalId = info.id;
+
+    const title = document.createElement("div");
+    title.className = "agent-approval-title";
+    title.textContent = "Approval required (MCP client)";
+
+    const commandElement = document.createElement("pre");
+    commandElement.className = "agent-approval-command";
+    commandElement.textContent = info.command;
+
+    const device = document.createElement("div");
+    device.className = "agent-approval-device";
+    device.textContent = `Session: ${info.sessionName}`;
+
+    const state = document.createElement("div");
+    state.className = "agent-approval-state";
+    state.hidden = true;
+
+    const actions = document.createElement("div");
+    actions.className = "agent-approval-actions";
+
+    const pending: PendingMcpApproval = { info, card, buttons: [], state };
+    const addButton = (label: string, className: string, decision: ApprovalDecision): void => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `button small ${className}`;
+      button.textContent = label;
+      button.addEventListener("click", () => {
+        void decideMcpApproval(pending, decision);
+      });
+      pending.buttons.push(button as HTMLButtonElement);
+      actions.append(button);
+    };
+    addButton("Run once", "primary", "runOnce");
+    addButton("Allow for this run", "secondary", "allowForRun");
+    addButton("Deny", "danger", "deny");
+
+    card.append(title, commandElement, device, state, actions);
+    pendingMcpApprovals.set(info.id, pending);
+    messages.append(card);
+    scrollToBottom();
+  }
+
+  async function refreshMcpPending(): Promise<void> {
+    let pending: McpPendingApproval[];
+    try {
+      pending = await deps.mcpPendingApprovals();
+    } catch {
+      return;
+    }
+    for (const info of pending) {
+      if (pendingMcpApprovals.has(info.id)) continue;
+      appendMcpApprovalCard(info);
+    }
   }
 
   function handleEvent(event: AgentEvent): void {
@@ -585,6 +695,7 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     panel.hidden = false;
     toggleButton.setAttribute("aria-pressed", "true");
     const pending = refreshStatus();
+    void refreshMcpPending();
     void refreshIdentity();
     if (!input.disabled) input.focus();
     void pending.then(() => {
@@ -663,8 +774,16 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     }
   });
 
+  function mcpApprovalRequested(info: McpPendingApproval): void {
+    appendMcpApprovalCard(info);
+  }
+
+  function mcpApprovalResolved(id: string): void {
+    removeMcpApproval(id);
+  }
+
   render();
   toggleButton.setAttribute("aria-pressed", panel.hidden ? "false" : "true");
 
-  return { open, close, toggle, refreshStatus, sessionEnded };
+  return { open, close, toggle, refreshStatus, sessionEnded, mcpApprovalRequested, mcpApprovalResolved };
 }

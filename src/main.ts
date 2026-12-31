@@ -7,7 +7,7 @@ import { LigaturesAddon } from "@xterm/addon-ligatures";
 import "@xterm/xterm/css/xterm.css";
 import "./style.css";
 import * as desktop from "./desktop";
-import type { Endpoint, KeyExchangePolicy, Profile, SerialOptions, SessionCipher, SessionKind, SshCapabilities } from "./desktop";
+import type { Endpoint, KeyExchangePolicy, McpPendingApproval, Profile, SerialOptions, SessionCipher, SessionKind, SshCapabilities } from "./desktop";
 import { icon, type Icon } from "./icons";
 import { bindDeviceManager } from "./device-library";
 import { bindDeviceExport, backupAgentConfirmText } from "./device-export";
@@ -3381,6 +3381,10 @@ const agentSettings = bindAgentSettings({
   openInstructions: () => desktop.openAgentInstructions(),
   confirmPendingPolicy: () => desktop.agentConfirmPendingPolicy(),
   discardPendingPolicy: () => desktop.agentDiscardPendingPolicy(),
+  mcpStatus: () => desktop.mcpStatus(),
+  updateMcp: (enabled, port) => desktop.mcpUpdateConfig(enabled, port),
+  copyMcpConfig: (kind) => desktop.mcpCopyConfig(kind),
+  regenerateMcpToken: () => desktop.mcpRegenerateToken(),
 });
 
 const agentDock = bindAgentDock({
@@ -3391,6 +3395,8 @@ const agentDock = bindAgentDock({
   status: () => desktop.agentStatus(),
   deviceIdentity: (sessionId) => desktop.agentDeviceIdentity(sessionId),
   setPlatformOverride: (sessionId, platform) => desktop.setAgentPlatformOverride(sessionId, platform),
+  mcpPendingApprovals: () => desktop.mcpPendingApprovals(),
+  approveMcp: (requestId, decision) => desktop.mcpApprove(requestId, decision),
   activeSession: () => {
     if (active && active.state === "open" && active.id && active.kind === "ssh") {
       return { id: active.id, name: active.name, kind: active.kind };
@@ -3484,6 +3490,12 @@ if (desktop.isDesktop()) {
   void listen("sync-finished", () => {
     void applyWorkspaceAfterSync().then(() => syncSettings.refresh());
   }).catch(() => {});
+  void listen<McpPendingApproval>("mcp-approval-request", (event) => {
+    agentDock.mcpApprovalRequested(event.payload);
+  }).catch((error) => console.error("mcp-approval-request listener failed", error));
+  void listen<{ id: string }>("mcp-approval-resolved", (event) => {
+    agentDock.mcpApprovalResolved(event.payload.id);
+  }).catch((error) => console.error("mcp-approval-resolved listener failed", error));
 }
 
 const settingsHandle = bindSettingsWindow({
