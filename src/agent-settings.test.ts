@@ -18,6 +18,9 @@ import type {
   AgentPolicySummary,
   AgentProvider,
   AgentProviderDefaults,
+  AgentProviderInput,
+  AgentProviderModelsDraft,
+  AgentProviderTestDraft,
   AgentStatus,
 } from "./desktop";
 
@@ -398,8 +401,8 @@ describe("agent settings binding", () => {
     expect(elements.get("agent-base-url")!.value).toBe("");
     expect(elements.get("agent-model")!.value).toBe("");
     expect(elements.get("agent-provider-status")!.textContent).toBe("");
-    expect(elements.get("agent-test-provider")!.disabled).toBe(true);
-    expect(elements.get("agent-fetch-models")!.disabled).toBe(true);
+    expect(elements.get("agent-test-provider")!.disabled).toBe(false);
+    expect(elements.get("agent-fetch-models")!.disabled).toBe(false);
     expect(elements.get("agent-set-active-provider")!.disabled).toBe(true);
     expect(elements.get("agent-delete-provider")!.disabled).toBe(true);
     expect(elements.get("agent-clear-key")!.disabled).toBe(true);
@@ -771,15 +774,15 @@ describe("agent settings binding", () => {
     expect(elements.get("agent-provider-status")!.textContent).toBe("No API key saved.");
   });
 
-  it("tests the selected provider and renders latency or the error", async () => {
+  it("tests the saved provider with its stored key and renders latency or the error", async () => {
     const elements = installAgentDom();
-    let testedId: string | null = null;
+    let testedDraft: AgentProviderTestDraft | null = null;
     const existing = sampleProvider();
     let fail = false;
     const deps = testDeps({
       status: async () => sampleStatus({ providers: [existing], active: "p1" }),
-      testProvider: async (id) => {
-        testedId = id;
+      testProvider: async (draft) => {
+        testedDraft = draft;
         if (fail) throw new Error("Endpoint unreachable.");
         return { latencyMs: 123 };
       },
@@ -787,17 +790,45 @@ describe("agent settings binding", () => {
     const settings = bindAgentSettings(deps);
     await settings.refresh();
     await elements.get("agent-test-provider")!.dispatch("click");
-    expect(testedId).toBe("p1");
+    expect(testedDraft).toEqual({
+      id: "p1",
+      protocol: "chat-completions",
+      baseUrl: defaults.chatCompletions,
+      model: "model-a",
+      apiKey: null,
+    });
     expect(elements.get("agent-provider-status")!.textContent).toBe("Connected (123 ms).");
+    expect(elements.get("agent-test-provider")!.disabled).toBe(false);
 
     fail = true;
     await elements.get("agent-test-provider")!.dispatch("click");
     const status = elements.get("agent-provider-status")!;
     expect(status.textContent).toBe("Endpoint unreachable.");
     expect(status.classList.contains("form-error")).toBe(true);
+    expect(elements.get("agent-test-provider")!.disabled).toBe(false);
   });
 
-  it("does not run saved-only actions for a new custom provider", async () => {
+  it("requires a model before testing the connection", async () => {
+    const elements = installAgentDom();
+    let calls = 0;
+    const deps = testDeps({
+      status: async () => sampleStatus(),
+      testProvider: async () => {
+        calls += 1;
+        return { latencyMs: 1 };
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+    await elements.get("agent-test-provider")!.dispatch("click");
+    const status = elements.get("agent-provider-status")!;
+    expect(calls).toBe(0);
+    expect(status.textContent).toBe("Enter a model before testing the connection.");
+    expect(status.classList.contains("form-error")).toBe(true);
+    expect(elements.get("agent-test-provider")!.disabled).toBe(false);
+  });
+
+  it("requires a base URL before testing or fetching for a new custom provider", async () => {
     const elements = installAgentDom();
     let calls = 0;
     const deps = testDeps({
@@ -828,22 +859,158 @@ describe("agent settings binding", () => {
     const select = elements.get("agent-provider")!;
     select.value = AGENT_CUSTOM_PROVIDER_VALUE;
     await select.dispatch("change");
+
     await elements.get("agent-test-provider")!.dispatch("click");
+    const status = elements.get("agent-provider-status")!;
+    expect(status.textContent).toBe("Enter a base URL before testing the connection.");
+    expect(status.classList.contains("form-error")).toBe(true);
     await elements.get("agent-fetch-models")!.dispatch("click");
+    const fetchStatus = elements.get("agent-provider-status")!;
+    expect(fetchStatus.textContent).toBe("Enter a base URL before fetching models.");
+    expect(fetchStatus.classList.contains("form-error")).toBe(true);
+
     await elements.get("agent-set-active-provider")!.dispatch("click");
     await elements.get("agent-delete-provider")!.dispatch("click");
     await elements.get("agent-clear-key")!.dispatch("click");
     expect(calls).toBe(0);
   });
 
+  it("tests and lists models from an unsaved built-in form with the typed key", async () => {
+    const elements = installAgentDom();
+    const testDrafts: AgentProviderTestDraft[] = [];
+    const fetchDrafts: AgentProviderModelsDraft[] = [];
+    const deps = testDeps({
+      status: async () => sampleStatus(),
+      testProvider: async (draft) => {
+        testDrafts.push(draft);
+        return { latencyMs: 55 };
+      },
+      fetchModels: async (draft) => {
+        fetchDrafts.push(draft);
+        return ["model-x", "model-y"];
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+    elements.get("agent-api-key")!.value = "sk-typed";
+    elements.get("agent-model")!.value = "gpt-x";
+    await elements.get("agent-test-provider")!.dispatch("click");
+    expect(testDrafts).toEqual([
+      {
+        id: null,
+        protocol: "chat-completions",
+        baseUrl: defaults.chatCompletions,
+        model: "gpt-x",
+        apiKey: "sk-typed",
+      },
+    ]);
+    expect(elements.get("agent-provider-status")!.textContent).toBe("Connected (55 ms).");
+
+    elements.get("agent-model")!.value = "";
+    await elements.get("agent-fetch-models")!.dispatch("click");
+    expect(fetchDrafts).toEqual([
+      {
+        id: null,
+        protocol: "chat-completions",
+        baseUrl: defaults.chatCompletions,
+        apiKey: "sk-typed",
+      },
+    ]);
+    expect(elements.get("agent-model")!.value).toBe("model-x");
+
+    const select = elements.get("agent-provider")!;
+    select.value = AGENT_CUSTOM_PROVIDER_VALUE;
+    await select.dispatch("change");
+    elements.get("agent-provider-label")!.value = "Gateway";
+    elements.get("agent-base-url")!.value = " https://gw.example/v1 ";
+    elements.get("agent-model")!.value = "gw-model";
+    elements.get("agent-api-key")!.value = "sk-gw";
+    await elements.get("agent-test-provider")!.dispatch("click");
+    expect(testDrafts[1]).toEqual({
+      id: null,
+      protocol: "custom-endpoint",
+      baseUrl: "https://gw.example/v1",
+      model: "gw-model",
+      apiKey: "sk-gw",
+    });
+    await elements.get("agent-fetch-models")!.dispatch("click");
+    expect(fetchDrafts[1]).toEqual({
+      id: null,
+      protocol: "custom-endpoint",
+      baseUrl: "https://gw.example/v1",
+      apiKey: "sk-gw",
+    });
+  });
+
+  it("keeps a saved provider's API key across test, fetch and a model change without re-entering it", async () => {
+    const elements = installAgentDom();
+    const testDrafts: AgentProviderTestDraft[] = [];
+    const fetchDrafts: AgentProviderModelsDraft[] = [];
+    let savedInput: { profile: AgentProviderInput; key: string | null } | null = null;
+    const existing = sampleProvider({ hasKey: true });
+    const deps = testDeps({
+      status: async () => sampleStatus({ providers: [existing], active: "p1" }),
+      testProvider: async (draft) => {
+        testDrafts.push(draft);
+        return { latencyMs: 10 };
+      },
+      fetchModels: async (draft) => {
+        fetchDrafts.push(draft);
+        return ["model-z"];
+      },
+      saveProvider: async (profile, key) => {
+        savedInput = { profile, key };
+        return sampleStatus({
+          providers: [{ ...existing, model: profile.model }],
+          active: "p1",
+        });
+      },
+    });
+    const settings = bindAgentSettings(deps);
+    await settings.refresh();
+    expect(elements.get("agent-api-key")!.value).toBe("");
+
+    elements.get("agent-model")!.value = "model-b";
+    await elements.get("agent-test-provider")!.dispatch("click");
+    expect(testDrafts).toEqual([
+      {
+        id: "p1",
+        protocol: "chat-completions",
+        baseUrl: defaults.chatCompletions,
+        model: "model-b",
+        apiKey: null,
+      },
+    ]);
+    await elements.get("agent-fetch-models")!.dispatch("click");
+    expect(fetchDrafts).toEqual([
+      {
+        id: "p1",
+        protocol: "chat-completions",
+        baseUrl: defaults.chatCompletions,
+        apiKey: null,
+      },
+    ]);
+    await elements.get("agent-save-provider")!.dispatch("click");
+    expect(savedInput).toEqual({
+      profile: {
+        id: "p1",
+        label: "OpenAI",
+        protocol: "chat-completions",
+        baseUrl: defaults.chatCompletions,
+        model: "model-b",
+      },
+      key: null,
+    });
+  });
+
   it("fetches models into the datalist and picks the first when the model is empty", async () => {
     const elements = installAgentDom();
-    let fetchedId: string | null = null;
+    let fetchedDraft: AgentProviderModelsDraft | null = null;
     const existing = sampleProvider({ model: "" });
     const deps = testDeps({
       status: async () => sampleStatus({ providers: [existing], active: "p1" }),
-      fetchModels: async (id) => {
-        fetchedId = id;
+      fetchModels: async (draft) => {
+        fetchedDraft = draft;
         return ["model-a", "model-b"];
       },
     });
@@ -851,7 +1018,12 @@ describe("agent settings binding", () => {
     await settings.refresh();
     await elements.get("agent-fetch-models")!.dispatch("click");
 
-    expect(fetchedId).toBe("p1");
+    expect(fetchedDraft).toEqual({
+      id: "p1",
+      protocol: "chat-completions",
+      baseUrl: defaults.chatCompletions,
+      apiKey: null,
+    });
     expect(elements.get("agent-model-options")!.children.map((option) => option.value)).toEqual([
       "model-a",
       "model-b",

@@ -1493,6 +1493,88 @@ impl AgentState {
         }
     }
 
+    /// Build a throwaway profile from unsaved form values so the operator can
+    /// test a connection or list models before saving the provider.
+    fn draft_profile(
+        &self,
+        protocol: ProviderProtocol,
+        base_url: &str,
+        model: &str,
+    ) -> Result<ProviderProfile, String> {
+        Ok(ProviderProfile {
+            id: Uuid::new_v4(),
+            label: "Draft".to_owned(),
+            protocol,
+            base_url: validated_base_url(base_url)?,
+            model: model.trim().to_owned(),
+        })
+    }
+
+    /// Resolve the key for a draft request: a typed key wins, otherwise the
+    /// saved key of the provider being edited, otherwise no key.
+    fn draft_key(
+        &self,
+        id: Option<Uuid>,
+        api_key: Option<String>,
+    ) -> Result<Option<Zeroizing<String>>, String> {
+        if let Some(key) = api_key.filter(|key| !key.trim().is_empty()) {
+            return Ok(Some(Zeroizing::new(key)));
+        }
+        match id {
+            Some(id) => self.store.api_key(id),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) async fn test_provider_draft(
+        &self,
+        id: Option<Uuid>,
+        protocol: ProviderProtocol,
+        base_url: &str,
+        model: &str,
+        api_key: Option<String>,
+    ) -> Result<ProviderTestOutcome, String> {
+        let profile = self.draft_profile(protocol, base_url, model)?;
+        if profile.model.is_empty() {
+            return Err("Enter a model before testing the connection.".into());
+        }
+        let key = self.draft_key(id, api_key)?;
+        match agent_provider::test_connection(&profile, key.as_deref().map(String::as_str)).await {
+            Ok(outcome) => {
+                crate::diagnostics::info_message(LOG_TARGET, "Provider connection test succeeded");
+                Ok(outcome)
+            }
+            Err(error) => {
+                crate::diagnostics::warn(LOG_TARGET, "Provider connection test failed");
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) async fn fetch_models_draft(
+        &self,
+        id: Option<Uuid>,
+        protocol: ProviderProtocol,
+        base_url: &str,
+        api_key: Option<String>,
+    ) -> Result<Vec<String>, String> {
+        let profile = self.draft_profile(protocol, base_url, "model")?;
+        let key = self.draft_key(id, api_key)?;
+        match agent_provider::fetch_models(&profile, key.as_deref().map(String::as_str)).await {
+            Ok(models) => {
+                crate::diagnostics::info_message(
+                    LOG_TARGET,
+                    format!("Provider model listing returned {} models", models.len()),
+                );
+                Ok(models)
+            }
+            Err(error) => {
+                crate::diagnostics::warn(LOG_TARGET, "Provider model listing failed");
+                Err(error)
+            }
+        }
+    }
+
     /// Run one operator message to completion against the active provider and
     /// the session's terminal. Preflight errors are returned before any event.
     pub(crate) async fn chat(
@@ -1680,6 +1762,33 @@ pub(crate) async fn agent_fetch_models(
     id: Uuid,
 ) -> Result<Vec<String>, String> {
     state.fetch_models(id).await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_test_provider_draft(
+    state: tauri::State<'_, AgentState>,
+    id: Option<Uuid>,
+    protocol: ProviderProtocol,
+    base_url: String,
+    model: String,
+    api_key: Option<String>,
+) -> Result<ProviderTestOutcome, String> {
+    state
+        .test_provider_draft(id, protocol, &base_url, &model, api_key)
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn agent_fetch_models_draft(
+    state: tauri::State<'_, AgentState>,
+    id: Option<Uuid>,
+    protocol: ProviderProtocol,
+    base_url: String,
+    api_key: Option<String>,
+) -> Result<Vec<String>, String> {
+    state
+        .fetch_models_draft(id, protocol, &base_url, api_key)
+        .await
 }
 
 #[tauri::command]
@@ -6750,5 +6859,120 @@ mod loop_tests {
                 .any(|message| matches!(message, ChatMessage::ToolResult { .. }))
         );
         assert_eq!(approver.calls().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod draft_provider_tests {
+    use super::*;
+
+    fn fixture() -> (tempfile::TempDir, AgentState) {
+        let directory = tempfile::tempdir().unwrap();
+        let state = AgentState::new(directory.path().to_owned());
+        (directory, state)
+    }
+
+    #[test]
+    fn draft_test_requires_a_model_and_a_valid_base_url() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = fixture();
+
+        let error = tauri::async_runtime::block_on(state.test_provider_draft(
+            None,
+            ProviderProtocol::ChatCompletions,
+            "https://gateway.example/v1",
+            "  ",
+            None,
+        ))
+        .unwrap_err();
+        assert_eq!(error, "Enter a model before testing the connection.");
+
+        let error = tauri::async_runtime::block_on(state.test_provider_draft(
+            None,
+            ProviderProtocol::ChatCompletions,
+            "not a url",
+            "model-a",
+            None,
+        ))
+        .unwrap_err();
+        assert!(error.starts_with("Enter a base URL"), "{error}");
+
+        let error = tauri::async_runtime::block_on(state.fetch_models_draft(
+            None,
+            ProviderProtocol::CustomEndpoint,
+            "",
+            None,
+        ))
+        .unwrap_err();
+        assert!(error.starts_with("Enter a base URL"), "{error}");
+    }
+
+    #[test]
+    fn draft_requests_use_a_typed_key_then_the_saved_key() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = fixture();
+        let saved = state
+            .store()
+            .save_provider(ProviderProfile {
+                id: Uuid::nil(),
+                label: "Saved".into(),
+                protocol: ProviderProtocol::Messages,
+                base_url: "https://gateway.example/v1".into(),
+                model: "model-a".into(),
+            })
+            .unwrap();
+        state.store().set_api_key(saved.id, "saved-key").unwrap();
+
+        let typed = state
+            .draft_key(Some(saved.id), Some("typed-key".into()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(typed.as_str(), "typed-key");
+
+        let fallback = state.draft_key(Some(saved.id), None).unwrap().unwrap();
+        assert_eq!(fallback.as_str(), "saved-key");
+
+        let blank_fallback = state
+            .draft_key(Some(saved.id), Some("   ".into()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(blank_fallback.as_str(), "saved-key");
+
+        assert!(state.draft_key(None, None).unwrap().is_none());
+        assert!(
+            state
+                .draft_key(Some(Uuid::new_v4()), None)
+                .unwrap()
+                .is_none()
+        );
+
+        state.store().clear_api_key(saved.id).unwrap();
+    }
+
+    #[test]
+    fn draft_calls_reach_the_endpoint_without_saving_a_provider() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = fixture();
+
+        let error = tauri::async_runtime::block_on(state.test_provider_draft(
+            None,
+            ProviderProtocol::CustomEndpoint,
+            "http://127.0.0.1:9/v1",
+            "model-a",
+            None,
+        ))
+        .unwrap_err();
+        assert_eq!(error, "Could not reach the provider endpoint.");
+
+        let error = tauri::async_runtime::block_on(state.fetch_models_draft(
+            None,
+            ProviderProtocol::ChatCompletions,
+            "http://127.0.0.1:9/v1",
+            None,
+        ))
+        .unwrap_err();
+        assert_eq!(error, "Could not reach the provider endpoint.");
+
+        assert!(state.store().providers().unwrap().is_empty());
     }
 }

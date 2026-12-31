@@ -127,6 +127,8 @@ fn main() {
             agent::agent_clear_key,
             agent::agent_test_provider,
             agent::agent_fetch_models,
+            agent::agent_test_provider_draft,
+            agent::agent_fetch_models_draft,
             agent::agent_read_instructions,
             agent::agent_write_instructions,
             agent::agent_create_instructions_template,

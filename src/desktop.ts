@@ -737,6 +737,19 @@ export interface AgentProviderInput {
   model: string;
 }
 
+/** Unsaved provider values for listing models without saving. */
+export interface AgentProviderModelsDraft {
+  id: string | null;
+  protocol: AgentProviderProtocol;
+  baseUrl: string;
+  apiKey: string | null;
+}
+
+/** Unsaved provider values for testing the connection without saving. */
+export interface AgentProviderTestDraft extends AgentProviderModelsDraft {
+  model: string;
+}
+
 export interface AgentPolicySummary {
   autonomy: string;
   tools: string[];
@@ -807,6 +820,27 @@ export function testAgentProvider(id: string): Promise<AgentTestResult> {
 export function fetchAgentModels(id: string): Promise<string[]> {
   if (!isTauri()) throw new Error("Open the desktop app to fetch AI agent models.");
   return invoke("agent_fetch_models", { id });
+}
+
+export function testAgentProviderDraft(draft: AgentProviderTestDraft): Promise<AgentTestResult> {
+  if (!isTauri()) throw new Error("Open the desktop app to test an AI agent provider.");
+  return invoke("agent_test_provider_draft", {
+    id: draft.id,
+    protocol: draft.protocol,
+    baseUrl: draft.baseUrl,
+    model: draft.model,
+    apiKey: draft.apiKey,
+  });
+}
+
+export function fetchAgentModelsDraft(draft: AgentProviderModelsDraft): Promise<string[]> {
+  if (!isTauri()) throw new Error("Open the desktop app to fetch AI agent models.");
+  return invoke("agent_fetch_models_draft", {
+    id: draft.id,
+    protocol: draft.protocol,
+    baseUrl: draft.baseUrl,
+    apiKey: draft.apiKey,
+  });
 }
 
 export function readAgentInstructions(): Promise<AgentInstructions> {

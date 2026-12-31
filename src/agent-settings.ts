@@ -4,7 +4,9 @@ import type {
   AgentProvider,
   AgentProviderDefaults,
   AgentProviderInput,
+  AgentProviderModelsDraft,
   AgentProviderProtocol,
+  AgentProviderTestDraft,
   AgentStatus,
   AgentTestResult,
 } from "./desktop";
@@ -162,8 +164,8 @@ export interface AgentSettingsDeps {
   deleteProvider: (id: string) => Promise<AgentStatus>;
   setActiveProvider: (id: string) => Promise<AgentStatus>;
   clearKey: (id: string) => Promise<AgentStatus>;
-  testProvider: (id: string) => Promise<AgentTestResult>;
-  fetchModels: (id: string) => Promise<string[]>;
+  testProvider: (draft: AgentProviderTestDraft) => Promise<AgentTestResult>;
+  fetchModels: (draft: AgentProviderModelsDraft) => Promise<string[]>;
   readInstructions: () => Promise<AgentInstructions>;
   writeInstructions: (text: string) => Promise<AgentStatus>;
   createInstructionsTemplate: () => Promise<AgentStatus>;
@@ -253,8 +255,6 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
 
   function setProviderControls(provider: AgentProvider | null): void {
     const saved = Boolean(provider);
-    testProviderButton.disabled = !saved;
-    fetchModelsButton.disabled = !saved;
     setActiveButton.disabled = !saved;
     deleteProviderButton.disabled = !saved;
     clearKeyButton.disabled = !saved || !provider?.hasKey;
@@ -324,6 +324,37 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
 
   function hasProvider(status: AgentStatus, id: string | null): id is string {
     return Boolean(id && status.providers.some((provider) => provider.id === id));
+  }
+
+  /** Current form values as a draft request that works before saving. */
+  function draftEndpoint(): AgentProviderTestDraft {
+    const defaults = currentStatus?.providerDefaults ?? EMPTY_DEFAULTS;
+    const selection = providerSelect.value;
+    const saved = selectedId && currentStatus
+      ? currentStatus.providers.find((provider) => provider.id === selectedId) ?? null
+      : null;
+    let protocol: AgentProviderProtocol;
+    let baseUrl: string;
+    if (selection === "openai" || selection === "anthropic") {
+      protocol = selection === "openai" ? "chat-completions" : "messages";
+      baseUrl = (saved?.baseUrl.trim() || agentDefaultBaseUrl(protocol, defaults)).trim();
+    } else if (selection === AGENT_CUSTOM_PROVIDER_VALUE || saved?.protocol === "custom-endpoint") {
+      protocol = "custom-endpoint";
+      baseUrl = baseUrlInput.value.trim();
+    } else if (saved) {
+      protocol = saved.protocol;
+      baseUrl = (saved.baseUrl.trim() || agentDefaultBaseUrl(protocol, defaults)).trim();
+    } else {
+      protocol = "chat-completions";
+      baseUrl = agentDefaultBaseUrl(protocol, defaults).trim();
+    }
+    return {
+      id: selectedId,
+      protocol,
+      baseUrl,
+      model: modelInput.value.trim(),
+      apiKey: normalizeAgentKey(apiKeyInput.value),
+    };
   }
 
   function defaultSelection(status: AgentStatus): string {
@@ -482,19 +513,40 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
   });
 
   testProviderButton.addEventListener("click", async () => {
-    if (!selectedId) return;
+    const draft = draftEndpoint();
+    if (draft.protocol === "custom-endpoint" && !draft.baseUrl) {
+      showProviderStatus("Enter a base URL before testing the connection.", true);
+      return;
+    }
+    if (!draft.model) {
+      showProviderStatus("Enter a model before testing the connection.", true);
+      return;
+    }
+    testProviderButton.disabled = true;
     try {
-      const result = await deps.testProvider(selectedId);
+      const result = await deps.testProvider(draft);
       showProviderStatus(`Connected (${result.latencyMs} ms).`);
     } catch (reason) {
       showProviderStatus(errorMessage(reason), true);
+    } finally {
+      testProviderButton.disabled = false;
     }
   });
 
   fetchModelsButton.addEventListener("click", async () => {
-    if (!selectedId) return;
+    const draft = draftEndpoint();
+    if (draft.protocol === "custom-endpoint" && !draft.baseUrl) {
+      showProviderStatus("Enter a base URL before fetching models.", true);
+      return;
+    }
+    fetchModelsButton.disabled = true;
     try {
-      const models = await deps.fetchModels(selectedId);
+      const models = await deps.fetchModels({
+        id: draft.id,
+        protocol: draft.protocol,
+        baseUrl: draft.baseUrl,
+        apiKey: draft.apiKey,
+      });
       const options = models.map((model) => {
         const option = document.createElement("option");
         option.value = model;
@@ -507,6 +559,8 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
       showProviderStatus(`${models.length} models available.`);
     } catch (reason) {
       showProviderStatus(errorMessage(reason), true);
+    } finally {
+      fetchModelsButton.disabled = false;
     }
   });
 
