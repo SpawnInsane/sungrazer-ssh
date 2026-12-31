@@ -57,6 +57,8 @@ interface TransferRowTarget {
   name: string;
   /** The entry's own base name, used for prompts and local file names. */
   entryName: string;
+  /** Parent path of a nested search hit, shown under the base name. */
+  folder?: string;
   /** Tooltip text; the full remote path for search hits. */
   title: string;
   /** Full remote path used by navigation and row actions. */
@@ -1280,7 +1282,23 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     glyph.innerHTML = isFolder ? icon("folder") : row.kind === "symlink" ? icon("arrow") : "";
     const label = document.createElement("span");
     label.className = "transfer-row-label";
-    label.textContent = row.name;
+    if (row.folder) {
+      // A nested search hit keeps its matching base name on the first line
+      // and the parent folder underneath, so the match stays readable in the
+      // narrow name column.
+      label.classList.add("transfer-row-label-stacked");
+      name.classList.add("transfer-row-name-stacked");
+      element.classList.add("transfer-row-stacked");
+      const file = document.createElement("span");
+      file.className = "transfer-row-file";
+      file.textContent = row.entryName;
+      const subpath = document.createElement("span");
+      subpath.className = "transfer-row-subpath";
+      subpath.textContent = row.folder;
+      label.append(file, subpath);
+    } else {
+      label.textContent = row.name;
+    }
     name.append(glyph, label);
     if (isFolder) {
       name.setAttribute("aria-label", `Open folder ${row.name}`);
@@ -1340,15 +1358,20 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
       return;
     }
     const rows: TransferRowTarget[] = searching
-      ? searchHits.map((hit) => ({
-        name: relativePath(currentDir, hit.path),
-        entryName: hit.name,
-        title: hit.path,
-        path: hit.path,
-        kind: hit.kind,
-        size: hit.size,
-        modified: hit.modified,
-      }))
+      ? searchHits.map((hit) => {
+        const relative = relativePath(currentDir, hit.path);
+        const slash = relative.lastIndexOf("/");
+        return {
+          name: relative,
+          entryName: hit.name,
+          folder: slash > 0 ? relative.slice(0, slash) : undefined,
+          title: hit.path,
+          path: hit.path,
+          kind: hit.kind,
+          size: hit.size,
+          modified: hit.modified,
+        };
+      })
       : entries.map((entry) => ({
         name: entry.name,
         entryName: entry.name,
