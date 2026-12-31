@@ -143,6 +143,21 @@ describe("keyword list .ini export", () => {
     expect(parsed.rules).toEqual(rules);
   });
 
+  it("doubles embedded quotes instead of escaping them with backslashes", () => {
+    const rules = [
+      rule({ pattern: 'say "hi"', caseSensitive: true }),
+      rule({ pattern: '\\\\"', caseSensitive: true }),
+      rule({ pattern: "C:\\Logs\\app.log", caseSensitive: true }),
+    ];
+    const text = formatKeywordIni("Quotes", rules);
+    const records = text.split("\r\n").filter((line) => line.startsWith(' "'));
+    expect(records[0]).toContain('"say ""hi"""');
+    expect(records[0]).not.toContain('\\"');
+    expect(records[1]).toContain('"\\\\"""');
+    expect(records[2]).toContain('"C:\\Logs\\app.log"');
+    expect(parseKeywordIni(text).rules).toEqual(rules);
+  });
+
   it("keeps per-rule case sensitivity and regex flags when all rules share a case mode", () => {
     const rules = [
       rule({ pattern: "literal", color: "#112233", caseSensitive: false, regex: false }),

@@ -119,13 +119,19 @@ export function renameKeywordProfiles(
   const target = folderPath(to).join("/");
   if (!source || !target) return Object.fromEntries(Object.entries(profiles).map(([key, choice]) => [key, cloneKeywordChoice(choice)]));
   const result: Record<string, KeywordChoice> = {};
+  const assign = (key: string, choice: KeywordChoice) => {
+    if (Object.prototype.hasOwnProperty.call(result, key)) {
+      throw new Error(`A keyword assignment already exists at “${key.slice("folder:".length)}”.`);
+    }
+    result[key] = cloneKeywordChoice(choice);
+  };
   for (const [key, choice] of Object.entries(profiles)) {
     if (key.startsWith("folder:")) {
       const path = folderPath(key.slice("folder:".length)).join("/");
       const remapped = withinFolder(path, source) ? target + path.slice(source.length) : path;
-      result[`folder:${remapped}`] = cloneKeywordChoice(choice);
+      assign(`folder:${remapped}`, choice);
     } else {
-      result[key] = cloneKeywordChoice(choice);
+      assign(key, choice);
     }
   }
   return result;

@@ -82,7 +82,9 @@ function quotePattern(pattern: string, label: string) {
   if (backslashRunBefore(pattern, pattern.length) % 2 === 1) {
     throw new Error(`${label} ends with a backslash that the .ini escape rules cannot carry.`);
   }
-  return pattern.replace(/"/g, "\\\"");
+  // INI quoted values carry an embedded quote by doubling it, so backslashes
+  // stay literal and cannot change where the record's quoted field ends.
+  return pattern.replace(/"/g, '""');
 }
 
 /**

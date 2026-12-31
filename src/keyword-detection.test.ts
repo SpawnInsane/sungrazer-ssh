@@ -210,6 +210,22 @@ describe("KeywordDetector", () => {
     expect(prefixed.choice([helios])).toEqual({ ids: ["helios"], includeGlobal: true });
   });
 
+  it("matches software identifiers whose tokens begin with a command verb", () => {
+    const echo = makeSet("Echo OS", "echo");
+    const detector = new KeywordDetector();
+    detector.observeSoftware("SSH-2.0-echo_7.2");
+    expect(detector.choice([echo])).toEqual({ ids: ["echo"], includeGlobal: true });
+
+    const display = makeSet("Display OS", "display");
+    const direct = new KeywordDetector();
+    direct.observeSoftware("display_3.4");
+    expect(direct.choice([display])).toEqual({ ids: ["display"], includeGlobal: true });
+
+    const banner = new KeywordDetector();
+    banner.observe(bytes("echo Echo OS 8.4.1\r\n"));
+    expect(banner.choice([echo])).toBe("global");
+  });
+
   it("does not treat hostnames passed as software strings as banners", () => {
     const detector = new KeywordDetector();
     detector.observeSoftware("auroraos.example.com");

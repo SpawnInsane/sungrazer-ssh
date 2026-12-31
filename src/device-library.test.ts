@@ -139,6 +139,22 @@ describe("moving and renaming keyword assignments", () => {
     });
   });
 
+  it("rejects a remap that would overwrite an existing folder assignment", () => {
+    const profiles: Record<string, KeywordChoice> = {
+      "folder:Lab": "off",
+      "folder:Lab/Core": custom(["core"], false),
+      "folder:Storage": "global",
+      "device:a": custom(["a"], true),
+    };
+    expect(() => renameKeywordProfiles(profiles, "Lab", "Storage")).toThrow(/already/i);
+    expect(profiles).toEqual({
+      "folder:Lab": "off",
+      "folder:Lab/Core": custom(["core"], false),
+      "folder:Storage": "global",
+      "device:a": custom(["a"], true),
+    });
+  });
+
   it("does not mutate the input map", () => {
     const profiles: Record<string, KeywordChoice> = { "folder:Lab": "off" };
     const result = renameKeywordProfiles(profiles, "Lab", "Storage");

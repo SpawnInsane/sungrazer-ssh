@@ -1707,13 +1707,15 @@ mod tests {
             .unwrap();
             profiles.apply_sync(vec![(id, payload)], vec![]).unwrap();
         }
+        let shared_secret = format!("synthetic-{}", Uuid::new_v4().simple());
+        let isolated_secret = format!("synthetic-{}", Uuid::new_v4().simple());
         let shared_id = vault
             .save(
                 None,
                 CredentialFields {
                     name: "Shared login".into(),
                     username: "netops".into(),
-                    password: Some("shared-secret".into()),
+                    password: Some(shared_secret.clone()),
                 },
             )
             .unwrap()[0]
@@ -1727,7 +1729,7 @@ mod tests {
             Some(first_id),
             None,
             "netops".to_owned(),
-            "isolated-secret".to_owned(),
+            isolated_secret.clone(),
         )
         .unwrap();
 
@@ -1743,14 +1745,14 @@ mod tests {
         );
         assert_eq!(
             get_password(&key(shared_id).unwrap()).unwrap().as_str(),
-            "shared-secret",
+            shared_secret,
             "the shared credential's password must not be overwritten"
         );
         assert_eq!(
             get_password(&key(saved.credential_id).unwrap())
                 .unwrap()
                 .as_str(),
-            "isolated-secret"
+            isolated_secret
         );
         assert_eq!(vault.read().unwrap().len(), 2);
     }
@@ -1773,13 +1775,15 @@ mod tests {
         profiles
             .apply_sync(vec![(profile_id, payload)], vec![])
             .unwrap();
+        let old_secret = format!("synthetic-{}", Uuid::new_v4().simple());
+        let new_secret = format!("synthetic-{}", Uuid::new_v4().simple());
         let original_id = vault
             .save(
                 None,
                 CredentialFields {
                     name: "Core".into(),
                     username: "netops".into(),
-                    password: Some("old-secret".into()),
+                    password: Some(old_secret),
                 },
             )
             .unwrap()[0]
@@ -1792,7 +1796,7 @@ mod tests {
             Some(profile_id),
             None,
             "netops".to_owned(),
-            "new-secret".to_owned(),
+            new_secret.clone(),
         )
         .unwrap();
 
@@ -1804,7 +1808,7 @@ mod tests {
         assert_eq!(vault.read().unwrap().len(), 1);
         assert_eq!(
             get_password(&key(original_id).unwrap()).unwrap().as_str(),
-            "new-secret"
+            new_secret
         );
     }
 
