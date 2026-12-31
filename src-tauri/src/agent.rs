@@ -1216,6 +1216,28 @@ impl AgentState {
         Ok(())
     }
 
+    /// Register a pending approval request. The external MCP server uses this
+    /// to wait for the operator's decision through the same approval channel
+    /// as the in-app agent. Rejects an id that is already waiting.
+    pub(crate) fn insert_approval(
+        &self,
+        request_id: Uuid,
+        sender: oneshot::Sender<ApprovalDecision>,
+    ) -> Result<(), String> {
+        let mut approvals = self.approvals.lock().map_err(|_| {
+            crate::diagnostics::error(
+                LOG_TARGET,
+                "Could not access the AI agent approval requests.",
+            );
+            "Could not access the AI agent approval requests.".to_string()
+        })?;
+        if approvals.contains_key(&request_id) {
+            return Err("This approval request is already waiting.".into());
+        }
+        approvals.insert(request_id, sender);
+        Ok(())
+    }
+
     /// Deliver an operator's decision to a pending approval request.
     pub(crate) fn approve_request(
         &self,
@@ -1237,7 +1259,7 @@ impl AgentState {
         Ok(())
     }
 
-    fn remember_allowance(&self, session: Uuid, command: &str) {
+    pub(crate) fn remember_allowance(&self, session: Uuid, command: &str) {
         match self.allowances.lock() {
             Ok(mut allowances) => {
                 allowances
@@ -1254,7 +1276,7 @@ impl AgentState {
         }
     }
 
-    fn allowance_matches(&self, session: Uuid, command: &str) -> bool {
+    pub(crate) fn allowance_matches(&self, session: Uuid, command: &str) -> bool {
         match self.allowances.lock() {
             Ok(allowances) => allowances
                 .get(&session)
@@ -2250,7 +2272,7 @@ fn parse_run_command_arguments(arguments: &str) -> Result<(String, u64), String>
 
 /// Render the output of one `run_command` execution, capped at 16 KiB with
 /// notes for earlier truncation, a cut tail, timeout, and a closed session.
-fn render_command_reading(outcome: &AgentCommandOutcome, timeout_s: u64) -> String {
+pub(crate) fn render_command_reading(outcome: &AgentCommandOutcome, timeout_s: u64) -> String {
     let text = crate::ssh::terminal_text(&outcome.bytes);
     let mut notes = String::new();
     if outcome.timed_out {
@@ -2284,7 +2306,7 @@ fn render_command_reading(outcome: &AgentCommandOutcome, timeout_s: u64) -> Stri
 
 /// Render a transcript snapshot for the model: the last `lines` lines, at most
 /// 16 KiB, with a truncation notice when older or additional output was cut.
-fn render_terminal_reading(bytes: &[u8], dropped_earlier: bool, lines: usize) -> String {
+pub(crate) fn render_terminal_reading(bytes: &[u8], dropped_earlier: bool, lines: usize) -> String {
     let tail_budget = MAX_TOOL_RESULT_BYTES - TRUNCATION_NOTICE.len();
     let tail = transcript_tail(bytes, lines, tail_budget);
     let truncated = dropped_earlier || tail.truncated;

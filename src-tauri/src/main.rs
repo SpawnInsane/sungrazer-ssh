@@ -20,6 +20,7 @@ mod diagnostics;
 mod exports;
 mod known_hosts;
 mod logging;
+mod mcp;
 mod platform;
 mod post_quantum;
 mod profiles;
@@ -78,8 +79,10 @@ fn main() {
             cli::adopt_legacy_library(&directory);
             app.manage(profiles::Profiles::new(directory.clone()));
             app.manage(agent::AgentState::new(directory.clone()));
+            app.manage(mcp::McpManager::new(directory.clone()));
             app.manage(sync::SyncManager::new(directory.clone()));
             app.manage(vault::Vault::new(directory));
+            mcp::start_on_launch(app.handle().clone());
             // Poll the configured sync in the background so another computer's
             // edits arrive without opening Settings. The first tick waits a
             // little so startup stays quick.
@@ -136,6 +139,12 @@ fn main() {
             agent::agent_set_platform_override,
             agent::agent_confirm_pending_policy,
             agent::agent_discard_pending_policy,
+            mcp::mcp_status,
+            mcp::mcp_update_config,
+            mcp::mcp_copy_config,
+            mcp::mcp_regenerate_token,
+            mcp::mcp_pending_approvals,
+            mcp::mcp_approve,
             sync::sync_status,
             sync::sync_setup,
             sync::sync_now,

@@ -1117,6 +1117,21 @@ impl Sessions {
         Ok(banner.clone())
     }
 
+    /// Snapshot of the open SSH sessions as (id, host), ordered by host then id.
+    pub(crate) fn agent_open_sessions(&self) -> Result<Vec<(Uuid, String)>, String> {
+        let sessions = self
+            .0
+            .lock()
+            .map_err(|_| "Could not access the open sessions.".to_string())?;
+        let mut open: Vec<(Uuid, String)> = sessions
+            .iter()
+            .filter(|(_, session)| session.kind == SessionKind::Ssh)
+            .map(|(id, session)| (*id, session.host.clone()))
+            .collect();
+        open.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        Ok(open)
+    }
+
     /// Snapshot of the retained transcript for an SSH session.
     #[allow(dead_code)]
     pub(crate) fn agent_transcript(&self, id: Uuid) -> Result<AgentTranscript, String> {
@@ -3683,6 +3698,29 @@ mod transcript_tests {
                 Err("The AI agent can only attach to an SSH session.".to_owned())
             );
         }
+    }
+
+    #[test]
+    fn agent_open_sessions_lists_only_ssh_sessions() {
+        let sessions = Sessions::default();
+        let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
+        assert_eq!(sessions.agent_open_sessions().unwrap(), Vec::new());
+
+        let ssh_a = Uuid::new_v4();
+        let ssh_b = Uuid::new_v4();
+        sessions.insert_for_test(ssh_a, SessionKind::Ssh, transcript.clone());
+        sessions.insert_for_test(ssh_b, SessionKind::Ssh, transcript.clone());
+        for kind in [
+            SessionKind::Sftp,
+            SessionKind::Local,
+            SessionKind::Telnet,
+            SessionKind::Raw,
+        ] {
+            sessions.insert_for_test(Uuid::new_v4(), kind, transcript.clone());
+        }
+        let mut expected = vec![(ssh_a, "test".to_owned()), (ssh_b, "test".to_owned())];
+        expected.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        assert_eq!(sessions.agent_open_sessions().unwrap(), expected);
     }
 
     #[test]
