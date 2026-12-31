@@ -809,6 +809,18 @@
                 <p class="settings-note">Saved devices keep their own values; defaults only seed new connections.</p>
               </div>
             </section>
+            <section class="settings-pane" id="settings-pane-sftp" data-settings-pane="sftp" aria-labelledby="settings-pane-sftp-title">
+              <header class="settings-pane-header">
+                <h3 id="settings-pane-sftp-title">File transfer</h3>
+                <p class="settings-pane-hint">Parallel download connections for the File transfer pane.</p>
+              </header>
+              <div class="settings-pane-body">
+                <label class="settings-field">Download connections
+                  <input id="sftp-download-workers" type="number" min="1" max="8" step="1" required>
+                </label>
+                <p class="settings-note">Downloads of 1 MB and larger are split across up to this many connections, each using the active connection's key or remembered sign-in answer. Set 1 to turn segmented downloads off. Changes apply to downloads started after the change.</p>
+              </div>
+            </section>
             <section class="settings-pane" id="settings-pane-commands" data-settings-pane="commands" aria-labelledby="settings-pane-commands-title">
               <header class="settings-pane-header">
                 <h3 id="settings-pane-commands-title">Command Dock</h3>

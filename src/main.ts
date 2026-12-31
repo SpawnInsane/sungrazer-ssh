@@ -40,6 +40,7 @@ import { buildIssueUrl, detectPlatform, type FeedbackKind } from "./feedback";
 import { bindKnownHosts } from "./known-hosts";
 import { bindSettingsWindow } from "./settings-window";
 import { describeDiagnosticStatus } from "./diagnostics";
+import { clampSftpDownloadWorkers } from "./sftp-settings";
 import { clampPasteDelay, countPasteLines, hasLineBreak, needsPasteConfirmation, shouldPacePaste, splitPasteLines } from "./paste";
 import { defaultLogSettings } from "./desktop";
 import type { LogSettings } from "./desktop";
@@ -161,7 +162,7 @@ async function loadSshCapabilities(): Promise<SshCapabilities | null> {
 }
 let libraryError = "";
 let layout: Layout = "tabs";
-let settings = readStored<TerminalSettings>(keys.settings, { theme: "dark", fontSize: 14, scrollback: 5000, confirmMultilinePaste: true });
+let settings = readStored<TerminalSettings>(keys.settings, { theme: "dark", fontSize: 14, scrollback: 5000, confirmMultilinePaste: true, sftpDownloadWorkers: 4 });
 const storedAppTheme = readStored<string>(keys.appTheme, "");
 let appThemeId: ThemeSelection = storedAppTheme
   ? parseThemeSelection(storedAppTheme)
@@ -2782,6 +2783,7 @@ const bgFileInput = element<HTMLInputElement>("terminal-bg-file");
 const bgStatus = element("terminal-bg-status");
 const reopenDevices = element<HTMLInputElement>("reopen-devices");
 const confirmPaste = element<HTMLInputElement>("confirm-multiline-paste");
+const sftpWorkersInput = element<HTMLInputElement>("sftp-download-workers");
 
 const fontFamilies = element<HTMLDataListElement>("terminal-font-families");
 for (const family of FONT_FAMILY_SUGGESTIONS) {
@@ -2793,6 +2795,10 @@ for (const family of FONT_FAMILY_SUGGESTIONS) {
 function clampSetting(value: number, fallback: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function sftpDownloadWorkers(): number {
+  return clampSftpDownloadWorkers(settings.sftpDownloadWorkers);
 }
 
 function saveAppearance(): void {
@@ -2877,6 +2883,7 @@ function refreshTerminalSettings(): void {
   cursorBlinkInput.checked = settings.cursorBlink ?? DEFAULT_TERMINAL_APPEARANCE.cursorBlink;
   reopenDevices.checked = Boolean(settings.reopenDevices);
   confirmPaste.checked = confirmMultilinePaste();
+  sftpWorkersInput.value = String(sftpDownloadWorkers());
   contrastFloorSelect.value = String(contrastFloor(settings.minimumContrastRatio));
   brightBoldToggle.checked = settings.brightBold ?? DEFAULT_BRIGHT_BOLD;
   bundledFontToggle.checked = settings.bundledFont !== false;
@@ -2919,6 +2926,7 @@ function applyTerminalSettings(): void {
     backgroundDim: clampBackgroundDim(bgDimInput.value),
     backgroundFit: parseBackgroundFit(bgFitSelect.value),
     backgroundImage: parseBackgroundImage(settings.backgroundImage),
+    sftpDownloadWorkers: clampSftpDownloadWorkers(sftpWorkersInput.valueAsNumber, sftpDownloadWorkers()),
   };
   bgOpacityInput.value = String(settings.backgroundOpacity);
   bgBlurInput.value = String(settings.backgroundBlur);
@@ -2950,6 +2958,7 @@ for (const input of [
   contrastFloorSelect, brightBoldToggle, bundledFontToggle, ligaturesToggle, unicode11Toggle, webglToggle,
   bgOpacityInput, bgBlurInput, bgDimInput, bgFitSelect,
   reopenDevices, confirmPaste,
+  sftpWorkersInput,
 ]) {
   input.addEventListener("change", applyTerminalSettings);
 }
@@ -3482,7 +3491,7 @@ function applySyncedWorkspaceSettings(changedKeys: SyncedWorkspaceKey[]): void {
   }
   if (changed.has("terminal")) {
     settings = readStored<TerminalSettings>(keys.settings, {
-      theme: "dark", fontSize: 14, scrollback: 5000, confirmMultilinePaste: true,
+      theme: "dark", fontSize: 14, scrollback: 5000, confirmMultilinePaste: true, sftpDownloadWorkers: 4,
     });
     applyTerminalPadding();
     refreshTerminalSettings();
