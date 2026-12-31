@@ -81,6 +81,7 @@ Terminal output is captured in a background thread (`ssh-output`), chunked into 
 | Config / app data dir | `SUNGRAZER_SSH_CONFIG_DIR` override or per-OS base joined with identifier `dev.sungrazer.ssh`: Windows `%APPDATA%\dev.sungrazer.ssh`, macOS `$HOME/Library/Application Support/dev.sungrazer.ssh`, Linux `$XDG_DATA_HOME/dev.sungrazer.ssh` or `~/.local/share/dev.sungrazer.ssh` | Holds `profiles.json`, `settings.json`, `snapshots`, `logs/` subdirectory, `credentials.lock` |
 | Device library | `<config_dir>/profiles.json` | Device definitions: `name, group, protocol, host, username, port, credentialId, options`; groups map to subfolders |
 | Diagnostic log | `<config_dir>/logs/sungrazer.log` (`CURRENT_FILE`) | Size-rotated (1 MB limit, 5 archives) app log |
+| Debug mode preference | `<config_dir>/logs/diagnostics.json` | Per-installation `{ "debug": true\|false }` choice; never synced |
 | Session logs | `<config_dir>/logs/` (via `app_log_dir()`) | `sungrazer-ssh-session-{YYYYMMDD-HHMMSS}.log` or `sungrazer-ssh-{host}-{YYYYMMDD-HHMMSS}.log` |
 | Vault | `<config_dir>/credentials.json` | `Vault.file = directory.join("credentials.json")`; service `dev.sungrazer.ssh.vault` |
 | Workspace sync store | `<config_dir>/workspace-sync.json` | Local plaintext mirror of synced workspace settings (`terminal`, `snapshots`, `notes`, `connection-defaults`, `device-library`, `sidebar`, `app-theme`, `app-accent`, `ui-appearance`, `keywords`, `updates`, `shortcuts`, `custom-schemes`, `commands`, `command-dock`, `button-bar`, `command-history`); hydrated into `localStorage` on startup and never uploaded in plaintext |
@@ -169,6 +170,8 @@ The following functions are registered via `invoke_handler!` in `src-tauri/src/m
 | `diagnostics::diagnostic_log` | Log diagnostic events |
 | `diagnostics::reveal_diagnostic_log` | Reveal logged diagnostics |
 | `diagnostics::log_ui_error` | Log UI errors |
+| `diagnostics::set_debug_logging` | Enable or disable Debug mode and return the log info |
+| `diagnostics::log_ui_debug` | Forward a front-end DEBUG record when Debug mode is on |
 | `updates::check_for_update` | Check for newer release |
 | `updates::open_release_page` | Open release page in browser |
 | `updates::open_issue_page` | Open issue tracker page |

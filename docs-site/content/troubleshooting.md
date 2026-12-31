@@ -55,6 +55,8 @@ This page covers practical fixes for common issues in Sungrazer SSH. All fixes a
 
 - The application log is at `logs/sungrazer.log` inside the app data directory. On first run, the directory is created automatically. The log rotates by size (1 MB per file, 5 archives kept). Credential-shaped values (`password=`, `passphrase:`, `secret=`, `token=`) are replaced with `[redacted]`. To reveal the log folder, use **Settings → Diagnostics → Reveal in file manager**, or run `sungrazer-ssh` with the Diagnostics window open.
 - Diagnostic records capture startup, connection attempts with host/user names, negotiated algorithms, update outcomes, and errors, plus front-end errors forwarded as one-line messages. They never record key material or terminal output. Values assigned to credential markers are replaced with `[redacted]`.
+- **Debug mode** in **Settings → Diagnostics** is off by default and adds detailed DEBUG records to the same log while you troubleshoot: connection setup, the host-key trial, authentication prompt handling, saved-login lookups by id, sync stages and record counts, and update check details. The choice is stored on this computer (`logs/diagnostics.json`) and is not synced. DEBUG records go through the same redaction, single-line, and length limits, so credential-shaped values stay redacted and passwords, key material, and terminal output are never logged. Turn it off when troubleshooting is done.
+- The `SUNGRAZER_LOG` environment variable overrides the level: `debug` forces debug records without the toggle, `info`, `warn`, and `error` set the threshold, and `off` disables the log entirely.
 
 ## Updates check/install failures
 

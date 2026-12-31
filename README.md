@@ -545,6 +545,8 @@ The status bar shows how the session you are viewing is protected.
 
 ## Logging and transcripts
 
+<p align="center"><img src="docs/media/diagnostics.png" alt="The Diagnostics settings pane showing the log file path, Show in folder, and the Debug mode checkbox" width="722"></p>
+
 - **Tools → Start session log** records terminal output on demand. Select
   **Log file** in the status bar to see its path. Logs can contain commands or
   sensitive values echoed by the remote terminal.
@@ -558,6 +560,16 @@ The status bar shows how the session you are viewing is protected.
   newest records in `logs/sungrazer.log` inside the app data directory and rolls
   older ones aside. Credential-shaped values (`password=`, `passphrase:`,
   `secret=`, `token=`) are replaced with `[redacted]` before a record is written.
+- **Debug mode** in **Settings → Diagnostics** adds detailed records to the same
+  log while you troubleshoot: the connection handshake and host-key trial,
+  session options and authentication steps, saved-login lookups by id, sync
+  stages and record counts, and update check details. It is off by default and
+  stored on this computer only, never synced. DEBUG records go through the same
+  redaction and length limits as other records, so credential-shaped values stay
+  redacted and passwords, key material, and terminal output are never logged.
+  Turn it off when troubleshooting is done. Setting `SUNGRAZER_LOG=debug` forces
+  debug records without the toggle, and `SUNGRAZER_LOG=off` disables the log
+  entirely.
 
 ## Keyword highlighting and known hosts
 
@@ -707,15 +719,16 @@ applied. `workspace-sync.json` is local plaintext app data at the same trust
 level as the browser storage it mirrors; it is never uploaded in plaintext.
 
 Not synced and kept on this computer: session logs, the diagnostic log, the
-OpenSSH `known_hosts` file, saved-login references in devices and workspace
-snapshots (a snapshot's session `credentialId` is stripped before syncing and
-each computer's local snapshot binding is preserved when remote snapshots are
-applied), whether per-device logon automation is enabled, open tab and
-startup-tab (`reopen`) state, and the terminal background image (up to 1.5 MB,
-while each synced workspace asset is capped at 384 KiB). Synced Command Dock
-entries can carry Run Script, Launch Application, or Credentials references,
-but they remain operator-initiated actions and never run automatically, and
-settings arriving from another computer cannot arm logon automation.
+diagnostic Debug mode choice, the OpenSSH `known_hosts` file, saved-login
+references in devices and workspace snapshots (a snapshot's session
+`credentialId` is stripped before syncing and each computer's local snapshot
+binding is preserved when remote snapshots are applied), whether per-device
+logon automation is enabled, open tab and startup-tab (`reopen`) state, and the
+terminal background image (up to 1.5 MB, while each synced workspace asset is
+capped at 384 KiB). Synced Command Dock entries can carry Run Script, Launch
+Application, or Credentials references, but they remain operator-initiated
+actions and never run automatically, and settings arriving from another
+computer cannot arm logon automation.
 **Disconnect** stops syncing on that computer and removes its sync key while
 keeping the local device library, saved logins, and workspace settings. Losing
 both the passphrase and the recovery code is unrecoverable; no key is stored

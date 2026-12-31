@@ -100,7 +100,9 @@ Sungrazer SSH uses in-place, signed updates:
 
 ## Log redaction of credential-shaped values
 
-The diagnostic log (`logs/sungrazer.log`) redacts credential-shaped values before writing. The marker list is: `password`, `passphrase`, `secret`, `token` (case-insensitive). Any assignment like `password=demo-one` or `passphrase: two words` is replaced with `[redacted]` (`src-tauri/src/diagnostics.rs:272-324`, SECURITY.md:32). The log also caps records at 4000 characters, replaces control characters with spaces, and keeps only the newest five rotated archives.
+The diagnostic log (`logs/sungrazer.log`) redacts credential-shaped values before writing. The marker list is: `password`, `passphrase`, `secret`, `token` (case-insensitive). Any assignment like `password=demo-one` or `passphrase: two words` is replaced with `[redacted]` (`src-tauri/src/diagnostics.rs:362-417`, SECURITY.md:22). The log also caps records at 4000 characters, replaces control characters with spaces, and keeps only the newest five rotated archives.
+
+**Debug mode** (Settings → Diagnostics) is opt-in per installation and stored in `logs/diagnostics.json`, never synced. It adds detailed DEBUG records — connection setup and host-key trial, authentication prompts, saved-login lookups by id, sync stages and counts, and update checks — through the same redaction, single-line, 4,000-character cap, and control-character handling as every other record. Debug records never include passwords, key material, or terminal output, and `SUNGRAZER_LOG=off` still disables the log.
 
 ## Transcript temp-file lifecycle
 
