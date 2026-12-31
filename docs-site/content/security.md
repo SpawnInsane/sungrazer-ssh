@@ -94,7 +94,9 @@ When a post-quantum hybrid key exchange is negotiated, the status bar badge turn
 
 Amber legacy warnings (CBC, 3DES, RC4, MD5, SHA-1, legacy key exchange, `ssh-rsa`, `ssh-dss`) are separate from migration guidance for classical key exchange and authentication. Other classical algorithms receive a generic migration advisory, the tooltip adds a NIST deprecation advisory for standalone Ed25519 and P-256 host signatures (including certificate and security-key variants) and P-256 ECDH but not hybrids, P-384, P-521, RSA-SHA2, ML-DSA, or ML-KEM; unknown algorithms are marked unverified. See the [NIST Crypto Transitions project](https://csrc.nist.gov/projects/crypto-transitions). These advisories are guidance, not a compliance claim.
 
-**What the app controls**: the per-device key exchange policy. **What the app does not control**: the actual cipher or key exchange negotiated — that is decided by the system OpenSSH client based on its own build and the server's offerings.
+**What the app controls**: the per-device key exchange policy, and an optional process-wide `SUNGRAZER_SSH_POLICY=require-mlkem` launch policy for the final SSH/SFTP destination (not jump hosts, host signatures, or user authentication). **What the app does not control**: the actual cipher or key exchange negotiated — that is decided by the system OpenSSH client based on its own build and the server's offerings.
+
+See [Cryptographic inventory and migration](crypto-transition.md) for the exact algorithm registry, OS matrix, data-at-rest inventory, and the opt-in compile-time `SUNGRAZER_UPDATE_MLDSA65_PUBLIC_KEY` update bridge.
 
 ## Keyword highlighting and regular-expression safety
 
@@ -108,6 +110,7 @@ Sungrazer SSH uses in-place, signed updates:
 - Each release publishes a signed `latest.json` manifest alongside the installer assets. The update flow downloads and verifies the manifest before downloading the installer.
 - In-place updates require **explicit operator confirmation** in the updates dialog. After confirmation, the signed installer is downloaded over HTTPS and verified against the compiled public key; execution aborts on any signature mismatch.
 - The updater private key exists only as a release secret, never in the repository or frontend.
+- **Optional ML-DSA-65 bridge:** a build compiled with `SUNGRAZER_UPDATE_MLDSA65_PUBLIC_KEY` also requires an ML-DSA-65 signature in a sibling `latest-v2.json` alongside the existing Tauri minisign check, and fails closed if the v2 manifest is missing or invalid. It is off unless set at compile time and is not part of a production rollout. See [Cryptographic inventory and migration](crypto-transition.md#compile-time-update-verification-sungrazerupdatemldsa65publickey).
 
 ## Log redaction of credential-shaped values
 

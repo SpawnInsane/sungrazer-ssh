@@ -52,6 +52,23 @@ impl SshCapabilities {
         }
     }
 
+    /// Only the client's effective ML-KEM hybrid key exchanges, in the
+    /// destination's own order. Every other family (SNTRUP, classical, or an
+    /// unknown name) is excluded.
+    pub fn mlkem_hybrid_only(&self) -> Option<String> {
+        let mut list: Vec<String> = Vec::new();
+        for name in &self.kex {
+            if is_mlkem_hybrid(name) {
+                push_unique(&mut list, name);
+            }
+        }
+        if list.is_empty() {
+            None
+        } else {
+            Some(list.join(","))
+        }
+    }
+
     /// Post-quantum methods first, then every classical method the client
     /// offers by default as a fallback. The fallbacks come from the client's
     /// own effective defaults (`ssh -G`), not `ssh -Q kex`, which also lists
@@ -317,6 +334,36 @@ fn config_list(config: &str, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Enterprise SSH key-exchange policy selected by `SUNGRAZER_SSH_POLICY`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SshPolicy {
+    /// No enterprise restriction; each device keeps its own key exchange choice.
+    #[default]
+    Default,
+    /// Only exact registry ML-KEM hybrid key exchanges may be used.
+    RequireMlKem,
+}
+
+impl SshPolicy {
+    /// Read the policy from the process environment. An empty value is unset;
+    /// any nonempty value other than the exact supported token fails closed.
+    pub fn from_env() -> Result<Self, String> {
+        let value = std::env::var("SUNGRAZER_SSH_POLICY").ok();
+        Self::parse(value.as_deref())
+    }
+
+    fn parse(value: Option<&str>) -> Result<Self, String> {
+        match value {
+            None | Some("") => Ok(Self::Default),
+            Some("require-mlkem") => Ok(Self::RequireMlKem),
+            Some(_) => Err(
+                "SUNGRAZER_SSH_POLICY has an unrecognized value. Supported policy: require-mlkem."
+                    .into(),
+            ),
+        }
+    }
+}
+
 /// The shared exact-name algorithm registry. Unknown names stay unknown: a
 /// name is never guessed from a family substring.
 fn algorithm_family(name: &str) -> Option<&'static str> {
@@ -330,6 +377,12 @@ fn algorithm_family(name: &str) -> Option<&'static str> {
 /// Hybrid key agreement that combines a post-quantum KEM with a classical one.
 pub fn is_post_quantum_kex(name: &str) -> bool {
     matches!(algorithm_family(name), Some("ML-KEM" | "SNTRUP"))
+}
+
+/// An exact registry ML-KEM hybrid key exchange. Unknown names, SNTRUP, and
+/// classical algorithms are not accepted.
+pub fn is_mlkem_hybrid(name: &str) -> bool {
+    matches!(algorithm_family(name), Some("ML-KEM"))
 }
 
 /// Host key algorithms that sign with ML-DSA (FIPS 204), optionally hybridised
@@ -521,6 +574,83 @@ hostkeyalgorithms ssh-ed25519,rsa-sha2-512
         assert!(!is_post_quantum_host_key("not-ssh-mldsa44"));
         assert!(!is_post_quantum_host_key("ML-DSA"));
         assert!(!is_post_quantum_host_key(""));
+    }
+
+    #[test]
+    fn mlkem_hybrids_are_the_exact_registry_family_and_exclude_other_families() {
+        for name in [
+            "mlkem768x25519-sha256",
+            "mlkem768x25519-sha256@openssh.com",
+            "mlkem768nistp256-sha256",
+            "mlkem1024nistp384-sha384",
+        ] {
+            assert!(is_mlkem_hybrid(name), "{name}");
+        }
+        for name in [
+            "sntrup761x25519-sha512",
+            "sntrup761x25519-sha512@openssh.com",
+            "curve25519-sha256",
+            "MLKEM768X25519-SHA256",
+            "mlkem768x25519-sha256-extra",
+            "something-mlkem-ish",
+            "ssh-mldsa44",
+            "",
+        ] {
+            assert!(!is_mlkem_hybrid(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn mlkem_hybrid_only_keeps_effective_order_and_drops_every_other_family() {
+        let capabilities = SshCapabilities {
+            version: "10.0p2".into(),
+            kex: vec![
+                "sntrup761x25519-sha512".into(),
+                "mlkem1024nistp384-sha384".into(),
+                "curve25519-sha256".into(),
+                "mlkem768x25519-sha256".into(),
+                "mlkem1024nistp384-sha384".into(),
+                "mlkem768x25519-sha256-extra".into(),
+            ],
+            host_key_algorithms: Vec::new(),
+            post_quantum_kex: vec!["sntrup761x25519-sha512".into()],
+            post_quantum_host_keys: Vec::new(),
+        };
+        assert_eq!(
+            capabilities.mlkem_hybrid_only().as_deref(),
+            Some("mlkem1024nistp384-sha384,mlkem768x25519-sha256")
+        );
+        let no_mlkem = SshCapabilities {
+            kex: vec![
+                "sntrup761x25519-sha512".into(),
+                "curve25519-sha256".into(),
+            ],
+            post_quantum_kex: vec!["sntrup761x25519-sha512".into()],
+            ..SshCapabilities::default()
+        };
+        assert_eq!(no_mlkem.mlkem_hybrid_only(), None);
+    }
+
+    #[test]
+    fn ssh_policy_parsing_accepts_only_empty_or_require_mlkem() {
+        assert_eq!(SshPolicy::parse(None), Ok(SshPolicy::Default));
+        assert_eq!(SshPolicy::parse(Some("")), Ok(SshPolicy::Default));
+        assert_eq!(
+            SshPolicy::parse(Some("require-mlkem")),
+            Ok(SshPolicy::RequireMlKem)
+        );
+        for value in [
+            "Require-MLKEM",
+            "require-mlkem ",
+            " require-mlkem",
+            " ",
+            "fips",
+            "mlkem",
+        ] {
+            let error = SshPolicy::parse(Some(value)).unwrap_err();
+            assert!(error.contains("SUNGRAZER_SSH_POLICY"), "{error}");
+            assert!(error.contains("require-mlkem"), "{error}");
+        }
     }
 
     #[cfg(unix)]
