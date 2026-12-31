@@ -117,6 +117,17 @@ Printed transcripts are written to a **private file in the app's own cache direc
 - **Terminal output**: On SSH and SFTP, the badge reports the negotiated cipher and MAC; however, the terminal display itself is not redacted. On Telnet, raw TCP, and serial consoles, the badge labels the session **Unencrypted** — all data, including any credentials echoed by the remote host, crosses the network in clear text.
 - **Unencrypted transports**: Telnet, raw TCP, and serial sessions have no encryption. The status bar badge labels these **Unencrypted**.
 
+## MCP server boundary
+
+The optional MCP server (`Settings → AI agent → MCP server`) is off by default. When enabled it is a loopback-only listener bound to `127.0.0.1` (default port 47125) that speaks Streamable HTTP with plain JSON responses on `POST /mcp`, and it is stateless.
+
+- **Authentication:** every request must send `Authorization: Bearer <token>`, compared in constant time. The bearer token is random 64 hex held in the OS credential store under the service `dev.sungrazer.ssh.mcp` (account `token`) and is never returned to the web view. The HTTP client configuration that includes the token is assembled and copied to the clipboard in Rust, so the token never enters the web view.
+- **Request checks:** requests carrying an `Origin` header or a mismatched `Host` are rejected. Request bodies are capped at 64 KiB.
+- **Exposure:** only the open SSH session terminal tools are exposed (`list_sessions`, `read_terminal`, `device_identity`, and `run_command`). No provider keys, prompts, instructions, conversations, saved logins, or terminal transcripts beyond `read_terminal` output are exposed, and no model provider is required for MCP tools.
+- **Policy and approvals:** `run_command` goes through the same Rust `agent.md` policy and approval registry as the in-app agent. A pending synced policy blocks it; a missing or invalid `agent.md`, or one that does not list `run_command` in `tools`, blocks it; `deny` and unmatched refusals follow the autonomy mode. Approval requests appear in the agent dock as MCP approval cards, and a 120 s timeout, a cancel, or a closed session fails closed as deny. **Allow for this run** shares the in-memory per-session allowance with the in-app agent. MCP approval events flow only from the backend to the web view.
+- **Diagnostics:** record lifecycle outcomes only — never tokens, commands, or terminal output.
+- **Stdio bridge:** `sungrazer-ssh --mcp` reads the same saved configuration and the token from the credential store and proxies stdio JSON-RPC to the running loopback server; it exposes nothing when the server is not enabled.
+
 ## CSP / Tauri capabilities
 
 The app enforces a restrictive Content Security Policy (`tauri.conf.json:app.security.csp`):

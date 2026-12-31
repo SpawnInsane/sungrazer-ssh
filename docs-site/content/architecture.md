@@ -39,7 +39,8 @@ Terminal output is captured in a background thread (`ssh-output`), chunked into 
 | File | Responsibility |
 |---|---|
 | `src-tauri/src/main.rs` | App bootstrap, Tauri builder, `setup` (diagnostics, legacy adoption, profiles, vault), `invoke_handler!` registration |
-| `src-tauri/src/cli.rs` | Headless CLI (`--list-sessions`, `--export`, `--import`, `--help`, `--version`), `config_dir()`, `run_from_args()` |
+| `src-tauri/src/cli.rs` | Headless CLI (`--list-sessions`, `--export`, `--import`, `--mcp`, `--help`, `--version`), `config_dir()`, `run_from_args()` |
+| `src-tauri/src/mcp.rs` | Optional loopback MCP server (Streamable HTTP on `127.0.0.1`, bearer token, agent terminal tools) plus the `--mcp` stdio bridge target; `mcp.json` holds `{version, enabled, port}` only, and the token lives in the OS credential store under `dev.sungrazer.ssh.mcp` |
 | `src-tauri/src/ssh.rs` | Core session logic: `Endpoint`, `validate_endpoint`, `start_session`, `start_network_session`, `start_serial_session`, `spawn_pty`, `classify_host_key_trial`, `send_output`, `DebugStream` |
 | `src-tauri/src/askpass.rs` | Local token-auth helper: binds `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE=force`, token-based password prompt over TCP (`SUNGRAZER_ASKPASS_PORT`) |
 | `src-tauri/src/vault.rs` | Shared credential vault: `Vault::new(dir)`, `read/resolve/import_login/save/remove/prune`, legacy service `com.spawninsane.sungrazer-ssh.vault` |
@@ -83,6 +84,7 @@ Terminal output is captured in a background thread (`ssh-output`), chunked into 
 | Diagnostic log | `<config_dir>/logs/sungrazer.log` (`CURRENT_FILE`) | Size-rotated (1 MB limit, 5 archives) app log |
 | Debug mode preference | `<config_dir>/logs/diagnostics.json` | Per-installation `{ "debug": true\|false }` choice; never synced |
 | Session logs | `<config_dir>/logs/` (via `app_log_dir()`) | `sungrazer-ssh-session-{YYYYMMDD-HHMMSS}.log` or `sungrazer-ssh-{host}-{YYYYMMDD-HHMMSS}.log` |
+| MCP config | `<config_dir>/mcp.json` | Optional loopback MCP server settings: `{version, enabled, port}` only; the random 64-hex bearer token lives in the OS credential store under `dev.sungrazer.ssh.mcp` |
 | Vault | `<config_dir>/credentials.json` | `Vault.file = directory.join("credentials.json")`; service `dev.sungrazer.ssh.vault` |
 | Workspace sync store | `<config_dir>/workspace-sync.json` | Local plaintext mirror of synced workspace settings (`terminal`, `snapshots`, `notes`, `connection-defaults`, `device-library`, `sidebar`, `app-theme`, `app-accent`, `ui-appearance`, `keywords`, `updates`, `shortcuts`, `custom-schemes`, `commands`, `command-dock`, `button-bar`, `command-history`); hydrated into `localStorage` on startup and never uploaded in plaintext |
 | Sync backups / conflicts | `<config_dir>/sync/backups/`, `<config_dir>/sync/conflicts/` | Pre-apply copies of `profiles.json`, `credentials.json`, `workspace-sync.json`, `agent.json`, `agent.md`, and `agent.pending.md` (ten kept); losing local edits archived encrypted under the sync key (fifty kept) |

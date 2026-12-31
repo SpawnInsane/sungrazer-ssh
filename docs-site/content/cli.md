@@ -17,6 +17,7 @@ The `sungrazer-ssh` binary operates headlessly on the same device library the de
 | `sungrazer-ssh --list-sessions` | Print saved devices. Exits after listing. |
 | `sungrazer-ssh --export FILE [--include PATTERN] [--exclude PATTERN]` | Write JSON backup of saved devices to `FILE`. Never includes saved logins, vault references, or AI agent settings. |
 | `sungrazer-ssh --import FILE` | Read devices from a version-1 JSON backup into the library. Does **not** import saved logins or AI agent settings; version-2 and version-3 backups are rejected with a message to use the desktop app. |
+| `sungrazer-ssh --mcp` | Run the headless stdio MCP bridge to the running desktop app's loopback MCP server. |
 | `sungrazer-ssh --help` | Show usage text. |
 | `sungrazer-ssh --version` | Show the app version. |
 
@@ -29,6 +30,7 @@ The `sungrazer-ssh` binary operates headlessly on the same device library the de
 | `--include PATTERN` | Export only matching devices (repeatable). Effective only with `--export`. Pattern matches device name, folder, or `folder/name`; supports `*` and `?`. |
 | `--exclude PATTERN` | Leave out matching devices (repeatable). Effective only with `--export`. |
 | `--import FILE` | Import devices from a version-1 backup. Does not restore saved logins or AI agent settings; version-2 and version-3 backups must be imported in the desktop app. |
+| `--mcp` | Run a headless stdio MCP bridge that proxies newline-delimited JSON-RPC to the running desktop app's loopback MCP server. Requires the MCP server to be enabled in the app; exits with a clear error otherwise. |
 | `--help` / `--version` | Display help or version. |
 
 Filter patterns match a device name, folder path, or `folder/name` and support `*` (any sequence) and `?` (single character). Patterns must be 1–120 characters long. Empty patterns or patterns exceeding 120 characters are rejected.
@@ -47,6 +49,21 @@ sungrazer-ssh --export core-backup.json --include '*core*'
 
 # Import a previously exported backup (devices only, logins not restored)
 sungrazer-ssh --import backup.json
+
+# Bridge a stdio MCP client to the running desktop app
+sungrazer-ssh --mcp
+```
+
+## MCP stdio bridge (`--mcp`)
+
+`sungrazer-ssh --mcp` runs a headless Model Context Protocol stdio bridge. It reads the app's saved MCP configuration and the bearer token from the operating system credential store (service `dev.sungrazer.ssh.mcp`) and proxies newline-delimited JSON-RPC between standard input/output and the desktop app's loopback MCP server (`http://127.0.0.1:<port>/mcp`).
+
+The desktop app must be running with **Settings → AI agent → MCP server** enabled. If the app is not running or the MCP server is not enabled, the bridge exits with a clear error and a non-zero exit code. The bridge starts no server of its own and exposes no tools without the running app.
+
+Client entry for a stdio MCP client:
+
+```json
+{"mcpServers":{"sungrazer-ssh":{"command":"sungrazer-ssh","args":["--mcp"]}}}
 ```
 
 ## `SUNGRAZER_SSH_CONFIG_DIR` environment variable
@@ -112,7 +129,7 @@ sungrazer-ssh --import backup.json
 | Code | Meaning |
 |---|---|
 | `0` | Command completed successfully; output written to stdout. |
-| `1` | Runtime error (missing config directory, import/export failure). |
+| `1` | Runtime error (missing config directory, import/export failure, or `--mcp` unable to reach the running app's MCP server). |
 | `2` | Bad arguments (unknown flag, conflicting switches). |
 
 Exit-code behavior is implemented in `run_from_args` (`src-tauri/src/cli.rs:252-292`): parse errors print `usage()` to stderr and return `2`; directory resolution errors return `1`; successful commands print to stdout and return `0`.

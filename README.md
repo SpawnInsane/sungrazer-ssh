@@ -894,6 +894,41 @@ never appear in a plain backup.
   replaces; skipping the passphrase imports devices only and leaves local
   agent settings and keys untouched.
 
+### MCP server
+
+An optional Model Context Protocol (MCP) server lets an external AI agent
+harness — any MCP client — use the app's terminal tools on the SSH sessions you
+have open. It is off by default. Enable it in **Settings → AI agent** under
+**MCP server**, set the port (default `47125`), and select **Save MCP
+settings**. The status line shows the loopback URL `http://127.0.0.1:<port>/mcp`;
+**Copy HTTP client config** and **Copy stdio client config** put a ready client
+entry on the clipboard, and **Regenerate token** issues a new bearer token. The
+server listens only on `127.0.0.1` and every request needs `Authorization:
+Bearer <token>`. The random 64-hex token lives in the operating system
+credential store under the service `dev.sungrazer.ssh.mcp` and is never shown in
+the window.
+
+The server exposes four tools: `list_sessions` lists open SSH sessions with
+their id, name, and detected platform identity; `read_terminal` returns recent
+ANSI-stripped output (lines 1–400, default 120, capped at 16 KiB);
+`device_identity` reports the detected platform, version, confidence, and
+method; and `run_command` types a command into an open session with a 5–120 s
+timeout (default 20 s). Every `run_command` goes through the same `agent.md`
+policy as the in-app agent: a pending synced policy blocks it, a missing or
+invalid `agent.md` or one that does not list `run_command` blocks it, and
+`deny` and unmatched refusals follow the autonomy mode. Commands that need your
+decision appear as approval cards in the agent dock (**Run once**, **Allow for
+this run**, **Deny**, 120 s timeout), and **Allow for this run** shares the same
+in-memory per-session allowance as the in-app agent.
+
+MCP tools need no model provider profile; the external harness brings its own
+model. For a client that only speaks stdio, `sungrazer-ssh --mcp` runs a
+headless bridge that reads the saved config and token from the credential store
+and proxies newline-delimited JSON-RPC to the running loopback server; the
+desktop app must be running with the MCP server enabled. See the
+[AI agent guide](https://docs.sungrazer.dev/agent) for client configuration
+examples, the tool table, and the security notes.
+
 ## Legacy host keys
 
 Some older network devices present only an RSA host key signed with SHA-1
@@ -966,6 +1001,7 @@ device library:
 sungrazer-ssh --list-sessions
 sungrazer-ssh --export devices.json --include 'Lab/*' --exclude '*scratch*'
 sungrazer-ssh --import devices.json
+sungrazer-ssh --mcp
 ```
 
 | Switch | Purpose |
@@ -975,8 +1011,11 @@ sungrazer-ssh --import devices.json
 | `--import FILE` | Read devices from a JSON backup into the library. |
 | `--include PATTERN` | Export only matching devices; repeatable, `--export` only. |
 | `--exclude PATTERN` | Leave out matching devices; repeatable, `--export` only. |
+| `--mcp` | Run the headless stdio MCP bridge to the running desktop app's loopback MCP server. |
 
 Filters match a device name, folder, or `folder/name` and support `*` and `?`.
+The `--mcp` bridge requires the desktop app to be running with the MCP server
+enabled in **Settings → AI agent**; otherwise it exits with a clear error.
 The command-line `--export` never includes passwords or local vault references;
 use the desktop export dialog to include saved logins protected by a passphrase.
 `--import` reads the devices from a version-1 backup and does not import saved

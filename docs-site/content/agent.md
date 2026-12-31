@@ -1,6 +1,6 @@
 ---
 title: AI agent
-description: Configure model provider profiles, write the agent.md instructions and policy file, use the agent dock to read terminal output and run policy-checked commands with approval cards, and optionally include agent settings in sync and encrypted backups.
+description: Configure model provider profiles, write the agent.md instructions and policy file, use the agent dock to read terminal output and run policy-checked commands with approval cards, optionally expose the terminal tools to external harnesses over a loopback MCP server, and optionally include agent settings in sync and encrypted backups.
 order: 36
 section: Guide
 ---
@@ -172,10 +172,75 @@ A synced `agent.md` policy block never arms itself. The policy block is the fron
 
 Importing a version-3 backup in the desktop app asks for the passphrase once. Before anything agent-related is applied it shows a confirmation naming what will be restored and which local agent configuration it replaces; restored keys go straight to the credential store and are never displayed. Skipping the passphrase imports devices only and leaves local agent settings and keys untouched. Older readers — the command-line `--import` path and earlier app builds — reject a version-3 backup with a clear message instead of dropping the data.
 
+## MCP server
+
+Sungrazer SSH can optionally expose a loopback [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server so an external AI agent harness — any MCP client — can use the app's terminal tools on the SSH sessions the operator has open. It is off by default and needs no configured provider profile: the external harness brings its own model.
+
+### Enabling
+
+Open **Settings → AI agent → MCP server** and tick the checkbox, set the port (default `47125`), and select **Save MCP settings**. The status line shows the loopback URL `http://127.0.0.1:<port>/mcp` once the server is listening. **Copy HTTP client config** and **Copy stdio client config** put a ready client entry on the clipboard, and **Regenerate token** issues a new bearer token.
+
+The random 64-hex token lives in the operating system credential store under the service `dev.sungrazer.ssh.mcp` (account `token`) and is never returned to the web view; the HTTP client snippet that contains it is assembled and copied to the clipboard from Rust.
+
+### Client configuration
+
+An HTTP client entry copied from the settings pane has this shape, with the token the app copied to your clipboard in place of `<token>`:
+
+```json
+{
+  "mcpServers": {
+    "sungrazer-ssh": {
+      "type": "http",
+      "url": "http://127.0.0.1:47125/mcp",
+      "headers": {
+        "Authorization": "Bearer <token>"
+      }
+    }
+  }
+}
+```
+
+A client that only speaks stdio uses the `sungrazer-ssh` binary as a bridge:
+
+```json
+{"mcpServers":{"sungrazer-ssh":{"command":"sungrazer-ssh","args":["--mcp"]}}}
+```
+
+`sungrazer-ssh --mcp` runs a headless stdio MCP bridge. It reads the app's saved config and the token from the credential store and proxies newline-delimited JSON-RPC messages to the running loopback server. The desktop app must be running with the MCP server enabled; otherwise the bridge exits with a clear error. See the [command-line reference](cli.md) for `--mcp`.
+
+### Tools
+
+The server exposes four tools over the open SSH sessions and offers no others.
+
+| Tool | Arguments | Behaviour |
+| --- | --- | --- |
+| `list_sessions` | none | Lists the open SSH sessions: id, name, and detected platform identity. |
+| `read_terminal` | session id; `lines` (1–400, default 120) | Returns recent output from that session, ANSI-stripped, capped at 16 KiB. |
+| `device_identity` | session id | Returns the detected platform, version, confidence, and detection method. |
+| `run_command` | session id; `command` (1–4,096 bytes, no control characters); optional `timeout_s` (5–120, default 20) | Evaluated against the `agent.md` policy in Rust, then typed into the open session with its output captured. |
+
+### Policy and approvals
+
+`run_command` goes through the same Rust `agent.md` policy as the in-app agent. A synced policy that is pending review blocks it, as does a missing or invalid `agent.md` or one whose `tools` list does not name `run_command`. A command matching any `deny` pattern is refused, and `deny` and unmatched refusals follow the autonomy mode exactly as in the [autonomy table](#autonomy-modes). `ask` matches, and unmatched commands in `confirm` mode, create an approval request that is surfaced in the app's agent dock as an **MCP approval card** showing the exact command and session, with **Run once**, **Allow for this run**, and **Deny**. The request times out after 120 s; a timeout, a cancel, or a closed session counts as deny. **Allow for this run** reuses the in-memory per-session allowance shared with the in-app agent, with the same lifetime: it is cleared when `agent.md` is saved or reloaded, the active provider changes, the session closes, or the app exits.
+
+### Security notes
+
+- The server is off by default and binds only to `127.0.0.1`.
+- Every request needs `Authorization: Bearer <token>`, compared in constant time. The token is random 64-hex and stored in the OS credential store under `dev.sungrazer.ssh.mcp`; it is never shown in the web view.
+- Requests carrying an `Origin` header or a mismatched `Host` are rejected. Request bodies are capped at 64 KiB. The server is stateless and returns plain JSON responses on `POST /mcp`.
+- Only the four terminal tools are exposed. No prompts, instructions, provider keys, saved logins, conversations, or terminal transcripts beyond `read_terminal` output are exposed, and no model provider profile is needed for MCP tools.
+- MCP approval events flow only from the backend to the web view, and diagnostics log lifecycle events only — never tokens, commands, or terminal output.
+
+### Limitations
+
+- MCP exposes SSH terminal tools only; SFTP, Telnet, raw TCP, serial, local shell, and session management are not available through it.
+- There is no in-app agent chat or prompt tool over MCP; the external harness supplies the model and conversation.
+- The stdio bridge needs the desktop app running with the MCP server enabled.
+
 ## What this version does not do
 
-- The agent cannot execute programs on this computer, write files, edit the device library or settings, or act on a session other than the one it is attached to; `run_command` types only into the attached open SSH session.
-- Only an open SSH session can be attached. Local shell, serial, Telnet, and raw TCP sessions are not offered, and the agent cannot list sessions.
+- The in-app agent cannot execute programs on this computer, write files, edit the device library or settings, or act on a session other than the one it is attached to; `run_command` types only into the attached open SSH session.
+- Only an open SSH session can be attached to the in-app agent. Local shell, serial, Telnet, and raw TCP sessions are not offered, and the in-app agent cannot list sessions; the MCP server's `list_sessions` tool can list open SSH sessions for an external harness.
 - Agent settings (`agent.json`, `agent.md`, and API keys) travel only when you opt in to the separate, default-off checkboxes in Sync settings or Export devices; otherwise they stay on this computer. Conversations never travel.
 - Conversations and terminal output reads stay in memory only; there is no saved conversation history.
 
