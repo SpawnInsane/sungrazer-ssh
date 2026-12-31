@@ -295,7 +295,20 @@ fn matches_token(presented: &[u8; TOKEN_SIZE], expected: &[u8]) -> bool {
 }
 
 fn matches_prompt(prompt: &str, expected: &str, has_hint: bool) -> bool {
-    !has_hint && prompt.trim_end() == expected
+    if has_hint {
+        return false;
+    }
+    let prompt = prompt.trim_end();
+    prompt == expected
+        || pam_password_prompt(expected).is_some_and(|pam| prompt == pam)
+}
+
+/// The OpenSSH keyboard-interactive form of the direct account password
+/// prompt: OpenSSH prefixes the server's PAM prompt with `(user@host) `.
+fn pam_password_prompt(expected: &str) -> Option<String> {
+    let subject = expected.strip_suffix("'s password:")?;
+    let (user, host) = subject.rsplit_once('@')?;
+    Some(format!("({user}@{host}) Password:"))
 }
 
 /// The exact OpenSSH direct password prompt for `user` at `host`.
@@ -304,7 +317,9 @@ fn expected_password_prompt(user: &str, host: &str) -> String {
 }
 
 /// Whether an askpass prompt is OpenSSH's direct password prompt for this
-/// connection (no hint and the exact `user@host's password:` wording).
+/// connection: the exact `user@host's password:` wording, or the exact
+/// `(user@host) Password:` form OpenSSH uses for PAM keyboard-interactive,
+/// with no hint. Arbitrary keyboard-interactive prompts never match.
 pub(crate) fn is_direct_password_prompt(prompt: &str, hint: u8, user: &str, host: &str) -> bool {
     matches_prompt(prompt, &expected_password_prompt(user, host), hint != 0)
 }
@@ -563,6 +578,72 @@ mod tests {
     }
 
     #[test]
+    fn broker_clears_a_rejected_remembered_password_for_the_pam_prompt() {
+        let prompts = crate::session_login::LoginPrompts::default();
+        let memory = Uuid::new_v4();
+        let remembered = format!("synthetic-{}", Uuid::new_v4().simple());
+        let typed = format!("synthetic-{}", Uuid::new_v4().simple());
+        prompts.session(memory).record(true, &remembered, true);
+        let emitted = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let emitter_prompts = prompts.clone();
+        let emitter_log = Arc::clone(&emitted);
+        let answer_typed = typed.clone();
+        let answer: PromptAnswer = crate::session_login::terminal_prompt_answer_with(
+            prompts.clone(),
+            memory,
+            "core.example".to_owned(),
+            "operator".to_owned(),
+            None,
+            true,
+            move |request| {
+                let Ok(id) = Uuid::parse_str(&request.id) else {
+                    return false;
+                };
+                let Some(sender) = emitter_prompts.take_pending(id) else {
+                    return false;
+                };
+                emitter_log.lock().unwrap().push(request.prompt.clone());
+                sender
+                    .send(crate::session_login::PromptReply {
+                        answer: Some(answer_typed.clone()),
+                        remember: false,
+                    })
+                    .is_ok()
+            },
+        );
+        let expected = "operator@core.example's password:";
+        let pam = "(operator@core.example) Password:";
+        let token = "e".repeat(TOKEN_SIZE);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancelled);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                serve(
+                    listener,
+                    Zeroizing::new(token.clone()),
+                    Zeroizing::new(String::new()),
+                    expected,
+                    stop.as_ref(),
+                    Arc::new(|_: &str, _: Duration| false),
+                    Some(answer),
+                );
+            });
+            // The exact PAM form of the same connection reuses the remembered
+            // password on its first request without emitting a dialog.
+            assert_eq!(request(address, &token, pam, 0), remembered);
+            assert!(emitted.lock().unwrap().is_empty());
+            // OpenSSH asking the PAM prompt again means it was rejected: the
+            // remembered password is cleared and the operator is prompted.
+            assert_eq!(request(address, &token, pam, 0), typed);
+            assert_eq!(emitted.lock().unwrap().as_slice(), &[pam.to_owned()]);
+            cancelled.store(true, Ordering::Relaxed);
+        });
+    }
+
+    #[test]
     fn only_the_expected_direct_password_prompt_matches() {
         let expected = "operator@core.example's password:";
         assert!(matches_prompt(
@@ -622,5 +703,110 @@ mod tests {
             "operator",
             "core.example"
         ));
+    }
+
+    #[test]
+    fn only_the_exact_pam_password_prompt_matches_the_direct_account_login() {
+        assert!(is_direct_password_prompt(
+            "(operator@core.example) Password: ",
+            0,
+            "operator",
+            "Core.Example"
+        ));
+        assert!(is_direct_password_prompt(
+            "(operator@core.example) Password:",
+            0,
+            "operator",
+            "core.example"
+        ));
+        // A bare or differently worded keyboard-interactive prompt is not the
+        // direct account password prompt.
+        assert!(!is_direct_password_prompt(
+            "Password:",
+            0,
+            "operator",
+            "core.example"
+        ));
+        assert!(!is_direct_password_prompt(
+            "(operator@core.example) Password",
+            0,
+            "operator",
+            "core.example"
+        ));
+        assert!(!is_direct_password_prompt(
+            "(operator@core.example) Password for operator@core.example:",
+            0,
+            "operator",
+            "core.example"
+        ));
+        assert!(!is_direct_password_prompt(
+            "(operator@core.example) Verification code:",
+            0,
+            "operator",
+            "core.example"
+        ));
+        assert!(!is_direct_password_prompt(
+            "(operator@other.example) Password:",
+            0,
+            "operator",
+            "core.example"
+        ));
+        // Echo and confirmation hints never count as the account password.
+        assert!(!is_direct_password_prompt(
+            "(operator@core.example) Password:",
+            2,
+            "operator",
+            "core.example"
+        ));
+        assert!(!is_direct_password_prompt(
+            "(operator@core.example) Password:",
+            1,
+            "operator",
+            "core.example"
+        ));
+    }
+
+    #[test]
+    fn broker_answers_the_exact_pam_password_prompt_and_refuses_other_challenges() {
+        let expected = "operator@core.example's password:";
+        let token = "d".repeat(TOKEN_SIZE);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancelled);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                serve(
+                    listener,
+                    Zeroizing::new(token.clone()),
+                    Zeroizing::new("saved-secret".to_owned()),
+                    expected,
+                    stop.as_ref(),
+                    Arc::new(|_: &str, _: Duration| false),
+                    None,
+                );
+            });
+            // An arbitrary keyboard-interactive challenge gets no secret.
+            assert_eq!(
+                request(
+                    address,
+                    &token,
+                    "(operator@core.example) Verification code:",
+                    0
+                ),
+                ""
+            );
+            assert_eq!(
+                request(address, &token, "Password:", 0),
+                ""
+            );
+            // Only the exact OpenSSH PAM password prompt gets the saved login.
+            assert_eq!(
+                request(address, &token, "(operator@core.example) Password:", 0),
+                "saved-secret"
+            );
+            cancelled.store(true, Ordering::Relaxed);
+        });
     }
 }

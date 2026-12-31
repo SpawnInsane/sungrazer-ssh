@@ -474,7 +474,7 @@
           <pre id="session-login-prompt"></pre>
           <label><span id="session-login-input-label">Password</span><input id="session-login-input" type="password" maxlength="1023" autocomplete="off" spellcheck="false" aria-label="Password"></label>
           <label class="checkbox-line" id="session-login-remember-field" hidden><input type="checkbox" id="session-login-remember"> Remember for this session</label>
-          <label class="checkbox-line" id="session-login-save-field" hidden><input type="checkbox" id="session-login-save"> Save to Saved logins</label>
+          <label class="checkbox-line" id="session-login-save-field" hidden><input type="checkbox" id="session-login-save"> <span id="session-login-save-label">Save to Saved logins</span></label>
           <p class="hint" id="session-login-hint"></p>
           <p class="form-error" id="session-login-error" role="alert" hidden></p>
         </div>
@@ -868,7 +868,7 @@
             <section class="settings-pane" id="settings-pane-keywords" data-settings-pane="keywords" aria-labelledby="settings-pane-keywords-title">
               <header class="settings-pane-header">
                 <h3 id="settings-pane-keywords-title">Keyword highlighting</h3>
-                <p class="settings-pane-hint">Named keyword sets that colour matching terminal output.</p>
+                <p class="settings-pane-hint">Named keyword sets that colour matching terminal output. Globally enabled sets colour every terminal; sets a device selects apply there even when not globally enabled.</p>
               </header>
               <div class="settings-pane-body">
                 <div id="keyword-sets"></div>
@@ -877,11 +877,14 @@
                   <h3 id="keyword-editor-title">Add keyword set</h3>
                   <div class="field-row">
                     <label>Name<input id="keyword-name" maxlength="60" required autocomplete="off"></label>
-                    <label class="checkbox-line"><input type="checkbox" id="keyword-enabled" checked> Enabled</label>
+                    <label class="checkbox-line"><input type="checkbox" id="keyword-enabled" checked> Enabled globally</label>
                   </div>
+                  <label>Detection aliases (optional)<input id="keyword-detection-terms" maxlength="300" placeholder="Cisco IOS, IOS-XE, NX-OS" autocomplete="off"></label>
+                  <p>Comma-separated literal vendor or OS identifiers that select this set automatically.</p>
                   <label>Keywords<textarea id="keyword-rules" rows="6" placeholder="CPU load | #ff6b6b | bold&#10;ERROR | #ffcc00" spellcheck="false"></textarea></label>
                   <p>One keyword per line: <code>text | #rrggbb | bold | case | regex</code>. Colour and flags are optional; <code>regex</code> treats the text as a regular expression.</p>
                   <p class="form-error" id="keyword-error" role="alert" hidden></p>
+                  <label class="checkbox-line"><input type="checkbox" id="keyword-import-global"> Enable imported sets globally (otherwise they stay scoped to devices)</label>
                   <div class="inline-controls">
                     <button type="button" class="button small secondary" id="keyword-import">Import .ini file</button>
                     <input id="keyword-import-file" type="file" accept=".ini,text/plain" multiple hidden>

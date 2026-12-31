@@ -276,7 +276,12 @@ See the [device library guide](https://docs.sungrazer.dev/devices) for import fi
   forces it and `SUNGRAZER_LOG=off` disables the log.
 - **Keyword highlighting and known hosts.** **Settings → Keyword highlighting**
   keeps named sets with colour, style, case sensitivity, and regular-expression
-  rules, and imports `.ini` keyword lists; unsafe regular expressions are
+  rules. Five built-in device profiles work without importing any files.
+  For other devices, import an `.ini` list named for the vendor or operating system.
+  Remote sessions automatically match the SSH software identifier or login
+  banner against set names and detection terms, regardless of folder.
+  Right-click a device or folder and choose **Edit keywords…** only to
+  override detection. Export individual lists from Settings. Unsafe regular expressions are
   rejected before saving. **Settings → Known hosts** lists
   `~/.ssh/known_hosts` with key type and SHA-256 fingerprint, and removal
   leaves an audit comment.
@@ -335,14 +340,23 @@ the transfer trust boundary.
 - **Credentials.** Saved logins live in the operating system credential store:
   Keychain on macOS, Credential Manager on Windows, an unlocked Secret Service
   on Linux. A saved password works only for direct SSH or SFTP with an OpenSSH
-  client supporting `SSH_ASKPASS`; jump hosts, keyboard-interactive
-  authentication, and MFA still use **Connect manually** or Express connect
-  without a saved login. Manual connections ask for the account password, a
-  key passphrase, or a verification code in a **Sign in to `<host>`** dialog
-  instead of in the terminal, with **Remember for this session** (memory only,
-  tied to the tab and cleared when it closes) and, for the direct account
-  password, **Save to Saved logins** (written to the operating system
-  credential store and linked to the device). Backups omit passwords and vault
+  client supporting `SSH_ASKPASS`, and answers only the direct account password
+  prompt (`user@host's password:` or the exact `(user@host) Password:` PAM
+  prompt); jump hosts, other keyboard-interactive challenges, and MFA still
+  use **Connect manually** or Express connect without a saved login. Manual
+  connections ask for the account password, a key passphrase, or a
+  verification code in a **Sign in to `<host>`** dialog instead of in the
+  terminal. **Remember for this session** (unchecked by default, memory only,
+  tied to the tab and cleared when it closes) is offered for the direct account
+  password prompt, including the exact `(user@host) Password:` PAM form; other
+  keyboard-interactive prompts and verification codes cannot be remembered.
+  For the same direct password prompts, a saved device offers **Save password
+  for this session**, which stores the password in the operating system
+  credential store, updates that device's login, and binds its open tabs to the
+  saved login for reconnect; a one-off connection offers **Save to Saved
+  logins** and saves a login named `<username>@<host>`. If the device's login is
+  shared with other devices, saving from the session creates a separate login
+  so the others keep their password. Backups omit passwords and vault
   references unless you opt in with a passphrase.
 - **Host keys.** Unknown host keys for saved logins and manual connections are
   confirmed in the host key dialog rather than the terminal. Compare the

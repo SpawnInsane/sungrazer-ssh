@@ -47,6 +47,100 @@ export function colorRefToHex(value: number) {
   return `#${[red, green, blue].map((part) => part.toString(16).padStart(2, "0")).join("")}`;
 }
 
+function hexToColorRef(color: string) {
+  const value = Number.parseInt(color.slice(1), 16);
+  const red = (value >>> 16) & 0xff;
+  const green = (value >>> 8) & 0xff;
+  const blue = value & 0xff;
+  return ((blue << 16) | (green << 8) | red) >>> 0;
+}
+
+function hex8(value: number) {
+  return (value >>> 0).toString(16).padStart(8, "0");
+}
+
+/** A run of backslashes directly before a quote or the closing quote cannot be quoted safely. */
+function backslashRunBefore(pattern: string, index: number) {
+  let count = 0;
+  for (let at = index - 1; at >= 0 && pattern[at] === "\\"; at -= 1) count += 1;
+  return count;
+}
+
+function quotePattern(pattern: string, label: string) {
+  if (pattern.includes("\r") || pattern.includes("\n")) {
+    throw new Error(`${label} cannot contain line breaks.`);
+  }
+  if (pattern !== pattern.trim()) {
+    throw new Error(`${label} starts or ends with whitespace that the .ini format would trim.`);
+  }
+  for (let index = 0; index < pattern.length; index += 1) {
+    if (pattern[index] !== "\"") continue;
+    if (backslashRunBefore(pattern, index) % 2 === 1) {
+      throw new Error(`${label} has a backslash before a quote that the .ini escape rules cannot carry.`);
+    }
+  }
+  if (backslashRunBefore(pattern, pattern.length) % 2 === 1) {
+    throw new Error(`${label} ends with a backslash that the .ini escape rules cannot carry.`);
+  }
+  // INI quoted values carry an embedded quote by doubling it, so backslashes
+  // stay literal and cannot change where the record's quoted field ends.
+  return pattern.replace(/"/g, '""');
+}
+
+/**
+ * Writes a keyword set as a V3 `.ini` profile that {@link parseKeywordIni} reads
+ * back identically. Rules the format cannot represent exactly are refused with
+ * an error instead of being dropped or silently changed.
+ */
+export function formatKeywordIni(name: string, rules: KeywordRule[]): string {
+  if (!rules.length) throw new Error("Add at least one keyword before exporting.");
+  if (rules.length > recordLimit) throw new Error(`Export at most ${recordLimit} keywords.`);
+  if (rules.some((rule) => rule.caseSensitive) && rules.some((rule) => !rule.caseSensitive)) {
+    throw new Error("Keyword list .ini files share one Match Case setting; export case-sensitive and case-insensitive rules in separate sets.");
+  }
+  const records: string[] = [];
+  for (const [index, rule] of rules.entries()) {
+    const label = `Keyword ${index + 1}`;
+    if (!rule.pattern.trim()) throw new Error(`${label} is blank.`);
+    if (rule.pattern.length > patternLimit) {
+      throw new Error(`${label} is longer than ${patternLimit} characters.`);
+    }
+    if (!colorPattern.test(rule.color)) {
+      throw new Error(`${label} needs a #rrggbb colour to export.`);
+    }
+    if (rule.regex) {
+      if (stripRegexComments(rule.pattern) !== rule.pattern) {
+        throw new Error(`${label} uses regular-expression comments that this app strips on import.`);
+      }
+      const unsafe = regexSafetyError(rule.pattern);
+      if (unsafe) throw new Error(`${label} uses an unsafe regular expression: ${unsafe}`);
+      try {
+        new RegExp(rule.pattern);
+      } catch {
+        throw new Error(`${label} is not a valid regular expression.`);
+      }
+    }
+    const flags = (rule.regex ? 1 : 0)
+      | (rule.bold ? 2 : 0)
+      | (rule.reverse ? 4 : 0)
+      | (rule.underline ? 8 : 0)
+      | (rule.blink ? 16 : 0);
+    records.push(` "${quotePattern(rule.pattern, label)}",${hex8(hexToColorRef(rule.color))},${hex8(flags)},${hex8(flags)}`);
+  }
+  const label = clamp(clean(name), 60) || "Keyword set";
+  const text = [
+    `D:"Match Case"=${hex8(rules.every((rule) => rule.caseSensitive) ? 1 : 0)}`,
+    `D:"Regex Line Mode"=${hex8(0)}`,
+    `S:"List Name"=${label}`,
+    `Z:"Keyword List V3"=${hex8(records.length)}`,
+    ...records,
+  ].join("\r\n");
+  if (text.length > fileLimit) throw new Error("Choose a keyword list under 1 MB; export fewer or shorter keywords.");
+  return text;
+}
+
+const colorPattern = /^#[0-9a-f]{6}$/i;
+
 /** The profile's regex dialect accepts `(?#comment)` groups; JavaScript does not. */
 export function stripRegexComments(pattern: string) {
   return pattern.replace(/\(\?#[^)]*\)/g, "");

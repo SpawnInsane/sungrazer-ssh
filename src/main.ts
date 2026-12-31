@@ -9,7 +9,8 @@ import "./style.css";
 import * as desktop from "./desktop";
 import type { Endpoint, KeyExchangePolicy, McpPendingApproval, Profile, SerialOptions, SessionAuthPrompt, SessionCipher, SessionKind, SshCapabilities } from "./desktop";
 import {
-  loginAnswerError, sessionLoginHint, sessionLoginInputLabel, sessionLoginTitle, suggestedLoginName,
+  bindSavedLoginSession, loginAnswerError, sessionLoginHint, sessionLoginInputLabel, sessionLoginSaveLabel,
+  sessionLoginTitle, suggestedLoginName,
 } from "./session-login";
 import { icon, type Icon } from "./icons";
 import { bindDeviceManager } from "./device-library";
@@ -31,7 +32,8 @@ import { bindCredentialVault, savedLoginEnabled, savedLoginPickerVisible, vaultL
 import { keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
 import type { SettingsLogin } from "./settings-export";
 import type { Layout, SessionDescriptor, Snapshot, TerminalSettings } from "./workspace";
-import { createHighlighter, type Highlighter } from "./highlight";
+import { sessionHighlighter } from "./session-keywords";
+import { editKeywords } from "./keyword-chooser";
 import { bindKeywordEditor, keywords } from "./keyword-highlighting";
 import { LogonRunner, emptyLogonActions, formatExpectSend, parseExpectSend, type LogonActions } from "./logon";
 import { bindCommandWindow, type SendScope } from "./command-window";
@@ -214,7 +216,7 @@ interface Session extends SessionDescriptor {
   profileId: string | null;
   usingVault: boolean;
   loginMemory: string;
-  highlight: Highlighter;
+  highlight: ReturnType<typeof sessionHighlighter>;
   logonRunner: LogonRunner | null;
   pendingInitial: (() => void) | null;
   pasteJob: PasteJob | null;
@@ -313,8 +315,12 @@ function renderDevices() {
   savedSessions.render();
 }
 
+// Resolve live folder moves without scanning the device library on every terminal flush.
+const profileGroups = new Map<string, string>();
 function setProfiles(next: Profile[]) {
   profiles = next;
+  profileGroups.clear();
+  for (const profile of next) profileGroups.set(profile.id, profile.group);
   profileRevision++;
   libraryError = "";
 }
@@ -650,6 +656,7 @@ removeConfirm.addEventListener("click", async () => {
   removeConfirm.disabled = true;
   try {
     setProfiles(await desktop.deleteProfile(profile.id));
+    savedSessions.setKeywordChoice(`device:${profile.id}`, undefined);
     removeDialog.close();
     if (dialog.open) dialog.close();
     renderDevices();
@@ -1098,6 +1105,7 @@ function promptSessionLogin(prompt: SessionAuthPrompt): Promise<{ answer: string
   const remember = element<HTMLInputElement>("session-login-remember");
   const saveField = element("session-login-save-field");
   const save = element<HTMLInputElement>("session-login-save");
+  const saveLabel = element("session-login-save-label");
   const hint = element("session-login-hint");
   const error = element("session-login-error");
   const cancel = element<HTMLButtonElement>("session-login-cancel");
@@ -1107,7 +1115,9 @@ function promptSessionLogin(prompt: SessionAuthPrompt): Promise<{ answer: string
   const label = sessionLoginInputLabel(prompt.secret);
   inputLabel.textContent = label;
   input.setAttribute("aria-label", label);
-  hint.textContent = sessionLoginHint(prompt.rememberable, prompt.savable);
+  const savedProfile = Boolean(prompt.profileId);
+  saveLabel.textContent = sessionLoginSaveLabel(savedProfile);
+  hint.textContent = sessionLoginHint(prompt.rememberable, prompt.savable, savedProfile);
   remember.checked = false;
   save.checked = false;
   rememberField.hidden = !prompt.rememberable;
@@ -1166,13 +1176,15 @@ async function saveSessionLoginFromPrompt(prompt: SessionAuthPrompt, password: s
       password,
     });
     setProfiles(saved.profiles);
-    // A manual tab for this device can reconnect through the saved login too.
+    // A tab for this device can reconnect through the saved login too.
     if (prompt.profileId) {
+      let rebound = false;
       for (const session of sessions) {
-        if (session.profileId !== prompt.profileId || session.usingVault) continue;
-        session.usingVault = true;
-        if (session.endpoint) session.endpoint = { ...session.endpoint, credentialId: saved.credentialId };
+        if (session.removed) continue;
+        if (bindSavedLoginSession(session, prompt.profileId, saved.credentialId)) rebound = true;
       }
+      // Refresh the reconnect action and the startup-tab binding.
+      if (rebound) renderSessions();
     }
     renderDevices();
     message(`Saved to Saved logins as "${saved.name}".`);
@@ -1202,7 +1214,7 @@ async function runSessionLoginQueue(): Promise<void> {
         message("The sign-in response could not be sent. The sign-in was cancelled.");
         continue;
       }
-      if (result.save) void saveSessionLoginFromPrompt(prompt, result.answer);
+      if (result.save) await saveSessionLoginFromPrompt(prompt, result.answer);
     }
   } finally {
     sessionLoginBusy = false;
@@ -1270,16 +1282,19 @@ function openSession(
   surface.style.setProperty("--terminal-padding", `${sessionPadding(endpoint)}px`);
   pane.append(paneLabel, surface);
   panes.append(pane);
+  const profileId = endpoint && "id" in endpoint && typeof endpoint.id === "string" ? endpoint.id : null;
   const session: Session = {
     endpoint, name, originalName: name, kind, serial, pane, terminal, fit, find, webgl: null, ligatures: null, state: "starting", detail: `Starting ${sessionKinds[kind]}`,
     id: null, removed: false, inputQueue: Promise.resolve(), pendingInput: [], logging: false, logPath: null, logPending: false,
     cipher: null,
     logSettings: endpoint?.logging ?? defaultLogSettings(),
     received: new Uint8Array(), receivedTotal: 0, inputHistory: [],
-    profileId: endpoint && "id" in endpoint && typeof endpoint.id === "string" ? endpoint.id : null,
+    profileId,
     usingVault: useVault && Boolean(endpoint?.credentialId),
     loginMemory,
-    highlight: createHighlighter(() => keywords.rules()),
+    highlight: sessionHighlighter(profileId, profileGroups,
+      (id, group) => savedSessions.effectiveKeywords(id, group), choice => keywords.rules(choice),
+      kind === "local" ? undefined : () => keywords.sets),
     logonRunner: null, pendingInitial: null, pasteJob: null, decoder: new TextDecoder(),
     resizeGuard: null, resizeTimer: null, sentCols: null, sentRows: null,
   };
@@ -1343,6 +1358,7 @@ function openSession(
       session.detail = event.message;
       if (active === session) renderSessionStatus();
     } else if (event.type === "cipher") {
+      if (event.software) session.highlight.observeSoftware(event.software);
       session.cipher = event.cipher;
       if (active === session) renderSessionStatus();
     } else {
@@ -4025,6 +4041,10 @@ removeDialog.addEventListener("cancel", (event) => {
   if (removeConfirm.disabled) event.preventDefault();
 });
 const savedSessions = bindSavedSessions({
+  editKeywords(key, label) {
+    editKeywords(label, savedSessions.keywordChoice(key), keywords.sets,
+      choice => savedSessions.setKeywordChoice(key, choice));
+  },
   list: () => profiles,
   refresh: async () => { await refreshDevices(); },
   renameFolder: async (from, to) => setProfiles(await desktop.renameProfileFolder(from, to)),

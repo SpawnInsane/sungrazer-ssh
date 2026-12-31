@@ -228,14 +228,15 @@ impl Vault {
             .map(|(entries, _)| entries)
     }
 
-    /// Name of an existing credential, for a save that updates it in place.
-    fn saved_name(&self, id: Uuid) -> Result<Option<String>, String> {
+    /// Name and scope of an existing credential, for a save that updates it in
+    /// place or isolates a shared login for one device.
+    fn saved_entry(&self, id: Uuid) -> Result<Option<(String, CredentialScope)>, String> {
         let _lock = self.transaction()?;
         Ok(self
             .read()?
             .into_iter()
             .find(|entry| entry.id == id)
-            .map(|entry| entry.name))
+            .map(|entry| (entry.name, entry.scope)))
     }
 
     /// An explicit scope comes from an import, which decides from the export
@@ -963,19 +964,30 @@ fn save_session_login_with(
         .and_then(|(_, credential_id)| *credential_id);
     let existing = match saved_binding {
         Some(credential_id) => vault
-            .saved_name(credential_id)?
-            .map(|name| (credential_id, name)),
+            .saved_entry(credential_id)?
+            .map(|(name, scope)| (credential_id, name, scope)),
         None => None,
     };
+    let shared = match (existing.is_some(), saved_binding) {
+        (true, Some(credential_id)) => {
+            profiles.credential_reference_count(credential_id)? > 1
+        }
+        _ => false,
+    };
     let stale_binding = saved_binding.is_some() && existing.is_none();
-    let (update_id, source_name) = match existing {
-        Some((credential_id, existing_name)) => (Some(credential_id), existing_name),
+    let (update_id, source_name, scope) = match existing {
+        Some((credential_id, existing_name, _)) if !shared => {
+            (Some(credential_id), existing_name, None)
+        }
+        Some((_, existing_name, existing_scope)) => {
+            (None, existing_name, Some(existing_scope))
+        }
         None => {
             let fallback = match &device {
                 Some((device_name, _)) => device_name.clone(),
                 None => name.unwrap_or_default(),
             };
-            (None, fallback)
+            (None, fallback, None)
         }
     };
     let login_name = sanitize_login_name(&source_name);
@@ -987,7 +999,7 @@ fn save_session_login_with(
             username,
             password: Some(password.to_string()),
         },
-        None,
+        scope,
         None,
     )?;
     let saved_name = entries
@@ -1674,6 +1686,130 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].id, saved.credential_id);
         assert_eq!(entries[0].name, "Core");
+    }
+
+    #[test]
+    fn session_login_save_isolates_a_shared_credential_from_other_profiles() {
+        let _keyring = crate::keyring_test_lock();
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Vault::new(directory.path().to_path_buf());
+        let profiles = crate::profiles::Profiles::new(directory.path().to_path_buf());
+        let first_id = Uuid::new_v4();
+        let second_id = Uuid::new_v4();
+        for (id, name) in [(first_id, "Core"), (second_id, "Edge")] {
+            let payload = serde_json::to_vec(&serde_json::json!({
+                "id": id,
+                "name": name,
+                "group": "Lab",
+                "host": "10.0.0.1",
+                "username": "netops"
+            }))
+            .unwrap();
+            profiles.apply_sync(vec![(id, payload)], vec![]).unwrap();
+        }
+        let shared_secret = format!("synthetic-{}", Uuid::new_v4().simple());
+        let isolated_secret = format!("synthetic-{}", Uuid::new_v4().simple());
+        let shared_id = vault
+            .save(
+                None,
+                CredentialFields {
+                    name: "Shared login".into(),
+                    username: "netops".into(),
+                    password: Some(shared_secret.clone()),
+                },
+            )
+            .unwrap()[0]
+            .id;
+        profiles.attach_credential(first_id, shared_id).unwrap();
+        profiles.attach_credential(second_id, shared_id).unwrap();
+
+        let saved = save_session_login_with(
+            &vault,
+            &profiles,
+            Some(first_id),
+            None,
+            "netops".to_owned(),
+            isolated_secret.clone(),
+        )
+        .unwrap();
+
+        assert_ne!(saved.credential_id, shared_id);
+        assert_eq!(
+            profiles.login_reference(first_id).unwrap().unwrap().1,
+            Some(saved.credential_id)
+        );
+        assert_eq!(
+            profiles.login_reference(second_id).unwrap().unwrap().1,
+            Some(shared_id),
+            "the other profile keeps its original saved login"
+        );
+        assert_eq!(
+            get_password(&key(shared_id).unwrap()).unwrap().as_str(),
+            shared_secret,
+            "the shared credential's password must not be overwritten"
+        );
+        assert_eq!(
+            get_password(&key(saved.credential_id).unwrap())
+                .unwrap()
+                .as_str(),
+            isolated_secret
+        );
+        assert_eq!(vault.read().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn session_login_save_updates_a_login_owned_by_only_one_profile_in_place() {
+        let _keyring = crate::keyring_test_lock();
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Vault::new(directory.path().to_path_buf());
+        let profiles = crate::profiles::Profiles::new(directory.path().to_path_buf());
+        let profile_id = Uuid::new_v4();
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "id": profile_id,
+            "name": "Core",
+            "group": "Lab",
+            "host": "10.0.0.1",
+            "username": "netops"
+        }))
+        .unwrap();
+        profiles
+            .apply_sync(vec![(profile_id, payload)], vec![])
+            .unwrap();
+        let old_secret = format!("synthetic-{}", Uuid::new_v4().simple());
+        let new_secret = format!("synthetic-{}", Uuid::new_v4().simple());
+        let original_id = vault
+            .save(
+                None,
+                CredentialFields {
+                    name: "Core".into(),
+                    username: "netops".into(),
+                    password: Some(old_secret),
+                },
+            )
+            .unwrap()[0]
+            .id;
+        profiles.attach_credential(profile_id, original_id).unwrap();
+
+        let saved = save_session_login_with(
+            &vault,
+            &profiles,
+            Some(profile_id),
+            None,
+            "netops".to_owned(),
+            new_secret.clone(),
+        )
+        .unwrap();
+
+        assert_eq!(saved.credential_id, original_id);
+        assert_eq!(
+            profiles.login_reference(profile_id).unwrap().unwrap().1,
+            Some(original_id)
+        );
+        assert_eq!(vault.read().unwrap().len(), 1);
+        assert_eq!(
+            get_password(&key(original_id).unwrap()).unwrap().as_str(),
+            new_secret
+        );
     }
 
     #[test]

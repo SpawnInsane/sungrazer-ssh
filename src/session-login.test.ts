@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import indexHtml from "../index.html?raw";
 import {
-  loginAnswerError, sessionLoginHint, sessionLoginInputLabel, sessionLoginTitle, suggestedLoginName,
+  bindSavedLoginSession, loginAnswerError, sessionLoginHint, sessionLoginInputLabel, sessionLoginSaveLabel,
+  sessionLoginTitle, suggestedLoginName,
 } from "./session-login";
 
 describe("session login helpers", () => {
@@ -34,6 +35,54 @@ describe("session login helpers", () => {
     );
   });
 
+  it("describes saving without mentioning an unavailable Remember option", () => {
+    const hint = sessionLoginHint(false, true);
+    expect(hint).toBe(
+      "OpenSSH asked for this response. It goes only to the SSH client. Save to Saved logins stores it in the system credential store.",
+    );
+    expect(hint).not.toContain("Remember");
+  });
+
+  it("names the save action for saved devices and one-off connections", () => {
+    expect(sessionLoginSaveLabel(false)).toBe("Save to Saved logins");
+    expect(sessionLoginSaveLabel(true)).toBe("Save password for this session");
+  });
+
+  it("explains saved-device saving, binding, and reconnects accurately", () => {
+    const hint = sessionLoginHint(false, true, true);
+    expect(hint).toBe(
+      "OpenSSH asked for this response. It goes only to the SSH client. Save password for this session stores it in the system credential store, updates this saved device's login, and binds the session so reconnects use it.",
+    );
+    expect(hint).not.toContain("Remember");
+    expect(sessionLoginHint(true, true, true)).toBe(
+      "OpenSSH asked for this response. It goes only to the SSH client. Remember keeps it in memory for this session; Save password for this session stores it in the system credential store, updates this saved device's login, and binds the session so reconnects use it.",
+    );
+  });
+
+  it("binds a saved device's sessions to the stored login for reconnects", () => {
+    const endpoint = { host: "example.com", credentialId: null };
+    const session = { profileId: "device-1", usingVault: false, endpoint };
+    expect(bindSavedLoginSession(session, "device-1", "cred-1")).toBe(true);
+    expect(session.usingVault).toBe(true);
+    expect(session.endpoint).toEqual({ host: "example.com", credentialId: "cred-1" });
+    expect(endpoint.credentialId).toBeNull();
+    // A session for another device, or one with no saved profile, is left alone.
+    const other = { profileId: "device-2", usingVault: false, endpoint: null };
+    expect(bindSavedLoginSession(other, "device-1", "cred-1")).toBe(false);
+    expect(other.usingVault).toBe(false);
+    expect(bindSavedLoginSession(other, null, "cred-1")).toBe(false);
+    // Sessions already using the same credential stay bound without churn.
+    expect(bindSavedLoginSession(session, "device-1", "cred-1")).toBe(false);
+    // A saved-device session using an older or shared login is rebound too.
+    const shared = {
+      profileId: "device-1", usingVault: true,
+      endpoint: { host: "example.com", credentialId: "shared-cred" },
+    };
+    expect(bindSavedLoginSession(shared, "device-1", "cred-1")).toBe(true);
+    expect(shared.usingVault).toBe(true);
+    expect(shared.endpoint).toEqual({ host: "example.com", credentialId: "cred-1" });
+  });
+
   it("suggests a login name from the device name or the username and host", () => {
     expect(suggestedLoginName("Production", "root", "example.com")).toBe("Production");
     expect(suggestedLoginName("  Production  ", "root", "example.com")).toBe("Production");
@@ -58,7 +107,7 @@ describe("Session login dialog markup", () => {
       "session-login-dialog", "session-login-form", "session-login-title",
       "session-login-prompt", "session-login-input-label", "session-login-input",
       "session-login-remember-field", "session-login-remember",
-      "session-login-save-field", "session-login-save",
+      "session-login-save-field", "session-login-save", "session-login-save-label",
       "session-login-hint", "session-login-error", "session-login-cancel", "session-login-submit",
     ];
     for (const id of required) {
@@ -83,6 +132,6 @@ describe("Session login dialog markup", () => {
     expect(indexHtml).toMatch(/id="session-login-remember-field"[^>]*\bhidden\b/);
     expect(indexHtml).toMatch(/id="session-login-save-field"[^>]*\bhidden\b/);
     expect(indexHtml).toContain('id="session-login-remember"> Remember for this session</label>');
-    expect(indexHtml).toContain('id="session-login-save"> Save to Saved logins</label>');
+    expect(indexHtml).toContain('id="session-login-save"> <span id="session-login-save-label">Save to Saved logins</span></label>');
   });
 });
