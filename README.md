@@ -578,7 +578,7 @@ The status bar shows how the session you are viewing is protected.
 
 ## File transfer
 
-<p align="center"><img src="docs/media/file-transfer.png" alt="The File transfer pane: a remote folder listing with file actions, the transfer queue with a completed download and a running upload, and a remote-edit entry with local changes ready to save back" width="380"></p>
+<p align="center"><img src="docs/media/file-transfer.png" alt="The File transfer pane: a recursive folder search showing matching files in the current folder and a subfolder, the transfer queue with a completed download and a running upload, and a remote-edit entry with local changes ready to save back" width="380"></p>
 
 - Open **Tools → File transfer**, or the **Files** rail on the right edge, to
   open the File transfer pane for the active SSH or SFTP session. The pane
@@ -591,6 +591,14 @@ The status bar shows how the session you are viewing is protected.
   **Rename** and **Delete** actions; folders sort before files and open when
   selected. Renaming and deleting ask for confirmation, and a folder can only
   be deleted when it is empty.
+- **Search** the folder on screen and its subfolders: type in the search box
+  and matching file and folder names appear with their path relative to the
+  current folder. A folder result opens that folder; file rows keep
+  **Download**, **Edit**, **Rename**, and **Delete** on their full path, and a
+  rename or delete refreshes the search. Clearing the search box, pressing
+  **Esc**, or navigating returns to the folder listing. A large tree stops
+  after 200 matches, 500 folders, 20,000 entries, 10 levels, or 8 seconds and
+  says when it stopped early; symlinks are listed but never followed.
 - **Upload** picks one or more local files and queues them into the folder on
   screen. **Download** asks for a local destination folder the first time and
   remembers it for the session. The **Queue** runs one transfer at a time with

@@ -13,3 +13,4 @@
 - Added a File transfer pane for SSH and SFTP sessions: browse remote folders, queue uploads and downloads with progress, cancel, resume, and retry, and edit remote files locally with a diff and checksum-verified save-back.
 - File transfer now signs in manual SSH and SFTP sessions: password, key-passphrase, and keyboard-interactive/MFA prompts appear in an in-app dialog instead of failing with Permission denied.
 - The File transfer sign-in prompt now reaches the desktop window, and workspace sync progress events are delivered again: the main window is granted Tauri event listening only.
+- The File transfer pane can search the folder on screen and its subfolders by name: matches show their relative path, keep the download, edit, rename, and delete actions, and say when a large tree stops early at the search limits.
