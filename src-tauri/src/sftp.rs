@@ -3822,9 +3822,21 @@ mod tests {
         assert!(validate_remote_path("/srv/bad\nname").is_err());
         assert!(validate_remote_path("").is_err());
 
-        assert!(validate_local_path("C:\\Users\\me\\Downloads\\file.txt").is_ok());
+        // A Windows path is only absolute on Windows, so use a native absolute
+        // path to exercise the local path checks on every platform.
+        let local = if cfg!(windows) {
+            "C:\\Users\\me\\Downloads\\file.txt"
+        } else {
+            "/home/me/Downloads/file.txt"
+        };
+        assert!(validate_local_path(local).is_ok());
         assert!(validate_local_path("file.txt").is_err());
-        assert!(validate_local_path("C:\\Users\\me\\bad\u{7}name.txt").is_err());
+        let bad = if cfg!(windows) {
+            "C:\\Users\\me\\bad\u{7}name.txt"
+        } else {
+            "/home/me/bad\u{7}name.txt"
+        };
+        assert!(validate_local_path(bad).is_err());
         assert!(!valid_file_name(".."));
         assert!(!valid_file_name("a/b"));
         assert!(!valid_file_name("a:b"));
