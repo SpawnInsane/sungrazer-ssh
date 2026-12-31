@@ -37,7 +37,7 @@ server shares the same terminal tools with external AI agent harnesses. SSH and
 SFTP use the system OpenSSH client. The
 backend is Rust with Tauri 2 and the terminal front end is xterm.js.
 
-<p align="center"><img src="docs/media/hero.png" alt="Sungrazer SSH workspace: the device library on the left, a live SSH session to a lab server on the right, the workspace header with the layout picker, Find, Tools and settings buttons, and the PQ Safe security badge in the status bar" width="900"></p>
+<p align="center"><img src="docs/media/hero.png" alt="Sungrazer SSH workspace: the device library on the left, a live SSH session to a lab server on the right, the workspace header with the layout picker, Find, Tools and settings buttons, the Commands and Files rail on the right edge, and the PQ Safe security badge in the status bar" width="900"></p>
 
 ## Contents
 
@@ -578,7 +578,7 @@ The status bar shows how the session you are viewing is protected.
 
 ## File transfer
 
-<p align="center"><img src="docs/media/file-transfer.png" alt="The File transfer pane: a remote folder listing with file actions, the transfer queue with a completed download, and a remote-edit entry with save-back status" width="360"></p>
+<p align="center"><img src="docs/media/file-transfer.png" alt="The File transfer pane: a remote folder listing with file actions, the transfer queue with a completed download and a running upload, and a remote-edit entry with local changes ready to save back" width="380"></p>
 
 - Open **Tools → File transfer**, or the **Files** rail on the right edge, to
   open the File transfer pane for the active SSH or SFTP session. The pane
