@@ -219,11 +219,12 @@ export const settingsSections: SettingsSection[] = [
     label: "Diagnostics",
     group: "About",
     icon: "list",
-    hint: "Application log for startup, connection, and update problems.",
-    terms: ["log", "logs", "troubleshoot", "troubleshooting", "support", "error", "crash", "diagnostics"],
+    hint: "Application log and Debug mode for troubleshooting startup, connection, and update problems.",
+    terms: ["log", "logs", "troubleshoot", "troubleshooting", "support", "error", "crash", "diagnostics", "debug", "verbose"],
     items: [
       { anchor: "diagnostic-log-path", label: "Log file", terms: ["path", "location", "file"] },
       { anchor: "reveal-diagnostic-log", label: "Show in folder", terms: ["open", "reveal", "explorer", "finder"] },
+      { anchor: "diagnostic-debug-mode", label: "Debug mode", terms: ["verbose", "debug", "detailed", "level", "trace", "diagnose"] },
     ],
   },
   {
