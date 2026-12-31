@@ -354,7 +354,12 @@ export interface SerialOptions {
   flow: string;
 }
 export type SessionEvent = { type: "output"; data: string }
-  | { type: "cipher"; cipher: SessionCipher }
+  | {
+    type: "cipher";
+    cipher: SessionCipher;
+    /** Sanitized remote SSH software banner, when the server sent one. */
+    software?: string;
+  }
   | { type: "exit"; status: string }
   | { type: "logError"; message: string };
 

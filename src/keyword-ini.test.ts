@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { colorRefToHex, parseKeywordIni, splitKeywordRecord } from "./keyword-ini";
+import type { KeywordRule } from "./highlight";
+import { colorRefToHex, formatKeywordIni, parseKeywordIni, splitKeywordRecord } from "./keyword-ini";
 
 interface ListOptions {
   name?: string;
@@ -107,5 +108,79 @@ describe("keyword list .ini files", () => {
     expect(colorRefToHex(0x000000ff)).toBe("#ff0000");
     expect(colorRefToHex(0x00ff0000)).toBe("#0000ff");
     expect(colorRefToHex(0x0000ffff)).toBe("#ffff00");
+  });
+});
+
+function rule(overrides: Partial<KeywordRule>): KeywordRule {
+  return {
+    pattern: "ERROR",
+    color: "#ff0000",
+    bold: false,
+    reverse: false,
+    underline: false,
+    blink: false,
+    caseSensitive: false,
+    regex: false,
+    ...overrides,
+  };
+}
+
+describe("keyword list .ini export", () => {
+  it("round-trips names, colours, styles, regexes, and quoted patterns", () => {
+    const rules = [
+      rule({ pattern: "ERROR", color: "#ff0000", bold: true, caseSensitive: true }),
+      rule({ pattern: 'say "hi"', color: "#00ff00", reverse: true, underline: true, blink: true, caseSensitive: true }),
+      rule({ pattern: "C:\\\\Logs\\\\app.log", color: "#0000ff", caseSensitive: true }),
+      rule({ pattern: "a{1,3},b", color: "#ffff00", regex: true, caseSensitive: true }),
+      rule({ pattern: "(up|down)", color: "#ac4142", regex: true, bold: true, caseSensitive: true }),
+    ];
+    const text = formatKeywordIni("Lab words", rules);
+    const parsed = parseKeywordIni(text, "ignored.ini");
+    expect(parsed.name).toBe("Lab words");
+    expect(parsed.matchCase).toBe(true);
+    expect(parsed.regexLineMode).toBe(false);
+    expect(parsed.skipped).toBe(0);
+    expect(parsed.rules).toEqual(rules);
+  });
+
+  it("keeps per-rule case sensitivity and regex flags when all rules share a case mode", () => {
+    const rules = [
+      rule({ pattern: "literal", color: "#112233", caseSensitive: false, regex: false }),
+      rule({ pattern: "ERR\\\\d+", color: "#445566", caseSensitive: false, regex: true }),
+    ];
+    const parsed = parseKeywordIni(formatKeywordIni("Lower", rules));
+    expect(parsed.rules).toEqual(rules);
+    expect(parseKeywordIni(formatKeywordIni("Lower", rules)).matchCase).toBe(false);
+  });
+
+  it("refuses mixed case sensitivity instead of silently changing matches", () => {
+    const rules = [
+      rule({ pattern: "upper", caseSensitive: true }),
+      rule({ pattern: "lower", caseSensitive: false }),
+    ];
+    expect(() => formatKeywordIni("Mixed", rules)).toThrow(/case/i);
+  });
+
+  it("refuses rules the format cannot carry instead of dropping them", () => {
+    expect(() => formatKeywordIni("Empty", [])).toThrow(/keyword/i);
+    expect(() => formatKeywordIni("Blank", [rule({ pattern: "   " })])).toThrow(/blank|empty/i);
+    expect(() => formatKeywordIni("Spaced", [rule({ pattern: " ERROR" })])).toThrow(/whitespace|trim/i);
+    expect(() => formatKeywordIni("Long", [rule({ pattern: "x".repeat(2049) })])).toThrow(/2048/);
+    expect(() => formatKeywordIni("Unsafe", [rule({ pattern: "(a+)+$", regex: true })])).toThrow(/regular expression/i);
+    expect(() => formatKeywordIni("Invalid", [rule({ pattern: "(", regex: true })])).toThrow(/regular expression/i);
+    expect(() => formatKeywordIni("Comment", [rule({ pattern: "(?#note)ERR", regex: true })])).toThrow(/comment/i);
+    expect(() => formatKeywordIni("Slash", [rule({ pattern: 'say \\"hi' })])).toThrow(/escape/i);
+    expect(() => formatKeywordIni("Trailing", [rule({ pattern: "ends" + String.fromCharCode(92) })])).toThrow(/escape/i);
+  });
+
+  it("refuses sets beyond the file limits", () => {
+    const many = Array.from({ length: 501 }, (_, index) => rule({ pattern: `word${index}` }));
+    expect(() => formatKeywordIni("Too many", many)).toThrow(/500/);
+    const longest = Array.from({ length: 500 }, (_, index) => rule({ pattern: `${index}`.padStart(2048, "x") }));
+    expect(parseKeywordIni(formatKeywordIni("Longest", longest)).rules).toHaveLength(500);
+  });
+
+  it("rejects invalid colours and regex comment stripping", () => {
+    expect(() => formatKeywordIni("Colour", [rule({ color: "red" })])).toThrow(/colour/i);
   });
 });

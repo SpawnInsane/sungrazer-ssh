@@ -1398,6 +1398,9 @@ pub enum SessionEvent {
     /// The algorithms this connection negotiated, once OpenSSH logs them.
     Cipher {
         cipher: CipherInfo,
+        /// Sanitized remote SSH software banner, when OpenSSH logged one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        software: Option<String>,
     },
     Exit {
         status: String,
@@ -1942,11 +1945,11 @@ fn start_process(
             let mut stream = DebugStream::new(verbose);
             let mut forward = |bytes: &[u8]| {
                 let (visible, cipher) = stream.feed(bytes);
-                if let Some(software) = stream.take_server_software()
+                if let Some(software) = stream.peek_server_software()
                     && let Ok(mut banner) = pump_banner.lock()
                     && banner.is_none()
                 {
-                    *banner = Some(software);
+                    *banner = Some(software.to_owned());
                 }
                 if let Some(cipher) = cipher {
                     crate::diagnostics::info_message(
@@ -1960,7 +1963,10 @@ fn start_process(
                             cipher.server_to_client
                         ),
                     );
-                    let _ = sink.send(SessionEvent::Cipher { cipher });
+                    let _ = sink.send(SessionEvent::Cipher {
+                        cipher,
+                        software: stream.take_server_software(),
+                    });
                 }
                 if !visible.is_empty() && !send_output(&sink, &pump_log, &pump_transcript, &visible)
                 {
@@ -2047,6 +2053,10 @@ impl DebugStream {
 
     fn take_server_software(&mut self) -> Option<String> {
         self.server_software.take()
+    }
+
+    fn peek_server_software(&self) -> Option<&str> {
+        self.server_software.as_deref()
     }
 
     /// Feed one chunk of terminal output. Returns the bytes the operator should
@@ -3287,6 +3297,7 @@ mod tests {
                 post_quantum_host_key: false,
                 weak: false,
             },
+            software: Some("ExampleSSH_9.9".into()),
         };
         let value = serde_json::to_value(event).unwrap();
         assert_eq!(value["type"], "cipher");
@@ -3296,6 +3307,18 @@ mod tests {
         assert_eq!(value["cipher"]["weak"], false);
         assert_eq!(value["cipher"]["postQuantum"], true);
         assert_eq!(value["cipher"]["postQuantumHostKey"], false);
+        assert_eq!(value["software"], "ExampleSSH_9.9");
+    }
+
+    #[test]
+    fn cipher_events_omit_software_when_the_banner_is_unknown() {
+        let event = SessionEvent::Cipher {
+            cipher: CipherInfo::default(),
+            software: None,
+        };
+        let value = serde_json::to_value(event).unwrap();
+        assert_eq!(value["type"], "cipher");
+        assert!(value.get("software").is_none());
     }
 
     #[test]
@@ -3402,6 +3425,30 @@ mod tests {
         assert_eq!(
             stream.take_server_software().as_deref(),
             Some("ExampleSSH_1.0")
+        );
+    }
+
+    #[test]
+    fn software_stays_available_until_the_cipher_event_across_chunks() {
+        let mut stream = DebugStream::new(true);
+        let _ = stream.feed(
+            b"debug1: Remote protocol version 2.0, remote software version ExampleSSH_1.0\r\n",
+        );
+        // The session peeks to record the banner for the agent without clearing it.
+        assert_eq!(stream.peek_server_software(), Some("ExampleSSH_1.0"));
+        assert_eq!(stream.peek_server_software(), Some("ExampleSSH_1.0"));
+
+        let log = concat!(
+            "debug1: kex: server->client cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n",
+            "debug1: kex: client->server cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n",
+        );
+        let (visible, cipher) = stream.feed(log.as_bytes());
+        assert!(visible.is_empty());
+        assert!(cipher.is_some());
+        assert_eq!(
+            stream.take_server_software().as_deref(),
+            Some("ExampleSSH_1.0"),
+            "the cipher event carries the banner parsed before the key exchange"
         );
     }
 
