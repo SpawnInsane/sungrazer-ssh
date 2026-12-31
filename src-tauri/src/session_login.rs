@@ -2,8 +2,9 @@ use serde::Serialize;
 use std::{
     collections::HashMap,
     sync::{
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc,
     },
     time::Duration,
 };
@@ -43,9 +44,7 @@ impl LoginPrompts {
         let id = Uuid::new_v4();
         let (sender, receiver) = mpsc::channel();
         let mut state = self.0.lock().ok()?;
-        state
-            .pending
-            .insert(id, PendingPrompt { memory, sender });
+        state.pending.insert(id, PendingPrompt { memory, sender });
         Some((id, receiver))
     }
 
@@ -55,7 +54,7 @@ impl LoginPrompts {
         }
     }
 
-    fn take_pending(&self, id: Uuid) -> Option<mpsc::Sender<PromptReply>> {
+    pub(crate) fn take_pending(&self, id: Uuid) -> Option<mpsc::Sender<PromptReply>> {
         self.0
             .lock()
             .ok()?
@@ -144,19 +143,34 @@ impl PromptSession {
     }
 }
 
+/// Validate a sign-in answer or password before it is delivered to OpenSSH or
+/// the credential store. Mirrors the frontend dialog rules.
+pub(crate) fn validate_answer_text(text: &str) -> Result<(), String> {
+    if text.is_empty() {
+        return Err("Enter a response or Cancel.".into());
+    }
+    if text.len() > 1023 {
+        return Err("Use a response of at most 1,023 characters.".into());
+    }
+    if text.chars().any(char::is_control) {
+        return Err("The response cannot contain control characters.".into());
+    }
+    Ok(())
+}
+
 /// An OpenSSH authentication prompt forwarded from a terminal session to the
 /// frontend.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SessionAuthPrompt {
-    id: String,
-    host: String,
-    username: String,
-    prompt: String,
-    secret: bool,
-    rememberable: bool,
-    savable: bool,
-    profile_id: Option<Uuid>,
+pub(crate) struct SessionAuthPrompt {
+    pub(crate) id: String,
+    pub(crate) host: String,
+    pub(crate) username: String,
+    pub(crate) prompt: String,
+    pub(crate) secret: bool,
+    pub(crate) rememberable: bool,
+    pub(crate) savable: bool,
+    pub(crate) profile_id: Option<Uuid>,
 }
 
 /// Forward askpass prompts from a manual terminal connection to the frontend.
@@ -173,61 +187,102 @@ pub fn terminal_prompt_answer(
     profile_id: Option<Uuid>,
     savable: bool,
 ) -> crate::askpass::PromptAnswer {
+    terminal_prompt_answer_with(
+        prompts,
+        memory,
+        host,
+        username,
+        profile_id,
+        savable,
+        move |request| app.emit("session-auth-prompt", request).is_ok(),
+    )
+}
+
+/// Build the prompt answerer with a custom emitter so tests can drive the
+/// broker without a Tauri app handle.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn terminal_prompt_answer_with<F>(
+    prompts: LoginPrompts,
+    memory: Uuid,
+    host: String,
+    username: String,
+    profile_id: Option<Uuid>,
+    savable: bool,
+    emit: F,
+) -> crate::askpass::PromptAnswer
+where
+    F: Fn(&SessionAuthPrompt) -> bool + Send + Sync + 'static,
+{
     let session = prompts.session(memory);
     Arc::new(move |prompt: &str, hint: u8, timeout: Duration| {
-        let direct =
-            crate::askpass::is_direct_password_prompt(prompt, hint, &username, &host);
-        if let Some(password) = session.recalled(direct) {
-            crate::diagnostics::debug(
-                "session-login",
-                format!("reusing remembered password for {host}"),
-            );
-            return Some(password.as_str().to_owned());
-        }
+        let direct = crate::askpass::is_direct_password_prompt(prompt, hint, &username, &host);
         let (id, receiver) = prompts.insert_pending(memory)?;
-        let request = SessionAuthPrompt {
-            id: id.to_string(),
-            host: host.clone(),
-            username: username.clone(),
-            prompt: prompt.to_owned(),
-            secret: hint != 2,
-            rememberable: direct,
-            savable: direct && savable,
-            profile_id,
-        };
-        let emitted = app.emit("session-auth-prompt", &request).is_ok();
-        let reply = if emitted {
-            receiver.recv_timeout(timeout).ok()
+        let recalled = session.recalled(direct);
+        let remembered = recalled.is_some();
+        if let Some(password) = recalled {
+            // Deliver through the same pending reply channel an operator
+            // answer uses, so validation and accounting stay identical.
+            let reply = PromptReply {
+                answer: Some(password.as_str().to_owned()),
+                remember: false,
+            };
+            let Some(sender) = prompts.take_pending(id) else {
+                prompts.remove_pending(id);
+                return None;
+            };
+            if sender.send(reply).is_err() {
+                prompts.remove_pending(id);
+                return None;
+            }
         } else {
-            None
-        };
-        prompts.remove_pending(id);
-        let reply = match reply {
-            Some(reply) => reply,
-            None => {
+            let request = SessionAuthPrompt {
+                id: id.to_string(),
+                host: host.clone(),
+                username: username.clone(),
+                prompt: prompt.to_owned(),
+                secret: hint != 2,
+                rememberable: direct,
+                savable: direct && savable,
+                profile_id,
+            };
+            if !emit(&request) {
+                prompts.remove_pending(id);
                 crate::diagnostics::debug(
                     "session-login",
                     format!("sign-in prompt for {host} was cancelled or timed out"),
                 );
                 return None;
             }
+        }
+        let reply = receiver.recv_timeout(timeout).ok();
+        prompts.remove_pending(id);
+        let Some(reply) = reply else {
+            crate::diagnostics::debug(
+                "session-login",
+                format!("sign-in prompt for {host} was cancelled or timed out"),
+            );
+            return None;
         };
-        let answer = match reply.answer {
-            Some(answer)
-                if !answer.is_empty()
-                    && answer.len() <= 1023
-                    && !answer.bytes().any(|byte| [0, b'\r', b'\n'].contains(&byte)) =>
-            {
-                answer
-            }
-            _ => {
-                crate::diagnostics::debug(
-                    "session-login",
-                    format!("sign-in prompt for {host} was cancelled"),
-                );
-                return None;
-            }
+        let Some(answer) = reply.answer else {
+            crate::diagnostics::debug(
+                "session-login",
+                format!("sign-in prompt for {host} was cancelled"),
+            );
+            return None;
         };
+        if validate_answer_text(&answer).is_err() {
+            crate::diagnostics::debug(
+                "session-login",
+                format!("sign-in prompt for {host} was cancelled"),
+            );
+            return None;
+        }
+        if remembered {
+            crate::diagnostics::debug(
+                "session-login",
+                format!("reusing remembered password for {host}"),
+            );
+        }
         session.record(direct, &answer, reply.remember);
         Some(answer)
     })
@@ -242,16 +297,10 @@ pub fn answer_session_prompt(
     answer: Option<String>,
     remember: bool,
 ) -> Result<(), String> {
-    let response = match answer {
-        Some(text) if text.is_empty() => return Err("Enter a response or Cancel.".into()),
-        Some(text) if text.len() > 1023 => {
-            return Err("Use a response of at most 1,023 characters.".into());
-        }
-        Some(text) if text.bytes().any(|byte| [0, b'\r', b'\n'].contains(&byte)) => {
-            return Err("The response cannot contain control characters.".into());
-        }
-        other => other,
-    };
+    if let Some(text) = answer.as_deref() {
+        validate_answer_text(text)?;
+    }
+    let response = answer;
     let id = Uuid::parse_str(prompt_id.trim())
         .map_err(|_| "The sign-in prompt is no longer waiting.".to_owned())?;
     let sender = state

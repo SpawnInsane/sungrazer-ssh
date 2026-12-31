@@ -146,7 +146,11 @@ fn attach_to<C: Environment>(
         "askpass",
         format!(
             "starting local password helper for {prompt_host}: password {}",
-            if password.is_empty() { "not supplied" } else { "supplied" }
+            if password.is_empty() {
+                "not supplied"
+            } else {
+                "supplied"
+            }
         ),
     );
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -240,7 +244,9 @@ fn serve(
                     if cancelled.load(Ordering::Relaxed)
                         || response.is_empty()
                         || response.len() > 1023
-                        || response.bytes().any(|byte| [0, b'\r', b'\n'].contains(&byte))
+                        || response
+                            .bytes()
+                            .any(|byte| [0, b'\r', b'\n'].contains(&byte))
                         || stream.write_all(response.as_bytes()).is_err()
                     {
                         break;
@@ -300,11 +306,7 @@ fn expected_password_prompt(user: &str, host: &str) -> String {
 /// Whether an askpass prompt is OpenSSH's direct password prompt for this
 /// connection (no hint and the exact `user@host's password:` wording).
 pub(crate) fn is_direct_password_prompt(prompt: &str, hint: u8, user: &str, host: &str) -> bool {
-    matches_prompt(
-        prompt,
-        &expected_password_prompt(user, host),
-        hint != 0,
-    )
+    matches_prompt(prompt, &expected_password_prompt(user, host), hint != 0)
 }
 
 fn is_host_key_prompt(prompt: &str) -> bool {
@@ -449,10 +451,7 @@ mod tests {
                     if accepted { "yes" } else { "" }
                 );
                 if accepted {
-                    assert_eq!(
-                        request(address, &token, expected, 0),
-                        "test password"
-                    );
+                    assert_eq!(request(address, &token, expected, 0), "test password");
                 }
             });
         }
@@ -489,24 +488,77 @@ mod tests {
                 );
             });
             assert_eq!(
-                request(
-                    address,
-                    &token,
-                    "Enter passphrase for key '/k':",
-                    0
-                ),
+                request(address, &token, "Enter passphrase for key '/k':", 0),
                 "key passphrase"
             );
-            assert_eq!(
-                request(address, &token, "Verification code:", 2),
-                "123456"
-            );
-            assert_eq!(
-                request(address, &token, expected, 0),
-                "typed password"
-            );
+            assert_eq!(request(address, &token, "Verification code:", 2), "123456");
+            assert_eq!(request(address, &token, expected, 0), "typed password");
             // An unanswered prompt closes the exchange without writing a value.
             assert_eq!(request(address, &token, "Unknown prompt:", 0), "");
+        });
+    }
+
+    #[test]
+    fn broker_delivers_a_remembered_password_and_asks_the_operator_when_rejected() {
+        let prompts = crate::session_login::LoginPrompts::default();
+        let memory = Uuid::new_v4();
+        prompts
+            .session(memory)
+            .record(true, "remembered-secret", true);
+        let emitted = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let emitter_prompts = prompts.clone();
+        let emitter_log = Arc::clone(&emitted);
+        let answer: PromptAnswer = crate::session_login::terminal_prompt_answer_with(
+            prompts.clone(),
+            memory,
+            "core.example".to_owned(),
+            "operator".to_owned(),
+            None,
+            true,
+            move |request| {
+                let Ok(id) = Uuid::parse_str(&request.id) else {
+                    return false;
+                };
+                let Some(sender) = emitter_prompts.take_pending(id) else {
+                    return false;
+                };
+                emitter_log.lock().unwrap().push(request.prompt.clone());
+                sender
+                    .send(crate::session_login::PromptReply {
+                        answer: Some("typed-secret".to_owned()),
+                        remember: false,
+                    })
+                    .is_ok()
+            },
+        );
+        let expected = "operator@core.example's password:";
+        let token = "c".repeat(TOKEN_SIZE);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancelled);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                serve(
+                    listener,
+                    Zeroizing::new(token.clone()),
+                    Zeroizing::new(String::new()),
+                    expected,
+                    stop.as_ref(),
+                    Arc::new(|_: &str, _: Duration| false),
+                    Some(answer),
+                );
+            });
+            // The first direct password prompt reuses the remembered password
+            // without emitting a dialog or opening a pending prompt.
+            assert_eq!(request(address, &token, expected, 0), "remembered-secret");
+            assert!(emitted.lock().unwrap().is_empty());
+            // OpenSSH asking again means it was rejected: the remembered value
+            // is cleared and the operator is prompted through the same path.
+            assert_eq!(request(address, &token, expected, 0), "typed-secret");
+            assert_eq!(emitted.lock().unwrap().as_slice(), &[expected.to_owned()]);
+            cancelled.store(true, Ordering::Relaxed);
         });
     }
 

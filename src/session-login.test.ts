@@ -9,9 +9,10 @@ describe("session login helpers", () => {
     expect(loginAnswerError("")).toBe("Enter a response or Cancel.");
     expect(loginAnswerError("a".repeat(1023))).toBeNull();
     expect(loginAnswerError("a".repeat(1024))).toBe("Use a response of at most 1,023 characters.");
-    expect(loginAnswerError("line\nbreak")).toBe("The response cannot contain line breaks or null characters.");
-    expect(loginAnswerError("carriage\rreturn")).toBe("The response cannot contain line breaks or null characters.");
-    expect(loginAnswerError("null\u0000byte")).toBe("The response cannot contain line breaks or null characters.");
+    expect(loginAnswerError("line\nbreak")).toBe("The response cannot contain control characters.");
+    expect(loginAnswerError("carriage\rreturn")).toBe("The response cannot contain control characters.");
+    expect(loginAnswerError("null\u0000byte")).toBe("The response cannot contain control characters.");
+    expect(loginAnswerError("escape\u001bcode")).toBe("The response cannot contain control characters.");
     expect(loginAnswerError("correct horse battery staple")).toBeNull();
   });
 
