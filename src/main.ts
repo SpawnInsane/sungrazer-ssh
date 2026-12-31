@@ -876,6 +876,7 @@ function selectSession(session: Session, focus = true) {
     active?.find.clearDecorations();
     active = session;
     renderSessions();
+    agentDock.tabChanged();
     transferPanel?.onSessionChange();
     if (!findBar.hidden) findInTerminal();
   }
@@ -1293,6 +1294,7 @@ function openSession(
   active?.find.clearDecorations();
   active = session;
   renderSessions();
+  agentDock.tabChanged();
   terminal.open(surface);
   applyRendererAddons(session);
   applyTerminalBackdrop(pane);
@@ -1427,10 +1429,12 @@ async function removeSession(session: Session, keepLoginMemory = false) {
   selectedSessions.delete(session);
   const index = sessions.indexOf(session);
   sessions.splice(index, 1);
+  const activeChanged = active === session;
   if (active === session) active = sessions[Math.min(index, sessions.length - 1)] ?? null;
   session.terminal.dispose();
   session.pane.remove();
   renderSessions();
+  if (activeChanged) agentDock.tabChanged();
   fitTerminals(!manager.open);
   if (active && !findBar.hidden) findInTerminal();
   if (session.id) {
@@ -3577,13 +3581,17 @@ const mcpSettings = bindMcpSettings({
 });
 
 const agentDock = bindAgentDock({
-  chat: (sessionId, message, onEvent) => desktop.agentChat(sessionId, message, onEvent),
-  cancel: (sessionId) => desktop.cancelAgentChat(sessionId),
-  newConversation: (sessionId) => desktop.newAgentConversation(sessionId),
+  chat: (threadId, message, onEvent) => desktop.agentChat(threadId, message, onEvent),
+  cancel: (threadId) => desktop.cancelAgentChat(threadId),
+  newConversation: (threadId) => desktop.newAgentConversation(threadId),
   approve: (requestId, decision) => desktop.approveAgentRequest(requestId, decision),
   status: () => desktop.agentStatus(),
   deviceIdentity: (sessionId) => desktop.agentDeviceIdentity(sessionId),
   setPlatformOverride: (sessionId, platform) => desktop.setAgentPlatformOverride(sessionId, platform),
+  attachSessions: (sessions) =>
+    desktop.attachAgentSessions(sessions.map(({ id, name }) => ({ id, name }))),
+  threadForSession: (sessionId) => desktop.agentThreadForSession(sessionId),
+  sessionEnded: (sessionId) => desktop.agentSessionEnded(sessionId),
   openExternalUrl: (url) => desktop.openExternalUrl(url),
   mcpPendingApprovals: () => desktop.mcpPendingApprovals(),
   approveMcp: (requestId, decision) => desktop.mcpApprove(requestId, decision),
@@ -3593,6 +3601,10 @@ const agentDock = bindAgentDock({
     }
     return null;
   },
+  openSessions: () =>
+    sessions
+      .filter((session) => !session.removed && session.state === "open" && session.id && session.kind === "ssh")
+      .map((session) => ({ id: session.id!, name: session.name, kind: session.kind })),
 });
 
 /** Apply settings pulled by sync, then refresh the device list and vault. */

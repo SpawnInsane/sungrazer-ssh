@@ -117,8 +117,8 @@ The full list and editing rules are in the
 
 ## AI agent
 
-Open **Settings → AI Agent** to configure an optional assistant for one open
-SSH session. Nothing is sent until you save a profile and send a message.
+Open **Settings → AI Agent** to configure an optional assistant for one or more
+open SSH sessions. Nothing is sent until you save a profile and send a message.
 
 <p align="center"><img src="docs/media/agent-settings.png" alt="Settings → AI Agent: Provider dropdown with a saved custom provider marked active, Name and Base URL fields, API key field with operating system credential store helper text, Model, Fetch models and Test connection, and Clear key, Set active, Delete and Save provider actions" width="722"></p>
 
@@ -134,31 +134,40 @@ SSH session. Nothing is sent until you save a profile and send a message.
   `tools`, and `commands` with `allow`, `ask`, and `deny` globs; a `deny` match
   is refused even if `allow` also matches. The Markdown body guides the model.
 - **Tools.** `read_terminal` returns recent ANSI-stripped output; `run_command`
-  types into the attached session's existing writer and returns its output.
+  types into the attached sessions' existing writers and returns their output.
+  Both take an optional `session` name or id, or `"all"`; when several sessions
+  are attached, `session` is required so commands never broadcast implicitly.
   Every `run_command` is evaluated in Rust before anything is written.
   `read-only` runs only `allow` matches; `confirm` runs `allow` and pauses `ask`
   or unmatched commands; `auto` runs `allow`, pauses `ask`, and refuses
   unmatched or `deny` commands. No command runs on this computer and no new
   connection is opened.
-- **Approval cards.** Each card shows the exact command and attached session
-  with **Run once**, **Allow for this run**, and **Deny**. **Allow for this
-  run** remembers that exact normalised command for the session in memory until
-  `agent.md` is saved or reloaded, the provider changes, the session closes, or
-  the app exits; a 120 s timeout, **Stop**, or a closed session denies.
-  Commands time out after 5–120 s (default 20 s), reject control characters,
-  and return output capped at 16 KiB.
-- **The dock.** Open it from the workspace header; it attaches only on sending
-  the first message or choosing **Attach to active tab**, and a new attachment
-  starts a fresh conversation. It shows the autonomy badge and a card per tool
-  call, and **Stop** cancels the turn. Conversations stay in memory only and
-  end when the attached session closes. Replies render Markdown (headings,
-  lists, tables, code, emphasis, links) with all model text escaped, raw HTML
-  never injected, images shown as links, and only http/https links opened in
-  the system browser.
-- **Platform detection.** The agent identifies the platform from the SSH server
-  banner, login banner or prompt, or a policy-checked version probe, and shows
-  an identity line with a **Platform: auto** override in the dock; identity and
-  override stay in memory and never widen the policy.
+- **Approval cards.** Each card shows the exact command and its target session
+  with **Run once**, **Allow for this run**, and **Deny**. A multi-session
+  command raises one card per target session, each approved or denied
+  separately; **Allow for this run** remembers that exact normalised command
+  for that session only, in memory, until `agent.md` is saved or reloaded, the
+  provider changes, the session closes, or the app exits; a 120 s timeout,
+  **Stop**, or a closed session denies. Commands time out after 5–120 s
+  (default 20 s), reject control characters, and return output capped at
+  16 KiB.
+- **The dock.** Open it from the workspace header. Each SSH tab keeps its own
+  chat thread, so switching tabs shows that tab's history and attaching to a
+  tab that already has a thread resumes it; **New conversation** resets the
+  current thread. **Attach to active tab**, **Attach to all open**, or the
+  session picker lets the dock work across several SSH sessions at once
+  (selected sessions are snapshotted; tabs opened later do not join). The dock
+  shows the autonomy badge, an identity line and platform override per
+  attached session, and a card per tool call; **Stop** cancels the active
+  thread's turn. Closing a tab removes only that session's attachment, and
+  conversations stay in memory only. Replies render Markdown (headings, lists,
+  tables, code, emphasis, links) with all model text escaped, raw HTML never
+  injected, images shown as links, and only http/https links opened in the
+  system browser.
+- **Platform detection.** The agent identifies each attached session's platform
+  from the SSH server banner, login banner or prompt, or a policy-checked
+  version probe, and shows an identity line with a **Platform: auto** override
+  in the dock; identity and override stay in memory and never widen the policy.
 - **Sync and backups.** Agent settings, `agent.md`, and API keys stay out of
   sync and backups unless you tick the separate opt-in checkbox; keys then
   travel encrypted to the credential store. A synced policy change waits for

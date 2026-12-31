@@ -891,29 +891,61 @@ export type ApprovalDecision = "runOnce" | "allowForRun" | "deny";
 export type AgentEvent =
   | { type: "text"; text: string }
   | { type: "toolStart"; id: string; tool: string; summary: string }
-  | { type: "approvalRequest"; id: string; callId: string; command: string }
+  | {
+      type: "approvalRequest";
+      id: string;
+      callId: string;
+      command: string;
+      sessionId: string;
+      sessionName: string;
+    }
   | { type: "toolEnd"; id: string; status: string; output: string | null }
   | { type: "turnComplete"; cancelled: boolean }
   | { type: "error"; message: string };
 
+export interface AgentThreadSession {
+  id: string;
+  name: string;
+}
+
+export interface AgentThreadView {
+  threadId: string;
+  sessions: AgentThreadSession[];
+}
+
 export function agentChat(
-  sessionId: string,
+  threadId: string,
   message: string,
   onEvent: (event: AgentEvent) => void,
 ): Promise<void> {
   if (!isTauri()) return Promise.reject(new Error("Open the desktop app to use the AI agent."));
   const channel = new Channel<AgentEvent>(onEvent);
-  return invoke<null>("agent_chat", { sessionId, message, channel }).then(() => undefined);
+  return invoke<null>("agent_chat", { threadId, message, channel }).then(() => undefined);
 }
 
-export function cancelAgentChat(sessionId: string): Promise<void> {
+export function cancelAgentChat(threadId: string): Promise<void> {
   if (!isTauri()) return Promise.reject(new Error("Open the desktop app to use the AI agent."));
-  return invoke<null>("agent_cancel", { sessionId }).then(() => undefined);
+  return invoke<null>("agent_cancel", { threadId }).then(() => undefined);
 }
 
-export function newAgentConversation(sessionId: string): Promise<void> {
+export function newAgentConversation(threadId: string): Promise<void> {
   if (!isTauri()) return Promise.reject(new Error("Open the desktop app to use the AI agent."));
-  return invoke<null>("agent_new_conversation", { sessionId }).then(() => undefined);
+  return invoke<null>("agent_new_conversation", { threadId }).then(() => undefined);
+}
+
+export function attachAgentSessions(sessions: AgentThreadSession[]): Promise<AgentThreadView> {
+  if (!isTauri()) return Promise.reject(new Error("Open the desktop app to use the AI agent."));
+  return invoke<AgentThreadView>("agent_attach_sessions", { sessions });
+}
+
+export function agentThreadForSession(sessionId: string): Promise<AgentThreadView | null> {
+  if (!isTauri()) return Promise.resolve(null);
+  return invoke<AgentThreadView | null>("agent_thread_for_session", { sessionId });
+}
+
+export function agentSessionEnded(sessionId: string): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  return invoke<null>("agent_session_ended", { sessionId }).then(() => undefined);
 }
 
 export type AgentPlatform = "show-cli" | "display-cli" | "shell";
