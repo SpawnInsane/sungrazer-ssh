@@ -16,8 +16,9 @@ use crate::agent_provider::{
 use crate::ssh::{AgentCommandOutcome, AgentTranscript, transcript_tail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     future::Future,
     io::{self, Write},
@@ -41,6 +42,7 @@ pub(crate) const AGENT_SERVICE: &str = "dev.sungrazer.ssh.agent";
 
 const FILE_NAME: &str = "agent.json";
 const INSTRUCTIONS_FILE_NAME: &str = "agent.md";
+const PENDING_FILE_NAME: &str = "agent.pending.md";
 const DOCUMENT_VERSION: u32 = 1;
 const MAX_INSTRUCTIONS_BYTES: usize = 64 * 1024;
 const OVERSIZED_INSTRUCTIONS: &str = "The instructions file is larger than the 64 KiB limit.";
@@ -112,6 +114,26 @@ impl Default for AgentDocument {
             active: None,
         }
     }
+}
+
+/// Everything the device-backup worker stores for the AI agent.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentBackupData {
+    pub(crate) version: u32,
+    pub(crate) providers: Vec<ProviderProfile>,
+    pub(crate) active: Option<Uuid>,
+    pub(crate) instructions: Option<String>,
+    pub(crate) keys: BTreeMap<String, String>,
+}
+
+/// Counts reported for a validated or applied backup payload.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentBackupPreview {
+    pub(crate) profiles: usize,
+    pub(crate) instructions: bool,
+    pub(crate) keys: usize,
 }
 
 /// Settings store for the AI agent: provider profiles in `agent.json` beside
@@ -261,6 +283,11 @@ impl AgentStore {
         result
     }
 
+    /// Path of the pending synced policy file beside `agent.md`.
+    pub(crate) fn pending_policy_path(&self) -> PathBuf {
+        self.directory.join(PENDING_FILE_NAME)
+    }
+
     /// Validate and atomically replace the instructions file. A rejected
     /// policy leaves the previous file untouched.
     pub(crate) fn write_instructions(&self, text: &str) -> Result<(), String> {
@@ -268,20 +295,11 @@ impl AgentStore {
             return Err(OVERSIZED_INSTRUCTIONS.into());
         }
         AgentPolicy::parse(text).map_err(|error| error.to_string())?;
+        self.persist_instruction_text(&self.instructions_path(), text)
+    }
 
-        fn persist(file: &Path, text: &str) -> Result<(), Box<dyn std::error::Error>> {
-            let directory = file
-                .parent()
-                .ok_or("Agent instructions directory unavailable")?;
-            fs::create_dir_all(directory)?;
-            let mut temporary = NamedTempFile::new_in(directory)?;
-            temporary.write_all(text.as_bytes())?;
-            temporary.as_file().sync_all()?;
-            temporary.persist(file)?;
-            Ok(())
-        }
-
-        persist(&self.instructions_path(), text).map_err(|err| {
+    fn persist_instruction_text(&self, file: &Path, text: &str) -> Result<(), String> {
+        persist_text(file, text).map_err(|err| {
             let message = format!("Could not save the instructions file: {err}");
             crate::diagnostics::error(LOG_TARGET, &message);
             message
@@ -295,6 +313,283 @@ impl AgentStore {
             return Err("The instructions file already exists.".into());
         }
         self.write_instructions(INSTRUCTIONS_TEMPLATE)
+    }
+
+    /// Read the pending synced policy file. Missing is `Ok(None)`; an
+    /// unreadable, non-UTF-8 or oversized file is an error.
+    pub(crate) fn pending_policy(&self) -> Result<Option<String>, String> {
+        let result = match fs::read(self.pending_policy_path()) {
+            Ok(bytes) if bytes.len() > MAX_INSTRUCTIONS_BYTES => {
+                Err("The pending agent policy file is larger than the 64 KiB limit.".to_string())
+            }
+            Ok(bytes) => String::from_utf8(bytes)
+                .map(Some)
+                .map_err(|_| "The pending agent policy file is not valid UTF-8 text.".to_string()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(format!(
+                "Could not read the pending agent policy file: {err}"
+            )),
+        };
+        if let Err(message) = &result {
+            crate::diagnostics::error(LOG_TARGET, message);
+        }
+        result
+    }
+
+    /// Line-level differences between the local active `agent.md` frontmatter
+    /// and the pending synced frontmatter: removed local lines prefixed `- `,
+    /// then added pending lines prefixed `+ `.
+    pub(crate) fn pending_policy_changes(&self) -> Result<Vec<String>, String> {
+        let Some(pending) = self.pending_policy()? else {
+            return Ok(Vec::new());
+        };
+        let local = match self.read_instructions()? {
+            Some(text) => text,
+            None => String::new(),
+        };
+        Ok(frontmatter_changes(&local, &pending))
+    }
+
+    /// Replace `agent.md` with the pending synced policy after validating it.
+    pub(crate) fn confirm_pending_policy(&self) -> Result<(), String> {
+        let _lock = self.acquire()?;
+        let Some(text) = self.pending_policy()? else {
+            return Err("There is no pending agent policy to confirm.".into());
+        };
+        AgentPolicy::parse(&text).map_err(|error| error.to_string())?;
+        self.persist_instruction_text(&self.instructions_path(), &text)?;
+        remove_file_if_exists(&self.pending_policy_path())
+    }
+
+    /// Drop the pending synced policy without touching `agent.md`.
+    pub(crate) fn discard_pending_policy(&self) -> Result<(), String> {
+        let _lock = self.acquire()?;
+        remove_file_if_exists(&self.pending_policy_path())
+    }
+
+    /// Apply instructions received from a sync peer. A changed policy block is
+    /// parked in `agent.pending.md` for review; a prose-only change writes
+    /// `agent.md` directly.
+    pub(crate) fn apply_synced_instructions(&self, text: Option<&str>) -> Result<(), String> {
+        let _lock = self.acquire()?;
+        let Some(text) = text else {
+            remove_file_if_exists(&self.instructions_path())?;
+            return remove_file_if_exists(&self.pending_policy_path());
+        };
+        if text.len() > MAX_INSTRUCTIONS_BYTES {
+            return Err(OVERSIZED_INSTRUCTIONS.into());
+        }
+        let local = self.read_instructions()?;
+        let same_frontmatter = match &local {
+            Some(local) => frontmatter_block(local) == frontmatter_block(text),
+            None => false,
+        };
+        if same_frontmatter {
+            self.persist_instruction_text(&self.instructions_path(), text)?;
+            remove_file_if_exists(&self.pending_policy_path())
+        } else {
+            persist_text(&self.pending_policy_path(), text).map_err(|err| {
+                let message = format!("Could not save the pending agent policy file: {err}");
+                crate::diagnostics::error(LOG_TARGET, &message);
+                message
+            })
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Sync primitives: the sync worker calls these exact names.
+    // -----------------------------------------------------------------------
+
+    /// Providers and active profile from `agent.json`; `None` when absent.
+    pub(crate) fn sync_profiles(
+        &self,
+    ) -> Result<Option<(Vec<ProviderProfile>, Option<Uuid>)>, String> {
+        let _lock = self.acquire()?;
+        if !self.file.exists() {
+            return Ok(None);
+        }
+        let document = self.read()?;
+        Ok(Some((document.providers, document.active)))
+    }
+
+    /// Instructions text; `None` when `agent.md` is absent.
+    pub(crate) fn sync_instructions(&self) -> Result<Option<String>, String> {
+        self.read_instructions()
+    }
+
+    /// API keys for the providers that have one.
+    pub(crate) fn sync_keys(&self) -> Result<Vec<(Uuid, Zeroizing<String>)>, String> {
+        let _lock = self.acquire()?;
+        let document = self.read()?;
+        let mut keys = Vec::new();
+        for profile in &document.providers {
+            if let Some(key) = self.api_key(profile.id)? {
+                keys.push((profile.id, key));
+            }
+        }
+        Ok(keys)
+    }
+
+    /// Replace `agent.json` with synced providers and reconcile the keyring.
+    pub(crate) fn apply_synced_profiles(
+        &self,
+        providers: Vec<ProviderProfile>,
+        active: Option<Uuid>,
+    ) -> Result<(), String> {
+        let validated = validated_synced_profiles(&providers, active)?;
+        let _lock = self.acquire()?;
+        let previous = self.read()?.providers;
+        let document = AgentDocument {
+            version: DOCUMENT_VERSION,
+            providers: validated,
+            active,
+        };
+        self.write(&document)?;
+        for old in &previous {
+            if !providers.iter().any(|new| new.id == old.id) {
+                delete_api_key(old.id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Remove `agent.json` and every provider API key.
+    pub(crate) fn clear_synced_profiles(&self) -> Result<(), String> {
+        let _lock = self.acquire()?;
+        let previous = self.read()?.providers;
+        for profile in &previous {
+            delete_api_key(profile.id)?;
+        }
+        remove_file_if_exists(&self.file)
+    }
+
+    /// Set or clear one provider's API key during sync. Returns `Ok(false)`
+    /// when the profile is not present locally.
+    pub(crate) fn set_synced_api_key(
+        &self,
+        profile: Uuid,
+        key: Option<&str>,
+    ) -> Result<bool, String> {
+        let _lock = self.acquire()?;
+        let document = self.read()?;
+        if !document.providers.iter().any(|item| item.id == profile) {
+            return Ok(false);
+        }
+        match key {
+            None => delete_api_key(profile)?,
+            Some(key) => {
+                validate_api_key(key)?;
+                let entry = key_entry(profile)?;
+                entry.set_password(key).map_err(keyring_error)?;
+            }
+        }
+        Ok(true)
+    }
+
+    // -----------------------------------------------------------------------
+    // Backup primitives: the device-backup worker calls these exact names.
+    // -----------------------------------------------------------------------
+
+    /// Everything the AI agent needs backed up; `None` when there is neither
+    /// `agent.json` nor `agent.md`.
+    pub(crate) fn backup_data(&self) -> Result<Option<AgentBackupData>, String> {
+        let _lock = self.acquire()?;
+        if !self.file.exists() && !self.instructions_path().exists() {
+            return Ok(None);
+        }
+        let document = self.read()?;
+        let instructions = self.read_instructions()?;
+        let mut keys = BTreeMap::new();
+        for profile in &document.providers {
+            if let Some(key) = self.api_key(profile.id)? {
+                keys.insert(profile.id.to_string(), key.to_string());
+            }
+        }
+        Ok(Some(AgentBackupData {
+            version: DOCUMENT_VERSION,
+            providers: document.providers,
+            active: document.active,
+            instructions,
+            keys,
+        }))
+    }
+
+    /// Check a backup payload without touching any local state.
+    pub(crate) fn validate_backup_data(
+        data: &AgentBackupData,
+    ) -> Result<AgentBackupPreview, String> {
+        if data.version != DOCUMENT_VERSION {
+            return Err(format!(
+                "The AI agent backup uses unsupported version {}; only version {DOCUMENT_VERSION} can be read.",
+                data.version
+            ));
+        }
+        let providers = validated_synced_profiles(&data.providers, data.active)?;
+        if let Some(instructions) = &data.instructions {
+            if instructions.len() > MAX_INSTRUCTIONS_BYTES {
+                return Err(OVERSIZED_INSTRUCTIONS.into());
+            }
+        }
+        for (id, key) in &data.keys {
+            let profile = id
+                .parse::<Uuid>()
+                .ok()
+                .filter(|id| providers.iter().any(|profile| profile.id == *id))
+                .ok_or_else(|| {
+                    "The AI agent backup has an API key for an unknown provider.".to_string()
+                })?;
+            validate_api_key(key).map_err(|error| {
+                format!(
+                    "The AI agent backup has an invalid API key for provider {profile}: {error}"
+                )
+            })?;
+        }
+        Ok(AgentBackupPreview {
+            profiles: data.providers.len(),
+            instructions: data.instructions.is_some(),
+            keys: data.keys.len(),
+        })
+    }
+
+    /// Replace local agent settings with a validated backup payload.
+    pub(crate) fn apply_backup_data(
+        &self,
+        data: &AgentBackupData,
+    ) -> Result<AgentBackupPreview, String> {
+        let preview = Self::validate_backup_data(data)?;
+        let providers = data
+            .providers
+            .iter()
+            .cloned()
+            .map(ProviderProfile::validated)
+            .collect::<Result<Vec<_>, _>>()?;
+        let _lock = self.acquire()?;
+        let previous = self.read()?.providers;
+        self.write(&AgentDocument {
+            version: DOCUMENT_VERSION,
+            providers: providers.clone(),
+            active: data.active,
+        })?;
+        match &data.instructions {
+            Some(text) => self.persist_instruction_text(&self.instructions_path(), text)?,
+            None => remove_file_if_exists(&self.instructions_path())?,
+        }
+        remove_file_if_exists(&self.pending_policy_path())?;
+        for old in &previous {
+            if !providers.iter().any(|new| new.id == old.id) {
+                delete_api_key(old.id)?;
+            }
+        }
+        for profile in &providers {
+            match data.keys.get(&profile.id.to_string()) {
+                Some(key) => {
+                    let entry = key_entry(profile.id)?;
+                    entry.set_password(key).map_err(keyring_error)?;
+                }
+                None => delete_api_key(profile.id)?,
+            }
+        }
+        Ok(preview)
     }
 
     /// Parse the policy in the instructions file: `Ok(None)` when it is
@@ -349,6 +644,133 @@ impl AgentStore {
             message
         })
     }
+}
+
+/// Atomically replace a text file: write a sibling temporary file, fsync it
+/// and rename it into place.
+fn persist_text(file: &Path, text: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let directory = file
+        .parent()
+        .ok_or("Agent instructions directory unavailable")?;
+    fs::create_dir_all(directory)?;
+    let mut temporary = NamedTempFile::new_in(directory)?;
+    temporary.write_all(text.as_bytes())?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(file)?;
+    Ok(())
+}
+
+/// Remove a file, treating a missing file as success.
+fn remove_file_if_exists(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("Could not remove {}: {err}", path.display())),
+    }
+}
+
+/// Raw YAML frontmatter between a leading `---` line and the next `---` line,
+/// with trailing whitespace trimmed. `None` when the block is absent.
+fn frontmatter_block(text: &str) -> Option<&str> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text.split_inclusive('\n');
+    let first = lines.next()?;
+    if first.trim_end_matches(['\r', '\n']).trim() != "---" {
+        return None;
+    }
+    let start = first.len();
+    let mut offset = start;
+    for line in lines {
+        if line.trim_end_matches(['\r', '\n']).trim() == "---" {
+            return Some(text[start..offset].trim_end());
+        }
+        offset += line.len();
+    }
+    None
+}
+
+const MAX_PENDING_CHANGE_LINES: usize = 40;
+
+/// Line-level frontmatter diff as review lines: removed local lines prefixed
+/// `- `, then added pending lines prefixed `+ `, capped at 40 lines.
+fn frontmatter_changes(local: &str, pending: &str) -> Vec<String> {
+    fn stripped_lines(text: &str) -> Vec<&str> {
+        frontmatter_block(text)
+            .map(|block| {
+                block
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    let local_lines = stripped_lines(local);
+    let pending_lines = stripped_lines(pending);
+    let pending_block_missing = frontmatter_block(pending).is_none();
+
+    let mut pending_counts: HashMap<&str, usize> = HashMap::new();
+    for &line in &pending_lines {
+        *pending_counts.entry(line).or_default() += 1;
+    }
+    let mut changes = Vec::new();
+    for &line in &local_lines {
+        match pending_counts.get_mut(line) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => changes.push(format!("- {line}")),
+        }
+    }
+
+    let mut local_counts: HashMap<&str, usize> = HashMap::new();
+    for &line in &local_lines {
+        *local_counts.entry(line).or_default() += 1;
+    }
+    for &line in &pending_lines {
+        match local_counts.get_mut(line) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => changes.push(format!("+ {line}")),
+        }
+    }
+
+    if pending_block_missing {
+        changes.push("+ (policy block missing or unreadable)".to_string());
+    }
+    changes.truncate(MAX_PENDING_CHANGE_LINES);
+    changes
+}
+
+/// Validate synced or backed-up providers: each profile valid, ids unique and
+/// non-nil, and active either absent or one of the providers. Returns the
+/// normalised profiles.
+fn validated_synced_profiles(
+    providers: &[ProviderProfile],
+    active: Option<Uuid>,
+) -> Result<Vec<ProviderProfile>, String> {
+    let mut seen = HashSet::new();
+    let mut validated = Vec::with_capacity(providers.len());
+    for (index, profile) in providers.iter().enumerate() {
+        let position = provider_position(index, &profile.label);
+        let profile = profile
+            .clone()
+            .validated()
+            .map_err(|err| format!("{position}: {err}"))?;
+        if profile.id.is_nil() {
+            return Err(format!("{position}: the provider id is missing."));
+        }
+        if !seen.insert(profile.id) {
+            return Err(format!(
+                "{position}: the provider id appears more than once."
+            ));
+        }
+        validated.push(profile);
+    }
+    if let Some(id) = active {
+        if !seen.contains(&id) {
+            return Err("The active AI agent provider is not in the provider list.".into());
+        }
+    }
+    Ok(validated)
 }
 
 /// Parse and check an `agent.json` document. A corrupt file, an unsupported
@@ -588,6 +1010,8 @@ pub(crate) struct AgentStatus {
     pub(crate) instructions_exists: bool,
     pub(crate) policy: Option<PolicySummary>,
     pub(crate) policy_error: Option<String>,
+    pub(crate) pending_policy: Option<String>,
+    pub(crate) pending_policy_changes: Vec<String>,
     pub(crate) provider_defaults: ProviderDefaults,
 }
 
@@ -641,6 +1065,7 @@ pub(crate) struct AgentState {
     turns: Mutex<HashMap<Uuid, Arc<AtomicBool>>>,
     approvals: Mutex<HashMap<Uuid, oneshot::Sender<ApprovalDecision>>>,
     allowances: Mutex<HashMap<Uuid, HashSet<String>>>,
+    policy_fingerprint: Mutex<Option<String>>,
     identity_probes: Mutex<HashMap<Uuid, DeviceIdentity>>,
     identity_overrides: Mutex<HashMap<Uuid, Platform>>,
 }
@@ -653,8 +1078,43 @@ impl AgentState {
             turns: Mutex::new(HashMap::new()),
             approvals: Mutex::new(HashMap::new()),
             allowances: Mutex::new(HashMap::new()),
+            policy_fingerprint: Mutex::new(None),
             identity_probes: Mutex::new(HashMap::new()),
             identity_overrides: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn store(&self) -> &AgentStore {
+        &self.store
+    }
+
+    /// Notice the policy text used by a turn. A fingerprint that differs from
+    /// the previous one clears every "Allow for this run" command allowance;
+    /// the first call only records the fingerprint.
+    fn note_policy_text(&self, text: &str) {
+        let digest = Sha256::digest(text.as_bytes());
+        let mut fingerprint = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            fingerprint.push_str(&format!("{byte:02x}"));
+        }
+        let changed = match self.policy_fingerprint.lock() {
+            Ok(mut stored) => {
+                let changed = stored
+                    .as_deref()
+                    .is_some_and(|previous| previous != fingerprint);
+                *stored = Some(fingerprint);
+                changed
+            }
+            Err(_) => {
+                crate::diagnostics::error(
+                    LOG_TARGET,
+                    "Could not access the AI agent policy fingerprint.",
+                );
+                false
+            }
+        };
+        if changed {
+            self.clear_allowances();
         }
     }
 
@@ -867,6 +1327,8 @@ impl AgentState {
                 .unwrap_or_default()
                 .to_string(),
         };
+        let pending_policy = self.store.pending_policy().ok().flatten();
+        let pending_policy_changes = self.store.pending_policy_changes().unwrap_or_default();
         Ok(AgentStatus {
             providers,
             active,
@@ -874,6 +1336,8 @@ impl AgentState {
             instructions_exists,
             policy,
             policy_error,
+            pending_policy,
+            pending_policy_changes,
             provider_defaults,
         })
     }
@@ -936,6 +1400,17 @@ impl AgentState {
     pub(crate) fn write_instructions(&self, text: &str) -> Result<AgentStatus, String> {
         self.store.write_instructions(text)?;
         self.clear_allowances();
+        self.status()
+    }
+
+    pub(crate) fn confirm_pending_policy(&self) -> Result<AgentStatus, String> {
+        self.store.confirm_pending_policy()?;
+        self.clear_allowances();
+        self.status()
+    }
+
+    pub(crate) fn discard_pending_policy(&self) -> Result<AgentStatus, String> {
+        self.store.discard_pending_policy()?;
         self.status()
     }
 
@@ -1005,14 +1480,22 @@ impl AgentState {
         message: String,
         sink: &dyn EventSink,
     ) -> Result<(), String> {
+        if self.store.pending_policy()?.is_some() {
+            return Err(
+                "A synced agent.md policy change is waiting for review in Settings → AI agent."
+                    .into(),
+            );
+        }
         let message = validate_message(&message)?;
         sessions.agent_attach_check(session)?;
         let profile = self.store.active()?.ok_or_else(|| {
             "Choose an active AI agent provider in Settings → AI agent.".to_string()
         })?;
         let api_key = self.store.api_key(profile.id)?;
-        let policy = match self.store.instructions_policy()? {
-            Some(policy) => policy,
+        let instructions_text = self.store.read_instructions()?;
+        self.note_policy_text(instructions_text.as_deref().unwrap_or(""));
+        let policy = match instructions_text {
+            Some(text) => AgentPolicy::parse(&text).map_err(|error| error.to_string())?,
             None => return Err("Create the agent instructions file in Settings → AI agent.".into()),
         };
         let (cancel, history) = self.begin_turn(session)?;
@@ -1202,6 +1685,20 @@ pub(crate) fn agent_create_instructions_template(
 #[tauri::command]
 pub(crate) fn agent_open_instructions(state: tauri::State<'_, AgentState>) -> Result<(), String> {
     state.open_instructions()
+}
+
+#[tauri::command]
+pub(crate) fn agent_confirm_pending_policy(
+    state: tauri::State<'_, AgentState>,
+) -> Result<AgentStatus, String> {
+    state.confirm_pending_policy()
+}
+
+#[tauri::command]
+pub(crate) fn agent_discard_pending_policy(
+    state: tauri::State<'_, AgentState>,
+) -> Result<AgentStatus, String> {
+    state.discard_pending_policy()
 }
 
 #[tauri::command]
@@ -2718,6 +3215,622 @@ mod tests {
         assert!(!store.has_api_key(missing).unwrap());
         let _ = store.clear_api_key(missing);
     }
+
+    const CHANGED_POLICY: &str = "---\nversion: 1\nautonomy: auto\ntools: [read_terminal, run_command]\ncommands:\n  allow:\n    - \"show *\"\n  ask:\n    - \"set *\"\n  deny:\n    - \"rm *\"\n---\nUpdated body.\n";
+    const SIMPLE_POLICY: &str = "---\nversion: 1\nautonomy: confirm\n---\nBody one.\n";
+    const SIMPLE_POLICY_OTHER_BODY: &str = "---\nversion: 1\nautonomy: confirm\n---\nBody two.\n";
+    const SIMPLE_POLICY_CHANGED: &str = "---\nversion: 1\nautonomy: auto\n---\nBody one.\n";
+
+    fn write_file(path: &Path, text: &str) {
+        fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn frontmatter_block_extracts_the_raw_policy_block() {
+        let text = "---\nversion: 1\nautonomy: confirm\n---\nBody\n";
+        assert_eq!(
+            frontmatter_block(text),
+            Some("version: 1\nautonomy: confirm")
+        );
+        assert_eq!(frontmatter_block("no frontmatter\n---\n"), None);
+        assert_eq!(frontmatter_block("---\nno closing line\n"), None);
+        assert_eq!(
+            frontmatter_block("---\r\nversion: 1\r\n---\r\nBody\r\n"),
+            Some("version: 1")
+        );
+        assert_eq!(
+            frontmatter_block("\u{feff}---\nversion: 1\nautonomy: confirm\n---\n"),
+            Some("version: 1\nautonomy: confirm")
+        );
+    }
+
+    #[test]
+    fn frontmatter_changes_reports_added_removed_and_replaced_lines() {
+        let header = "version: 1\nautonomy: confirm\n";
+        let with_extra = format!("---\n{header}tools: [read_terminal]\n---\n");
+        let local = format!("---\n{header}---\n");
+        assert_eq!(
+            frontmatter_changes(&local, &with_extra),
+            vec!["+ tools: [read_terminal]"]
+        );
+        assert_eq!(
+            frontmatter_changes(&with_extra, &local),
+            vec!["- tools: [read_terminal]"]
+        );
+
+        let replaced = format!("---\nautonomy: auto\nversion: 1\n---\n");
+        assert_eq!(
+            frontmatter_changes(&local, &replaced),
+            vec!["- autonomy: confirm", "+ autonomy: auto"]
+        );
+
+        // Identical frontmatter has no changes.
+        assert!(frontmatter_changes(&local, &local).is_empty());
+
+        // Pending without a policy block is flagged.
+        assert_eq!(
+            frontmatter_changes(&local, "just prose\n"),
+            vec![
+                "- version: 1",
+                "- autonomy: confirm",
+                "+ (policy block missing or unreadable)"
+            ]
+        );
+
+        // Blank lines and surrounding whitespace are ignored.
+        let spaced = "---\n\n  version: 1  \n\nautonomy: confirm\n---\n";
+        assert!(frontmatter_changes(&local, spaced).is_empty());
+
+        // Long diffs are capped at 40 lines.
+        let many_local: String = (0..30).map(|i| format!("local-{i}\n")).collect();
+        let many_pending: String = (0..30).map(|i| format!("pending-{i}\n")).collect();
+        let local = format!("---\n{many_local}---\n");
+        let pending = format!("---\n{many_pending}---\n");
+        assert_eq!(frontmatter_changes(&local, &pending).len(), 40);
+    }
+
+    #[test]
+    fn pending_policy_reads_missing_invalid_and_oversized_files() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        assert!(store.pending_policy().unwrap().is_none());
+
+        write_file(&store.pending_policy_path(), SIMPLE_POLICY);
+        assert_eq!(
+            store.pending_policy().unwrap().as_deref(),
+            Some(SIMPLE_POLICY)
+        );
+
+        fs::write(store.pending_policy_path(), [0xff, 0xfe, 0x00]).unwrap();
+        assert!(
+            store
+                .pending_policy()
+                .unwrap_err()
+                .contains("not valid UTF-8")
+        );
+
+        let oversize = "x".repeat(MAX_INSTRUCTIONS_BYTES + 1);
+        write_file(&store.pending_policy_path(), &oversize);
+        assert!(store.pending_policy().unwrap_err().contains("64 KiB"));
+    }
+
+    #[test]
+    fn apply_synced_instructions_parks_a_changed_policy_for_review() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        store.write_instructions(SIMPLE_POLICY).unwrap();
+        store
+            .apply_synced_instructions(Some(SIMPLE_POLICY_CHANGED))
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(store.instructions_path()).unwrap(),
+            SIMPLE_POLICY,
+            "the active file is untouched while a pending change waits"
+        );
+        assert_eq!(
+            store.pending_policy().unwrap().as_deref(),
+            Some(SIMPLE_POLICY_CHANGED)
+        );
+        let changes = store.pending_policy_changes().unwrap();
+        assert!(
+            changes.contains(&"- autonomy: confirm".to_string()),
+            "{changes:?}"
+        );
+        assert!(
+            changes.contains(&"+ autonomy: auto".to_string()),
+            "{changes:?}"
+        );
+    }
+
+    #[test]
+    fn apply_synced_instructions_writes_a_prose_only_change_directly() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        store.write_instructions(SIMPLE_POLICY).unwrap();
+        // Park a differing policy first; a prose-only sync clears it.
+        store
+            .apply_synced_instructions(Some(SIMPLE_POLICY_CHANGED))
+            .unwrap();
+        assert!(store.pending_policy().unwrap().is_some());
+
+        store
+            .apply_synced_instructions(Some(SIMPLE_POLICY_OTHER_BODY))
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(store.instructions_path()).unwrap(),
+            SIMPLE_POLICY_OTHER_BODY
+        );
+        assert!(store.pending_policy().unwrap().is_none());
+    }
+
+    #[test]
+    fn apply_synced_instructions_without_a_local_file_parks_the_policy() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        store
+            .apply_synced_instructions(Some(SIMPLE_POLICY_CHANGED))
+            .unwrap();
+        assert!(!store.instructions_path().exists());
+        assert_eq!(
+            store.pending_policy().unwrap().as_deref(),
+            Some(SIMPLE_POLICY_CHANGED)
+        );
+        assert_eq!(
+            store.pending_policy_changes().unwrap(),
+            vec!["+ version: 1", "+ autonomy: auto"]
+        );
+    }
+
+    #[test]
+    fn apply_synced_instructions_none_removes_files_and_oversize_fails() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        store.write_instructions(SIMPLE_POLICY).unwrap();
+        write_file(&store.pending_policy_path(), SIMPLE_POLICY_CHANGED);
+
+        let oversize = "x".repeat(MAX_INSTRUCTIONS_BYTES + 1);
+        let error = store
+            .apply_synced_instructions(Some(&oversize))
+            .unwrap_err();
+        assert_eq!(error, OVERSIZED_INSTRUCTIONS);
+        assert!(store.instructions_path().exists());
+        assert!(store.pending_policy().unwrap().is_some());
+
+        store.apply_synced_instructions(None).unwrap();
+        assert!(!store.instructions_path().exists());
+        assert!(!store.pending_policy_path().exists());
+        store.apply_synced_instructions(None).unwrap();
+    }
+
+    #[test]
+    fn confirm_pending_policy_replaces_the_active_file_and_removes_pending() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        store.write_instructions(SIMPLE_POLICY).unwrap();
+        store
+            .apply_synced_instructions(Some(SIMPLE_POLICY_CHANGED))
+            .unwrap();
+        store.confirm_pending_policy().unwrap();
+        assert_eq!(
+            fs::read_to_string(store.instructions_path()).unwrap(),
+            SIMPLE_POLICY_CHANGED
+        );
+        assert!(store.pending_policy().unwrap().is_none());
+        assert!(!store.pending_policy_path().exists());
+
+        assert_eq!(
+            store.confirm_pending_policy().unwrap_err(),
+            "There is no pending agent policy to confirm."
+        );
+    }
+
+    #[test]
+    fn confirm_pending_policy_rejects_an_invalid_pending_file_and_keeps_it() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        store.write_instructions(SIMPLE_POLICY).unwrap();
+        let invalid = "---\nversion: 1\nautonomy: bogus\n---\nBody\n";
+        write_file(&store.pending_policy_path(), invalid);
+        let error = store.confirm_pending_policy().unwrap_err();
+        assert!(error.starts_with("Line 3"), "{error}");
+        assert_eq!(
+            fs::read_to_string(store.instructions_path()).unwrap(),
+            SIMPLE_POLICY
+        );
+        assert_eq!(
+            store.pending_policy().unwrap().as_deref(),
+            Some(invalid),
+            "the invalid pending file stays for review"
+        );
+    }
+
+    #[test]
+    fn discard_pending_policy_removes_the_pending_file_only() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        store.write_instructions(SIMPLE_POLICY).unwrap();
+        store
+            .apply_synced_instructions(Some(SIMPLE_POLICY_CHANGED))
+            .unwrap();
+        store.discard_pending_policy().unwrap();
+        assert!(store.pending_policy().unwrap().is_none());
+        assert_eq!(
+            fs::read_to_string(store.instructions_path()).unwrap(),
+            SIMPLE_POLICY
+        );
+        store.discard_pending_policy().unwrap();
+    }
+
+    #[test]
+    fn pending_policy_changes_handles_absent_pending_and_missing_local() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        assert!(store.pending_policy_changes().unwrap().is_empty());
+
+        write_file(&store.pending_policy_path(), SIMPLE_POLICY);
+        assert_eq!(
+            store.pending_policy_changes().unwrap(),
+            vec!["+ version: 1", "+ autonomy: confirm"],
+            "a missing local file treats every pending line as added"
+        );
+
+        // Add/remove/replace through the store.
+        write_file(&store.instructions_path(), SIMPLE_POLICY);
+        write_file(
+            &store.pending_policy_path(),
+            "---\nversion: 1\nautonomy: auto\ncommands:\n  allow: []\n---\nBody one.\n",
+        );
+        let changes = store.pending_policy_changes().unwrap();
+        assert_eq!(
+            changes,
+            vec![
+                "- autonomy: confirm",
+                "+ autonomy: auto",
+                "+ commands:",
+                "+ allow: []"
+            ]
+        );
+    }
+
+    #[test]
+    fn sync_reads_profiles_instructions_and_keys() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        assert!(store.sync_profiles().unwrap().is_none());
+        assert!(store.sync_instructions().unwrap().is_none());
+        assert!(store.sync_keys().unwrap().is_empty());
+
+        let first = sample(Uuid::new_v4(), "First");
+        let second = sample(Uuid::new_v4(), "Second");
+        store.save_provider(first.clone()).unwrap();
+        store.save_provider(second.clone()).unwrap();
+        store.set_api_key(first.id, "first-key-value").unwrap();
+        store.write_instructions(SIMPLE_POLICY).unwrap();
+
+        let (providers, active) = store.sync_profiles().unwrap().unwrap();
+        assert_eq!(providers, vec![first.clone(), second.clone()]);
+        assert_eq!(active, Some(first.id));
+        assert_eq!(
+            store.sync_instructions().unwrap().as_deref(),
+            Some(SIMPLE_POLICY)
+        );
+        let keys = store.sync_keys().unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].0, first.id);
+        assert_eq!(keys[0].1.as_str(), "first-key-value");
+
+        store.clear_api_key(first.id).unwrap();
+        assert!(store.sync_keys().unwrap().is_empty());
+    }
+
+    #[test]
+    fn apply_synced_profiles_validates_and_replaces_profiles() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        let old = sample(Uuid::new_v4(), "Old");
+        store.save_provider(old.clone()).unwrap();
+        store.set_api_key(old.id, "old-key-value").unwrap();
+
+        // Rejections leave everything untouched.
+        let duplicate = vec![old.clone(), old.clone()];
+        let error = store
+            .apply_synced_profiles(duplicate, Some(old.id))
+            .unwrap_err();
+        assert!(error.contains("more than once"), "{error}");
+        let nil = vec![sample(Uuid::nil(), "Nil")];
+        assert!(
+            store
+                .apply_synced_profiles(nil, None)
+                .unwrap_err()
+                .contains("id is missing")
+        );
+        let mut broken = sample(Uuid::new_v4(), "Broken");
+        broken.base_url = "ftp://gateway.example/v1".into();
+        assert!(store.apply_synced_profiles(vec![broken], None).is_err());
+        let fresh = sample(Uuid::new_v4(), "Fresh");
+        assert!(
+            store
+                .apply_synced_profiles(vec![fresh.clone()], Some(Uuid::new_v4()))
+                .unwrap_err()
+                .contains("active")
+        );
+        assert_eq!(store.providers().unwrap(), vec![old.clone()]);
+        assert_eq!(
+            store.api_key(old.id).unwrap().unwrap().as_str(),
+            "old-key-value"
+        );
+
+        let replacement = sample(Uuid::new_v4(), "Replacement");
+        store
+            .apply_synced_profiles(
+                vec![fresh.clone(), replacement.clone()],
+                Some(replacement.id),
+            )
+            .unwrap();
+        assert_eq!(store.providers().unwrap(), vec![fresh, replacement.clone()]);
+        assert_eq!(store.active().unwrap().unwrap().id, replacement.id);
+        assert!(
+            store.api_key(old.id).unwrap().is_none(),
+            "keys for removed providers are deleted"
+        );
+        assert!(!store.has_api_key(replacement.id).unwrap());
+        let _ = store.clear_api_key(old.id);
+        let _ = store.clear_api_key(replacement.id);
+    }
+
+    #[test]
+    fn clear_synced_profiles_removes_the_settings_file_and_keys() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        let first = sample(Uuid::new_v4(), "First");
+        store.save_provider(first.clone()).unwrap();
+        store.set_api_key(first.id, "clear-me-key").unwrap();
+
+        store.clear_synced_profiles().unwrap();
+        assert!(!store.directory().join(FILE_NAME).exists());
+        assert!(!store.has_api_key(first.id).unwrap());
+        assert!(store.providers().unwrap().is_empty());
+        store.clear_synced_profiles().unwrap();
+        let _ = store.clear_api_key(first.id);
+    }
+
+    #[test]
+    fn set_synced_api_key_sets_and_clears_known_profiles_only() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        let profile = sample(Uuid::new_v4(), "Gateway");
+        store.save_provider(profile.clone()).unwrap();
+
+        assert!(
+            !store
+                .set_synced_api_key(Uuid::new_v4(), Some("test-key-value"))
+                .unwrap()
+        );
+        assert!(store.api_key(profile.id).unwrap().is_none());
+
+        assert!(
+            store
+                .set_synced_api_key(profile.id, Some("test-key-value"))
+                .unwrap()
+        );
+        assert_eq!(
+            store.api_key(profile.id).unwrap().unwrap().as_str(),
+            "test-key-value"
+        );
+        assert!(
+            store
+                .set_synced_api_key(profile.id, Some("bad key"))
+                .is_err()
+        );
+        assert_eq!(
+            store.api_key(profile.id).unwrap().unwrap().as_str(),
+            "test-key-value"
+        );
+
+        assert!(store.set_synced_api_key(profile.id, None).unwrap());
+        assert!(store.api_key(profile.id).unwrap().is_none());
+        let _ = store.clear_api_key(profile.id);
+    }
+
+    #[test]
+    fn backup_data_is_none_only_when_nothing_is_stored() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        assert!(store.backup_data().unwrap().is_none());
+
+        store.write_instructions(SIMPLE_POLICY).unwrap();
+        let data = store
+            .backup_data()
+            .unwrap()
+            .expect("instructions are backed up");
+        assert_eq!(data.version, 1);
+        assert!(data.providers.is_empty());
+        assert!(data.active.is_none());
+        assert_eq!(data.instructions.as_deref(), Some(SIMPLE_POLICY));
+        assert!(data.keys.is_empty());
+    }
+
+    #[test]
+    fn backup_apply_round_trips_providers_instructions_and_keys() {
+        let _keyring = crate::keyring_test_lock();
+        let (source_directory, source) = store();
+        let with_key = sample(Uuid::new_v4(), "With key");
+        let without_key = sample(Uuid::new_v4(), "Without key");
+        source.save_provider(with_key.clone()).unwrap();
+        source.save_provider(without_key.clone()).unwrap();
+        source.set_api_key(with_key.id, "backup-key-value").unwrap();
+        source.write_instructions(SIMPLE_POLICY).unwrap();
+        write_file(&source.pending_policy_path(), SIMPLE_POLICY_CHANGED);
+
+        let data = source.backup_data().unwrap().unwrap();
+        assert_eq!(data.providers, vec![with_key.clone(), without_key.clone()]);
+        assert_eq!(data.active, Some(with_key.id));
+        assert_eq!(data.instructions.as_deref(), Some(SIMPLE_POLICY));
+        assert_eq!(
+            data.keys.get(&with_key.id.to_string()).map(String::as_str),
+            Some("backup-key-value")
+        );
+        assert_eq!(data.keys.len(), 1);
+        let preview = AgentStore::validate_backup_data(&data).unwrap();
+        assert_eq!(preview.profiles, 2);
+        assert!(preview.instructions);
+        assert_eq!(preview.keys, 1);
+
+        let (_target_directory, target) = store();
+        let old = sample(Uuid::new_v4(), "Old");
+        target.save_provider(old.clone()).unwrap();
+        target.set_api_key(old.id, "old-key-value").unwrap();
+
+        let preview = target.apply_backup_data(&data).unwrap();
+        assert_eq!(preview.profiles, 2);
+        assert!(preview.instructions);
+        assert_eq!(preview.keys, 1);
+        assert_eq!(
+            target.providers().unwrap(),
+            vec![with_key.clone(), without_key.clone()]
+        );
+        assert_eq!(target.active().unwrap().unwrap().id, with_key.id);
+        assert_eq!(
+            target.read_instructions().unwrap().as_deref(),
+            Some(SIMPLE_POLICY)
+        );
+        assert!(!target.pending_policy_path().exists());
+        assert_eq!(
+            target.api_key(with_key.id).unwrap().unwrap().as_str(),
+            "backup-key-value"
+        );
+        assert!(target.api_key(without_key.id).unwrap().is_none());
+        assert!(
+            target.api_key(old.id).unwrap().is_none(),
+            "keys for profiles removed by the backup are deleted"
+        );
+        drop(source_directory);
+
+        let _ = source.clear_api_key(with_key.id);
+        let _ = target.clear_api_key(with_key.id);
+        let _ = target.clear_api_key(old.id);
+    }
+
+    #[test]
+    fn apply_backup_data_without_instructions_removes_the_instructions_file() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        store.write_instructions(SIMPLE_POLICY).unwrap();
+        let data = AgentBackupData {
+            version: 1,
+            providers: Vec::new(),
+            active: None,
+            instructions: None,
+            keys: BTreeMap::new(),
+        };
+        let preview = store.apply_backup_data(&data).unwrap();
+        assert_eq!(preview.profiles, 0);
+        assert!(!preview.instructions);
+        assert_eq!(preview.keys, 0);
+        assert!(!store.instructions_path().exists());
+        assert!(store.providers().unwrap().is_empty());
+    }
+
+    #[test]
+    fn validate_backup_data_rejects_invalid_payloads_without_writing() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        let profile = sample(Uuid::new_v4(), "Gateway");
+        let good = || AgentBackupData {
+            version: 1,
+            providers: vec![profile.clone()],
+            active: Some(profile.id),
+            instructions: Some(SIMPLE_POLICY.to_string()),
+            keys: BTreeMap::from([(profile.id.to_string(), "backup-key-value".to_string())]),
+        };
+        assert!(AgentStore::validate_backup_data(&good()).is_ok());
+
+        let mut bad = good();
+        bad.version = 2;
+        assert!(
+            AgentStore::validate_backup_data(&bad)
+                .unwrap_err()
+                .contains("version 2")
+        );
+
+        let mut bad = good();
+        bad.keys.insert(profile.id.to_string(), "bad key".into());
+        assert!(
+            AgentStore::validate_backup_data(&bad)
+                .unwrap_err()
+                .contains("API key")
+        );
+
+        let mut bad = good();
+        bad.keys
+            .insert(Uuid::new_v4().to_string(), "backup-key-value".into());
+        assert!(
+            AgentStore::validate_backup_data(&bad)
+                .unwrap_err()
+                .contains("unknown provider")
+        );
+
+        let mut bad = good();
+        bad.keys.clear();
+        bad.keys
+            .insert("not-a-uuid".into(), "backup-key-value".into());
+        assert!(
+            AgentStore::validate_backup_data(&bad)
+                .unwrap_err()
+                .contains("unknown provider")
+        );
+
+        let mut bad = good();
+        bad.active = Some(Uuid::new_v4());
+        assert!(
+            AgentStore::validate_backup_data(&bad)
+                .unwrap_err()
+                .contains("active")
+        );
+
+        let mut bad = good();
+        bad.instructions = Some("x".repeat(MAX_INSTRUCTIONS_BYTES + 1));
+        assert!(
+            AgentStore::validate_backup_data(&bad)
+                .unwrap_err()
+                .contains("64 KiB")
+        );
+
+        let mut bad = good();
+        bad.providers = vec![profile.clone(), profile.clone()];
+        assert!(
+            AgentStore::validate_backup_data(&bad)
+                .unwrap_err()
+                .contains("more than once")
+        );
+
+        let mut bad = good();
+        bad.providers = vec![sample(Uuid::nil(), "Nil")];
+        bad.active = None;
+        assert!(
+            AgentStore::validate_backup_data(&bad)
+                .unwrap_err()
+                .contains("id is missing")
+        );
+
+        let mut bad = good();
+        bad.providers[0].model.clear();
+        assert!(AgentStore::validate_backup_data(&bad).is_err());
+
+        assert!(
+            store
+                .apply_backup_data(&{
+                    let mut bad = good();
+                    bad.version = 2;
+                    bad
+                })
+                .is_err()
+        );
+        assert!(
+            !store.directory().join(FILE_NAME).exists() && !store.instructions_path().exists(),
+            "a rejected backup writes nothing"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -3265,6 +4378,137 @@ mod state_tests {
         assert_eq!(cleared, None);
         let pinned: Option<Platform> = serde_json::from_value(json!("display-cli")).unwrap();
         assert_eq!(pinned, Some(Platform::DisplayCli));
+    }
+
+    const POLICY_A: &str = "---\nversion: 1\nautonomy: confirm\n---\nBody one.\n";
+    const POLICY_B: &str = "---\nversion: 1\nautonomy: auto\n---\nBody two.\n";
+
+    struct NullSink;
+
+    impl EventSink for NullSink {
+        fn emit(&self, _event: AgentEvent) {}
+    }
+
+    #[test]
+    fn status_exposes_the_pending_policy_and_its_changes() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        state.write_instructions(POLICY_A).unwrap();
+        let status = state.status().unwrap();
+        assert!(status.pending_policy.is_none());
+        assert!(status.pending_policy_changes.is_empty());
+
+        state
+            .store()
+            .apply_synced_instructions(Some(POLICY_B))
+            .unwrap();
+        let status = state.status().unwrap();
+        assert_eq!(status.pending_policy.as_deref(), Some(POLICY_B));
+        assert_eq!(
+            status.pending_policy_changes,
+            vec!["- autonomy: confirm", "+ autonomy: auto"]
+        );
+        assert_eq!(
+            state.read_instructions().unwrap().text,
+            POLICY_A,
+            "the active policy is unchanged while the change awaits review"
+        );
+
+        let status = state.discard_pending_policy().unwrap();
+        assert!(status.pending_policy.is_none());
+        assert!(status.pending_policy_changes.is_empty());
+    }
+
+    #[test]
+    fn chat_refuses_to_start_while_a_pending_policy_awaits_review() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        state.write_instructions(POLICY_A).unwrap();
+        state
+            .store()
+            .apply_synced_instructions(Some(POLICY_B))
+            .unwrap();
+        let sessions = crate::ssh::Sessions::default();
+        let session = Uuid::new_v4();
+        let result = tauri::async_runtime::block_on(state.chat(
+            &sessions,
+            session,
+            "hello".into(),
+            &NullSink,
+        ));
+        assert_eq!(
+            result.unwrap_err(),
+            "A synced agent.md policy change is waiting for review in Settings → AI agent."
+        );
+    }
+
+    #[test]
+    fn confirming_a_pending_policy_updates_status_and_clears_allowances() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        state.write_instructions(POLICY_A).unwrap();
+        let session = Uuid::new_v4();
+        state.remember_allowance(session, "set hostname x");
+        state
+            .store()
+            .apply_synced_instructions(Some(POLICY_B))
+            .unwrap();
+
+        let status = state.confirm_pending_policy().unwrap();
+        assert!(status.pending_policy.is_none());
+        assert!(status.pending_policy_changes.is_empty());
+        assert_eq!(status.policy.unwrap().autonomy, "auto");
+        assert_eq!(state.read_instructions().unwrap().text, POLICY_B);
+        assert!(!state.allowance_matches(session, "set hostname x"));
+
+        assert_eq!(
+            state.confirm_pending_policy().unwrap_err(),
+            "There is no pending agent policy to confirm."
+        );
+    }
+
+    #[test]
+    fn discarding_a_pending_policy_keeps_the_active_file() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        state.write_instructions(POLICY_A).unwrap();
+        state
+            .store()
+            .apply_synced_instructions(Some(POLICY_B))
+            .unwrap();
+
+        let status = state.discard_pending_policy().unwrap();
+        assert!(status.pending_policy.is_none());
+        assert_eq!(status.policy.unwrap().autonomy, "confirm");
+        assert_eq!(state.read_instructions().unwrap().text, POLICY_A);
+    }
+
+    #[test]
+    fn note_policy_text_clears_allowances_only_when_the_text_changes() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        let session = Uuid::new_v4();
+        state.remember_allowance(session, "set hostname x");
+
+        state.note_policy_text("policy one");
+        assert!(
+            state.allowance_matches(session, "set hostname x"),
+            "the first observation only records the fingerprint"
+        );
+        state.note_policy_text("policy one");
+        assert!(
+            state.allowance_matches(session, "set hostname x"),
+            "unchanged policy text keeps allowances"
+        );
+        state.note_policy_text("policy two");
+        assert!(
+            !state.allowance_matches(session, "set hostname x"),
+            "changed policy text clears allowances"
+        );
+
+        state.remember_allowance(session, "set hostname x");
+        state.note_policy_text("policy two");
+        assert!(state.allowance_matches(session, "set hostname x"));
     }
 }
 

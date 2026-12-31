@@ -17,12 +17,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const DOCUMENT_FORMAT: &str = "sungrazer-sync";
-/// Version 3 adds workspace settings records. It keeps the version-2
-/// flag-bound data-key wrap AAD.
-pub const DOCUMENT_VERSION: u32 = 3;
+/// Version 3 adds workspace settings records and keeps the version-2
+/// flag-bound data-key wrap AAD. Version 4 adds opt-in AI agent records and
+/// an `includeAgent` flag that is bound into the key wrap alongside
+/// `includeCredentials` under the dual-flag version-3 AAD labels.
+pub const DOCUMENT_VERSION: u32 = 4;
 /// Version 1 documents are still readable; their saved-login flag is
 /// unauthenticated and must be confirmed explicitly by the joining operator.
-/// Version 2 documents also remain readable under the flag-bound AAD.
+/// Versions 2 and 3 also remain readable under the flag-bound AAD; documents
+/// older than version 4 always treat the agent flag as off.
 pub const LEGACY_DOCUMENT_VERSION: u32 = 1;
 pub const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
 pub const MAX_RECORDS: usize = 5000;
@@ -34,6 +37,7 @@ pub enum RecordKind {
     Device,
     Credential,
     Workspace,
+    Agent,
 }
 
 impl RecordKind {
@@ -42,6 +46,7 @@ impl RecordKind {
             RecordKind::Device => "device",
             RecordKind::Credential => "credential",
             RecordKind::Workspace => "workspace",
+            RecordKind::Agent => "agent",
         }
     }
 
@@ -50,6 +55,7 @@ impl RecordKind {
             "device" => Some(RecordKind::Device),
             "credential" => Some(RecordKind::Credential),
             "workspace" => Some(RecordKind::Workspace),
+            "agent" => Some(RecordKind::Agent),
             _ => None,
         }
     }
@@ -135,6 +141,8 @@ pub struct SyncDocument {
     pub format: String,
     pub version: u32,
     pub include_credentials: bool,
+    #[serde(default)]
+    pub include_agent: bool,
     pub envelope: SyncEnvelope,
     #[serde(default)]
     pub records: BTreeMap<String, SyncRecord>,
@@ -299,7 +307,10 @@ fn make_record(
     })
 }
 
-pub(crate) fn decrypt_record(record: &SyncRecord, crypto_key: &SyncKey) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn decrypt_record(
+    record: &SyncRecord,
+    crypto_key: &SyncKey,
+) -> Result<Option<Vec<u8>>, String> {
     let plaintext = sync_crypto::open(crypto_key, &record.aad(), &record.sealed).map_err(|_| {
         "A synced record could not be decrypted; the sync data may be damaged.".to_string()
     })?;
@@ -342,7 +353,9 @@ fn push_local(
     state_records.insert(
         map_key.to_owned(),
         SyncedRecord {
-            hash: local_record.map(|record| record.hash.clone()).unwrap_or_default(),
+            hash: local_record
+                .map(|record| record.hash.clone())
+                .unwrap_or_default(),
             updated_at: revision,
             device_id: device_id.to_owned(),
             deleted: local_record.is_none(),
@@ -455,8 +468,9 @@ pub fn reconcile_with_progress<F: FnMut(usize, usize)>(
             if remote.kind != kind || remote.id != id {
                 return Err("The sync file contains a record that does not match its key.".into());
             }
-            highest_remote =
-                Some(highest_remote.map_or(remote.updated_at, |current| current.max(remote.updated_at)));
+            highest_remote = Some(
+                highest_remote.map_or(remote.updated_at, |current| current.max(remote.updated_at)),
+            );
         }
         let last = state.records.get(&map_key).cloned();
         let local_record = local.get(&map_key);
@@ -640,8 +654,8 @@ pub fn reconcile_with_progress<F: FnMut(usize, usize)>(
 /// Serialize a validated document, refusing anything over the 1 MiB limit.
 pub fn encode_document(document: &SyncDocument) -> Result<Vec<u8>, String> {
     validate_document(document)?;
-    let bytes = serde_json::to_vec(document)
-        .map_err(|_| "Could not encode the sync file.".to_string())?;
+    let bytes =
+        serde_json::to_vec(document).map_err(|_| "Could not encode the sync file.".to_string())?;
     if bytes.len() > MAX_DOCUMENT_BYTES {
         return Err("The sync file is larger than the 1 MiB limit.".into());
     }
@@ -663,8 +677,13 @@ pub fn decode_document(bytes: &[u8]) -> Result<SyncDocument, String> {
     if bytes.len() > MAX_DOCUMENT_BYTES {
         return Err("The sync file is larger than the 1 MiB limit.".into());
     }
-    let document: SyncDocument = serde_json::from_slice(bytes)
+    let mut document: SyncDocument = serde_json::from_slice(bytes)
         .map_err(|_| "This is not a Sungrazer SSH sync file.".to_string())?;
+    if document.version < 4 {
+        // Documents older than version 4 predate agent sync; the agent flag is
+        // always off even if a storage operator injected the field.
+        document.include_agent = false;
+    }
     validate_document(&document)?;
     crate::diagnostics::debug(
         "sync",
@@ -723,7 +742,8 @@ mod tests {
     use crate::sync_crypto::create_envelope_with;
 
     fn crypto() -> (SyncKey, SyncEnvelope) {
-        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
+        let (key, envelope, _) =
+            create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
         (key, envelope)
     }
 
@@ -732,6 +752,7 @@ mod tests {
             format: DOCUMENT_FORMAT.to_string(),
             version: DOCUMENT_VERSION,
             include_credentials: false,
+            include_agent: false,
             envelope,
             records: BTreeMap::new(),
         }
@@ -833,7 +854,10 @@ mod tests {
         assert_eq!(pulled.pushed, 0);
         assert!(pulled.conflicts.is_empty());
         assert_eq!(pulled.local_changes.len(), 1);
-        assert_eq!(pulled.local_changes[0].payload.as_deref(), Some(&remote_payload[..]));
+        assert_eq!(
+            pulled.local_changes[0].payload.as_deref(),
+            Some(&remote_payload[..])
+        );
         assert_eq!(
             pulled.state_records[&map_key].hash,
             hash_payload(remote_payload)
@@ -853,8 +877,7 @@ mod tests {
         assert_eq!(pushed.pushed, 1);
         assert_eq!(pushed.pulled, 0);
         assert_eq!(
-            pushed.records[&map_key].device_id,
-            device_a,
+            pushed.records[&map_key].device_id, device_a,
             "the new revision belongs to the editing device"
         );
         assert_eq!(
@@ -960,7 +983,10 @@ mod tests {
         let remote_wins = reconcile(&local, &document, &mut state, &key, now + 1_000).unwrap();
         assert_eq!(remote_wins.conflicts.len(), 1);
         assert_eq!(remote_wins.conflicts[0].winner, ConflictWinner::Remote);
-        assert_eq!(remote_wins.conflicts[0].loser_payload.as_deref(), Some(&local_new[..]));
+        assert_eq!(
+            remote_wins.conflicts[0].loser_payload.as_deref(),
+            Some(&local_new[..])
+        );
         assert_eq!(remote_wins.pulled, 1);
         assert_eq!(remote_wins.local_changes.len(), 1);
         assert_eq!(
@@ -992,7 +1018,10 @@ mod tests {
         );
         let remote_wins_again = reconcile(&local, &doc, &mut state, &key, now + 6_000).unwrap();
         assert_eq!(remote_wins_again.conflicts.len(), 1);
-        assert_eq!(remote_wins_again.conflicts[0].winner, ConflictWinner::Remote);
+        assert_eq!(
+            remote_wins_again.conflicts[0].winner,
+            ConflictWinner::Remote
+        );
         assert_eq!(
             remote_wins_again.conflicts[0].loser_payload.as_deref(),
             Some(&local_new[..])
@@ -1014,7 +1043,10 @@ mod tests {
         let forged = SyncRecord {
             kind,
             id: id.to_owned(),
-            updated_at: Revision { ms: 9_999, counter: 0 },
+            updated_at: Revision {
+                ms: 9_999,
+                counter: 0,
+            },
             device_id: Uuid::new_v4().to_string(),
             deleted: true,
             sealed: SealedBytes {
@@ -1112,10 +1144,10 @@ mod tests {
         assert!(decode_document(b"not json").is_err());
         assert!(decode_document(&vec![b' '; MAX_DOCUMENT_BYTES + 1]).is_err());
 
-        // Versions 1, 2 and 3 documents remain readable, while version 4 is
-        // refused. (A version-2 envelope downgraded to 1 is rejected by the
-        // key unwrap, not by parsing.)
-        for version in [LEGACY_DOCUMENT_VERSION, 2, DOCUMENT_VERSION] {
+        // Versions 1 through 4 documents remain readable, while version 5 and
+        // version 0 are refused. (A version-2 envelope downgraded to 1 is
+        // rejected by the key unwrap, not by parsing.)
+        for version in [LEGACY_DOCUMENT_VERSION, 2, 3, DOCUMENT_VERSION] {
             let mut readable = document.clone();
             readable.version = version;
             let bytes = encode_document(&readable).unwrap();
@@ -1125,5 +1157,69 @@ mod tests {
         future.version = DOCUMENT_VERSION + 1;
         assert!(encode_document(&future).is_err());
         assert!(decode_document(&serde_json::to_vec(&future).unwrap()).is_err());
+        let mut zero = document.clone();
+        zero.version = 0;
+        assert!(encode_document(&zero).is_err());
+        assert!(decode_document(&serde_json::to_vec(&zero).unwrap()).is_err());
+    }
+
+    #[test]
+    fn agent_record_kind_uses_its_wire_name() {
+        assert_eq!(
+            serde_json::to_string(&RecordKind::Agent).unwrap(),
+            "\"agent\""
+        );
+        assert_eq!(
+            serde_json::from_str::<RecordKind>("\"agent\"").unwrap(),
+            RecordKind::Agent
+        );
+        assert_eq!(RecordKind::Agent.as_str(), "agent");
+        assert_eq!(RecordKind::parse("agent"), Some(RecordKind::Agent));
+        let id = Uuid::new_v4().to_string();
+        assert_eq!(record_key(RecordKind::Agent, &id), format!("agent:{id}"));
+        assert_eq!(
+            split_record_key(&format!("agent:{id}")),
+            Some((RecordKind::Agent, id.as_str()))
+        );
+    }
+
+    #[test]
+    fn version_four_document_round_trips_include_agent() {
+        let (_, envelope) = crypto();
+        for include_agent in [false, true] {
+            let mut document = empty_document(envelope.clone());
+            document.include_agent = include_agent;
+            let bytes = encode_document(&document).unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["version"], 4);
+            assert_eq!(value["includeAgent"], include_agent);
+            let parsed = decode_document(&bytes).unwrap();
+            assert_eq!(parsed.include_agent, include_agent);
+            assert_eq!(parsed, document);
+        }
+    }
+
+    #[test]
+    fn older_documents_ignore_a_tampered_include_agent_flag() {
+        let (_, envelope) = crypto();
+        let mut document = empty_document(envelope);
+        document.version = 3;
+        document.include_credentials = true;
+
+        // A genuine version-3 document has no includeAgent field.
+        let mut value = serde_json::to_value(&document).unwrap();
+        value.as_object_mut().unwrap().remove("includeAgent");
+        let parsed = decode_document(&serde_json::to_vec(&value).unwrap()).unwrap();
+        assert_eq!(parsed.version, 3);
+        assert!(!parsed.include_agent);
+
+        // Injecting includeAgent: true into a version-3 document is ignored.
+        value
+            .as_object_mut()
+            .unwrap()
+            .insert("includeAgent".to_string(), serde_json::Value::Bool(true));
+        let parsed = decode_document(&serde_json::to_vec(&value).unwrap()).unwrap();
+        assert_eq!(parsed.version, 3);
+        assert!(!parsed.include_agent);
     }
 }

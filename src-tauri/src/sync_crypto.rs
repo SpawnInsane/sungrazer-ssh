@@ -6,10 +6,7 @@
 //! only ever sees ciphertext and opaque identifiers.
 
 use argon2::{Algorithm, Argon2, Params, Version};
-use base64::{
-    Engine as _,
-    engine::general_purpose::STANDARD,
-};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305, XNonce,
     aead::{Aead, Generate, Payload},
@@ -52,8 +49,45 @@ fn recovery_aad(include_credentials: bool) -> String {
     )
 }
 
-fn wrapping_aad(version: u32, include_credentials: bool, recovery: bool) -> Result<String, String> {
+/// Version-4 documents bind both the saved-login flag and the AI agent flag
+/// into the key-encryption wrap. The labels are protocol version 3 so that
+/// they cannot collide with the credentials-only version-2 labels, and both
+/// flags are always present (including `agent=0`) so neither can be dropped.
+fn key_aad_v3(include_credentials: bool, include_agent: bool) -> String {
+    format!(
+        "sungrazer-sync-key-v3|credentials={}|agent={}",
+        u8::from(include_credentials),
+        u8::from(include_agent)
+    )
+}
+
+fn recovery_aad_v3(include_credentials: bool, include_agent: bool) -> String {
+    format!(
+        "sungrazer-sync-recovery-v3|credentials={}|agent={}",
+        u8::from(include_credentials),
+        u8::from(include_agent)
+    )
+}
+
+/// Pick the key-wrap AAD for a document version.
+///
+/// - version 4: dual-flag version-3 labels (`include_agent` is bound)
+/// - versions 2 and 3: credentials-only version-2 labels (`include_agent` is
+///   ignored, because those documents have no agent flag)
+/// - version 1: legacy constant labels
+fn wrapping_aad(
+    version: u32,
+    include_credentials: bool,
+    include_agent: bool,
+    recovery: bool,
+) -> Result<String, String> {
     match version {
+        // Version 4 binds both flags under the v3 labels only.
+        4 => Ok(if recovery {
+            recovery_aad_v3(include_credentials, include_agent)
+        } else {
+            key_aad_v3(include_credentials, include_agent)
+        }),
         // Versions 2 and 3 must decrypt under the flag-bound AAD only: a
         // tampered flag fails here, and an envelope downgraded to version 1 is
         // rejected because version 1 only accepts the legacy AAD.
@@ -247,11 +281,7 @@ pub fn open(key: &SyncKey, aad: &str, sealed: &SealedBytes) -> Result<Vec<u8>, S
         .map_err(|_| "The sync data could not be decrypted.".to_string())
 }
 
-fn wrap_key(
-    kek: &[u8; KEY_LEN],
-    key: &SyncKey,
-    aad: &str,
-) -> Result<SealedBytes, String> {
+fn wrap_key(kek: &[u8; KEY_LEN], key: &SyncKey, aad: &str) -> Result<SealedBytes, String> {
     let wrap_key = SyncKey::from_bytes(*kek);
     seal(&wrap_key, aad, key.expose())
 }
@@ -264,15 +294,16 @@ fn unwrap_key(
 ) -> Result<SyncKey, String> {
     let wrap_key = SyncKey::from_bytes(*kek);
     let plaintext = open(&wrap_key, aad, wrapped).map_err(|_| failure.to_string())?;
-    let bytes: [u8; KEY_LEN] = plaintext
-        .try_into()
-        .map_err(|_| failure.to_string())?;
+    let bytes: [u8; KEY_LEN] = plaintext.try_into().map_err(|_| failure.to_string())?;
     Ok(SyncKey::from_bytes(bytes))
 }
 
 /// Create a fresh data key and the envelope that carries it, wrapped under
 /// `passphrase` and under a newly generated recovery code. Returns the key,
 /// the envelope and the one-time recovery code.
+/// Kept for tests of the credentials-only (v2/v3) envelope shape; production
+/// creation uses [`create_envelope_with_options`].
+#[cfg(test)]
 pub fn create_envelope(
     passphrase: &str,
     include_credentials: bool,
@@ -287,6 +318,8 @@ pub fn create_envelope(
 }
 
 /// Same as [`create_envelope`] with explicit KDF cost, for fast unit tests.
+/// Preserves the credentials-only version-2 AAD for existing callers.
+#[cfg(test)]
 pub(crate) fn create_envelope_with(
     passphrase: &str,
     memory_kib: u32,
@@ -305,6 +338,50 @@ pub(crate) fn create_envelope_with(
         iterations,
         parallelism,
         include_credentials,
+    )?;
+    Ok((key, envelope, recovery_code))
+}
+
+/// Create a version-4 data key and envelope. New documents always bind both
+/// `include_credentials` and `include_agent` under the dual-flag version-3
+/// labels, even when `include_agent` is false.
+pub fn create_envelope_with_options(
+    passphrase: &str,
+    include_credentials: bool,
+    include_agent: bool,
+) -> Result<(SyncKey, SyncEnvelope, String), String> {
+    create_envelope_with_options_and_cost(
+        passphrase,
+        PRODUCTION_MEMORY_KIB,
+        PRODUCTION_ITERATIONS,
+        PRODUCTION_PARALLELISM,
+        include_credentials,
+        include_agent,
+    )
+}
+
+/// Same as [`create_envelope_with_options`] with explicit KDF cost, for fast
+/// unit tests.
+pub(crate) fn create_envelope_with_options_and_cost(
+    passphrase: &str,
+    memory_kib: u32,
+    iterations: u32,
+    parallelism: u32,
+    include_credentials: bool,
+    include_agent: bool,
+) -> Result<(SyncKey, SyncEnvelope, String), String> {
+    validate_new_passphrase(passphrase)?;
+    let key = SyncKey::from_bytes(random_bytes::<KEY_LEN>());
+    let recovery_code = format_recovery_code(&hex_upper(&random_bytes::<RECOVERY_BYTES>()));
+    let envelope = build_envelope_v3(
+        &key,
+        passphrase,
+        &recovery_code,
+        memory_kib,
+        iterations,
+        parallelism,
+        include_credentials,
+        include_agent,
     )?;
     Ok((key, envelope, recovery_code))
 }
@@ -334,6 +411,7 @@ pub(crate) fn create_legacy_envelope_with(
     Ok((key, envelope, recovery_code))
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn build_envelope(
     key: &SyncKey,
@@ -346,6 +424,31 @@ fn build_envelope(
 ) -> Result<SyncEnvelope, String> {
     let key_aad = key_aad(include_credentials);
     let recovery_aad = recovery_aad(include_credentials);
+    build_envelope_with_aads(
+        key,
+        passphrase,
+        recovery_code,
+        memory_kib,
+        iterations,
+        parallelism,
+        &key_aad,
+        &recovery_aad,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_envelope_v3(
+    key: &SyncKey,
+    passphrase: &str,
+    recovery_code: &str,
+    memory_kib: u32,
+    iterations: u32,
+    parallelism: u32,
+    include_credentials: bool,
+    include_agent: bool,
+) -> Result<SyncEnvelope, String> {
+    let key_aad = key_aad_v3(include_credentials, include_agent);
+    let recovery_aad = recovery_aad_v3(include_credentials, include_agent);
     build_envelope_with_aads(
         key,
         passphrase,
@@ -386,16 +489,55 @@ fn build_envelope_with_aads(
 /// Unwrap the data key with the sync passphrase. `version` and
 /// `include_credentials` come from the decoded document: versions 2 and 3
 /// require the flag-bound AAD, while version 1 uses the legacy constant AAD.
+/// This wrapper treats the agent flag as off; for version 4 it therefore only
+/// unlocks envelopes created with `include_agent = false`. Prefer
+/// [`unlock_envelope_with_options`] for version-4 documents.
+#[cfg(test)]
 pub fn unlock_envelope(
     envelope: &SyncEnvelope,
     passphrase: &str,
     version: u32,
     include_credentials: bool,
 ) -> Result<SyncKey, String> {
+    unlock_envelope_with_options(envelope, passphrase, version, include_credentials, false)
+}
+
+/// Unwrap the data key with the recovery code shown when the sync was created.
+/// As with the passphrase path, versions 2 and 3 bind the saved-login flag into
+/// the AAD and version 1 uses the legacy constant AAD. This wrapper treats the
+/// agent flag as off; use [`unlock_envelope_with_recovery_with_options`] for
+/// version-4 documents that may carry agent records.
+#[cfg(test)]
+pub fn unlock_envelope_with_recovery(
+    envelope: &SyncEnvelope,
+    recovery_code: &str,
+    version: u32,
+    include_credentials: bool,
+) -> Result<SyncKey, String> {
+    unlock_envelope_with_recovery_with_options(
+        envelope,
+        recovery_code,
+        version,
+        include_credentials,
+        false,
+    )
+}
+
+/// Unwrap the data key with the sync passphrase, binding both the
+/// `include_credentials` and `include_agent` flags. Version 4 documents use the
+/// dual-flag version-3 labels; versions 2 and 3 use the credentials-only
+/// version-2 labels and ignore `include_agent`.
+pub fn unlock_envelope_with_options(
+    envelope: &SyncEnvelope,
+    passphrase: &str,
+    version: u32,
+    include_credentials: bool,
+    include_agent: bool,
+) -> Result<SyncKey, String> {
     if passphrase.is_empty() {
         return Err("Enter the sync passphrase.".into());
     }
-    let aad = wrapping_aad(version, include_credentials, false)?;
+    let aad = wrapping_aad(version, include_credentials, include_agent, false)?;
     let kek = derive_kek(passphrase, &envelope.kdf)?;
     unwrap_key(
         &kek,
@@ -405,20 +547,25 @@ pub fn unlock_envelope(
     )
 }
 
-/// Unwrap the data key with the recovery code shown when the sync was created.
-/// As with the passphrase path, versions 2 and 3 bind the saved-login flag into
-/// the AAD and version 1 uses the legacy constant AAD.
-pub fn unlock_envelope_with_recovery(
+/// Unwrap the data key with the recovery code, binding both the
+/// `include_credentials` and `include_agent` flags. Version 4 documents use the
+/// dual-flag version-3 labels; versions 2 and 3 use the credentials-only
+/// version-2 labels and ignore `include_agent`.
+pub fn unlock_envelope_with_recovery_with_options(
     envelope: &SyncEnvelope,
     recovery_code: &str,
     version: u32,
     include_credentials: bool,
+    include_agent: bool,
 ) -> Result<SyncKey, String> {
     if decode_recovery_code(recovery_code).is_err() {
         return Err("That recovery code is not valid.".into());
     }
-    let aad = wrapping_aad(version, include_credentials, true)?;
-    let kek = derive_kek(&normalize_recovery_code(recovery_code), &envelope.recovery_kdf)?;
+    let aad = wrapping_aad(version, include_credentials, include_agent, true)?;
+    let kek = derive_kek(
+        &normalize_recovery_code(recovery_code),
+        &envelope.recovery_kdf,
+    )?;
     unwrap_key(
         &kek,
         &envelope.recovery_wrapped_key,
@@ -456,8 +603,10 @@ fn decode_recovery_code(input: &str) -> Result<Vec<u8>, String> {
     }
     let mut bytes = Vec::with_capacity(RECOVERY_BYTES);
     for pair in normalized.as_bytes().chunks(2) {
-        let text = std::str::from_utf8(pair).map_err(|_| "That recovery code is not valid.".to_string())?;
-        let byte = u8::from_str_radix(text, 16).map_err(|_| "That recovery code is not valid.".to_string())?;
+        let text = std::str::from_utf8(pair)
+            .map_err(|_| "That recovery code is not valid.".to_string())?;
+        let byte = u8::from_str_radix(text, 16)
+            .map_err(|_| "That recovery code is not valid.".to_string())?;
         bytes.push(byte);
     }
     Ok(bytes)
@@ -528,8 +677,11 @@ mod tests {
     fn version_three_envelope_uses_the_flag_bound_aad_and_rejects_other_versions() {
         let (key, envelope, recovery) =
             create_envelope_with("correct horse battery", 8, 1, 1, true).unwrap();
-        assert_eq!(wrapping_aad(3, true, false).unwrap(), key_aad(true));
-        assert_eq!(wrapping_aad(3, true, true).unwrap(), recovery_aad(true));
+        assert_eq!(wrapping_aad(3, true, false, false).unwrap(), key_aad(true));
+        assert_eq!(
+            wrapping_aad(3, true, false, true).unwrap(),
+            recovery_aad(true)
+        );
         assert_eq!(
             unlock_envelope(&envelope, "correct horse battery", 3, true)
                 .unwrap()
@@ -552,9 +704,9 @@ mod tests {
         // Flipping the flag or using an unsupported version still fails.
         assert!(unlock_envelope(&envelope, "correct horse battery", 3, false).is_err());
         assert!(unlock_envelope_with_recovery(&envelope, &recovery, 3, false).is_err());
-        assert!(unlock_envelope(&envelope, "correct horse battery", 4, true).is_err());
-        assert!(wrapping_aad(4, true, false).is_err());
-        assert!(wrapping_aad(0, false, false).is_err());
+        assert!(unlock_envelope(&envelope, "correct horse battery", 5, true).is_err());
+        assert!(wrapping_aad(5, true, false, false).is_err());
+        assert!(wrapping_aad(0, false, false, false).is_err());
     }
 
     #[test]
@@ -603,9 +755,229 @@ mod tests {
         // document.
         for version in [2, 3] {
             assert!(unlock_envelope(&envelope, "correct horse battery", version, false).is_err());
-            assert!(
-                unlock_envelope_with_recovery(&envelope, &recovery, version, false).is_err()
-            );
+            assert!(unlock_envelope_with_recovery(&envelope, &recovery, version, false).is_err());
         }
+    }
+
+    #[test]
+    fn version_four_wrapping_aad_binds_both_flags() {
+        for credentials in [false, true] {
+            for agent in [false, true] {
+                assert_eq!(
+                    wrapping_aad(4, credentials, agent, false).unwrap(),
+                    format!(
+                        "sungrazer-sync-key-v3|credentials={}|agent={}",
+                        u8::from(credentials),
+                        u8::from(agent)
+                    )
+                );
+                assert_eq!(
+                    wrapping_aad(4, credentials, agent, true).unwrap(),
+                    format!(
+                        "sungrazer-sync-recovery-v3|credentials={}|agent={}",
+                        u8::from(credentials),
+                        u8::from(agent)
+                    )
+                );
+            }
+        }
+        assert_eq!(
+            wrapping_aad(4, true, false, false).unwrap(),
+            "sungrazer-sync-key-v3|credentials=1|agent=0"
+        );
+        assert_eq!(
+            wrapping_aad(4, false, true, true).unwrap(),
+            "sungrazer-sync-recovery-v3|credentials=0|agent=1"
+        );
+    }
+
+    #[test]
+    fn version_four_envelope_round_trips_all_flag_combinations() {
+        for credentials in [false, true] {
+            for agent in [false, true] {
+                let (key, envelope, recovery) = create_envelope_with_options_and_cost(
+                    "correct horse battery",
+                    8,
+                    1,
+                    1,
+                    credentials,
+                    agent,
+                )
+                .unwrap();
+                assert_eq!(
+                    unlock_envelope_with_options(
+                        &envelope,
+                        "correct horse battery",
+                        4,
+                        credentials,
+                        agent,
+                    )
+                    .unwrap()
+                    .expose(),
+                    key.expose()
+                );
+                assert_eq!(
+                    unlock_envelope_with_recovery_with_options(
+                        &envelope,
+                        &recovery,
+                        4,
+                        credentials,
+                        agent,
+                    )
+                    .unwrap()
+                    .expose(),
+                    key.expose()
+                );
+                // Flipping either flag must fail for both key wraps.
+                assert!(
+                    unlock_envelope_with_options(
+                        &envelope,
+                        "correct horse battery",
+                        4,
+                        credentials,
+                        !agent,
+                    )
+                    .is_err()
+                );
+                assert!(
+                    unlock_envelope_with_recovery_with_options(
+                        &envelope,
+                        &recovery,
+                        4,
+                        credentials,
+                        !agent,
+                    )
+                    .is_err()
+                );
+                assert!(
+                    unlock_envelope_with_options(
+                        &envelope,
+                        "correct horse battery",
+                        4,
+                        !credentials,
+                        agent,
+                    )
+                    .is_err()
+                );
+                assert!(
+                    unlock_envelope_with_recovery_with_options(
+                        &envelope,
+                        &recovery,
+                        4,
+                        !credentials,
+                        agent,
+                    )
+                    .is_err()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn version_four_envelope_rejects_downgrade_and_unsupported_versions() {
+        let (_key, envelope, recovery) =
+            create_envelope_with_options_and_cost("correct horse battery", 8, 1, 1, true, true)
+                .unwrap();
+        // A v4 envelope must not unlock as v3, v2 or v1 through the legacy
+        // wrappers (credentials-only or constant AAD).
+        for version in [3, 2] {
+            assert!(unlock_envelope(&envelope, "correct horse battery", version, true).is_err());
+            assert!(unlock_envelope_with_recovery(&envelope, &recovery, version, true).is_err());
+        }
+        assert!(unlock_envelope(&envelope, "correct horse battery", 1, true).is_err());
+        assert!(unlock_envelope_with_recovery(&envelope, &recovery, 1, true).is_err());
+        // Even as v4, the legacy wrapper assumes agent=false, so it must not
+        // unlock an agent-bearing envelope.
+        assert!(unlock_envelope(&envelope, "correct horse battery", 4, true).is_err());
+        assert!(unlock_envelope_with_recovery(&envelope, &recovery, 4, true).is_err());
+        assert!(
+            unlock_envelope_with_recovery_with_options(&envelope, &recovery, 4, true, false)
+                .is_err()
+        );
+
+        // Versions 5 and 0 are unsupported for unlock and AAD selection.
+        for version in [5, 0] {
+            assert!(
+                unlock_envelope_with_options(
+                    &envelope,
+                    "correct horse battery",
+                    version,
+                    true,
+                    true
+                )
+                .is_err()
+            );
+            assert!(
+                unlock_envelope_with_recovery_with_options(
+                    &envelope, &recovery, version, true, true
+                )
+                .is_err()
+            );
+            assert!(wrapping_aad(version, true, true, false).is_err());
+            assert!(wrapping_aad(version, true, true, true).is_err());
+        }
+
+        // A v4 envelope created with agent=false is still bound to the v3
+        // labels even though the legacy wrapper can open it as version 4.
+        let (key, plain, _) =
+            create_envelope_with_options_and_cost("correct horse battery", 8, 1, 1, true, false)
+                .unwrap();
+        assert_eq!(
+            unlock_envelope(&plain, "correct horse battery", 4, true)
+                .unwrap()
+                .expose(),
+            key.expose()
+        );
+        assert_eq!(
+            unlock_envelope_with_options(&plain, "correct horse battery", 4, true, false)
+                .unwrap()
+                .expose(),
+            key.expose()
+        );
+        assert!(
+            unlock_envelope_with_options(&plain, "correct horse battery", 3, true, false).is_err()
+        );
+    }
+
+    #[test]
+    fn version_three_envelopes_still_unlock_through_the_option_unlockers() {
+        let (key, envelope, recovery) =
+            create_envelope_with("correct horse battery", 8, 1, 1, true).unwrap();
+        assert_eq!(
+            unlock_envelope_with_options(&envelope, "correct horse battery", 3, true, false)
+                .unwrap()
+                .expose(),
+            key.expose()
+        );
+        assert_eq!(
+            unlock_envelope_with_recovery_with_options(&envelope, &recovery, 3, true, false)
+                .unwrap()
+                .expose(),
+            key.expose()
+        );
+        // The agent flag is ignored for versions 2 and 3.
+        assert_eq!(
+            unlock_envelope_with_options(&envelope, "correct horse battery", 3, true, true)
+                .unwrap()
+                .expose(),
+            key.expose()
+        );
+        assert_eq!(
+            unlock_envelope(&envelope, "correct horse battery", 3, true)
+                .unwrap()
+                .expose(),
+            key.expose()
+        );
+        assert_eq!(
+            unlock_envelope_with_recovery(&envelope, &recovery, 3, true)
+                .unwrap()
+                .expose(),
+            key.expose()
+        );
+        // Flipping credentials still fails on the option unlockers.
+        assert!(
+            unlock_envelope_with_options(&envelope, "correct horse battery", 3, false, false)
+                .is_err()
+        );
     }
 }
