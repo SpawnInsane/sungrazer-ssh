@@ -5,3 +5,4 @@
 - The website's What's new section and the documentation changelog show only the release notes written for each release, without the auto-generated commit and pull-request list.
 - Settings → Diagnostics has a new Debug mode that records detailed connection, authentication, sync, and update steps in the application log for troubleshooting; it is off by default, stays on that computer, and credential-shaped values remain redacted.
 - Setting `SUNGRAZER_LOG=off` now silences the diagnostic log as intended for scripted runs.
+- Settings → AI agent: save model provider profiles, test their connection, keep API keys in the operating system credential store, and edit the agent instructions file (agent.md) with inline policy validation.
