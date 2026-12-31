@@ -166,16 +166,16 @@ platform requirements.
 
 The workspace header carries a **gear** button, a **Tools** menu, and a **Find**
 button. The gear opens a Settings window with a scrollable list of sections and a
-search field pinned at the top of that list; the sections are Terminal,
-Keyboard shortcuts, Connection defaults, Command Dock, Keyword highlighting,
-Credential vault, Known hosts, Sync, AI Agent, MCP Server, Import and export, Diagnostics, and Updates. Open it with the gear button or
+search field pinned at the top of that list; the sections are Appearance, Colour schemes, Terminal,
+Keyboard shortcuts, Connection defaults, AI Agent, MCP Server, File transfer, Command Dock, Keyword highlighting,
+Credential vault, Known hosts, Sync, Import and export, Diagnostics, and Updates. Open it with the gear button or
 **Ctrl+,**; terminal settings apply immediately. **Tools** holds the actions that
 work on the current workspace: local shells, serial consoles, the command
 window, the File transfer pane, the byte inspector, the input composer, session
 logs, transcripts, and the scratchpad. **Find**, or **Ctrl+F**, opens the
 terminal search bar.
 
-<p align="center"><img src="docs/media/settings-window.png" alt="The gear button opens the Settings window: a left rail lists settings sections, with a search field pinned at the top" width="900"></p>
+<p align="center"><img src="docs/media/settings-window.png" alt="The gear button opens the Settings window: a left rail lists settings sections with File transfer selected, a search field pinned at the top, and the File transfer pane showing the Download connections control set to 4" width="900"></p>
 
 ## Keyboard shortcuts
 
@@ -607,10 +607,15 @@ The status bar shows how the session you are viewing is protected.
   data and continues where it stopped when retried; an existing destination
   offers **Overwrite** instead of being replaced silently. Finished transfers
   show the file's SHA-256 checksum. Downloads of 1 MB and larger are split into
-  up to four segments read in parallel over separate connections so they finish
-  faster: each segment is kept beside the destination while it runs, a
-  cancelled segmented download resumes piece by piece, and when the extra
-  connections cannot sign in the download falls back to one connection.
+  up to the **Download connections** set in **Settings → File transfer**
+  (default 4, range 1–8; 1 turns segmented downloads off) parallel segments
+  read over separate connections, opened together so high-latency links do not
+  pay one handshake per worker: each segment is kept beside the destination
+  while it runs, a cancelled segmented download resumes piece by piece, and
+  when the extra connections cannot sign in the download falls back to one
+  connection. More connections help most on slow or high-latency links; on a
+  fast local network four workers already saturate a limited server, and the
+  setting applies to downloads started after the change.
 - **Select several files** for batch download: click a file to select it,
   **Shift-click** another to select the range between them, and **Alt-click**
   (or **Ctrl/Cmd-click**) to add or remove single files. Folder rows and
