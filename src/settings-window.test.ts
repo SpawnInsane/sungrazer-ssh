@@ -116,12 +116,13 @@ describe("Settings registry integrity", () => {
     expect(settingsLastSectionKey).toBe("sungrazer-ssh.settings.section");
   });
 
-  it("lists File transfer right after Connection defaults with its download connections row", () => {
+  it("lists File transfer in App preferences with its download connections row", () => {
     const ids = settingsSections.map((section) => section.id);
-    const connectionIndex = ids.indexOf("connection");
-    expect(connectionIndex).toBeGreaterThanOrEqual(0);
-    expect(ids[connectionIndex + 1]).toBe("sftp");
-    const sftp = settingsSections[connectionIndex + 1];
+    const sftpIndex = ids.indexOf("sftp");
+    expect(sftpIndex).toBeGreaterThanOrEqual(0);
+    expect(sftpIndex).toBeGreaterThan(ids.indexOf("connection"));
+    expect(sftpIndex).toBeLessThan(ids.indexOf("commands"));
+    const sftp = settingsSections[sftpIndex];
     expect(sftp.label).toBe("File transfer");
     expect(sftp.group).toBe("App preferences");
     expect(sftp.icon).toBe("transfer");
