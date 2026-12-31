@@ -164,11 +164,13 @@ pub fn adopt_legacy_library(current: &Path) {
         return;
     }
     if std::fs::rename(&legacy, current).is_ok() {
+        crate::diagnostics::debug("cli", "adopted legacy device library by rename");
         return;
     }
     // A rename fails across volumes. Stage a complete copy beside the target and
     // only move it into place once every file has been copied, so a failed copy
     // never leaves a partial library that the next launch would accept as real.
+    crate::diagnostics::debug("cli", "legacy device library rename failed; staging a copy");
     let _ = stage_and_move(&legacy, current);
 }
 
@@ -217,12 +219,24 @@ fn display(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// Short subcommand name for the diagnostic log.
+fn label(command: &Command) -> &'static str {
+    match command {
+        Command::Help => "help",
+        Command::Version => "version",
+        Command::List => "list-sessions",
+        Command::Export { .. } => "export",
+        Command::Import { .. } => "import",
+    }
+}
+
 pub fn execute(command: Command, store: &Profiles) -> Result<String, String> {
     match command {
         Command::Help => Ok(usage()),
         Command::Version => Ok(format!("Sungrazer SSH {}", env!("CARGO_PKG_VERSION"))),
         Command::List => {
             let lines = store.summarize()?;
+            crate::diagnostics::debug("cli", format!("list-sessions: {} device(s)", lines.len()));
             if lines.is_empty() {
                 Ok("No saved devices.".into())
             } else {
@@ -230,7 +244,20 @@ pub fn execute(command: Command, store: &Profiles) -> Result<String, String> {
             }
         }
         Command::Export { path, filter } => {
+            crate::diagnostics::debug(
+                "cli",
+                format!(
+                    "export: {} include filter(s), {} exclude filter(s), destination {}",
+                    filter.include.len(),
+                    filter.exclude.len(),
+                    display(&path)
+                ),
+            );
             let count = store.export_backup(&path, &filter)?;
+            crate::diagnostics::debug(
+                "cli",
+                format!("export finished: {count} device(s) to {}", display(&path)),
+            );
             Ok(format!(
                 "Exported {count} {} to {}.",
                 if count == 1 { "device" } else { "devices" },
@@ -238,7 +265,12 @@ pub fn execute(command: Command, store: &Profiles) -> Result<String, String> {
             ))
         }
         Command::Import { path } => {
+            crate::diagnostics::debug("cli", format!("import: source {}", display(&path)));
             let (added, skipped) = store.import_backup(&path)?;
+            crate::diagnostics::debug(
+                "cli",
+                format!("import finished: {added} added, {skipped} already present"),
+            );
             Ok(format!(
                 "Imported {added} {} ({skipped} already present).",
                 if added == 1 { "device" } else { "devices" }
@@ -260,11 +292,13 @@ pub fn run_from_args(args: Vec<String>) -> Option<i32> {
         }
     };
     if matches!(command, Command::Help | Command::Version) {
+        crate::diagnostics::debug("cli", format!("command: {}", label(&command)));
         let mut output = std::io::stdout();
         let text = execute(command, &Profiles::new(PathBuf::from("."))).unwrap_or_default();
         let _ = writeln!(output, "{text}");
         return Some(0);
     }
+    crate::diagnostics::debug("cli", format!("command: {}", label(&command)));
     let directory = match config_dir() {
         Ok(directory) => directory,
         Err(error) => {
@@ -273,7 +307,8 @@ pub fn run_from_args(args: Vec<String>) -> Option<i32> {
             return Some(1);
         }
     };
-    let store = Profiles::new(directory);
+    let store = Profiles::new(directory.clone());
+    crate::diagnostics::debug("cli", format!("device library: {}", display(&directory)));
     match execute(command, &store) {
         Ok(text) => {
             crate::diagnostics::info_message(

@@ -9,7 +9,13 @@
 /// Read the clipboard's text content, or an empty string when it holds no text.
 #[tauri::command]
 pub(crate) fn read_clipboard_text() -> Result<String, String> {
-    read_text()
+    let text = read_text()?;
+    // Length only: clipboard text may be a password or other secret.
+    crate::diagnostics::debug(
+        "clipboard",
+        format!("clipboard read: {} character(s)", text.chars().count()),
+    );
+    Ok(text)
 }
 
 #[cfg(windows)]

@@ -603,6 +603,33 @@ pub fn reconcile_with_progress<F: FnMut(usize, usize)>(
     if let Some(highest) = highest_remote {
         observe_revision(&mut clock, highest);
     }
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "reconcile: {total} record keys, {} pulled, {} pushed, {} local changes, {} conflicts",
+            outcome.pulled,
+            outcome.pushed,
+            outcome.local_changes.len(),
+            outcome.conflicts.len()
+        ),
+    );
+    if !outcome.conflicts.is_empty() {
+        // Conflicted record kinds only; the losing payloads stay in memory
+        // until the caller archives them encrypted.
+        let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+        for conflict in &outcome.conflicts {
+            *kinds.entry(conflict.kind.as_str()).or_default() += 1;
+        }
+        let summary = kinds
+            .iter()
+            .map(|(kind, count)| format!("{kind} {count}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        crate::diagnostics::debug(
+            "sync",
+            format!("reconcile conflicts (remote wins): {summary}"),
+        );
+    }
     // The caller persists the state only after the upload succeeds, so only
     // advance the clock once the whole merge has completed successfully.
     state.clock = clock;
@@ -618,6 +645,16 @@ pub fn encode_document(document: &SyncDocument) -> Result<Vec<u8>, String> {
     if bytes.len() > MAX_DOCUMENT_BYTES {
         return Err("The sync file is larger than the 1 MiB limit.".into());
     }
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "encoded sync document: version {}, {} records, saved logins: {}, {} bytes",
+            document.version,
+            document.records.len(),
+            document.include_credentials,
+            bytes.len()
+        ),
+    );
     Ok(bytes)
 }
 
@@ -629,6 +666,16 @@ pub fn decode_document(bytes: &[u8]) -> Result<SyncDocument, String> {
     let document: SyncDocument = serde_json::from_slice(bytes)
         .map_err(|_| "This is not a Sungrazer SSH sync file.".to_string())?;
     validate_document(&document)?;
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "decoded sync document: version {}, {} records, saved logins: {}, {} bytes",
+            document.version,
+            document.records.len(),
+            document.include_credentials,
+            bytes.len()
+        ),
+    );
     Ok(document)
 }
 

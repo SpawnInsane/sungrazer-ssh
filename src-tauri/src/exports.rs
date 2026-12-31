@@ -100,6 +100,14 @@ pub async fn open_printable(app: tauri::AppHandle, text: String) -> Result<bool,
             .map_err(|err| format!("Could not locate the print directory: {err}"))?;
         let page = write_printable_page(&directory, &text)?;
         let path = page.path().to_path_buf();
+        crate::diagnostics::debug(
+            "export",
+            format!(
+                "printable transcript: {} byte(s) written to {}",
+                text.len(),
+                path.display()
+            ),
+        );
         #[cfg(windows)]
         let opened = Command::new("cmd")
             .arg("/C")
@@ -133,6 +141,18 @@ pub enum ExportKind {
     Notes,
 }
 
+impl ExportKind {
+    /// Short kind name for the diagnostic log.
+    fn label(&self) -> &'static str {
+        match self {
+            ExportKind::Profiles => "profiles",
+            ExportKind::Commands => "commands",
+            ExportKind::Transcript => "transcript",
+            ExportKind::Notes => "notes",
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn save_text(
     app: tauri::AppHandle,
@@ -142,6 +162,10 @@ pub async fn save_text(
     if text.len() > 20 * 1024 * 1024 {
         return Err("This export exceeds 20 MB. Try exporting a smaller selection.".into());
     }
+    crate::diagnostics::debug(
+        "export",
+        format!("save text export start: kind {}, {} byte(s)", kind.label(), text.len()),
+    );
     let (filename, label, extension) = match kind {
         ExportKind::Profiles => ("sungrazer-ssh-devices.json", "Device backup", "json"),
         ExportKind::Commands => ("sungrazer-ssh-commands.json", "Command backup", "json"),
@@ -167,7 +191,13 @@ pub async fn save_text(
         output
             .write_all(text.as_bytes())
             .map_err(|err| err.to_string())?;
+        let destination = path.display().to_string();
         output.persist(path).map_err(|err| err.to_string())?;
+        // Byte size and destination only; never the exported contents.
+        crate::diagnostics::debug(
+            "export",
+            format!("text export saved: {} byte(s) to {destination}", text.len()),
+        );
         Ok(true)
     })
     .await

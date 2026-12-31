@@ -607,6 +607,25 @@ fn local_records(
     for record in manager.workspace.sync_records()? {
         records.insert(record.key(), record);
     }
+    // Kinds and counts only; record payloads hold library data and logins.
+    let devices = records
+        .values()
+        .filter(|record| record.kind == RecordKind::Device)
+        .count();
+    let logins = records
+        .values()
+        .filter(|record| record.kind == RecordKind::Credential)
+        .count();
+    let workspace = records
+        .values()
+        .filter(|record| record.kind == RecordKind::Workspace)
+        .count();
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "local snapshot: {devices} devices, {logins} saved logins, {workspace} workspace records"
+        ),
+    );
     Ok(records)
 }
 
@@ -649,6 +668,9 @@ fn apply_local_changes(
             (RecordKind::Workspace, None) => workspace_deletes.push(id),
         }
     }
+    let (device_ups, device_dels) = (device_upserts.len(), device_deletes.len());
+    let (login_ups, login_dels) = (login_upserts.len(), login_deletes.len());
+    let (workspace_ups, workspace_dels) = (workspace_upserts.len(), workspace_deletes.len());
     profiles.apply_sync(device_upserts, device_deletes)?;
     let referenced = profiles.referenced_credentials()?;
     login_deletes.retain(|id| !referenced.contains(id));
@@ -656,6 +678,12 @@ fn apply_local_changes(
     manager
         .workspace
         .apply_sync(workspace_upserts, workspace_deletes)?;
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "applied remote changes: devices {device_ups} up/{device_dels} del, logins {login_ups} up/{login_dels} del, workspace {workspace_ups} up/{workspace_dels} del"
+        ),
+    );
     Ok(())
 }
 
@@ -728,6 +756,14 @@ fn restore_local_library(manager: &SyncManager, backup: Option<&Path>) -> Result
     if let Some(directory) = backup {
         let _ = fs::remove_dir_all(directory);
     }
+    crate::diagnostics::debug(
+        "sync",
+        if backup.is_some() {
+            "restored local library from the pre-apply backup"
+        } else {
+            "restored local library by removing files created during the failed attempt"
+        },
+    );
     Ok(())
 }
 
@@ -744,6 +780,23 @@ fn archive_conflicts(
     let directory = manager.directory.join(CONFLICT_DIR);
     fs::create_dir_all(&directory)
         .map_err(|_| "Could not create the sync conflict folder.".to_string())?;
+    // Kinds and counts only; each losing payload is sealed before it is written.
+    let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+    for conflict in conflicts {
+        *kinds.entry(conflict.kind.as_str()).or_default() += 1;
+    }
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "archiving {} conflicts to {CONFLICT_DIR} ({})",
+            conflicts.len(),
+            kinds
+                .iter()
+                .map(|(kind, count)| format!("{kind} {count}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    );
     for (index, conflict) in conflicts.iter().enumerate() {
         let aad = format!(
             "sungrazer-sync-conflict-v1|{}|{}",
@@ -840,17 +893,65 @@ fn run_sync_loop_with_backend(
 ) -> Result<SyncRunResult, String> {
     let secret = provider_secret_with(backend, &config)?;
     for _attempt in 0..MAX_ATTEMPTS {
+        // Provider kind, retry attempt and saved-login flag only; never the
+        // target URL, account key or passphrase.
+        crate::diagnostics::debug(
+            "sync",
+            format!(
+                "sync run attempt {}/{}: provider {}, saved logins: {}, workspace sync: enabled",
+                _attempt + 1,
+                MAX_ATTEMPTS,
+                config.provider.provider,
+                config.include_credentials
+            ),
+        );
         report_progress(progress, "connecting", 0, 1);
         let fetched = transport.fetch(&config.provider, secret_str(&secret))?;
         report_progress(progress, "connecting", 1, 1);
         let (mut document, etag) = match fetched {
             Fetched::Missing => {
+                crate::diagnostics::debug(
+                    "sync",
+                    format!(
+                        "sync fetch: no document at the {} sync location",
+                        config.provider.provider
+                    ),
+                );
                 return Err(
                     "The sync file is missing at this location. Set up sync again to recreate it."
                         .to_string(),
                 )
             }
-            Fetched::Present { bytes, etag } => (sync_model::decode_document(&bytes)?, etag),
+            Fetched::Present { bytes, etag } => {
+                let document = sync_model::decode_document(&bytes)?;
+                // Counts by kind only; record contents stay encrypted in the
+                // document and are never logged.
+                let devices = document
+                    .records
+                    .values()
+                    .filter(|record| record.kind == RecordKind::Device)
+                    .count();
+                let logins = document
+                    .records
+                    .values()
+                    .filter(|record| record.kind == RecordKind::Credential)
+                    .count();
+                let workspace = document
+                    .records
+                    .values()
+                    .filter(|record| record.kind == RecordKind::Workspace)
+                    .count();
+                crate::diagnostics::debug(
+                    "sync",
+                    format!(
+                        "sync fetch: {} bytes, document version {}, {devices} devices, {logins} saved logins, {workspace} workspace records, etag present: {}",
+                        bytes.len(),
+                        document.version,
+                        etag.is_some()
+                    ),
+                );
+                (document, etag)
+            }
         };
         // Whether saved logins travel with sync is decided when this device is
         // set up. Never let another device widen a local `false` to `true` (or
@@ -883,6 +984,14 @@ fn run_sync_loop_with_backend(
         // applying local changes: if either later step fails, the losing
         // plaintext is still recoverable. A Conflict retry may archive the same
         // loser twice, which is harmless.
+        crate::diagnostics::debug(
+            "sync",
+            format!(
+                "merge outcome: {pulled} pulled, {pushed} pushed, {} conflicts, {} local changes",
+                conflicts.len(),
+                local_changes.len()
+            ),
+        );
         if !conflicts.is_empty() {
             archive_conflicts(manager, key, &conflicts)?;
         }
@@ -895,6 +1004,15 @@ fn run_sync_loop_with_backend(
             // version so joining a v2 sync upgrades it once settings change.
             document.version = DOCUMENT_VERSION;
             let bytes = sync_model::encode_document(&document)?;
+            crate::diagnostics::debug(
+                "sync",
+                format!(
+                    "uploading sync document: {} bytes, {} records, etag precondition: {}",
+                    bytes.len(),
+                    document.records.len(),
+                    etag.is_some()
+                ),
+            );
             report_progress(progress, "uploading", 0, 1);
             match transport.store(
                 &config.provider,
@@ -902,8 +1020,20 @@ fn run_sync_loop_with_backend(
                 &bytes,
                 etag.as_deref().or(Some("*")),
             ) {
-                Ok(()) => {}
-                Err(TransportError::Conflict) => continue,
+                Ok(()) => {
+                    crate::diagnostics::debug("sync", "upload accepted by the sync location");
+                }
+                Err(TransportError::Conflict) => {
+                    crate::diagnostics::debug(
+                        "sync",
+                        format!(
+                            "upload conflict: another device saved first, retrying (attempt {}/{})",
+                            _attempt + 1,
+                            MAX_ATTEMPTS
+                        ),
+                    );
+                    continue;
+                }
                 Err(TransportError::Message(message)) => return Err(message),
             }
             report_progress(progress, "uploading", 1, 1);
@@ -915,6 +1045,17 @@ fn run_sync_loop_with_backend(
         } else {
             backup_local_library(manager)?
         };
+        // Directory name only; the backup holds copies of local library files.
+        if let Some(name) = backup
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+        {
+            crate::diagnostics::debug(
+                "sync",
+                format!("saved local library backup {BACKUP_DIR}/{name}"),
+            );
+        }
         if let Err(error) = apply_local_changes(manager, profiles, vault, local_changes) {
             // A partial apply (profiles written, vault rejected a login) must
             // not leave the library ahead of the saved sync state: put the
@@ -1007,6 +1148,13 @@ fn confirm_upload(
             Ok(Fetched::Present { .. }) => return UploadConfirmation::Unknown,
             Ok(Fetched::Missing) => return UploadConfirmation::NotLanded,
             Err(_) if attempt < 2 => {
+                crate::diagnostics::debug(
+                    "sync",
+                    format!(
+                        "upload confirmation fetch failed; retrying in {} ms",
+                        delay.as_millis()
+                    ),
+                );
                 std::thread::sleep(delay);
                 delay *= 2;
             }
@@ -1028,6 +1176,14 @@ fn create_sync_with_backend_and_transport(
     let (provider, secret) = build_provider(request)?;
     let device_name = normalize_device_name(request.device_name.clone())?;
     sync_crypto::validate_new_passphrase(&request.passphrase)?;
+    // Provider kind and flags only; never the passphrase, secret or URLs.
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "sync setup create: provider {}, saved logins: {}, passphrase supplied: yes, device: {device_name}",
+            provider.provider, request.include_credentials
+        ),
+    );
     report_progress(progress, "connecting", 0, 1);
     let fetched = transport.fetch(&provider, secret_str(&secret))?;
     report_progress(progress, "connecting", 1, 1);
@@ -1088,8 +1244,14 @@ fn create_sync_with_backend_and_transport(
     }
     report_progress(progress, "uploading", 0, 1);
     match transport.store(&config.provider, secret_str(&secret), &bytes, None) {
-        Ok(()) => {}
+        Ok(()) => {
+            crate::diagnostics::debug("sync", "setup create upload accepted");
+        }
         Err(TransportError::Conflict) => {
+            crate::diagnostics::debug(
+                "sync",
+                "setup create upload rejected: a sync already exists at this location",
+            );
             restore_secrets(backend, &snapshot);
             return Err(
                 "A sync already exists at this location. Join it instead of creating a new one."
@@ -1102,12 +1264,25 @@ fn create_sync_with_backend_and_transport(
             // the one-time recovery code; if our document is there, continue
             // as a success so the code is returned and the config is saved.
             match confirm_upload(transport, &config.provider, secret_str(&secret), &bytes) {
-                UploadConfirmation::Landed => {}
+                UploadConfirmation::Landed => {
+                    crate::diagnostics::debug(
+                        "sync",
+                        "setup create upload confirmation: document is on the server",
+                    );
+                }
                 UploadConfirmation::NotLanded => {
+                    crate::diagnostics::debug(
+                        "sync",
+                        "setup create upload confirmation: document did not land",
+                    );
                     restore_secrets(backend, &snapshot);
                     return Err(error.message());
                 }
                 UploadConfirmation::Unknown => {
+                    crate::diagnostics::debug(
+                        "sync",
+                        "setup create upload confirmation: outcome unknown, keeping key material and recovery code",
+                    );
                     // The upload may or may not have landed and the transport
                     // cannot tell. Keep the key material and the recovery
                     // code, save the state and config so Sync can reconcile
@@ -1241,6 +1416,14 @@ fn join_sync_with_backend_and_transport(
             "Enter the sync passphrase.".into()
         });
     }
+    // Provider kind and flags only; never the passphrase, recovery code or secret.
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "sync setup join: provider {}, saved logins: {}, unlock with recovery code: {}, device: {device_name}",
+            provider.provider, request.include_credentials, request.use_recovery_code
+        ),
+    );
     report_progress(progress, "connecting", 0, 1);
     let fetched = transport.fetch(&provider, secret_str(&secret))?;
     report_progress(progress, "connecting", 1, 1);
@@ -1329,6 +1512,18 @@ fn join_sync_with_backend_and_transport(
     }
     state.records = state_records;
     let pulled_count = changes.len();
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "sync setup join: unlocked envelope (version {}, saved logins: {}), {pulled_count} remote records decrypted, {} deleted",
+            document.version,
+            document.include_credentials,
+            changes
+                .iter()
+                .filter(|change| change.payload.is_none())
+                .count()
+        ),
+    );
     report_progress(progress, "finishing", 0, 1);
     // Snapshot every keychain entry and the local library before a join may
     // overwrite or delete them, so a failed apply/save restores the device
@@ -1343,6 +1538,10 @@ fn join_sync_with_backend_and_transport(
         Ok(())
     })();
     if let Err(error) = finish {
+        crate::diagnostics::debug(
+            "sync",
+            "sync setup join: apply failed, restoring secrets and local library",
+        );
         restore_secrets(backend, &snapshot);
         let _ = restore_local_library(manager, backup.as_deref());
         let _ = fs::remove_file(manager.directory.join(CONFIG_FILE));
@@ -1398,6 +1597,14 @@ fn setup_sync(
         .lock
         .lock()
         .map_err(|_| "Could not lock sync.".to_string())?;
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "sync setup: action {}, provider {}",
+            request.action.trim(),
+            request.provider.trim()
+        ),
+    );
     if load_config(manager)?.is_some() {
         return Err(
             "Sync is already set up on this device. Disconnect it before changing providers."
@@ -1457,9 +1664,11 @@ fn sync_now_blocking_with_progress(
 pub fn auto_sync(app: &tauri::AppHandle) -> Result<Option<SyncRunResult>, String> {
     let manager = app.state::<SyncManager>();
     let Ok(_guard) = manager.lock.try_lock() else {
+        crate::diagnostics::debug("sync", "auto-sync tick: idle (another sync is running)");
         return Ok(None);
     };
     if load_config(&manager)?.is_none() {
+        crate::diagnostics::debug("sync", "auto-sync tick: not configured");
         return Ok(None);
     }
     let profiles = app.state::<Profiles>();
@@ -1474,12 +1683,24 @@ pub fn auto_sync_tick(app: &tauri::AppHandle) {
     match auto_sync(app) {
         Ok(Some(run)) => {
             let changed = run.pulled > 0 || run.pushed > 0 || run.conflicts > 0;
+            // One outcome line per tick: changed / unchanged.
+            crate::diagnostics::debug(
+                "sync",
+                format!(
+                    "auto-sync tick: {} ({} pulled, {} pushed, {} conflicts)",
+                    if changed { "changed" } else { "unchanged" },
+                    run.pulled,
+                    run.pushed,
+                    run.conflicts
+                ),
+            );
             if changed {
                 let _ = app.emit("sync-finished", &run);
             }
         }
         Ok(None) => {}
         Err(error) => {
+            crate::diagnostics::debug("sync", "auto-sync tick: error recorded in sync status");
             let manager = app.state::<SyncManager>();
             record_failure(&manager, &error);
             let _ = app.emit("sync-finished", &error);
@@ -1510,6 +1731,10 @@ fn disconnect_sync(manager: &SyncManager) -> Result<SyncStatus, String> {
             "Sync stopped on this device, but the stored sync key could not be cleared: {error}"
         ));
     }
+    crate::diagnostics::debug(
+        "sync",
+        "sync disconnected: removed config and state files and cleared stored sync keys",
+    );
     Ok(unconfigured_status())
 }
 
@@ -1544,6 +1769,10 @@ pub async fn sync_setup(
     app: tauri::AppHandle,
     request: SyncSetupRequest,
 ) -> Result<SyncSetupResult, String> {
+    crate::diagnostics::debug(
+        "sync",
+        format!("sync run start: setup ({})", request.action.trim()),
+    );
     tauri::async_runtime::spawn_blocking(move || {
         let app_progress = app.clone();
         let progress = move |event: SyncProgress| {
@@ -1567,6 +1796,7 @@ pub async fn sync_setup(
 
 #[tauri::command]
 pub async fn sync_now(app: tauri::AppHandle) -> Result<SyncRunResult, String> {
+    crate::diagnostics::debug("sync", "sync run start: manual");
     tauri::async_runtime::spawn_blocking(move || {
         let app_progress = app.clone();
         let progress = move |event: SyncProgress| {
@@ -1607,6 +1837,13 @@ pub fn workspace_sync_bootstrap(
         .lock
         .lock()
         .map_err(|_| "Could not lock sync.".to_string())?;
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "workspace bridge bootstrap: {} local keys supplied",
+            local.len()
+        ),
+    );
     manager.workspace.bootstrap(local)
 }
 
@@ -1621,6 +1858,19 @@ pub fn workspace_sync_update(
         .lock
         .lock()
         .map_err(|_| "Could not lock sync.".to_string())?;
+    // Changed key names only; workspace values can hold local settings data.
+    let keys: Vec<&str> = changes
+        .iter()
+        .map(|change| change.key.as_str())
+        .collect();
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "workspace bridge update: {} changes [{}]",
+            changes.len(),
+            keys.join(", ")
+        ),
+    );
     manager.workspace.update(changes)
 }
 
@@ -1632,7 +1882,16 @@ pub fn workspace_sync_snapshot(
         .lock
         .lock()
         .map_err(|_| "Could not lock sync.".to_string())?;
-    manager.workspace.snapshot()
+    let snapshot = manager.workspace.snapshot()?;
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "workspace bridge snapshot: {} managed keys, {} values",
+            snapshot.managed.len(),
+            snapshot.values.len()
+        ),
+    );
+    Ok(snapshot)
 }
 
 #[cfg(test)]

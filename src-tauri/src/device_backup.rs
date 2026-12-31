@@ -263,6 +263,14 @@ pub(crate) fn encrypt_credentials(
         mac_key,
         &mac_input(&salt, &iv, &export_id, count, &ciphertext),
     );
+    // Counts and algorithm names only; never the passphrase or plaintext.
+    crate::diagnostics::debug(
+        "backup",
+        format!(
+            "encrypt credentials: {count} login(s), {} ciphertext byte(s), kdf {KDF} rounds {BCRYPT_ROUNDS}, cipher {CIPHER}",
+            ciphertext.len()
+        ),
+    );
     Ok(EncryptedCredentials {
         format: FORMAT.into(),
         version: FORMAT_VERSION,
@@ -327,6 +335,7 @@ pub(crate) fn decrypt_credentials(
         &mac_input(&salt, &iv, &encrypted.export_id, encrypted.count, &data),
     );
     if !constant_time_eq(&expected, &tag) {
+        crate::diagnostics::debug("backup", "credential decrypt: mac mismatch (wrong passphrase or modified payload)");
         return Err(WRONG_PASSPHRASE.into());
     }
     let mut buffer = Zeroizing::new(data);
@@ -364,6 +373,10 @@ pub(crate) fn decrypt_credentials(
             password: Zeroizing::new(entry.password),
         });
     }
+    crate::diagnostics::debug(
+        "backup",
+        format!("credential decrypt: {} login(s) recovered", credentials.len()),
+    );
     Ok(credentials)
 }
 
@@ -479,9 +492,26 @@ pub(crate) fn build_backup_document(
 ) -> Result<(Value, usize), String> {
     let Some(credentials) = credentials else {
         let values: Vec<_> = devices.into_iter().map(|device| device.fields).collect();
+        crate::diagnostics::debug(
+            "backup",
+            format!(
+                "build backup document: version 1, {} device(s), no saved logins, appearance: {}",
+                values.len(),
+                if appearance.is_some() { "yes" } else { "no" }
+            ),
+        );
         return Ok((attach_appearance(json!({ "version": 1, "devices": values }), appearance)?, 0));
     };
     validate_export_passphrase(passphrase)?;
+    crate::diagnostics::debug(
+        "backup",
+        format!(
+            "build backup document: version 2, {} device(s), {} saved login(s), passphrase supplied: yes, appearance: {}",
+            devices.len(),
+            credentials.len(),
+            if appearance.is_some() { "yes" } else { "no" }
+        ),
+    );
     let keys: HashMap<Uuid, String> = credentials
         .iter()
         .enumerate()
@@ -554,6 +584,19 @@ pub async fn export_device_backup(
 ) -> Result<ExportOutcome, String> {
     let passphrase = Zeroizing::new(passphrase);
     tauri::async_runtime::spawn_blocking(move || {
+        crate::diagnostics::debug(
+            "backup",
+            format!(
+                "backup export start: {}, {}, {}, passphrase supplied: {}",
+                match &ids {
+                    Some(ids) => format!("{} selected device id(s)", ids.len()),
+                    None => "all devices".to_owned(),
+                },
+                if redact { "redacted" } else { "full" },
+                if include_credentials { "with saved logins" } else { "devices only" },
+                if passphrase.is_empty() { "no" } else { "yes" }
+            ),
+        );
         if include_credentials {
             validate_export_passphrase(&passphrase)?;
         }
@@ -579,6 +622,7 @@ pub async fn export_device_backup(
             .add_filter(title, &["json"])
             .blocking_save_file()
         else {
+            crate::diagnostics::debug("backup", "backup export cancelled at the save dialog");
             return Ok(ExportOutcome {
                 saved: false,
                 devices: 0,
@@ -603,6 +647,14 @@ pub async fn export_device_backup(
             .as_array()
             .map(|devices| devices.len())
             .unwrap_or(0);
+        crate::diagnostics::debug(
+            "backup",
+            format!(
+                "backup export written: {device_count} device(s), {credential_count} saved login(s), version {}, destination {}",
+                document["version"].as_u64().unwrap_or(0),
+                path.display()
+            ),
+        );
         Ok(ExportOutcome {
             saved: true,
             devices: device_count,
@@ -663,6 +715,14 @@ pub async fn import_backup_credentials(
     credentials: EncryptedCredentials,
 ) -> Result<BackupCredentialImport, String> {
     let slot = acquire_import_slot()?;
+    crate::diagnostics::debug(
+        "backup",
+        format!(
+            "backup credential import start: {} login(s) claimed, passphrase supplied: {}",
+            credentials.count,
+            if passphrase.is_empty() { "no" } else { "yes" }
+        ),
+    );
     let passphrase = Zeroizing::new(passphrase);
     tauri::async_runtime::spawn_blocking(move || {
         let _slot = slot;
@@ -696,6 +756,10 @@ pub async fn import_backup_credentials(
                 Err(ImportLoginError::Failed(message)) => return Err(message),
             }
         }
+        crate::diagnostics::debug(
+            "backup",
+            format!("backup credential import finished: {imported} imported, {skipped} skipped"),
+        );
         Ok(BackupCredentialImport {
             ids,
             imported,

@@ -89,7 +89,7 @@ describe("Settings registry integrity", () => {
       "connection-options","device-terminal-options","dialog-submit","reset-connection-defaults",
       "import-commands","export-commands","keyword-sets","vault-entries","known-hosts-list",
       "import-devices","export-devices","update-check","update-auto","update-prereleases",
-      "diagnostic-log-path","reveal-diagnostic-log"
+      "diagnostic-log-path","reveal-diagnostic-log","diagnostic-debug-mode"
     ];
     const allAnchors = new Set<string>();
     for (const section of settingsSections) {

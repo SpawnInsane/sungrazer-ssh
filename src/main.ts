@@ -38,6 +38,7 @@ import versionInfo from "./version.json";
 import { buildIssueUrl, detectPlatform, type FeedbackKind } from "./feedback";
 import { bindKnownHosts } from "./known-hosts";
 import { bindSettingsWindow } from "./settings-window";
+import { describeDiagnosticStatus } from "./diagnostics";
 import { clampPasteDelay, countPasteLines, hasLineBreak, needsPasteConfirmation, shouldPacePaste, splitPasteLines } from "./paste";
 import { defaultLogSettings } from "./desktop";
 import type { LogSettings } from "./desktop";
@@ -900,9 +901,15 @@ function startLogon(session: Session, actions: LogonActions) {
     if (actions.initialCommand.trim()) session.pendingInitial = sendInitial;
     return;
   }
+  let stepIndex = 0;
   const runner = new LogonRunner(actions.expectSend, {
-    onSend: (text) => send(text),
-    onTimeout: (step) => {
+    onSend: (text) => {
+      void desktop.logUiDebug("logon", `step ${stepIndex} matched`);
+      stepIndex += 1;
+      send(text);
+    },
+    onTimeout: (step, index) => {
+      void desktop.logUiDebug("logon", `step ${index} timed out`);
       session.terminal.writeln(`\r\n[Sungrazer SSH] Logon automation timed out waiting for "${step.expect}".`);
     },
     onDone: () => {
@@ -1009,6 +1016,8 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
     });
     return;
   }
+  const authSource = usingVault ? "saved" : endpoint?.options?.identityFile ? "key" : "manual";
+  void desktop.logUiDebug("session", `connect request kind=${kind} host=${endpoint?.host || "none"} auth=${authSource}`);
   const { columns, rows } = endpoint?.terminal ?? {};
   const terminal = new Terminal({
     ...terminalOptions(endpoint),
@@ -2022,7 +2031,10 @@ element("export-transcript").addEventListener("click", () => {
   if (active) void saveText("transcript", getTranscript(active.terminal));
 });
 const deviceExport = bindDeviceExport({
-  message,
+  message: (text) => {
+    void desktop.logUiDebug("settings", `export finished: ${text}`);
+    message(text);
+  },
   appearance: () => appearanceForExport({
     theme: appThemeId,
     accent: accentColor,
@@ -2033,6 +2045,7 @@ const deviceExport = bindDeviceExport({
   }),
 });
 element("export-devices").addEventListener("click", () => {
+  void desktop.logUiDebug("settings", `export devices started count=${profiles.length}`);
   void deviceExport.open(profiles);
 });
 
@@ -2267,6 +2280,7 @@ importFile.addEventListener("change", async () => {
   const file = importFile.files?.[0];
   importFile.value = "";
   if (!file) return;
+  void desktop.logUiDebug("settings", `import started bytes=${file.size}`);
   try {
     if (file.size > 32 * 1024 * 1024) throw new Error("Choose a device backup or settings export under 32 MB.");
     reportImportProgress("reading", 0, Math.max(file.size, 1));
@@ -2320,6 +2334,7 @@ importFile.addEventListener("change", async () => {
     setProfiles(await desktop.importProfiles(devices));
     renderDevices();
     const added = profiles.length - before;
+    void desktop.logUiDebug("settings", `import finished devices=${devices.length} added=${added} logins=${importedLogins} skipped=${skippedLogins}`);
     const suffix = totalLogins
       ? ` and ${importedLogins} ${importedLogins === 1 ? "login" : "logins"}${skippedLogins ? ` (${skippedLogins} password${skippedLogins === 1 ? "" : "s"} left out)` : ""}.`
       : ".";
@@ -2355,6 +2370,7 @@ importFile.addEventListener("change", async () => {
     // Let the full ring read as finished before the window goes away.
     if (importProgressOpen) await new Promise((resolve) => window.setTimeout(resolve, 260));
   } catch (error) {
+    void desktop.logUiDebug("settings", "import failed");
     message(`Import failed. ${errorMessage(error)}`);
   } finally {
     closeImportProgress();
@@ -3049,25 +3065,37 @@ systemTheme.addEventListener("change", () => {
 
 const diagnosticPath = element<HTMLInputElement>("diagnostic-log-path");
 const diagnosticStatus = element("diagnostic-log-status");
-
-function logSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} bytes`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+const diagnosticDebugMode = element<HTMLInputElement>("diagnostic-debug-mode");
 
 async function refreshDiagnostics() {
   diagnosticStatus.textContent = "Loading…";
+  const desktopOnly = !desktop.isDesktop();
+  diagnosticDebugMode.disabled = desktopOnly;
+  diagnosticDebugMode.title = desktopOnly ? "Open the desktop app to change debug logging." : "";
   try {
     const info = await desktop.diagnosticLog();
     diagnosticPath.value = info.path;
-    diagnosticStatus.textContent = info.exists
-      ? `${logSize(info.size)}, newest records last`
-      : "The log is created on the next launch or error.";
+    diagnosticDebugMode.checked = info.debug;
+    diagnosticStatus.textContent = describeDiagnosticStatus(info);
   } catch (error) {
     diagnosticStatus.textContent = errorMessage(error);
   }
 }
+
+diagnosticDebugMode.addEventListener("change", async () => {
+  const next = diagnosticDebugMode.checked;
+  diagnosticDebugMode.disabled = true;
+  try {
+    const info = await desktop.setDebugLogging(next);
+    diagnosticDebugMode.checked = info.debug;
+    diagnosticStatus.textContent = describeDiagnosticStatus(info);
+  } catch (error) {
+    diagnosticDebugMode.checked = !next;
+    diagnosticStatus.textContent = errorMessage(error);
+  } finally {
+    diagnosticDebugMode.disabled = !desktop.isDesktop();
+  }
+});
 
 element("reveal-diagnostic-log").addEventListener("click", async () => {
   try {
@@ -3204,6 +3232,7 @@ function applyWorkspaceAfterSync(): Promise<void> {
 
 function applySyncedWorkspaceSettings(changedKeys: SyncedWorkspaceKey[]): void {
   if (!changedKeys.length) return;
+  void desktop.logUiDebug("sync", `workspace settings applied: ${changedKeys.join(", ")}`);
   const changed = new Set(changedKeys);
   if (changed.has("app-theme") || changed.has("app-accent")) {
     const storedTheme = readStored<string>(keys.appTheme, "");

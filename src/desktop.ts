@@ -507,18 +507,25 @@ export interface DiagnosticLogInfo {
   directory: string;
   exists: boolean;
   size: number;
+  debug: boolean;
 }
 
 /** Where the application writes its diagnostic log. */
 export function diagnosticLog(): Promise<DiagnosticLogInfo> {
   if (isTauri()) return invoke("diagnostic_log");
-  return Promise.resolve({ path: "", directory: "", exists: false, size: 0 });
+  return Promise.resolve({ path: "", directory: "", exists: false, size: 0, debug: false });
 }
 
 /** Show the diagnostic log in the system file manager. */
 export function revealDiagnosticLog(): Promise<void> {
   if (!isTauri()) throw new Error("Open the desktop app to see the diagnostic log.");
   return invoke("reveal_diagnostic_log");
+}
+
+/** Turn DEBUG-level diagnostic records on or off. */
+export function setDebugLogging(enabled: boolean): Promise<DiagnosticLogInfo> {
+  if (!isTauri()) throw new Error("Open the desktop app to change debug logging.");
+  return invoke("set_debug_logging", { enabled });
 }
 
 /** Record a front-end failure in the application log. */
@@ -528,6 +535,16 @@ export async function logUiError(context: string, message: string): Promise<void
     await invoke("log_ui_error", { context, message });
   } catch {
     // Logging must never break the error path it was called from.
+  }
+}
+
+/** Record a front-end debug detail in the application log. */
+export async function logUiDebug(context: string, message: string): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke("log_ui_debug", { context, message });
+  } catch {
+    // Debug logging must never break the path it was called from.
   }
 }
 

@@ -64,6 +64,10 @@ impl TelnetCodec {
         }
         codec.queue(&[IAC, DO, OPT_SGA]);
         codec.queue(&[IAC, DO, OPT_ECHO]);
+        crate::diagnostics::debug(
+            "telnet",
+            format!("codec started: terminal type {term}, window size {cols}x{rows}"),
+        );
         codec
     }
 
@@ -84,8 +88,16 @@ impl TelnetCodec {
         self.cols = cols;
         self.rows = rows;
         if self.naws_agreed {
+            crate::diagnostics::debug(
+                "telnet",
+                format!("sending window size {cols}x{rows} (NAWS)"),
+            );
             self.naws()
         } else {
+            crate::diagnostics::debug(
+                "telnet",
+                format!("resize to {cols}x{rows} not sent: NAWS not agreed"),
+            );
             Vec::new()
         }
     }
@@ -140,10 +152,30 @@ impl TelnetCodec {
 
     fn negotiate(&mut self, verb: u8, option: u8) {
         match (verb, option) {
-            (WILL, OPT_SGA) => self.queue(&[IAC, DO, OPT_SGA]),
-            (WILL, _) => self.queue(&[IAC, DONT, option]),
-            (DO, OPT_SGA) => self.queue(&[IAC, WILL, OPT_SGA]),
+            (WILL, OPT_SGA) => {
+                crate::diagnostics::debug("telnet", "remote WILL SGA accepted (sending DO SGA)");
+                self.queue(&[IAC, DO, OPT_SGA])
+            }
+            (WILL, _) => {
+                crate::diagnostics::debug(
+                    "telnet",
+                    format!("remote WILL option {option} refused (sending DONT)"),
+                );
+                self.queue(&[IAC, DONT, option])
+            }
+            (DO, OPT_SGA) => {
+                crate::diagnostics::debug("telnet", "remote DO SGA accepted (sending WILL SGA)");
+                self.queue(&[IAC, WILL, OPT_SGA])
+            }
             (DO, OPT_TTYPE) | (DO, OPT_NAWS) => {
+                crate::diagnostics::debug(
+                    "telnet",
+                    format!(
+                        "remote DO {} accepted (sending WILL{})",
+                        if option == OPT_TTYPE { "TTYPE" } else { "NAWS" },
+                        if option == OPT_NAWS { " and window size" } else { "" }
+                    ),
+                );
                 self.queue(&[IAC, WILL, option]);
                 if option == OPT_NAWS {
                     self.naws_agreed = true;
@@ -151,7 +183,13 @@ impl TelnetCodec {
                     self.responses.extend_from_slice(&size);
                 }
             }
-            (DO, _) => self.queue(&[IAC, WONT, option]),
+            (DO, _) => {
+                crate::diagnostics::debug(
+                    "telnet",
+                    format!("remote DO option {option} refused (sending WONT)"),
+                );
+                self.queue(&[IAC, WONT, option])
+            }
             _ => {}
         }
     }
@@ -161,6 +199,10 @@ impl TelnetCodec {
             return;
         };
         if option == OPT_TTYPE && rest.first() == Some(&TTYPE_SEND) {
+            crate::diagnostics::debug(
+                "telnet",
+                format!("sending terminal type {}", self.term),
+            );
             self.queue(&[IAC, SB, OPT_TTYPE, TTYPE_IS]);
             self.responses.extend_from_slice(self.term.as_bytes());
             self.queue(&[IAC, SE]);

@@ -942,7 +942,7 @@
             <section class="settings-pane" id="settings-pane-diagnostics" data-settings-pane="diagnostics" aria-labelledby="settings-pane-diagnostics-title">
               <header class="settings-pane-header">
                 <h3 id="settings-pane-diagnostics-title">Diagnostics</h3>
-                <p class="settings-pane-hint">Application log for startup, connection, and update problems.</p>
+                <p class="settings-pane-hint">Application log and Debug mode for troubleshooting startup, connection, and update problems.</p>
               </header>
               <div class="settings-pane-body">
                 <label class="settings-field">Log file
@@ -952,6 +952,8 @@
                   <button type="button" class="button secondary" id="reveal-diagnostic-log">Show in folder</button>
                   <span id="diagnostic-log-status" role="status"></span>
                 </div>
+                <label class="settings-check"><input type="checkbox" id="diagnostic-debug-mode"> Debug mode</label>
+                <p class="settings-note">Debug mode adds detailed connection, authentication, sync, and update steps to the log for troubleshooting. It stays on this computer and is off by default; credential-shaped values are still redacted.</p>
                 <p class="settings-note">The log records startup, connection attempts, and errors; credential-shaped values are redacted before a record is written. Session transcripts are recorded separately from the terminal's log button.</p>
               </div>
             </section>
