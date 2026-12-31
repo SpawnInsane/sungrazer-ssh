@@ -16,14 +16,23 @@ import {
   hashCode
 } from './mfa-factors.js';
 import { createEmailClient } from './email.js';
+import { sha256hex } from './util.js';
 
 const DEFAULT_ENROLLMENT_TTL_SECONDS = 600;
 const DEFAULT_CHALLENGE_TTL_SECONDS = 600;
 const MAX_TTL_SECONDS = 3600;
+const DEFAULT_LOGIN_CHALLENGE_TTL_SECONDS = 300;
+const DEFAULT_DEVICE_TTL_SECONDS = 30 * 24 * 60 * 60;
+const MAX_DEVICE_TTL_SECONDS = 365 * 24 * 60 * 60;
+const DEFAULT_MAX_CHALLENGES = 5;
+const DEFAULT_MAX_DEVICES = 10;
+const DEFAULT_DEVICE_NAME = 'Sync device';
+const MAX_DEVICE_NAME_LENGTH = 64;
 
 const RATE_DEFAULTS = {
   enroll: { accountLimit: 5, accountWindow: 3600, ipLimit: 10, ipWindow: 3600 },
-  verify: { accountLimit: 20, accountWindow: 900, ipLimit: 30, ipWindow: 900 }
+  verify: { accountLimit: 20, accountWindow: 900, ipLimit: 30, ipWindow: 900 },
+  login: { accountLimit: 10, accountWindow: 900, ipLimit: 20, ipWindow: 900 }
 };
 
 export class MfaError extends Error {
@@ -44,6 +53,46 @@ function ttlSeconds(value, fallback) {
   const parsed = Number(value);
   if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
   return Math.min(Math.max(Math.floor(parsed), 1), MAX_TTL_SECONDS);
+}
+
+function deviceTtlSeconds(value) {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_DEVICE_TTL_SECONDS;
+  return Math.min(Math.max(Math.floor(parsed), 1), MAX_DEVICE_TTL_SECONDS);
+}
+
+function accountKeyGeneration(account) {
+  const value = account && account.keyGeneration;
+  return Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+function sanitizeStoredName(value) {
+  if (typeof value !== 'string') return DEFAULT_DEVICE_NAME;
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_DEVICE_NAME_LENGTH);
+  return cleaned || DEFAULT_DEVICE_NAME;
+}
+
+function sanitizeDeviceName(value) {
+  if (value === undefined || value === null) return DEFAULT_DEVICE_NAME;
+  if (typeof value !== 'string') {
+    throw new MfaError('invalid_request', 'Device name must be a string', 400);
+  }
+  return sanitizeStoredName(value);
+}
+
+function summarizeDevice(device, currentDeviceId) {
+  return {
+    id: device.id,
+    name: sanitizeStoredName(device.name),
+    createdAt: device.createdAt,
+    expiresAt: device.expiresAt,
+    lastUsedAt: device.lastUsedAt === undefined ? null : device.lastUsedAt,
+    current: device.id === currentDeviceId
+  };
 }
 
 function isValidEncryptionKey(key) {
@@ -106,6 +155,18 @@ export function createMfaService(config = {}) {
     if (stored.status !== 'active') {
       throw new MfaError('account_inactive', 'Account is not active', 402);
     }
+    return stored;
+  }
+
+  async function requireStoredAccount(account) {
+    const id = typeof account === 'string'
+      ? account
+      : account && typeof account.id === 'string'
+        ? account.id
+        : null;
+    if (!id) throw new MfaError('account_required', 'Account is required', 400);
+    const stored = await storage.findAccountById(id);
+    if (!stored) throw new MfaError('account_not_found', 'Account not found', 404);
     return stored;
   }
 
@@ -412,11 +473,162 @@ export function createMfaService(config = {}) {
     };
   }
 
+  // Phase 2: exchange an authenticated account key for a short-lived,
+  // single-use, account-bound login challenge. Requires an active MFA factor;
+  // the challenge is stored only as a hash together with the key generation.
+  async function startLogin({ account, ip } = {}) {
+    requireReady();
+    const stored = await resolveAccount(account);
+    const factor = await storage.findActiveMfaFactor(stored.id);
+    if (!factor) {
+      throw new MfaError('not_enrolled', 'MFA is not active for this account', 409);
+    }
+    const now = clock();
+    await enforceRateLimit('login', stored.id, ip, now);
+    const maxChallenges = Math.floor(
+      positiveSetting(env.MFA_LOGIN_MAX_CHALLENGES, DEFAULT_MAX_CHALLENGES)
+    );
+    const outstanding = await storage.countActiveDeviceChallenges(stored.id, now);
+    if (outstanding >= maxChallenges) {
+      throw new MfaError('too_many_challenges', 'Too many pending login challenges', 429);
+    }
+    const challengeTtlMs =
+      ttlSeconds(env.MFA_LOGIN_CHALLENGE_TTL_SECONDS, DEFAULT_LOGIN_CHALLENGE_TTL_SECONDS) * 1000;
+    const token = randomBytes(32).toString('base64url');
+    const challenge = {
+      tokenHash: sha256hex(token),
+      accountId: stored.id,
+      keyGeneration: accountKeyGeneration(stored),
+      expiresAt: now + challengeTtlMs,
+      createdAt: now,
+      used: false
+    };
+    await storage.createDeviceChallenge(challenge);
+    return { challenge: token, expiresAt: challenge.expiresAt };
+  }
+
+  // Phase 2: verify TOTP or a recovery code for a login challenge, then issue a
+  // random per-device token. The raw token is returned once and only its hash
+  // is stored; the device is bound to the account and current key generation.
+  async function completeLogin({ challenge, code, kind, name, deviceName, ip } = {}) {
+    requireReady();
+    if (
+      typeof challenge !== 'string' ||
+      challenge.length === 0 ||
+      challenge.length > 256
+    ) {
+      throw new MfaError('invalid_challenge', 'Login challenge is invalid or expired', 401);
+    }
+    const now = clock();
+    const challengeHash = sha256hex(challenge);
+    const record = await storage.findDeviceChallenge(challengeHash);
+    if (!record || record.used || !(record.expiresAt > now)) {
+      throw new MfaError('invalid_challenge', 'Login challenge is invalid or expired', 401);
+    }
+    const stored = await resolveAccount(record.accountId);
+    if (record.keyGeneration !== accountKeyGeneration(stored)) {
+      throw new MfaError('invalid_challenge', 'Login challenge is invalid or expired', 401);
+    }
+    const factor = await storage.findActiveMfaFactor(stored.id);
+    if (!factor) {
+      throw new MfaError('not_enrolled', 'MFA is not active for this account', 409);
+    }
+    const deviceLabel = sanitizeDeviceName(name !== undefined ? name : deviceName);
+    const maxDevices = Math.floor(positiveSetting(env.MFA_MAX_DEVICES, DEFAULT_MAX_DEVICES));
+    if ((await storage.countActiveDevices(stored.id, now)) >= maxDevices) {
+      throw new MfaError('device_limit', 'Too many authorized devices', 409);
+    }
+    // Verify TOTP/recovery through the Phase 1 service: this enforces its rate
+    // limits, consumes the TOTP step or recovery code exactly once, and rejects
+    // replayed or invalid codes.
+    await verify({ account: stored, code, kind, ip });
+    const consumed = await storage.consumeDeviceChallenge(
+      challengeHash,
+      stored.id,
+      record.keyGeneration,
+      clock()
+    );
+    if (!consumed) {
+      throw new MfaError('invalid_challenge', 'Login challenge is invalid or expired', 401);
+    }
+    // Re-read after consuming so a concurrent key rotation fails closed.
+    const current = await storage.findAccountById(stored.id);
+    if (
+      !current ||
+      current.status !== 'active' ||
+      accountKeyGeneration(current) !== record.keyGeneration
+    ) {
+      throw new MfaError('invalid_challenge', 'Login challenge is invalid or expired', 401);
+    }
+    if (!(await storage.findActiveMfaFactor(stored.id))) {
+      throw new MfaError('not_enrolled', 'MFA is not active for this account', 409);
+    }
+    const issuedAt = clock();
+    const token = randomBytes(32).toString('base64url');
+    const ttlMs = deviceTtlSeconds(env.MFA_DEVICE_TTL_SECONDS) * 1000;
+    const device = {
+      id: randomUUID(),
+      accountId: stored.id,
+      tokenHash: sha256hex(token),
+      name: deviceLabel,
+      keyGeneration: record.keyGeneration,
+      createdAt: issuedAt,
+      expiresAt: issuedAt + ttlMs,
+      lastUsedAt: null,
+      revokedAt: null,
+      revokedReason: null
+    };
+    await storage.createDevice(device);
+    return {
+      deviceId: device.id,
+      deviceToken: token,
+      name: device.name,
+      createdAt: device.createdAt,
+      expiresAt: device.expiresAt
+    };
+  }
+
+  async function listDevices({ account, currentDeviceId } = {}) {
+    const stored = await requireStoredAccount(account);
+    const now = clock();
+    const rows = await storage.listDevices(stored.id, now);
+    return {
+      devices: rows.map((device) => summarizeDevice(device, currentDeviceId))
+    };
+  }
+
+  async function revokeDevice({ account, deviceId } = {}) {
+    const stored = await requireStoredAccount(account);
+    if (typeof deviceId !== 'string' || deviceId.length === 0 || deviceId.length > 128) {
+      throw new MfaError('invalid_request', 'Device id is required', 400);
+    }
+    const now = clock();
+    const revoked = await storage.revokeDevice(deviceId, stored.id, now, 'revoked');
+    if (!revoked) throw new MfaError('device_not_found', 'Device not found', 404);
+    return { revoked: true, deviceId: revoked.id };
+  }
+
+  async function logoutDevice({ account, deviceId } = {}) {
+    const stored = await requireStoredAccount(account);
+    if (typeof deviceId !== 'string' || deviceId.length === 0 || deviceId.length > 128) {
+      throw new MfaError('invalid_request', 'Device id is required', 400);
+    }
+    const now = clock();
+    const revoked = await storage.revokeDevice(deviceId, stored.id, now, 'logout');
+    if (!revoked) throw new MfaError('device_not_found', 'Device not found', 404);
+    return { loggedOut: true, deviceId: revoked.id };
+  }
+
   return {
     getStatus,
     beginEnrollment,
     verifyEmailChallenge,
     confirmEnrollment,
-    verify
+    verify,
+    startLogin,
+    completeLogin,
+    listDevices,
+    revokeDevice,
+    logoutDevice
   };
 }

@@ -3,6 +3,7 @@ import { InMemoryStorage } from './storage.js';
 import { createStripeClient } from './stripe.js';
 import { createD1Storage } from './d1storage.js';
 import { createEmailClient } from './email.js';
+import { createMfaService, MfaError } from './mfa.js';
 
 const MAX_BODY_SIZE = 1024 * 1024; // 1 MiB
 const DEFAULT_RECOVERY_TTL_MINUTES = 30;
@@ -415,14 +416,36 @@ export function createWorker(config = {}) {
     env = {},
     storage = new InMemoryStorage(),
     stripe = createStripeClient(env),
-    email = createEmailClient(env)
+    email = createEmailClient(env),
+    now: clock = Date.now
   } = config;
+  const mfa = createMfaService({ env, storage, email, now: clock });
 
   const jsonResponse = (status, obj, headers = {}) =>
     new Response(JSON.stringify(obj), {
       status,
       headers: { 'Content-Type': 'application/json', ...headers }
     });
+
+  const jsonNoStore = (status, obj, headers = {}) =>
+    jsonResponse(status, obj, { 'Cache-Control': 'no-store', ...headers });
+
+  function clientIp(request) {
+    const raw = request.headers.get('CF-Connecting-IP');
+    return typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, 128) : 'unknown';
+  }
+
+  function accountKeyGeneration(account) {
+    const value = account && account.keyGeneration;
+    return Number.isInteger(value) && value >= 0 ? value : 0;
+  }
+
+  function mfaErrorResponse(error) {
+    if (error instanceof MfaError) {
+      return jsonNoStore(error.status, { error: error.code });
+    }
+    throw error;
+  }
 
   const textResponse = (status, text, headers = {}) =>
     new Response(text, {
@@ -447,14 +470,52 @@ export function createWorker(config = {}) {
     return { account };
   }
 
+  async function authenticateDevice(request) {
+    const auth = request.headers.get('Authorization');
+    if (!auth || !auth.startsWith('Bearer ')) return { error: 'unauthorized', status: 401 };
+    const token = auth.slice(7).trim();
+    if (!token) return { error: 'unauthorized', status: 401 };
+    const device = await storage.findDeviceByTokenHash(sha256hex(token));
+    if (!device) return { error: 'unauthorized', status: 401 };
+    if (device.revokedAt !== null && device.revokedAt !== undefined) {
+      return { error: 'unauthorized', status: 401 };
+    }
+    if (!(device.expiresAt > clock())) return { error: 'unauthorized', status: 401 };
+    const account = await storage.findAccountById(device.accountId);
+    if (!account) return { error: 'unauthorized', status: 401 };
+    if (device.keyGeneration !== accountKeyGeneration(account)) {
+      return { error: 'unauthorized', status: 401 };
+    }
+    return { device, account };
+  }
+
+  async function authenticateDoc(request) {
+    // An MFA-enabled account can never fall back to its account key, even when
+    // MFA_ENABLED is off: only an authorized device token is accepted.
+    const keyAuth = await authenticateAccount(request);
+    if (keyAuth.account) {
+      if (await storage.findActiveMfaFactor(keyAuth.account.id)) {
+        return { error: 'mfa device token required', status: 401 };
+      }
+      return { account: keyAuth.account };
+    }
+    const deviceAuth = await authenticateDevice(request);
+    if (deviceAuth.error) return deviceAuth;
+    if (!(await storage.findActiveMfaFactor(deviceAuth.account.id))) {
+      return { error: 'unauthorized', status: 401 };
+    }
+    await storage.touchDevice(deviceAuth.device.id, deviceAuth.account.id, clock());
+    return { account: deviceAuth.account, device: deviceAuth.device };
+  }
+
   async function readBody(request) {
     const data = await request.arrayBuffer();
     return { data, size: data.byteLength };
   }
 
   async function handleDoc(request) {
-    const auth = await authenticateAccount(request);
-    if (auth.error) return jsonResponse(401, { error: 'unauthorized' });
+    const auth = await authenticateDoc(request);
+    if (auth.error) return jsonResponse(auth.status || 401, { error: auth.error });
     const account = auth.account;
     if (account.status !== 'active') {
       return jsonResponse(402, { error: 'subscription not active' });
@@ -955,6 +1016,8 @@ export function createWorker(config = {}) {
     const account = await storage.findAccountByEmail(emailAddress);
     if (!account) return jsonResponse(200, generic);
     if (account.status !== 'active') return jsonResponse(200, generic);
+    // Fail closed for MFA-enabled accounts until MFA-aware recovery exists.
+    if (await storage.findActiveMfaFactor(account.id)) return jsonResponse(200, generic);
     const configuredCooldown = Number(env.RECOVERY_COOLDOWN_SECONDS);
     const cooldownSeconds = Number.isFinite(configuredCooldown) && configuredCooldown > 0
       ? configuredCooldown
@@ -1015,7 +1078,21 @@ export function createWorker(config = {}) {
     if (!token || token.length > 256) {
       return jsonResponse(400, { error: 'This recovery link is invalid or has expired.' });
     }
-    const accountId = await storage.consumeRecoveryToken(sha256hex(token), Date.now());
+    const now = clock();
+    const tokenHash = sha256hex(token);
+    const record = await storage.findRecoveryToken(tokenHash);
+    if (!record || record.used || !(record.expiresAt > now)) {
+      return jsonResponse(400, { error: 'This recovery link is invalid or has expired.' });
+    }
+    const existingAccount = await storage.findAccountById(record.accountId);
+    if (!existingAccount || existingAccount.status !== 'active') {
+      return jsonResponse(400, { error: 'This recovery link is invalid or has expired.' });
+    }
+    // Legacy email-only reset would bypass MFA; fail closed until Phase 4.
+    if (await storage.findActiveMfaFactor(existingAccount.id)) {
+      return jsonResponse(403, { error: 'mfa_reset_unavailable' });
+    }
+    const accountId = await storage.consumeRecoveryToken(tokenHash, now);
     if (!accountId) {
       return jsonResponse(400, { error: 'This recovery link is invalid or has expired.' });
     }
@@ -1024,7 +1101,9 @@ export function createWorker(config = {}) {
       return jsonResponse(400, { error: 'This recovery link is invalid or has expired.' });
     }
     const accountKey = generateAccountKey();
-    await storage.updateAccount(account.id, { keyHash: sha256hex(accountKey) });
+    // Rotation bumps the key generation and invalidates authorized devices and
+    // outstanding device-login challenges issued under the old key.
+    await storage.rotateAccountKey(account.id, sha256hex(accountKey), now, 'reset');
     await storage.invalidateRecoveryTokens(account.id);
     return jsonResponse(200, { accountKey });
   }
@@ -1036,6 +1115,11 @@ export function createWorker(config = {}) {
     if (!accountKey) return jsonResponse(401, { error: 'account key required' });
     const account = await storage.findAccountByKeyHash(sha256hex(accountKey));
     if (!account) return jsonResponse(401, { error: 'account key was not accepted' });
+    // MFA-enabled accounts cannot use the account key to reach billing until
+    // billing accepts device credentials (Phase 4).
+    if (await storage.findActiveMfaFactor(account.id)) {
+      return jsonResponse(403, { error: 'mfa_billing_unavailable' });
+    }
     const customerId = await storage.findStripeCustomerId(account.id);
     if (!customerId) {
       return jsonResponse(404, { error: 'No Stripe billing account is linked to this account key yet.' });
@@ -1059,11 +1143,110 @@ export function createWorker(config = {}) {
     return jsonResponse(200, { url: session.url });
   }
 
+  async function readSmallJsonBody(request) {
+    if (request.headers.get('Content-Length') && Number(request.headers.get('Content-Length')) > 4096) {
+      return { error: jsonNoStore(413, { error: 'payload too large' }) };
+    }
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return { error: jsonNoStore(400, { error: 'invalid JSON' }) };
+    }
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+      return { error: jsonNoStore(400, { error: 'invalid body' }) };
+    }
+    return { body };
+  }
+
+  async function handleAuthLogin(request) {
+    if (request.method !== 'POST') return jsonNoStore(405, { error: 'method not allowed' });
+    const auth = await authenticateAccount(request);
+    if (auth.error) return jsonNoStore(401, { error: 'unauthorized' });
+    try {
+      const result = await mfa.startLogin({ account: auth.account, ip: clientIp(request) });
+      return jsonNoStore(200, result);
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+  }
+
+  async function handleAuthVerify(request) {
+    if (request.method !== 'POST') return jsonNoStore(405, { error: 'method not allowed' });
+    const parsed = await readSmallJsonBody(request);
+    if (parsed.error) return parsed.error;
+    const { body } = parsed;
+    try {
+      const result = await mfa.completeLogin({
+        challenge: body.challenge,
+        code: body.code,
+        kind: body.kind,
+        name: body.name,
+        ip: clientIp(request)
+      });
+      return jsonNoStore(200, result);
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+  }
+
+  async function handleAuthDevices(request) {
+    if (request.method !== 'GET') return jsonNoStore(405, { error: 'method not allowed' });
+    const auth = await authenticateDevice(request);
+    if (auth.error) return jsonNoStore(auth.status || 401, { error: auth.error });
+    try {
+      const result = await mfa.listDevices({
+        account: auth.account,
+        currentDeviceId: auth.device.id
+      });
+      return jsonNoStore(200, result);
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+  }
+
+  async function handleAuthRevoke(request) {
+    if (request.method !== 'POST') return jsonNoStore(405, { error: 'method not allowed' });
+    const auth = await authenticateDevice(request);
+    if (auth.error) return jsonNoStore(auth.status || 401, { error: auth.error });
+    const parsed = await readSmallJsonBody(request);
+    if (parsed.error) return parsed.error;
+    try {
+      const result = await mfa.revokeDevice({
+        account: auth.account,
+        deviceId: parsed.body.deviceId
+      });
+      return jsonNoStore(200, result);
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+  }
+
+  async function handleAuthLogout(request) {
+    if (request.method !== 'POST') return jsonNoStore(405, { error: 'method not allowed' });
+    const auth = await authenticateDevice(request);
+    if (auth.error) return jsonNoStore(auth.status || 401, { error: auth.error });
+    try {
+      const result = await mfa.logoutDevice({
+        account: auth.account,
+        deviceId: auth.device.id
+      });
+      return jsonNoStore(200, result);
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+  }
+
   async function route(request, url) {
     const path = url.pathname;
 
     if (path === '/health') return textResponse(200, 'ok');
     if (path === '/v1/doc') return handleDoc(request);
+    if (path === '/v1/auth/login') return handleAuthLogin(request);
+    if (path === '/v1/auth/login/verify') return handleAuthVerify(request);
+    if (path === '/v1/auth/devices') return handleAuthDevices(request);
+    if (path === '/v1/auth/devices/revoke') return handleAuthRevoke(request);
+    if (path === '/v1/auth/logout') return handleAuthLogout(request);
     if (path === '/v1/admin/accounts') return handleAdminAccounts(request);
     if (path === '/v1/checkout' && request.method === 'OPTIONS') return handleCheckoutPreflight(request);
     if (path === '/v1/checkout') return handleCheckout(request);

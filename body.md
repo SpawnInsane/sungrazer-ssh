@@ -28,3 +28,4 @@
 - Keyword `.ini` exports preserve embedded quotes and literal backslashes using quoted fields that can be reimported.
 - Folder keyword assignments are saved at their new paths only after a move or rename succeeds.
 - Prepared Sync for authenticator apps and single-use recovery codes. Enrollment is not yet available, and existing account keys still work as before.
+- Added server support for authorizing individual Sync devices and revoking access without interrupting other devices. Desktop setup is not yet available.

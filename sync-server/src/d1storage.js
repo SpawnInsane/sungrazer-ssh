@@ -6,7 +6,8 @@ function mapAccount(row) {
     id: row.id,
     keyHash: row.key_hash,
     status: row.status,
-    email: row.email || null
+    email: row.email || null,
+    keyGeneration: Number(row.key_generation || 0)
   };
 }
 
@@ -51,6 +52,38 @@ function mapMfaFactor(row) {
   };
 }
 
+function mapDeviceChallenge(row) {
+  if (!row) return null;
+  return {
+    tokenHash: row.token_hash,
+    accountId: row.account_id,
+    keyGeneration: Number(row.key_generation || 0),
+    expiresAt: Number(row.expires_at),
+    createdAt: Number(row.created_at),
+    used: Boolean(row.used)
+  };
+}
+
+function mapDevice(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    accountId: row.account_id,
+    tokenHash: row.token_hash,
+    name: row.name,
+    keyGeneration: Number(row.key_generation || 0),
+    createdAt: Number(row.created_at),
+    expiresAt: Number(row.expires_at),
+    lastUsedAt: row.last_used_at === null || row.last_used_at === undefined
+      ? null
+      : Number(row.last_used_at),
+    revokedAt: row.revoked_at === null || row.revoked_at === undefined
+      ? null
+      : Number(row.revoked_at),
+    revokedReason: row.revoked_reason || null
+  };
+}
+
 export function createD1Storage(db) {
   return {
     async findAccountByKeyHash(keyHash) {
@@ -73,7 +106,7 @@ export function createD1Storage(db) {
       if (!existing) return null;
       const columns = [];
       const values = [];
-      const fieldMap = { keyHash: 'key_hash', status: 'status', email: 'email' };
+      const fieldMap = { keyHash: 'key_hash', status: 'status', email: 'email', keyGeneration: 'key_generation' };
       for (const [field, column] of Object.entries(fieldMap)) {
         if (patch && Object.prototype.hasOwnProperty.call(patch, field)) {
           columns.push(`${column} = ?${values.length + 1}`);
@@ -329,6 +362,23 @@ export function createD1Storage(db) {
           }
         : null;
     },
+    async findRecoveryToken(tokenHash) {
+      const row = await db
+        .prepare(
+          'SELECT token_hash, account_id, expires_at, created_at, used FROM recovery_tokens WHERE token_hash = ?1'
+        )
+        .bind(tokenHash)
+        .first();
+      return row
+        ? {
+            tokenHash: row.token_hash,
+            accountId: row.account_id,
+            expiresAt: Number(row.expires_at),
+            createdAt: Number(row.created_at),
+            used: Boolean(row.used)
+          }
+        : null;
+    },
     async consumeRecoveryToken(tokenHash, now) {
       const row = await db
         .prepare(
@@ -530,6 +580,149 @@ export function createD1Storage(db) {
         .bind(consumed.factor_id, accountId)
         .first();
       return mapMfaFactor(row);
+    },
+    async rotateAccountKey(id, keyHash, now, reason = 'reset') {
+      const row = await db
+        .prepare(
+          'UPDATE accounts SET key_hash = ?1, key_generation = key_generation + 1 WHERE id = ?2 RETURNING *'
+        )
+        .bind(keyHash, id)
+        .first();
+      if (!row) return null;
+      await db
+        .prepare(
+          'UPDATE authorized_devices SET revoked_at = ?1, revoked_reason = ?2 WHERE account_id = ?3 AND revoked_at IS NULL'
+        )
+        .bind(now, reason, id)
+        .run();
+      await db
+        .prepare('UPDATE device_login_challenges SET used = 1 WHERE account_id = ?1 AND used = 0')
+        .bind(id)
+        .run();
+      return mapAccount(row);
+    },
+    async createDeviceChallenge(challenge) {
+      await db
+        .prepare(
+          'INSERT INTO device_login_challenges (token_hash, account_id, key_generation, expires_at, created_at, used) ' +
+            'VALUES (?1, ?2, ?3, ?4, ?5, 0)'
+        )
+        .bind(
+          challenge.tokenHash,
+          challenge.accountId,
+          challenge.keyGeneration,
+          challenge.expiresAt,
+          challenge.createdAt
+        )
+        .run();
+      return challenge;
+    },
+    async countActiveDeviceChallenges(accountId, now) {
+      const row = await db
+        .prepare(
+          'SELECT COUNT(*) AS count FROM device_login_challenges WHERE account_id = ?1 AND used = 0 AND expires_at > ?2'
+        )
+        .bind(accountId, now)
+        .first();
+      return row ? Number(row.count) : 0;
+    },
+    async findDeviceChallenge(tokenHash) {
+      const row = await db
+        .prepare('SELECT * FROM device_login_challenges WHERE token_hash = ?1')
+        .bind(tokenHash)
+        .first();
+      return mapDeviceChallenge(row);
+    },
+    async consumeDeviceChallenge(tokenHash, accountId, keyGeneration, now) {
+      const row = await db
+        .prepare(
+          'UPDATE device_login_challenges SET used = 1 ' +
+            'WHERE token_hash = ?1 AND account_id = ?2 AND key_generation = ?3 AND used = 0 AND expires_at > ?4 ' +
+            'RETURNING *'
+        )
+        .bind(tokenHash, accountId, keyGeneration, now)
+        .first();
+      return mapDeviceChallenge(row);
+    },
+    async invalidateDeviceChallenges(accountId) {
+      await db
+        .prepare('UPDATE device_login_challenges SET used = 1 WHERE account_id = ?1 AND used = 0')
+        .bind(accountId)
+        .run();
+    },
+    async createDevice(device) {
+      await db
+        .prepare(
+          'INSERT INTO authorized_devices (id, account_id, token_hash, name, key_generation, created_at, expires_at, last_used_at, revoked_at, revoked_reason) ' +
+            'VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)'
+        )
+        .bind(
+          device.id,
+          device.accountId,
+          device.tokenHash,
+          device.name,
+          device.keyGeneration,
+          device.createdAt,
+          device.expiresAt,
+          device.lastUsedAt ?? null,
+          device.revokedAt ?? null,
+          device.revokedReason ?? null
+        )
+        .run();
+      return device;
+    },
+    async findDeviceByTokenHash(tokenHash) {
+      const row = await db
+        .prepare('SELECT * FROM authorized_devices WHERE token_hash = ?1')
+        .bind(tokenHash)
+        .first();
+      return mapDevice(row);
+    },
+    async listDevices(accountId, now) {
+      const rows = await db
+        .prepare(
+          'SELECT * FROM authorized_devices WHERE account_id = ?1 AND revoked_at IS NULL AND expires_at > ?2 ' +
+            'ORDER BY created_at DESC, rowid DESC'
+        )
+        .bind(accountId, now)
+        .all();
+      return (rows.results || rows || []).map(mapDevice);
+    },
+    async countActiveDevices(accountId, now) {
+      const row = await db
+        .prepare(
+          'SELECT COUNT(*) AS count FROM authorized_devices WHERE account_id = ?1 AND revoked_at IS NULL AND expires_at > ?2'
+        )
+        .bind(accountId, now)
+        .first();
+      return row ? Number(row.count) : 0;
+    },
+    async revokeDevice(id, accountId, now, reason = 'revoked') {
+      const row = await db
+        .prepare(
+          'UPDATE authorized_devices SET revoked_at = ?1, revoked_reason = ?2 ' +
+            'WHERE id = ?3 AND account_id = ?4 AND revoked_at IS NULL RETURNING *'
+        )
+        .bind(now, reason, id, accountId)
+        .first();
+      return mapDevice(row);
+    },
+    async revokeAllDevices(accountId, now, reason = 'reset') {
+      await db
+        .prepare(
+          'UPDATE authorized_devices SET revoked_at = ?1, revoked_reason = ?2 WHERE account_id = ?3 AND revoked_at IS NULL'
+        )
+        .bind(now, reason, accountId)
+        .run();
+    },
+    async touchDevice(id, accountId, now) {
+      const row = await db
+        .prepare(
+          'UPDATE authorized_devices SET last_used_at = ?1 WHERE id = ?2 AND account_id = ?3 AND revoked_at IS NULL RETURNING *'
+        )
+        .bind(now, id, accountId)
+        .first();
+      return mapDevice(row);
     }
   };
 }

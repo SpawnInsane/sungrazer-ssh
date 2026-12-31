@@ -11,6 +11,8 @@ export class InMemoryStorage {
     this.mfaFactors = new Map(); // factor id -> factor
     this.mfaEmailChallenges = new Map(); // tokenHash -> challenge
     this.mfaRecoveryCodes = new Map(); // codeHash -> recovery code
+    this.deviceChallenges = new Map(); // tokenHash -> login challenge
+    this.devices = new Map(); // device id -> authorized device
   }
 
   async findAccountByKeyHash(keyHash) {
@@ -164,6 +166,18 @@ export class InMemoryStorage {
       }
     }
     return latest;
+  }
+
+  async findRecoveryToken(tokenHash) {
+    const token = this.recoveryTokens.get(tokenHash);
+    if (!token) return null;
+    return {
+      tokenHash: token.tokenHash,
+      accountId: token.accountId,
+      expiresAt: token.expiresAt,
+      createdAt: token.createdAt,
+      used: Boolean(token.used)
+    };
   }
 
   async consumeRecoveryToken(tokenHash, now) {
@@ -350,5 +364,139 @@ export class InMemoryStorage {
     code.used = true;
     factor.version += 1;
     return { ...factor };
+  }
+
+  // Rotate the account key and invalidate every outstanding device credential
+  // and login challenge issued under the previous key generation.
+  async rotateAccountKey(id, keyHash, now, reason = 'reset') {
+    const account = this.accounts.get(id);
+    if (!account) return null;
+    const generation = Number.isInteger(account.keyGeneration) && account.keyGeneration >= 0
+      ? account.keyGeneration
+      : 0;
+    account.keyHash = keyHash;
+    account.keyGeneration = generation + 1;
+    await this.revokeAllDevices(id, now, reason);
+    await this.invalidateDeviceChallenges(id);
+    return { ...account };
+  }
+
+  async createDeviceChallenge(challenge) {
+    if (this.deviceChallenges.has(challenge.tokenHash)) {
+      throw new Error('device challenge already exists');
+    }
+    const stored = { ...challenge, used: false };
+    this.deviceChallenges.set(stored.tokenHash, stored);
+    return { ...stored };
+  }
+
+  async countActiveDeviceChallenges(accountId, now) {
+    let count = 0;
+    for (const challenge of this.deviceChallenges.values()) {
+      if (challenge.accountId === accountId && !challenge.used && challenge.expiresAt > now) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  async findDeviceChallenge(tokenHash) {
+    const challenge = this.deviceChallenges.get(tokenHash);
+    return challenge ? { ...challenge, used: Boolean(challenge.used) } : null;
+  }
+
+  async consumeDeviceChallenge(tokenHash, accountId, keyGeneration, now) {
+    const challenge = this.deviceChallenges.get(tokenHash);
+    if (
+      !challenge ||
+      challenge.used ||
+      challenge.accountId !== accountId ||
+      challenge.keyGeneration !== keyGeneration ||
+      !(challenge.expiresAt > now)
+    ) {
+      return null;
+    }
+    challenge.used = true;
+    return { ...challenge, used: true };
+  }
+
+  async invalidateDeviceChallenges(accountId) {
+    for (const challenge of this.deviceChallenges.values()) {
+      if (challenge.accountId === accountId) challenge.used = true;
+    }
+  }
+
+  async createDevice(device) {
+    if (this.devices.has(device.id)) throw new Error('device already exists');
+    for (const existing of this.devices.values()) {
+      if (existing.tokenHash === device.tokenHash) throw new Error('device token already exists');
+    }
+    const stored = {
+      ...device,
+      lastUsedAt: device.lastUsedAt ?? null,
+      revokedAt: device.revokedAt ?? null,
+      revokedReason: device.revokedReason ?? null
+    };
+    this.devices.set(stored.id, stored);
+    return { ...stored };
+  }
+
+  async findDeviceByTokenHash(tokenHash) {
+    for (const device of this.devices.values()) {
+      if (device.tokenHash === tokenHash) return { ...device };
+    }
+    return null;
+  }
+
+  async listDevices(accountId, now) {
+    const rows = [];
+    for (const device of this.devices.values()) {
+      if (
+        device.accountId === accountId &&
+        (device.revokedAt === null || device.revokedAt === undefined) &&
+        device.expiresAt > now
+      ) {
+        rows.push({ ...device });
+      }
+    }
+    rows.sort((a, b) => b.createdAt - a.createdAt);
+    return rows;
+  }
+
+  async countActiveDevices(accountId, now) {
+    let count = 0;
+    for (const device of this.devices.values()) {
+      if (device.accountId !== accountId) continue;
+      if (device.revokedAt !== null && device.revokedAt !== undefined) continue;
+      if (!(device.expiresAt > now)) continue;
+      count += 1;
+    }
+    return count;
+  }
+
+  async revokeDevice(id, accountId, now, reason = 'revoked') {
+    const device = this.devices.get(id);
+    if (!device || device.accountId !== accountId) return null;
+    if (device.revokedAt !== null && device.revokedAt !== undefined) return null;
+    device.revokedAt = now;
+    device.revokedReason = reason;
+    return { ...device };
+  }
+
+  async revokeAllDevices(accountId, now, reason = 'reset') {
+    for (const device of this.devices.values()) {
+      if (device.accountId !== accountId) continue;
+      if (device.revokedAt !== null && device.revokedAt !== undefined) continue;
+      device.revokedAt = now;
+      device.revokedReason = reason;
+    }
+  }
+
+  async touchDevice(id, accountId, now) {
+    const device = this.devices.get(id);
+    if (!device || device.accountId !== accountId) return null;
+    if (device.revokedAt !== null && device.revokedAt !== undefined) return null;
+    device.lastUsedAt = now;
+    return { ...device };
   }
 }

@@ -12,8 +12,9 @@ database_id = "21407bdd-6d19-44d9-a295-83be16436380"
 
 [vars]
 PUBLIC_URL = "https://sync.sungrazer.dev"
-# Phase 1 MFA is an internal service; keep it off until Phase 2 device
-# authorization and explicit operator opt-in exist. Set to "true" only with
+# MFA stays off by default. Even when it is off, accounts with an active MFA
+# factor reject their account key on /v1/doc and must use an authorized device
+# token. Public enrollment is not available yet. Set to "true" only with
 # MFA_ENCRYPTION_KEY (32 random bytes, base64url) stored as a Worker secret.
 MFA_ENABLED = "false"
 STRIPE_PRICE_ID = "price_1UqIvYGG0GgBzHzY2Q30IgJU"
