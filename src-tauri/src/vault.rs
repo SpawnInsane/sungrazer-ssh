@@ -215,6 +215,17 @@ impl Vault {
 
     fn save(&self, id: Option<Uuid>, fields: CredentialFields) -> Result<Vec<Credential>, String> {
         self.upsert(id, fields, None, None)
+            .map(|(entries, _)| entries)
+    }
+
+    /// Name of an existing credential, for a save that updates it in place.
+    fn saved_name(&self, id: Uuid) -> Result<Option<String>, String> {
+        let _lock = self.transaction()?;
+        Ok(self
+            .read()?
+            .into_iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.name))
     }
 
     /// An explicit scope comes from an import, which decides from the export
@@ -226,7 +237,7 @@ impl Vault {
         fields: CredentialFields,
         scope: Option<CredentialScope>,
         origin: Option<(String, String)>,
-    ) -> Result<Vec<Credential>, String> {
+    ) -> Result<(Vec<Credential>, Uuid), String> {
         let password = fields.password.map(Zeroizing::new);
         let name = fields.name.trim().to_owned();
         let username = fields.username.trim().to_owned();
@@ -307,7 +318,7 @@ impl Vault {
                 entries.len()
             ),
         );
-        Ok(entries)
+        Ok((entries, item.id))
     }
 
     fn remove(&self, id: Uuid) -> Result<Vec<Credential>, String> {
@@ -454,7 +465,7 @@ impl Vault {
                 scope
             ),
         );
-        let entries = self
+        let (entries, _) = self
             .upsert(
                 existing,
                 CredentialFields {
@@ -879,6 +890,116 @@ pub async fn save_credential(
         tauri::async_runtime::spawn_blocking(move || app.state::<Vault>().save(id, fields))
             .await
             .map_err(|_| "Could not complete the credential update.".to_string())?,
+    )
+}
+
+/// The saved vault login a manual terminal password was stored under, plus the
+/// device library it may have been attached to.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedSessionLogin {
+    pub credential_id: Uuid,
+    pub name: String,
+    pub profiles: Vec<crate::profiles::Profile>,
+}
+
+/// A safe label for a login saved from the terminal sign-in dialog.
+fn sanitize_login_name(name: &str) -> String {
+    let cleaned: String = name.chars().filter(|character| !character.is_control()).collect();
+    let limited: String = cleaned.trim().chars().take(80).collect();
+    let limited = limited.trim();
+    if limited.is_empty() {
+        "Saved login".to_owned()
+    } else {
+        limited.to_owned()
+    }
+}
+
+fn save_session_login_now(
+    app: &tauri::AppHandle,
+    profile_id: Option<Uuid>,
+    name: Option<String>,
+    username: String,
+    password: String,
+) -> Result<SavedSessionLogin, String> {
+    let vault = app.state::<Vault>();
+    let profiles = app.state::<crate::profiles::Profiles>();
+    let device = match profile_id {
+        Some(id) => profiles.login_reference(id)?,
+        None => None,
+    };
+    let existing = match device.as_ref().and_then(|(_, credential_id)| *credential_id) {
+        Some(credential_id) => vault
+            .saved_name(credential_id)?
+            .map(|name| (credential_id, name)),
+        None => None,
+    };
+    let (update_id, source_name) = match existing {
+        Some((credential_id, existing_name)) => (Some(credential_id), existing_name),
+        None => {
+            let fallback = match &device {
+                Some((device_name, _)) => device_name.clone(),
+                None => name.unwrap_or_default(),
+            };
+            (None, fallback)
+        }
+    };
+    let login_name = sanitize_login_name(&source_name);
+    let password = Zeroizing::new(password);
+    let (entries, credential_id) = vault.upsert(
+        update_id,
+        CredentialFields {
+            name: login_name.clone(),
+            username,
+            password: Some(password.to_string()),
+        },
+        None,
+        None,
+    )?;
+    let saved_name = entries
+        .iter()
+        .find(|entry| entry.id == credential_id)
+        .map(|entry| entry.name.clone())
+        .unwrap_or(login_name);
+    let updated_profiles = match (device.as_ref(), profile_id) {
+        (Some((_, current)), Some(profile_id)) if *current != Some(credential_id) => {
+            profiles.attach_credential(profile_id, credential_id)?
+        }
+        _ => profiles.all_profiles()?,
+    };
+    // Name and id only; never the password or username.
+    crate::diagnostics::debug(
+        "vault",
+        format!(
+            "session login saved: {} (id {credential_id})",
+            saved_name
+        ),
+    );
+    Ok(SavedSessionLogin {
+        credential_id,
+        name: saved_name,
+        profiles: updated_profiles,
+    })
+}
+
+/// Save the password typed at a manual terminal sign-in dialog into the
+/// credential vault, updating the device's existing login when it still exists
+/// and binding the saved login to the device when one was opened.
+#[tauri::command]
+pub async fn save_session_login(
+    app: tauri::AppHandle,
+    profile_id: Option<Uuid>,
+    name: Option<String>,
+    username: String,
+    password: String,
+) -> Result<SavedSessionLogin, String> {
+    logged(
+        "Saving a login",
+        tauri::async_runtime::spawn_blocking(move || {
+            save_session_login_now(&app, profile_id, name, username, password)
+        })
+        .await
+        .map_err(|_| "Could not complete the credential update.".to_string())?,
     )
 }
 
@@ -1414,5 +1535,14 @@ mod tests {
 
         assert_eq!(legacy.get_password().unwrap(), "keep-me");
         let _ = legacy.delete_credential();
+    }
+
+    #[test]
+    fn sanitizes_labels_for_logins_saved_from_a_session() {
+        assert_eq!(sanitize_login_name("  Core router  "), "Core router");
+        assert_eq!(sanitize_login_name("Core\nrouter\x07"), "Corerouter");
+        assert_eq!(sanitize_login_name("   "), "Saved login");
+        assert_eq!(sanitize_login_name(""), "Saved login");
+        assert_eq!(sanitize_login_name(&"a".repeat(100)), "a".repeat(80));
     }
 }

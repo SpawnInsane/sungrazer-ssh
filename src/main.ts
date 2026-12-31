@@ -7,7 +7,10 @@ import { LigaturesAddon } from "@xterm/addon-ligatures";
 import "@xterm/xterm/css/xterm.css";
 import "./style.css";
 import * as desktop from "./desktop";
-import type { Endpoint, KeyExchangePolicy, McpPendingApproval, Profile, SerialOptions, SessionCipher, SessionKind, SshCapabilities } from "./desktop";
+import type { Endpoint, KeyExchangePolicy, McpPendingApproval, Profile, SerialOptions, SessionAuthPrompt, SessionCipher, SessionKind, SshCapabilities } from "./desktop";
+import {
+  loginAnswerError, sessionLoginHint, sessionLoginInputLabel, sessionLoginTitle, suggestedLoginName,
+} from "./session-login";
 import { icon, type Icon } from "./icons";
 import { bindDeviceManager } from "./device-library";
 import { bindDeviceExport, backupAgentConfirmText } from "./device-export";
@@ -210,6 +213,7 @@ interface Session extends SessionDescriptor {
   inputHistory: string[];
   profileId: string | null;
   usingVault: boolean;
+  loginMemory: string;
   highlight: Highlighter;
   logonRunner: LogonRunner | null;
   pendingInitial: (() => void) | null;
@@ -1077,7 +1081,142 @@ function rememberUsername(profile: Profile, username: string): Promise<void> {
   });
 }
 
-function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind = "ssh", serial: SerialOptions | null = null, useVault = true) {
+// ---- Session sign-in prompts ---------------------------------------------
+
+const sessionLoginQueue: SessionAuthPrompt[] = [];
+let sessionLoginBusy = false;
+
+function promptSessionLogin(prompt: SessionAuthPrompt): Promise<{ answer: string; remember: boolean; save: boolean } | null> {
+  const dialog = element<HTMLDialogElement>("session-login-dialog");
+  const form = element<HTMLFormElement>("session-login-form");
+  const title = element("session-login-title");
+  const promptText = element("session-login-prompt");
+  const inputLabel = element("session-login-input-label");
+  const input = element<HTMLInputElement>("session-login-input");
+  const rememberField = element("session-login-remember-field");
+  const remember = element<HTMLInputElement>("session-login-remember");
+  const saveField = element("session-login-save-field");
+  const save = element<HTMLInputElement>("session-login-save");
+  const hint = element("session-login-hint");
+  const error = element("session-login-error");
+  const cancel = element<HTMLButtonElement>("session-login-cancel");
+  title.textContent = sessionLoginTitle(prompt.host);
+  promptText.textContent = prompt.prompt;
+  input.type = prompt.secret ? "password" : "text";
+  const label = sessionLoginInputLabel(prompt.secret);
+  inputLabel.textContent = label;
+  input.setAttribute("aria-label", label);
+  hint.textContent = sessionLoginHint(prompt.rememberable, prompt.savable);
+  remember.checked = false;
+  save.checked = false;
+  rememberField.hidden = !prompt.rememberable;
+  saveField.hidden = !prompt.savable;
+  error.hidden = true;
+  error.textContent = "";
+  input.value = "";
+  return new Promise((resolve) => {
+    const finish = (value: { answer: string; remember: boolean; save: boolean } | null) => {
+      form.removeEventListener("submit", submit);
+      cancel.removeEventListener("click", cancelled);
+      dialog.removeEventListener("cancel", cancelDialog);
+      dialog.removeEventListener("close", dismissed);
+      if (dialog.open) dialog.close();
+      input.value = "";
+      resolve(value);
+    };
+    const submit = (event: Event) => {
+      event.preventDefault();
+      const problem = loginAnswerError(input.value);
+      if (problem) {
+        error.textContent = problem;
+        error.hidden = false;
+        input.focus();
+        return;
+      }
+      finish({
+        answer: input.value,
+        remember: remember.checked && prompt.rememberable,
+        save: save.checked && prompt.savable,
+      });
+    };
+    const cancelled = () => finish(null);
+    const cancelDialog = (event: Event) => {
+      event.preventDefault();
+      finish(null);
+    };
+    const dismissed = () => finish(null);
+    form.addEventListener("submit", submit);
+    cancel.addEventListener("click", cancelled);
+    dialog.addEventListener("cancel", cancelDialog);
+    dialog.addEventListener("close", dismissed);
+    dialog.showModal();
+    input.focus();
+    if (input.value) input.select();
+  });
+}
+
+async function saveSessionLoginFromPrompt(prompt: SessionAuthPrompt, password: string): Promise<void> {
+  const deviceName = profiles.find((profile) => profile.id === prompt.profileId)?.name ?? null;
+  try {
+    const saved = await desktop.saveSessionLogin({
+      profileId: prompt.profileId,
+      name: suggestedLoginName(deviceName, prompt.username, prompt.host),
+      username: prompt.username,
+      password,
+    });
+    setProfiles(saved.profiles);
+    // A manual tab for this device can reconnect through the saved login too.
+    if (prompt.profileId) {
+      for (const session of sessions) {
+        if (session.profileId !== prompt.profileId || session.usingVault) continue;
+        session.usingVault = true;
+        if (session.endpoint) session.endpoint = { ...session.endpoint, credentialId: saved.credentialId };
+      }
+    }
+    renderDevices();
+    message(`Saved to Saved logins as "${saved.name}".`);
+  } catch (error) {
+    message(`Could not save the login: ${errorMessage(error)}`);
+  }
+}
+
+async function runSessionLoginQueue(): Promise<void> {
+  if (sessionLoginBusy) return;
+  sessionLoginBusy = true;
+  try {
+    while (sessionLoginQueue.length) {
+      const prompt = sessionLoginQueue.shift();
+      if (!prompt) continue;
+      const result = await promptSessionLogin(prompt).catch(() => null);
+      if (!result) {
+        await desktop.answerSessionPrompt(prompt.id, null, false).catch(() => {});
+        continue;
+      }
+      let answered = true;
+      await desktop.answerSessionPrompt(prompt.id, result.answer, result.remember).catch(() => {
+        answered = false;
+      });
+      if (!answered) continue;
+      if (result.save) void saveSessionLoginFromPrompt(prompt, result.answer);
+    }
+  } finally {
+    sessionLoginBusy = false;
+  }
+}
+
+function enqueueSessionLogin(prompt: SessionAuthPrompt): void {
+  sessionLoginQueue.push(prompt);
+  void runSessionLoginQueue();
+}
+
+function openSession(
+  endpoint: Endpoint | null,
+  name: string,
+  kind: SessionKind = "ssh",
+  serial: SerialOptions | null = null,
+  useVault = true,
+  loginMemory: string = crypto.randomUUID(),
+) {
   if (endpoint && "id" in endpoint && typeof endpoint.id === "string" && !endpoint.username.trim()) {
     const id = endpoint.id;
     const current = profiles.find((profile) => profile.id === id);
@@ -1090,7 +1229,7 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
     void promptUsername(endpoint.host, device !== null).then((choice) => {
       if (!choice) return;
       const connect = () =>
-        openSession({ ...endpoint, username: choice.username }, name, kind, serial, useVault);
+        openSession({ ...endpoint, username: choice.username }, name, kind, serial, useVault, loginMemory);
       if (device && choice.remember) {
         void rememberUsername(device, choice.username).then(connect);
       } else {
@@ -1134,6 +1273,7 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
     received: new Uint8Array(), receivedTotal: 0, inputHistory: [],
     profileId: endpoint && "id" in endpoint && typeof endpoint.id === "string" ? endpoint.id : null,
     usingVault: useVault && Boolean(endpoint?.credentialId),
+    loginMemory,
     highlight: createHighlighter(() => keywords.rules()),
     logonRunner: null, pendingInitial: null, pasteJob: null, decoder: new TextDecoder(),
     resizeGuard: null, resizeTimer: null, sentCols: null, sentRows: null,
@@ -1179,7 +1319,7 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
   const startSize = terminalSize(session);
   session.sentCols = startSize.cols;
   session.sentRows = startSize.rows;
-  void desktop.startSession(endpoint, kind, serial, session.usingVault, session.profileId, startSize, (event) => {
+  void desktop.startSession(endpoint, kind, serial, session.usingVault, session.profileId, session.loginMemory, startSize, (event) => {
     if (session.removed) return;
     if (event.type === "output") {
       const bytes = Uint8Array.from(atob(event.data), (byte) => byte.charCodeAt(0));
@@ -1275,9 +1415,10 @@ async function disconnect(session: Session) {
   }
 }
 
-async function removeSession(session: Session) {
+async function removeSession(session: Session, keepLoginMemory = false) {
   if (session.removed) return;
   session.removed = true;
+  if (!keepLoginMemory) void desktop.forgetLoginMemory(session.loginMemory).catch(() => {});
   if (session.resizeTimer !== null) clearTimeout(session.resizeTimer);
   session.resizeTimer = null;
   session.resizeGuard = null;
@@ -1304,8 +1445,8 @@ async function removeSession(session: Session) {
 
 function reconnectSession(session: Session, useVault = session.usingVault) {
   const { endpoint, name, kind, serial } = session;
-  void removeSession(session);
-  openSession(endpoint, name, kind, serial ?? null, useVault);
+  void removeSession(session, true);
+  openSession(endpoint, name, kind, serial ?? null, useVault, session.loginMemory);
 }
 
 function changeLayout(next: Layout) {
@@ -3550,6 +3691,9 @@ if (desktop.isDesktop()) {
   void listen<{ id: string }>("mcp-approval-resolved", (event) => {
     agentDock.mcpApprovalResolved(event.payload.id);
   }).catch((error) => console.error("mcp-approval-resolved listener failed", error));
+  void listen<SessionAuthPrompt>("session-auth-prompt", (event) => enqueueSessionLogin(event.payload)).catch(
+    (error) => console.error("session-auth-prompt listener failed", error),
+  );
 }
 
 const settingsHandle = bindSettingsWindow({

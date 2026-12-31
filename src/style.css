@@ -2214,8 +2214,8 @@ dialog::backdrop { background: var(--backdrop); }
   font: 12px/1.45 ui-monospace, monospace;
   white-space: pre;
 }
-.transfer-auth-dialog { width: min(480px, calc(100vw - 32px)); }
-#transfer-auth-prompt {
+.transfer-auth-dialog, .session-login-dialog { width: min(480px, calc(100vw - 32px)); }
+#transfer-auth-prompt, #session-login-prompt {
   margin: 0;
   max-height: 28vh;
   overflow: auto;

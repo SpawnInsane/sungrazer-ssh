@@ -328,12 +328,18 @@ the transfer trust boundary.
   on Linux. A saved password works only for direct SSH or SFTP with an OpenSSH
   client supporting `SSH_ASKPASS`; jump hosts, keyboard-interactive
   authentication, and MFA still use **Connect manually** or Express connect
-  without a saved login. Backups omit passwords and vault references unless you
-  opt in with a passphrase.
-- **Host keys.** Compare the fingerprint in the host key dialog with a trusted
-  source before selecting **Trust host key**. Legacy devices offering only
-  SHA-1 `ssh-rsa` get one retry with `HostKeyAlgorithms=+ssh-rsa`; DSA
-  (`ssh-dss`) keys are refused.
+  without a saved login. Manual connections ask for the account password, a
+  key passphrase, or a verification code in a **Sign in to `<host>`** dialog
+  instead of in the terminal, with **Remember for this session** (memory only,
+  tied to the tab and cleared when it closes) and, for the direct account
+  password, **Save to Saved logins** (written to the operating system
+  credential store and linked to the device). Backups omit passwords and vault
+  references unless you opt in with a passphrase.
+- **Host keys.** Unknown host keys for saved logins and manual connections are
+  confirmed in the host key dialog rather than the terminal. Compare the
+  fingerprint with a trusted source before selecting **Trust host key**. Legacy
+  devices offering only SHA-1 `ssh-rsa` get one retry with
+  `HostKeyAlgorithms=+ssh-rsa`; DSA (`ssh-dss`) keys are refused.
 - **Updates.** In-place updates download a signed installer over HTTPS, verify
   it against the update key built into the app, and run only after you confirm;
   a signature mismatch aborts execution.

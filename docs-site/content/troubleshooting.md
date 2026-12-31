@@ -103,9 +103,17 @@ Do not include passwords, private keys, or sensitive terminal output in bug repo
 - Confirm the host is reachable with `ssh user@host` from a terminal. Sungrazer SSH uses the same `ssh`/`sftp` binaries, so anything that fails there fails here too.
 - For Telnet/raw TCP, Telnet negotiates terminal type and window size; raw TCP is a byte pipe. If neither connects, check the host, port, and any firewall between client and device.
 
+## SSH and SFTP session sign-in
+
+- **A manual SSH or SFTP connection shows a Sign in to `<host>` dialog** for the account password, a key passphrase, or a keyboard-interactive/MFA prompt such as a verification code; the prompt is no longer shown in the terminal. Saved-login sessions skip the dialog. An unknown host key for a manual connection is confirmed in the separate host-key dialog first, and changed host keys are still rejected.
+- **Cancelling the dialog causes Permission denied**: cancelling ends that sign-in. Enter the password or passphrase again by reconnecting; prompts time out after 120 seconds.
+- **A remembered password is rejected**: with **Remember for this session** ticked, the app clears the rejected password on the second direct prompt and asks again, so enter the correct password (or untick the option).
+- **Save to Saved logins is unavailable or fails**: saving requires an unlocked operating system credential store (Keychain, Credential Manager, or Secret Service), and it is offered only for the direct account password prompt, never for key passphrases or verification codes. A saved login created from a one-off connection is named `<username>@<host>`.
+- **A device with a jump host cannot use a saved login**: saved logins are direct SSH/SFTP only, so a saved login on a jump-host device is refused. Connect manually so OpenSSH uses the jump host and the sign-in dialog handles the prompt.
+
 ## File transfer pane
 
-- **A manual connection shows a sign-in dialog** for the password, key passphrase, or keyboard-interactive/MFA prompt OpenSSH asks for; the answer goes only to the OpenSSH client and is not stored. Cancelling the dialog ends the sign-in and the pane reports *Permission denied*.
+- **A manual connection shows a sign-in dialog** for the password, key passphrase, or keyboard-interactive/MFA prompt OpenSSH asks for; the answer goes only to the OpenSSH client and is not written to disk or logged (it is reused only in memory by that connection's extra download channels). Cancelling the dialog ends the sign-in and the pane reports *Permission denied*.
 - **A manual connection fails with Permission denied** after answering: the password or passphrase was rejected. Save a login on the device for direct password authentication, or load the key into `ssh-agent`. A device with a jump host and a saved login stays direct-only; manual connections support jump hosts through OpenSSH options.
 - **Saving a remote edit reports a conflict**: the remote file changed after it was opened for editing. Review the diff and confirm **Save back** again to overwrite the remote file with the local copy.
 - **A search stops early** (*stopped early — refine the query*): the folder tree reached the search limits of 200 matches, 500 folders, 20,000 entries, 10 levels, or 8 seconds. Narrow the query or open a subfolder to search from there. Symlinked folders are not followed.

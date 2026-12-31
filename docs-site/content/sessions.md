@@ -7,6 +7,18 @@ section: Guide
 
 Sungrazer SSH can run many terminals at once. Each **session** is a separate terminal where you connect to a host or run commands; each **tab** is a view of one session's output. Right-clicking a tab lets you clone, disconnect, reconnect, rename, save, or edit the session, close it, move other tabs around, or delete all tabs. The layout picker switches between **tabs**, **columns**, and **rows**. Workspace snapshots save the full session definitions plus the current tab/tile layout so they can be restored on startup.
 
+## Signing in to SSH and SFTP sessions
+
+Manual SSH and SFTP terminal sessions (connections that do not use a saved login) show OpenSSH's prompts in an in-app **Sign in to `<host>`** dialog instead of in the terminal. You do not need to switch to the terminal tab.
+
+- **What it covers**: the account password, a key passphrase, and keyboard-interactive/MFA prompts such as a verification code. The dialog shows the exact prompt OpenSSH asked, a response field (masked for secret prompts, visible text for echo prompts such as a code), a hint, and **Cancel** and **Sign in** buttons. The response goes only to OpenSSH's askpass helper; it is never typed into the terminal, logged, or written to disk.
+- **Unknown host keys**: a first-use host key for a manual connection is confirmed in the separate host-key dialog, like saved logins and File transfer. Changed host keys are still rejected.
+- **Remember for this session**: offered only for the direct account password prompt. Keeps the password in memory only, tied to that tab/session, so a later prompt or reconnect in the same tab uses it without asking again. Nothing is written to disk, logs, exports, or sync; closing the tab clears it, and if the server rejects the remembered password the app clears it and asks again. Key passphrases and keyboard-interactive/verification codes cannot be remembered.
+- **Save to Saved logins**: offered only for the direct account password prompt, and only as an explicit choice. Stores the password in the operating system credential store as a shared saved login. For a saved device it creates a login named after the device (or updates the device's existing login password) and links it to the device, so later connections skip the prompt; a one-off connection saves a login named `<username>@<host>`. Not offered for devices with a jump host, because saved logins are direct SSH/SFTP only.
+- **Cancel and timeout**: cancelling ends that sign-in (OpenSSH reports Permission denied). Prompts time out after 120 seconds.
+
+Saved-login sessions skip this dialog and sign in as before. File transfer signs in separately with its own dialog; see [File transfer](#file-transfer) and the [security model](security.md#sshaskpass-mechanism-and-its-limits).
+
 ## Layouts
 
 Switch between:
