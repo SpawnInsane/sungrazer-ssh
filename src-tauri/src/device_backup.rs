@@ -5,7 +5,10 @@
 //! backup: the exported devices keep their login links through an export-local
 //! `credentialKey`, and a `credentials` block holds the passwords saved for
 //! those devices plus every login in the vault, encrypted under a passphrase
-//! the operator enters at export time.
+//! the operator enters at export time. Version 3 carries the same optional
+//! `credentials` block plus an encrypted `agent` block with the AI agent's
+//! provider profiles, instructions and API keys; the two encrypted blocks are
+//! sealed with the same passphrase but independent salts, IVs and export ids.
 //!
 //! Passwords are read from the operating-system credential store in Rust and
 //! only exist in plaintext inside the encrypted payload; they never cross the
@@ -16,9 +19,7 @@
 //! rejected before anything is imported.
 
 use aes::Aes256;
-use cbc::cipher::{
-    BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7,
-};
+use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -36,11 +37,10 @@ use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::profiles::{BackupDevice, Profiles};
-use crate::vault::{
-    CredentialScope, ExportedVaultCredential, ImportLoginError, Vault,
-};
+use crate::vault::{CredentialScope, ExportedVaultCredential, ImportLoginError, Vault};
 
 const FORMAT: &str = "sungrazer-credentials";
+pub(crate) const FORMAT_AGENT: &str = "sungrazer-agent";
 const FORMAT_VERSION: u32 = 1;
 const KDF: &str = "bcrypt-pbkdf";
 const CIPHER: &str = "aes-256-cbc";
@@ -52,6 +52,7 @@ const SALT_LEN: usize = 16;
 const IV_LEN: usize = 16;
 const TAG_LEN: usize = 32;
 const MAX_CREDENTIALS: usize = 5000;
+const MAX_AGENT_PROFILES: usize = 5000;
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024;
 
 /// Sentinel returned by the decrypt command when the passphrase did not open
@@ -64,6 +65,14 @@ fn damaged() -> String {
 
 fn unsupported() -> String {
     "This backup's saved logins use an unsupported format.".into()
+}
+
+fn agent_damaged() -> String {
+    "This backup's AI agent settings are damaged or could not be read.".into()
+}
+
+fn agent_unsupported() -> String {
+    "This backup's AI agent settings use an unsupported format.".into()
 }
 
 /// One encrypted credential block inside a version-2 backup.
@@ -82,6 +91,25 @@ pub struct EncryptedCredentials {
     pub tag: String,
     pub export_id: String,
     /// Number of saved logins in the encrypted payload, for progress messages.
+    pub count: u32,
+}
+
+/// One encrypted AI agent settings block inside a version-3 backup.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EncryptedAgent {
+    pub format: String,
+    pub version: u32,
+    pub kdf: String,
+    pub rounds: u32,
+    pub salt: String,
+    pub iv: String,
+    pub cipher: String,
+    pub mac: String,
+    pub data: String,
+    pub tag: String,
+    pub export_id: String,
+    /// Number of provider profiles in the encrypted payload, capped at 5,000.
     pub count: u32,
 }
 
@@ -195,8 +223,9 @@ fn mac_input(
     count: u32,
     ciphertext: &[u8],
 ) -> Vec<u8> {
-    let mut input = Vec::with_capacity(64 + salt.len() + iv.len() + ciphertext.len());
-    input.extend_from_slice(b"sungrazer-credentials-v1\0");
+    let mut input = Vec::with_capacity(
+        salt.len() + iv.len() + export_id.len() + 4 + ciphertext.len(),
+    );
     input.extend_from_slice(salt);
     input.extend_from_slice(iv);
     input.extend_from_slice(export_id.as_bytes());
@@ -214,6 +243,139 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
         difference |= a ^ b;
     }
     difference == 0
+}
+
+struct SealedBlock {
+    salt: [u8; SALT_LEN],
+    iv: [u8; IV_LEN],
+    ciphertext: Vec<u8>,
+    tag: [u8; TAG_LEN],
+}
+
+/// Seal plaintext bytes into an authenticated AES-256-CBC block. The MAC
+/// covers the salt, IV, export id, count and ciphertext so a block cannot be
+/// modified; the block format and version are checked in the header.
+fn seal_block(
+    plaintext: &[u8],
+    count: u32,
+    export_id: Uuid,
+    passphrase: &str,
+) -> Result<SealedBlock, ()> {
+    let salt = Uuid::new_v4().into_bytes();
+    let iv = Uuid::new_v4().into_bytes();
+    let derived = derive_keys(passphrase, &salt);
+    let (key, mac_key) = derived.split_at(32);
+    // Allocate the padded output ourselves: `encrypt_padded_vec` is gated on
+    // cipher's `alloc` feature, which is not enabled on every platform.
+    let mut padded = Zeroizing::new(vec![0u8; plaintext.len() + 16]);
+    let ciphertext = cbc::Encryptor::<Aes256>::new_from_slices(key, &iv)
+        .map_err(|_| ())?
+        .encrypt_padded_b2b::<Pkcs7>(plaintext, &mut padded[..])
+        .map_err(|_| ())?
+        .to_vec();
+    let export_id = export_id.to_string();
+    let tag = hmac_sha256(
+        mac_key,
+        &mac_input(&salt, &iv, &export_id, count, &ciphertext),
+    );
+    Ok(SealedBlock {
+        salt,
+        iv,
+        ciphertext,
+        tag,
+    })
+}
+
+struct BlockFields<'a> {
+    format: &'a str,
+    version: u32,
+    kdf: &'a str,
+    rounds: u32,
+    salt: &'a str,
+    iv: &'a str,
+    cipher: &'a str,
+    mac: &'a str,
+    data: &'a str,
+    tag: &'a str,
+    export_id: &'a str,
+    count: u32,
+}
+
+/// Validate an encrypted block's header and lengths, authenticate it against
+/// the passphrase and return the decrypted plaintext. A MAC mismatch means the
+/// passphrase was wrong (or the block was modified), so it reports
+/// [`WRONG_PASSPHRASE`]; structural problems use the block-specific errors.
+fn open_block(
+    block: BlockFields<'_>,
+    label: &str,
+    expected_format: &str,
+    max_count: usize,
+    passphrase: &str,
+    damaged: fn() -> String,
+    unsupported: fn() -> String,
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    if block.format != expected_format
+        || block.version != FORMAT_VERSION
+        || block.kdf != KDF
+        || block.cipher != CIPHER
+        || block.mac != MAC
+        || block.rounds != BCRYPT_ROUNDS
+    {
+        return Err(unsupported());
+    }
+    if block.export_id.len() > 64 || Uuid::parse_str(block.export_id).is_err() {
+        return Err(damaged());
+    }
+    if block.salt.len() != SALT_LEN * 2
+        || block.iv.len() != IV_LEN * 2
+        || block.tag.len() != TAG_LEN * 2
+        || block.data.len() < 32
+        || block.data.len() > MAX_PAYLOAD * 2
+        || !block.data.len().is_multiple_of(32)
+    {
+        return Err(damaged());
+    }
+    let salt = hex_decode(block.salt).map_err(|_| damaged())?;
+    let iv = hex_decode(block.iv).map_err(|_| damaged())?;
+    let data = hex_decode(block.data).map_err(|_| damaged())?;
+    let tag = hex_decode(block.tag).map_err(|_| damaged())?;
+    if salt.len() != SALT_LEN
+        || iv.len() != IV_LEN
+        || tag.len() != TAG_LEN
+        || data.is_empty()
+        || !data.len().is_multiple_of(16)
+        || data.len() > MAX_PAYLOAD
+    {
+        return Err(damaged());
+    }
+    if block.count as usize > max_count {
+        return Err(damaged());
+    }
+    let derived = derive_keys(passphrase, &salt);
+    let (key, mac_key) = derived.split_at(32);
+    let expected = hmac_sha256(
+        mac_key,
+        &mac_input(&salt, &iv, block.export_id, block.count, &data),
+    );
+    if !constant_time_eq(&expected, &tag) {
+        crate::diagnostics::debug(
+            "backup",
+            format!("{label} decrypt: mac mismatch (wrong passphrase or modified payload)"),
+        );
+        return Err(WRONG_PASSPHRASE.into());
+    }
+    let mut buffer = Zeroizing::new(data);
+    let plaintext = Zeroizing::new(
+        cbc::Decryptor::<Aes256>::new_from_slices(key, &iv)
+            .map_err(|_| damaged())?
+            .decrypt_padded::<Pkcs7>(&mut buffer[..])
+            .map_err(|_| damaged())?
+            .to_vec(),
+    );
+    if plaintext.len() > MAX_PAYLOAD {
+        return Err(damaged());
+    }
+    Ok(plaintext)
 }
 
 pub(crate) fn encrypt_credentials(
@@ -243,32 +405,16 @@ pub(crate) fn encrypt_credentials(
     let mut plaintext = Zeroizing::new(Vec::new());
     serde_json::to_writer(&mut *plaintext, &views)
         .map_err(|err| format!("Could not protect the saved logins: {err}"))?;
-
-    let salt = Uuid::new_v4().into_bytes();
-    let iv = Uuid::new_v4().into_bytes();
-    let derived = derive_keys(passphrase, &salt);
-    let (key, mac_key) = derived.split_at(32);
-    // Allocate the padded output ourselves: `encrypt_padded_vec` is gated on
-    // cipher's `alloc` feature, which is not enabled on every platform.
-    let mut padded = Zeroizing::new(vec![0u8; plaintext.len() + 16]);
-    let ciphertext = cbc::Encryptor::<Aes256>::new_from_slices(key, &iv)
-        .map_err(|_| "Could not protect the saved logins.".to_string())?
-        .encrypt_padded_b2b::<Pkcs7>(plaintext.as_slice(), &mut padded[..])
-        .map_err(|_| "Could not protect the saved logins.".to_string())?
-        .to_vec();
-    let export_id = export_id.to_string();
-    let count = u32::try_from(entries.len())
-        .map_err(|_| "Too many saved logins to export.".to_string())?;
-    let tag = hmac_sha256(
-        mac_key,
-        &mac_input(&salt, &iv, &export_id, count, &ciphertext),
-    );
+    let count =
+        u32::try_from(entries.len()).map_err(|_| "Too many saved logins to export.".to_string())?;
+    let sealed = seal_block(&plaintext, count, export_id, passphrase)
+        .map_err(|_| "Could not protect the saved logins.".to_string())?;
     // Counts and algorithm names only; never the passphrase or plaintext.
     crate::diagnostics::debug(
         "backup",
         format!(
             "encrypt credentials: {count} login(s), {} ciphertext byte(s), kdf {KDF} rounds {BCRYPT_ROUNDS}, cipher {CIPHER}",
-            ciphertext.len()
+            sealed.ciphertext.len()
         ),
     );
     Ok(EncryptedCredentials {
@@ -276,13 +422,13 @@ pub(crate) fn encrypt_credentials(
         version: FORMAT_VERSION,
         kdf: KDF.into(),
         rounds: BCRYPT_ROUNDS,
-        salt: hex_encode(&salt),
-        iv: hex_encode(&iv),
+        salt: hex_encode(&sealed.salt),
+        iv: hex_encode(&sealed.iv),
         cipher: CIPHER.into(),
         mac: MAC.into(),
-        data: hex_encode(&ciphertext),
-        tag: hex_encode(&tag),
-        export_id,
+        data: hex_encode(&sealed.ciphertext),
+        tag: hex_encode(&sealed.tag),
+        export_id: export_id.to_string(),
         count,
     })
 }
@@ -291,64 +437,28 @@ pub(crate) fn decrypt_credentials(
     encrypted: &EncryptedCredentials,
     passphrase: &str,
 ) -> Result<Vec<DecryptedCredential>, String> {
-    if encrypted.format != FORMAT
-        || encrypted.version != FORMAT_VERSION
-        || encrypted.kdf != KDF
-        || encrypted.cipher != CIPHER
-        || encrypted.mac != MAC
-        || encrypted.rounds != BCRYPT_ROUNDS
-    {
-        return Err(unsupported());
-    }
-    if encrypted.export_id.len() > 64 || Uuid::parse_str(&encrypted.export_id).is_err() {
-        return Err(damaged());
-    }
-    if encrypted.salt.len() != SALT_LEN * 2
-        || encrypted.iv.len() != IV_LEN * 2
-        || encrypted.tag.len() != TAG_LEN * 2
-        || encrypted.data.len() < 32
-        || encrypted.data.len() > MAX_PAYLOAD * 2
-        || !encrypted.data.len().is_multiple_of(32)
-    {
-        return Err(damaged());
-    }
-    let salt = hex_decode(&encrypted.salt)?;
-    let iv = hex_decode(&encrypted.iv)?;
-    let data = hex_decode(&encrypted.data)?;
-    let tag = hex_decode(&encrypted.tag)?;
-    if salt.len() != SALT_LEN
-        || iv.len() != IV_LEN
-        || tag.len() != TAG_LEN
-        || data.is_empty()
-        || !data.len().is_multiple_of(16)
-        || data.len() > MAX_PAYLOAD
-    {
-        return Err(damaged());
-    }
-    if encrypted.count as usize > MAX_CREDENTIALS {
-        return Err(damaged());
-    }
-    let derived = derive_keys(passphrase, &salt);
-    let (key, mac_key) = derived.split_at(32);
-    let expected = hmac_sha256(
-        mac_key,
-        &mac_input(&salt, &iv, &encrypted.export_id, encrypted.count, &data),
-    );
-    if !constant_time_eq(&expected, &tag) {
-        crate::diagnostics::debug("backup", "credential decrypt: mac mismatch (wrong passphrase or modified payload)");
-        return Err(WRONG_PASSPHRASE.into());
-    }
-    let mut buffer = Zeroizing::new(data);
-    let plaintext = Zeroizing::new(
-        cbc::Decryptor::<Aes256>::new_from_slices(key, &iv)
-            .map_err(|_| damaged())?
-            .decrypt_padded::<Pkcs7>(&mut buffer[..])
-            .map_err(|_| damaged())?
-            .to_vec(),
-    );
-    if plaintext.len() > MAX_PAYLOAD {
-        return Err(damaged());
-    }
+    let plaintext = open_block(
+        BlockFields {
+            format: &encrypted.format,
+            version: encrypted.version,
+            kdf: &encrypted.kdf,
+            rounds: encrypted.rounds,
+            salt: &encrypted.salt,
+            iv: &encrypted.iv,
+            cipher: &encrypted.cipher,
+            mac: &encrypted.mac,
+            data: &encrypted.data,
+            tag: &encrypted.tag,
+            export_id: &encrypted.export_id,
+            count: encrypted.count,
+        },
+        "credential",
+        FORMAT,
+        MAX_CREDENTIALS,
+        passphrase,
+        damaged,
+        unsupported,
+    )?;
     let stored: Vec<StoredCredential> =
         serde_json::from_slice(&plaintext).map_err(|_| damaged())?;
     if stored.len() > MAX_CREDENTIALS || stored.len() as u32 != encrypted.count {
@@ -380,6 +490,69 @@ pub(crate) fn decrypt_credentials(
     Ok(credentials)
 }
 
+pub(crate) fn encrypt_agent(
+    data: &crate::agent::AgentBackupData,
+    passphrase: &str,
+    export_id: Uuid,
+) -> Result<EncryptedAgent, String> {
+    validate_export_passphrase(passphrase)?;
+    let mut plaintext = Zeroizing::new(Vec::new());
+    serde_json::to_writer(&mut *plaintext, data)
+        .map_err(|err| format!("Could not protect the AI agent settings: {err}"))?;
+    let count = data.providers.len().min(MAX_AGENT_PROFILES) as u32;
+    let sealed = seal_block(&plaintext, count, export_id, passphrase)
+        .map_err(|_| "Could not protect the AI agent settings.".to_string())?;
+    Ok(EncryptedAgent {
+        format: FORMAT_AGENT.into(),
+        version: FORMAT_VERSION,
+        kdf: KDF.into(),
+        rounds: BCRYPT_ROUNDS,
+        salt: hex_encode(&sealed.salt),
+        iv: hex_encode(&sealed.iv),
+        cipher: CIPHER.into(),
+        mac: MAC.into(),
+        data: hex_encode(&sealed.ciphertext),
+        tag: hex_encode(&sealed.tag),
+        export_id: export_id.to_string(),
+        count,
+    })
+}
+
+pub(crate) fn decrypt_agent(
+    encrypted: &EncryptedAgent,
+    passphrase: &str,
+) -> Result<crate::agent::AgentBackupData, String> {
+    let plaintext = open_block(
+        BlockFields {
+            format: &encrypted.format,
+            version: encrypted.version,
+            kdf: &encrypted.kdf,
+            rounds: encrypted.rounds,
+            salt: &encrypted.salt,
+            iv: &encrypted.iv,
+            cipher: &encrypted.cipher,
+            mac: &encrypted.mac,
+            data: &encrypted.data,
+            tag: &encrypted.tag,
+            export_id: &encrypted.export_id,
+            count: encrypted.count,
+        },
+        "agent",
+        FORMAT_AGENT,
+        MAX_AGENT_PROFILES,
+        passphrase,
+        agent_damaged,
+        agent_unsupported,
+    )?;
+    let data: crate::agent::AgentBackupData =
+        serde_json::from_slice(&plaintext).map_err(|_| agent_damaged())?;
+    crate::agent::AgentStore::validate_backup_data(&data).map_err(|_| agent_damaged())?;
+    if encrypted.count as usize != data.providers.len().min(MAX_AGENT_PROFILES) {
+        return Err(agent_damaged());
+    }
+    Ok(data)
+}
+
 /// Appearance settings carried in a device/settings backup.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -409,13 +582,22 @@ pub struct ExportedUiAppearance {
 
 impl ExportedAppearance {
     fn validate(&self) -> Result<(), String> {
-        const THEMES: [&str; 6] = ["midnight", "graphite", "paper", "high-contrast", "system", "terminal"];
+        const THEMES: [&str; 6] = [
+            "midnight",
+            "graphite",
+            "paper",
+            "high-contrast",
+            "system",
+            "terminal",
+        ];
         if !THEMES.contains(&self.theme.as_str()) {
             return Err(format!("Unknown appearance theme \"{}\".", self.theme));
         }
         let accent = self.accent.as_str();
         let hex = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_hexdigit());
-        if !accent.is_empty() && !(accent.len() == 7 && accent.starts_with('#') && hex(&accent[1..])) {
+        if !accent.is_empty()
+            && !(accent.len() == 7 && accent.starts_with('#') && hex(&accent[1..]))
+        {
             return Err(format!("Invalid accent colour \"{accent}\"."));
         }
         if !(12..=18).contains(&self.ui.font_size) {
@@ -431,20 +613,46 @@ impl ExportedAppearance {
             return Err("A backup can carry up to 100 custom colour schemes.".into());
         }
         const SLOTS: [&str; 26] = [
-            "foreground", "background", "cursor", "cursorAccent",
-            "selectionBackground", "selectionForeground", "selectionInactiveBackground",
-            "scrollbarSliderBackground", "scrollbarSliderHoverBackground", "scrollbarSliderActiveBackground",
-            "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
-            "brightBlack", "brightRed", "brightGreen", "brightYellow",
-            "brightBlue", "brightMagenta", "brightCyan", "brightWhite",
+            "foreground",
+            "background",
+            "cursor",
+            "cursorAccent",
+            "selectionBackground",
+            "selectionForeground",
+            "selectionInactiveBackground",
+            "scrollbarSliderBackground",
+            "scrollbarSliderHoverBackground",
+            "scrollbarSliderActiveBackground",
+            "black",
+            "red",
+            "green",
+            "yellow",
+            "blue",
+            "magenta",
+            "cyan",
+            "white",
+            "brightBlack",
+            "brightRed",
+            "brightGreen",
+            "brightYellow",
+            "brightBlue",
+            "brightMagenta",
+            "brightCyan",
+            "brightWhite",
         ];
         let mut seen = std::collections::BTreeSet::new();
         for scheme in &self.custom_schemes {
             let valid_id = scheme.id.starts_with("custom-")
                 && scheme.id.len() <= 100
-                && scheme.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+                && scheme
+                    .id
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
             if !valid_id || !seen.insert(scheme.id.as_str()) {
-                return Err(format!("Invalid custom colour scheme id \"{}\".", scheme.id));
+                return Err(format!(
+                    "Invalid custom colour scheme id \"{}\".",
+                    scheme.id
+                ));
             }
             if scheme.name.trim().is_empty() || scheme.name.chars().count() > 80 {
                 return Err("Use custom colour scheme names of at most 80 characters.".into());
@@ -482,15 +690,21 @@ fn attach_appearance(
 }
 
 /// Build the backup document. `credentials` present means the operator chose
-/// to include saved logins, so the backup becomes version 2 and every exported
-/// device that used one keeps an export-local credential key.
+/// to include saved logins, so every exported device that used one keeps an
+/// export-local credential key. `agent` present adds an encrypted AI agent
+/// settings block and makes the document version 3; saved logins without agent
+/// settings stay version 2 and a plain export stays version 1.
+/// Returns `(document, saved_login_count, agent_included)`.
 pub(crate) fn build_backup_document(
     devices: Vec<BackupDevice>,
     credentials: Option<Vec<ExportedVaultCredential>>,
+    agent: Option<&crate::agent::AgentBackupData>,
     passphrase: &str,
     appearance: Option<ExportedAppearance>,
-) -> Result<(Value, usize), String> {
-    let Some(credentials) = credentials else {
+) -> Result<(Value, usize, bool), String> {
+    let agent_included = agent.is_some();
+    let device_count = devices.len();
+    if credentials.is_none() && !agent_included {
         let values: Vec<_> = devices.into_iter().map(|device| device.fields).collect();
         crate::diagnostics::debug(
             "backup",
@@ -500,46 +714,65 @@ pub(crate) fn build_backup_document(
                 if appearance.is_some() { "yes" } else { "no" }
             ),
         );
-        return Ok((attach_appearance(json!({ "version": 1, "devices": values }), appearance)?, 0));
-    };
+        return Ok((
+            attach_appearance(json!({ "version": 1, "devices": values }), appearance)?,
+            0,
+            false,
+        ));
+    }
     validate_export_passphrase(passphrase)?;
-    crate::diagnostics::debug(
-        "backup",
-        format!(
-            "build backup document: version 2, {} device(s), {} saved login(s), passphrase supplied: yes, appearance: {}",
-            devices.len(),
-            credentials.len(),
-            if appearance.is_some() { "yes" } else { "no" }
-        ),
-    );
-    let keys: HashMap<Uuid, String> = credentials
-        .iter()
-        .enumerate()
-        .map(|(index, credential)| (credential.id, format!("backup:login:{}", index + 1)))
-        .collect();
-    let values: Vec<_> = devices
-        .into_iter()
-        .map(|device| {
+    let mut values = Vec::with_capacity(devices.len());
+    let mut credential_block = None;
+    let mut credential_count = 0;
+    if let Some(credentials) = credentials {
+        let keys: HashMap<Uuid, String> = credentials
+            .iter()
+            .enumerate()
+            .map(|(index, credential)| (credential.id, format!("backup:login:{}", index + 1)))
+            .collect();
+        for device in devices {
             let mut fields = device.fields;
-            if let Some(key) = device
-                .credential_id
-                .and_then(|id| keys.get(&id))
-            {
+            if let Some(key) = device.credential_id.and_then(|id| keys.get(&id)) {
                 if let Some(object) = fields.as_object_mut() {
                     object.insert("credentialKey".into(), Value::String(key.clone()));
                 }
             }
-            fields
+            values.push(fields);
+        }
+        let encrypted = encrypt_credentials(&credentials, passphrase, Uuid::new_v4())?;
+        credential_count = encrypted.count as usize;
+        credential_block = Some(encrypted);
+    } else {
+        values.extend(devices.into_iter().map(|device| device.fields));
+    }
+    let agent_block = agent
+        .map(|data| {
+            crate::agent::AgentStore::validate_backup_data(data)?;
+            encrypt_agent(data, passphrase, Uuid::new_v4())
         })
-        .collect();
-    let encrypted = encrypt_credentials(&credentials, passphrase, Uuid::new_v4())?;
-    let count = encrypted.count as usize;
+        .transpose()?;
+    let version = if agent_block.is_some() { 3 } else { 2 };
+    crate::diagnostics::debug(
+        "backup",
+        format!(
+            "build backup document: version {version}, {device_count} device(s), {credential_count} saved login(s), AI agent settings: {}, passphrase supplied: yes, appearance: {}",
+            if agent_included { "yes" } else { "no" },
+            if appearance.is_some() { "yes" } else { "no" }
+        ),
+    );
+    let mut document = json!({ "version": version, "devices": values });
+    if let Some(encrypted) = credential_block {
+        document["credentials"] = serde_json::to_value(encrypted)
+            .map_err(|err| format!("Could not protect the saved logins: {err}"))?;
+    }
+    if let Some(encrypted) = agent_block {
+        document["agent"] = serde_json::to_value(encrypted)
+            .map_err(|err| format!("Could not protect the AI agent settings: {err}"))?;
+    }
     Ok((
-        attach_appearance(
-            json!({ "version": 2, "devices": values, "credentials": encrypted }),
-            appearance,
-        )?,
-        count,
+        attach_appearance(document, appearance)?,
+        credential_count,
+        agent_included,
     ))
 }
 
@@ -571,6 +804,7 @@ pub struct ExportOutcome {
     pub saved: bool,
     pub devices: usize,
     pub credentials: usize,
+    pub agent: bool,
 }
 
 #[tauri::command]
@@ -579,6 +813,7 @@ pub async fn export_device_backup(
     ids: Option<Vec<Uuid>>,
     redact: bool,
     include_credentials: bool,
+    include_agent: bool,
     passphrase: String,
     appearance: Option<ExportedAppearance>,
 ) -> Result<ExportOutcome, String> {
@@ -587,17 +822,18 @@ pub async fn export_device_backup(
         crate::diagnostics::debug(
             "backup",
             format!(
-                "backup export start: {}, {}, {}, passphrase supplied: {}",
+                "backup export start: {}, {}, {}, {}, passphrase supplied: {}",
                 match &ids {
                     Some(ids) => format!("{} selected device id(s)", ids.len()),
                     None => "all devices".to_owned(),
                 },
                 if redact { "redacted" } else { "full" },
-                if include_credentials { "with saved logins" } else { "devices only" },
+                if include_credentials { "with saved logins" } else { "no saved logins" },
+                if include_agent { "with AI agent settings" } else { "no AI agent settings" },
                 if passphrase.is_empty() { "no" } else { "yes" }
             ),
         );
-        if include_credentials {
+        if include_credentials || include_agent {
             validate_export_passphrase(&passphrase)?;
         }
         let selected = ids.map(|ids| ids.into_iter().collect::<HashSet<_>>());
@@ -606,13 +842,31 @@ pub async fn export_device_backup(
         if devices.is_empty() {
             return Err("There are no saved devices to export.".into());
         }
-        let (title, filename) = if include_credentials {
-            (
+        let agent_data = if include_agent {
+            let data = app
+                .state::<crate::agent::AgentState>()
+                .store()
+                .backup_data()?
+                .ok_or_else(|| "There are no AI agent settings to export.".to_string())?;
+            crate::agent::AgentStore::validate_backup_data(&data)?;
+            Some(data)
+        } else {
+            None
+        };
+        let (title, filename) = match (include_credentials, include_agent) {
+            (true, true) => (
+                "Device backup with saved logins and AI agent settings",
+                "sungrazer-ssh-devices-with-logins-and-agent.json",
+            ),
+            (false, true) => (
+                "Device backup with AI agent settings",
+                "sungrazer-ssh-devices-with-agent.json",
+            ),
+            (true, false) => (
                 "Device backup with saved logins",
                 "sungrazer-ssh-devices-with-logins.json",
-            )
-        } else {
-            ("Device backup", "sungrazer-ssh-devices.json")
+            ),
+            (false, false) => ("Device backup", "sungrazer-ssh-devices.json"),
         };
         let Some(path) = app
             .dialog()
@@ -627,6 +881,7 @@ pub async fn export_device_backup(
                 saved: false,
                 devices: 0,
                 credentials: 0,
+                agent: false,
             });
         };
         let path = path.into_path().map_err(|err| err.to_string())?;
@@ -640,8 +895,13 @@ pub async fn export_device_backup(
         } else {
             None
         };
-        let (document, credential_count) =
-            build_backup_document(devices, credentials, &passphrase, appearance)?;
+        let (document, credential_count, agent_included) = build_backup_document(
+            devices,
+            credentials,
+            agent_data.as_ref(),
+            &passphrase,
+            appearance,
+        )?;
         write_document(&path, &document)?;
         let device_count = document["devices"]
             .as_array()
@@ -659,6 +919,7 @@ pub async fn export_device_backup(
             saved: true,
             devices: device_count,
             credentials: credential_count,
+            agent: agent_included,
         })
     })
     .await
@@ -770,11 +1031,69 @@ pub async fn import_backup_credentials(
     .map_err(|_| "Could not complete the saved login import.".to_string())?
 }
 
+/// Decrypt and validate an encrypted AI agent block and return its preview
+/// without touching the local agent store.
+fn preview_agent_block(
+    passphrase: &str,
+    agent: &EncryptedAgent,
+) -> Result<crate::agent::AgentBackupPreview, String> {
+    let data = decrypt_agent(agent, passphrase)?;
+    crate::agent::AgentStore::validate_backup_data(&data)
+}
+
+/// Decrypt, validate and apply an encrypted AI agent block to `store`,
+/// returning the preview of what was imported.
+fn import_agent_block(
+    store: &crate::agent::AgentStore,
+    passphrase: &str,
+    agent: &EncryptedAgent,
+) -> Result<crate::agent::AgentBackupPreview, String> {
+    let data = decrypt_agent(agent, passphrase)?;
+    store.apply_backup_data(&data)
+}
+
+#[tauri::command]
+pub async fn preview_backup_agent(
+    passphrase: String,
+    agent: EncryptedAgent,
+) -> Result<crate::agent::AgentBackupPreview, String> {
+    let slot = acquire_import_slot()?;
+    let passphrase = Zeroizing::new(passphrase);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _slot = slot;
+        preview_agent_block(&passphrase, &agent)
+    })
+    .await
+    .map_err(|_| "Could not complete the AI agent settings preview.".to_string())?
+}
+
+#[tauri::command]
+pub async fn import_backup_agent(
+    app: tauri::AppHandle,
+    passphrase: String,
+    agent: EncryptedAgent,
+) -> Result<crate::agent::AgentBackupPreview, String> {
+    let slot = acquire_import_slot()?;
+    let passphrase = Zeroizing::new(passphrase);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _slot = slot;
+        let state = app.state::<crate::agent::AgentState>();
+        import_agent_block(state.store(), &passphrase, &agent)
+    })
+    .await
+    .map_err(|_| "Could not complete the AI agent settings import.".to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn credential(name: &str, username: &str, password: &str, scope: CredentialScope) -> ExportedVaultCredential {
+    fn credential(
+        name: &str,
+        username: &str,
+        password: &str,
+        scope: CredentialScope,
+    ) -> ExportedVaultCredential {
         ExportedVaultCredential {
             id: Uuid::new_v4(),
             name: name.into(),
@@ -791,9 +1110,7 @@ mod tests {
         }
     }
 
-    fn decrypt_error(
-        result: Result<Vec<DecryptedCredential>, String>,
-    ) -> String {
+    fn decrypt_error(result: Result<Vec<DecryptedCredential>, String>) -> String {
         match result {
             Err(error) => error,
             Ok(_) => panic!("expected the credentials to be rejected"),
@@ -813,7 +1130,12 @@ mod tests {
     fn round_trips_saved_logins_under_a_passphrase() {
         let export_id = Uuid::new_v4();
         let entries = vec![
-            credential("Router", "admin", "p@ss w0rd \u{2713}", CredentialScope::Shared),
+            credential(
+                "Router",
+                "admin",
+                "p@ss w0rd \u{2713}",
+                CredentialScope::Shared,
+            ),
             credential("Console", "", "session-secret", CredentialScope::Session),
         ];
         let encrypted = encrypt_credentials(&entries, "correct horse", export_id).unwrap();
@@ -834,7 +1156,12 @@ mod tests {
 
     #[test]
     fn rejects_a_wrong_passphrase_or_a_modified_payload() {
-        let entries = vec![credential("Router", "admin", "secret", CredentialScope::Shared)];
+        let entries = vec![credential(
+            "Router",
+            "admin",
+            "secret",
+            CredentialScope::Shared,
+        )];
         let encrypted = encrypt_credentials(&entries, "correct horse", Uuid::new_v4()).unwrap();
         assert_eq!(
             decrypt_error(decrypt_credentials(&encrypted, "wrong horse")),
@@ -867,38 +1194,65 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_or_damaged_credential_blocks() {
-        let entries = vec![credential("Router", "admin", "secret", CredentialScope::Shared)];
+        let entries = vec![credential(
+            "Router",
+            "admin",
+            "secret",
+            CredentialScope::Shared,
+        )];
         let encrypted = encrypt_credentials(&entries, "correct horse", Uuid::new_v4()).unwrap();
         let mut newer = encrypted.clone();
         newer.version = 2;
-        assert_eq!(decrypt_error(decrypt_credentials(&newer, "correct horse")), unsupported());
+        assert_eq!(
+            decrypt_error(decrypt_credentials(&newer, "correct horse")),
+            unsupported()
+        );
         let mut bad_salt = encrypted.clone();
         bad_salt.salt = "00".into();
-        assert_eq!(decrypt_error(decrypt_credentials(&bad_salt, "correct horse")), damaged());
+        assert_eq!(
+            decrypt_error(decrypt_credentials(&bad_salt, "correct horse")),
+            damaged()
+        );
     }
 
     #[test]
     fn a_plain_backup_stays_version_one() {
-        let stored = device(json!({"name": "Core", "host": "core.example"}), Some(Uuid::new_v4()));
-        let (document, count) = build_backup_document(vec![stored], None, "", None).unwrap();
+        let stored = device(
+            json!({"name": "Core", "host": "core.example"}),
+            Some(Uuid::new_v4()),
+        );
+        let (document, count, agent_included) =
+            build_backup_document(vec![stored], None, None, "", None).unwrap();
         assert_eq!(count, 0);
+        assert!(!agent_included);
         assert_eq!(document["version"], 1);
         assert!(document.get("credentials").is_none());
+        assert!(document.get("agent").is_none());
         assert!(document["devices"][0].get("credentialKey").is_none());
     }
 
     #[test]
     fn an_encrypted_backup_links_devices_to_opaque_credential_keys() {
-        let login = credential("Core login", "admin", "secret-password", CredentialScope::Shared);
+        let login = credential(
+            "Core login",
+            "admin",
+            "secret-password",
+            CredentialScope::Shared,
+        );
         let login_id = login.id;
         let devices = vec![
-            device(json!({"name": "Core", "host": "core.example"}), Some(login_id)),
+            device(
+                json!({"name": "Core", "host": "core.example"}),
+                Some(login_id),
+            ),
             device(json!({"name": "Edge", "host": "edge.example"}), None),
         ];
-        let (document, count) =
-            build_backup_document(devices, Some(vec![login]), "correct horse", None).unwrap();
+        let (document, count, agent_included) =
+            build_backup_document(devices, Some(vec![login]), None, "correct horse", None).unwrap();
         assert_eq!(count, 1);
+        assert!(!agent_included);
         assert_eq!(document["version"], 2);
+        assert!(document.get("agent").is_none());
         assert_eq!(document["devices"][0]["credentialKey"], "backup:login:1");
         assert!(document["devices"][1].get("credentialKey").is_none());
         let text = serde_json::to_string(&document).unwrap();
@@ -911,9 +1265,14 @@ mod tests {
 
     #[test]
     fn including_saved_logins_requires_a_passphrase() {
-        let login = credential("Core login", "admin", "secret-password", CredentialScope::Shared);
+        let login = credential(
+            "Core login",
+            "admin",
+            "secret-password",
+            CredentialScope::Shared,
+        );
         let devices = vec![device(json!({"name": "Core"}), Some(login.id))];
-        let error = build_backup_document(devices, Some(vec![login]), "", None).unwrap_err();
+        let error = build_backup_document(devices, Some(vec![login]), None, "", None).unwrap_err();
         assert!(error.contains("passphrase"));
     }
 
@@ -929,8 +1288,8 @@ mod tests {
             },
             custom_schemes: Vec::new(),
         };
-        let (document, _) =
-            build_backup_document(Vec::new(), None, "", Some(appearance.clone())).unwrap();
+        let (document, _, _) =
+            build_backup_document(Vec::new(), None, None, "", Some(appearance.clone())).unwrap();
         assert_eq!(document["appearance"]["theme"], "graphite");
         assert_eq!(document["appearance"]["ui"]["fontSize"], 16);
         let parsed: ExportedAppearance =
@@ -943,7 +1302,7 @@ mod tests {
             ui: appearance.ui.clone(),
             custom_schemes: Vec::new(),
         };
-        assert!(build_backup_document(Vec::new(), None, "", Some(bad)).is_err());
+        assert!(build_backup_document(Vec::new(), None, None, "", Some(bad)).is_err());
 
         let mut with_scheme = appearance.clone();
         with_scheme.custom_schemes.push(ExportedCustomScheme {
@@ -954,15 +1313,445 @@ mod tests {
                 ("foreground".to_string(), "#eeeeee".to_string()),
             ]),
         });
-        let (document, _) =
-            build_backup_document(Vec::new(), None, "", Some(with_scheme)).unwrap();
-        assert_eq!(document["appearance"]["customSchemes"][0]["id"], "custom-soft");
+        let (document, _, _) =
+            build_backup_document(Vec::new(), None, None, "", Some(with_scheme)).unwrap();
+        assert_eq!(
+            document["appearance"]["customSchemes"][0]["id"],
+            "custom-soft"
+        );
         let mut broken_scheme = appearance.clone();
         broken_scheme.custom_schemes.push(ExportedCustomScheme {
             id: "custom-soft".into(),
             name: "Softy".into(),
-            theme: std::collections::BTreeMap::from([("background".to_string(), "nope".to_string())]),
+            theme: std::collections::BTreeMap::from([(
+                "background".to_string(),
+                "nope".to_string(),
+            )]),
         });
-        assert!(build_backup_document(Vec::new(), None, "", Some(broken_scheme)).is_err());
+        assert!(build_backup_document(Vec::new(), None, None, "", Some(broken_scheme)).is_err());
+    }
+
+    const AGENT_INSTRUCTIONS: &str =
+        "---\nversion: 1\nautonomy: confirm\n---\nTest agent instructions body.\n";
+
+    fn agent_provider(label: &str) -> crate::agent::ProviderProfile {
+        crate::agent::ProviderProfile {
+            id: Uuid::new_v4(),
+            label: label.into(),
+            protocol: crate::agent::ProviderProtocol::CustomEndpoint,
+            base_url: "https://llm.example/v1".into(),
+            model: "test-model".into(),
+            session_header: None,
+        }
+    }
+
+    fn agent_data(profiles: Vec<crate::agent::ProviderProfile>) -> crate::agent::AgentBackupData {
+        let active = profiles.first().map(|profile| profile.id);
+        let keys: BTreeMap<String, String> = profiles
+            .iter()
+            .map(|profile| (profile.id.to_string(), "test-key-value".to_string()))
+            .collect();
+        serde_json::from_value(json!({
+            "version": 1,
+            "providers": profiles,
+            "active": active,
+            "instructions": AGENT_INSTRUCTIONS,
+            "keys": keys,
+        }))
+        .unwrap()
+    }
+
+    fn agent_decrypt_error(result: Result<crate::agent::AgentBackupData, String>) -> String {
+        match result {
+            Err(error) => error,
+            Ok(_) => panic!("expected the agent settings to be rejected"),
+        }
+    }
+
+    fn agent_preview_error(result: Result<crate::agent::AgentBackupPreview, String>) -> String {
+        match result {
+            Err(error) => error,
+            Ok(_) => panic!("expected the agent settings to be rejected"),
+        }
+    }
+
+    #[test]
+    fn an_agent_only_export_is_version_three_with_an_encrypted_agent_block() {
+        let primary = agent_provider("Primary provider");
+        let secondary = agent_provider("Secondary provider");
+        let profile_id = primary.id;
+        let data = agent_data(vec![primary, secondary]);
+        let devices = vec![device(
+            json!({"name": "Core", "host": "core.example"}),
+            Some(Uuid::new_v4()),
+        )];
+        let (document, count, agent_included) =
+            build_backup_document(devices, None, Some(&data), "correct horse", None).unwrap();
+        assert_eq!(count, 0);
+        assert!(agent_included);
+        assert_eq!(document["version"], 3);
+        assert!(document.get("credentials").is_none());
+        assert!(document.get("agent").is_some());
+        assert!(document["devices"][0].get("credentialKey").is_none());
+
+        let text = serde_json::to_string(&document).unwrap();
+        assert!(
+            !text.contains("test-key-value"),
+            "the API key must stay encrypted in the backup"
+        );
+        assert!(
+            !text.contains("Test agent instructions body."),
+            "the instructions must stay encrypted in the backup"
+        );
+        assert!(
+            !text.contains("Primary provider"),
+            "provider labels must stay encrypted in the backup"
+        );
+
+        let encrypted: EncryptedAgent = serde_json::from_value(document["agent"].clone()).unwrap();
+        assert_eq!(encrypted.format, FORMAT_AGENT);
+        assert_eq!(encrypted.count, 2);
+        let decrypted = decrypt_agent(&encrypted, "correct horse").unwrap();
+        let value = serde_json::to_value(&decrypted).unwrap();
+        assert_eq!(value["providers"].as_array().unwrap().len(), 2);
+        assert_eq!(value["keys"][profile_id.to_string()], "test-key-value");
+        assert_eq!(value["instructions"], AGENT_INSTRUCTIONS);
+    }
+
+    #[test]
+    fn a_backup_with_logins_and_agent_settings_is_version_three_with_both_blocks() {
+        let login = credential(
+            "Core login",
+            "admin",
+            "secret-password",
+            CredentialScope::Shared,
+        );
+        let data = agent_data(vec![agent_provider("Primary provider")]);
+        let devices = vec![device(
+            json!({"name": "Core", "host": "core.example"}),
+            Some(login.id),
+        )];
+        let (document, count, agent_included) = build_backup_document(
+            devices,
+            Some(vec![login]),
+            Some(&data),
+            "correct horse",
+            None,
+        )
+        .unwrap();
+        assert_eq!(count, 1);
+        assert!(agent_included);
+        assert_eq!(document["version"], 3);
+        assert_eq!(document["devices"][0]["credentialKey"], "backup:login:1");
+        assert!(document.get("credentials").is_some());
+        assert!(document.get("agent").is_some());
+
+        let text = serde_json::to_string(&document).unwrap();
+        assert!(!text.contains("secret-password"));
+        assert!(!text.contains("test-key-value"));
+        assert!(!text.contains("Test agent instructions body."));
+        let credentials: EncryptedCredentials =
+            serde_json::from_value(document["credentials"].clone()).unwrap();
+        assert_eq!(
+            decrypt_credentials(&credentials, "correct horse").unwrap()[0]
+                .password
+                .as_str(),
+            "secret-password"
+        );
+        let agent: EncryptedAgent = serde_json::from_value(document["agent"].clone()).unwrap();
+        assert_ne!(agent.export_id, credentials.export_id);
+        assert_ne!(agent.salt, credentials.salt);
+        assert_ne!(agent.iv, credentials.iv);
+        assert!(decrypt_agent(&agent, "correct horse").is_ok());
+    }
+
+    #[test]
+    fn an_invalid_agent_block_is_rejected_before_it_can_be_exported() {
+        let invalid: crate::agent::AgentBackupData = serde_json::from_value(json!({
+            "version": 1,
+            "providers": [{
+                "id": Uuid::new_v4(),
+                "label": "",
+                "protocol": "custom-endpoint",
+                "baseUrl": "https://llm.example/v1",
+                "model": "test-model"
+            }],
+            "active": null,
+            "instructions": null,
+            "keys": {}
+        }))
+        .unwrap();
+        assert!(crate::agent::AgentStore::validate_backup_data(&invalid).is_err());
+        let error = build_backup_document(
+            vec![device(json!({"name": "Core"}), None)],
+            None,
+            Some(&invalid),
+            "correct horse",
+            None,
+        )
+        .unwrap_err();
+        assert!(!error.is_empty());
+    }
+
+    #[test]
+    fn agent_settings_round_trip_and_reject_wrong_or_tampered_blocks() {
+        let profile = agent_provider("Primary provider");
+        let profile_id = profile.id;
+        let data = agent_data(vec![profile]);
+        let export_id = Uuid::new_v4();
+        let encrypted = encrypt_agent(&data, "correct horse", export_id).unwrap();
+        assert_eq!(encrypted.format, FORMAT_AGENT);
+        assert_eq!(encrypted.version, 1);
+        assert_eq!(encrypted.count, 1);
+        let serialized = serde_json::to_string(&encrypted).unwrap();
+        assert!(!serialized.contains("test-key-value"));
+        assert!(!serialized.contains("Test agent instructions body."));
+
+        let decrypted = decrypt_agent(&encrypted, "correct horse").unwrap();
+        assert_eq!(
+            serde_json::to_value(&decrypted).unwrap(),
+            serde_json::to_value(&data).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&decrypted).unwrap()["keys"][profile_id.to_string()],
+            "test-key-value"
+        );
+
+        assert_eq!(
+            agent_decrypt_error(decrypt_agent(&encrypted, "wrong horse")),
+            WRONG_PASSPHRASE
+        );
+
+        let mut changed_data = encrypted.clone();
+        let mut bytes = hex_decode(&changed_data.data).unwrap();
+        bytes[0] ^= 1;
+        changed_data.data = hex_encode(&bytes);
+        assert_eq!(
+            agent_decrypt_error(decrypt_agent(&changed_data, "correct horse")),
+            WRONG_PASSPHRASE
+        );
+
+        let mut changed_tag = encrypted.clone();
+        let mut tag = hex_decode(&changed_tag.tag).unwrap();
+        tag[0] ^= 1;
+        changed_tag.tag = hex_encode(&tag);
+        assert_eq!(
+            agent_decrypt_error(decrypt_agent(&changed_tag, "correct horse")),
+            WRONG_PASSPHRASE
+        );
+
+        let mut changed_id = encrypted.clone();
+        changed_id.export_id = Uuid::new_v4().to_string();
+        assert_eq!(
+            agent_decrypt_error(decrypt_agent(&changed_id, "correct horse")),
+            WRONG_PASSPHRASE
+        );
+
+        let mut changed_count = encrypted.clone();
+        changed_count.count += 1;
+        assert_eq!(
+            agent_decrypt_error(decrypt_agent(&changed_count, "correct horse")),
+            WRONG_PASSPHRASE
+        );
+
+        let mut wrong_format = encrypted.clone();
+        wrong_format.format = FORMAT.into();
+        assert_eq!(
+            agent_decrypt_error(decrypt_agent(&wrong_format, "correct horse")),
+            agent_unsupported()
+        );
+
+        let mut newer = encrypted.clone();
+        newer.version = 2;
+        assert_eq!(
+            agent_decrypt_error(decrypt_agent(&newer, "correct horse")),
+            agent_unsupported()
+        );
+
+        let mut bad_salt = encrypted.clone();
+        bad_salt.salt = "00".into();
+        assert_eq!(
+            agent_decrypt_error(decrypt_agent(&bad_salt, "correct horse")),
+            agent_damaged()
+        );
+
+        let mut bad_export_id = encrypted.clone();
+        bad_export_id.export_id = "not-a-uuid".into();
+        assert_eq!(
+            agent_decrypt_error(decrypt_agent(&bad_export_id, "correct horse")),
+            agent_damaged()
+        );
+
+        let mut oversized_count = encrypted.clone();
+        oversized_count.count = 5001;
+        assert_eq!(
+            agent_decrypt_error(decrypt_agent(&oversized_count, "correct horse")),
+            agent_damaged()
+        );
+    }
+
+    #[test]
+    fn decrypt_agent_rejects_garbage_payloads_as_damaged() {
+        let orphan_id = Uuid::new_v4();
+        let invalid: crate::agent::AgentBackupData = serde_json::from_value(json!({
+            "version": 1,
+            "providers": [],
+            "active": null,
+            "instructions": null,
+            "keys": { orphan_id.to_string(): "orphan-key" }
+        }))
+        .unwrap();
+        assert!(crate::agent::AgentStore::validate_backup_data(&invalid).is_err());
+        let encrypted = encrypt_agent(&invalid, "correct horse", Uuid::new_v4()).unwrap();
+        assert_eq!(
+            agent_decrypt_error(decrypt_agent(&encrypted, "correct horse")),
+            agent_damaged()
+        );
+
+        // A payload that is not even a JSON document is reported as damaged too.
+        let export_id = Uuid::new_v4();
+        let sealed = seal_block(b"not json", 0, export_id, "correct horse")
+            .unwrap_or_else(|_| panic!("expected the test payload to seal"));
+        let garbage = EncryptedAgent {
+            format: FORMAT_AGENT.into(),
+            version: FORMAT_VERSION,
+            kdf: KDF.into(),
+            rounds: BCRYPT_ROUNDS,
+            salt: hex_encode(&sealed.salt),
+            iv: hex_encode(&sealed.iv),
+            cipher: CIPHER.into(),
+            mac: MAC.into(),
+            data: hex_encode(&sealed.ciphertext),
+            tag: hex_encode(&sealed.tag),
+            export_id: export_id.to_string(),
+            count: 0,
+        };
+        assert_eq!(
+            agent_decrypt_error(decrypt_agent(&garbage, "correct horse")),
+            agent_damaged()
+        );
+    }
+
+    #[test]
+    fn previewing_agent_settings_does_not_touch_the_store() {
+        let data = agent_data(vec![agent_provider("Primary provider")]);
+        let encrypted = encrypt_agent(&data, "correct horse", Uuid::new_v4()).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::agent::AgentStore::new(directory.path().to_owned());
+
+        let preview = preview_agent_block("correct horse", &encrypted).unwrap();
+        let preview = serde_json::to_value(preview).unwrap();
+        assert_eq!(preview["profiles"], 1);
+        assert_eq!(preview["instructions"], true);
+        assert_eq!(preview["keys"], 1);
+
+        assert_eq!(
+            agent_preview_error(preview_agent_block("wrong horse", &encrypted)),
+            WRONG_PASSPHRASE
+        );
+        assert!(!directory.path().join("agent.json").exists());
+        assert!(!directory.path().join("agent.md").exists());
+        assert!(store.backup_data().unwrap().is_none());
+    }
+
+    #[test]
+    fn importing_agent_settings_applies_providers_instructions_and_keys() {
+        let _keyring = crate::keyring_test_lock();
+        let profile = agent_provider("Primary provider");
+        let profile_id = profile.id;
+        let data = agent_data(vec![profile]);
+        let encrypted = encrypt_agent(&data, "correct horse", Uuid::new_v4()).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::agent::AgentStore::new(directory.path().to_owned());
+
+        // A wrong passphrase leaves the local store untouched.
+        assert_eq!(
+            agent_preview_error(import_agent_block(&store, "wrong horse", &encrypted)),
+            WRONG_PASSPHRASE
+        );
+        assert!(!directory.path().join("agent.json").exists());
+        assert!(!directory.path().join("agent.md").exists());
+        assert!(store.providers().unwrap().is_empty());
+        assert!(store.read_instructions().unwrap().is_none());
+        assert!(store.backup_data().unwrap().is_none());
+
+        let preview = import_agent_block(&store, "correct horse", &encrypted).unwrap();
+        let preview = serde_json::to_value(preview).unwrap();
+        assert_eq!(preview["profiles"], 1);
+        assert_eq!(preview["instructions"], true);
+        assert_eq!(preview["keys"], 1);
+
+        let providers = store.providers().unwrap();
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].id, profile_id);
+        assert_eq!(providers[0].label, "Primary provider");
+        assert_eq!(store.active().unwrap().unwrap().id, profile_id);
+        assert_eq!(
+            store.read_instructions().unwrap().as_deref(),
+            Some(AGENT_INSTRUCTIONS)
+        );
+        assert_eq!(
+            store.api_key(profile_id).unwrap().unwrap().as_str(),
+            "test-key-value"
+        );
+
+        store.clear_api_key(profile_id).unwrap();
+    }
+
+    #[test]
+    fn importing_agent_settings_removes_keys_for_replaced_local_providers() {
+        let _keyring = crate::keyring_test_lock();
+        let local = agent_provider("Old provider");
+        let local_id = local.id;
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::agent::AgentStore::new(directory.path().to_owned());
+        store.save_provider(local).unwrap();
+        store.set_api_key(local_id, "old-local-key").unwrap();
+
+        let incoming = agent_provider("New provider");
+        let incoming_id = incoming.id;
+        let data = agent_data(vec![incoming]);
+        let encrypted = encrypt_agent(&data, "correct horse", Uuid::new_v4()).unwrap();
+        let preview = import_agent_block(&store, "correct horse", &encrypted).unwrap();
+        let preview = serde_json::to_value(preview).unwrap();
+        assert_eq!(preview["profiles"], 1);
+        assert_eq!(preview["keys"], 1);
+
+        assert!(
+            store.api_key(local_id).unwrap().is_none(),
+            "a replaced local provider must not keep its old API key"
+        );
+        assert_eq!(
+            store.api_key(incoming_id).unwrap().unwrap().as_str(),
+            "test-key-value"
+        );
+        store.clear_api_key(incoming_id).unwrap();
+    }
+
+    #[test]
+    fn credentials_mac_keeps_the_pre_agent_layout() {
+        let entries = vec![credential(
+            "Router",
+            "admin",
+            "secret",
+            CredentialScope::Shared,
+        )];
+        let encrypted = encrypt_credentials(&entries, "correct horse", Uuid::new_v4()).unwrap();
+        let salt = hex_decode(&encrypted.salt).unwrap();
+        let iv = hex_decode(&encrypted.iv).unwrap();
+        let data = hex_decode(&encrypted.data).unwrap();
+        let tag = hex_decode(&encrypted.tag).unwrap();
+        let derived = derive_keys("correct horse", &salt);
+        let (_, mac_key) = derived.split_at(32);
+        let mut input = Vec::new();
+        input.extend_from_slice(&salt);
+        input.extend_from_slice(&iv);
+        input.extend_from_slice(encrypted.export_id.as_bytes());
+        input.extend_from_slice(&encrypted.count.to_be_bytes());
+        input.extend_from_slice(&data);
+        assert!(
+            constant_time_eq(&hmac_sha256(mac_key, &input), &tag),
+            "existing version-2 credentials blocks must keep authenticating"
+        );
     }
 }

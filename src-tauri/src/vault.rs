@@ -898,6 +898,7 @@ mod tests {
 
     #[test]
     fn sync_apply_keeps_login_index_without_passwords() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let id = Uuid::new_v4();
@@ -937,6 +938,7 @@ mod tests {
 
     #[test]
     fn sync_apply_preserves_import_metadata() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let id = Uuid::new_v4();
@@ -974,6 +976,7 @@ mod tests {
 
     #[test]
     fn application_metadata_contains_only_login_labels() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let credential = Credential {
@@ -1000,6 +1003,7 @@ mod tests {
 
     #[test]
     fn imported_logins_are_idempotent_and_keep_distinct_labels() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let password = Zeroizing::new("first-secret".to_string());
@@ -1047,6 +1051,7 @@ mod tests {
 
     #[test]
     fn import_errors_distinguish_skipped_entries_from_store_failures() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let password = Zeroizing::new("secret".to_string());
@@ -1104,6 +1109,7 @@ mod tests {
 
     #[test]
     fn a_foreign_import_never_replaces_an_existing_login() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let saved = vault
@@ -1170,6 +1176,7 @@ mod tests {
 
     #[test]
     fn manual_edits_stop_later_imports_from_adopting_a_login() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let imported = vault
@@ -1215,6 +1222,7 @@ mod tests {
 
     #[test]
     fn imported_logins_belong_to_their_sessions() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let password = Zeroizing::new("secret".to_string());
@@ -1241,6 +1249,7 @@ mod tests {
 
     #[test]
     fn shared_imports_stay_in_the_vault_and_session_imports_never_do() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let password = Zeroizing::new("secret".to_string());
@@ -1282,6 +1291,7 @@ mod tests {
 
     #[test]
     fn reimporting_moves_a_login_between_scopes() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let password = Zeroizing::new("secret".to_string());
@@ -1341,6 +1351,7 @@ mod tests {
 
     #[test]
     fn imported_logins_without_a_name_still_get_a_label() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let id = vault
@@ -1360,6 +1371,7 @@ mod tests {
 
     #[test]
     fn rejects_passwords_the_askpass_pipe_could_truncate() {
+        let _keyring = crate::keyring_test_lock();
         assert!(validate_password(" spaces are preserved ").is_ok());
         assert!(validate_password("").is_err());
         assert!(validate_password("first\nsecond").is_err());
@@ -1369,6 +1381,7 @@ mod tests {
 
     #[test]
     fn adopts_a_password_saved_under_the_previous_service() {
+        let _keyring = crate::keyring_test_lock();
         let id = Uuid::new_v4();
         let legacy = legacy_key(id).unwrap();
         let _ = legacy.delete_credential();
@@ -1389,6 +1402,7 @@ mod tests {
 
     #[test]
     fn keeps_the_previous_copy_when_the_current_entry_is_unreadable() {
+        let _keyring = crate::keyring_test_lock();
         let id = Uuid::new_v4();
         let legacy = legacy_key(id).unwrap();
         let _ = legacy.delete_credential();

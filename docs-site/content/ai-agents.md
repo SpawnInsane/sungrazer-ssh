@@ -20,9 +20,9 @@ Sungrazer SSH is a Tauri 2 desktop client for SSH, SFTP, Telnet, raw TCP, and se
 
 | Path | Purpose |
 |---|---|
-| `docs-site/content/` | Published Markdown pages (ai-agents.md, architecture.md, changelog.md, contributing.md, cli.md, devices.md, getting-started.md, index.md, security.md, sessions.md, troubleshooting.md) |
+| `docs-site/content/` | Published Markdown pages (agent.md, ai-agents.md, architecture.md, changelog.md, contributing.md, cli.md, devices.md, getting-started.md, index.md, security.md, sessions.md, troubleshooting.md) |
 | `src/` | TypeScript frontend source + `*.test.ts` unit tests |
-| `src-tauri/` | Rust backend (Cargo.toml, cli.rs, vault.rs, ssh.rs, diagnostics.rs, etc.) |
+| `src-tauri/` | Rust backend (Cargo.toml, cli.rs, vault.rs, ssh.rs, diagnostics.rs, mcp.rs, etc.) |
 | `.github/workflows/` | CI: `ai-review.yml`, `branch-flow.yml`, `build-installers.yml`, `bumpversion.yml`, `codeql.yml`, `deploy-website.yml`, `pre-release.yml`, `sync-release-version.yml`, `website.yml` |
 | `.github/scripts/` | `detect-program-changes.cjs`, `check-branch-flow.sh`, release automation helpers |
 | `.github/actions/sign-commits` | GPG-signing action imported from `RELEASE_GPG_KEY` secret |
@@ -38,7 +38,8 @@ Sungrazer SSH is a Tauri 2 desktop client for SSH, SFTP, Telnet, raw TCP, and se
 | **Sync destination changes drop the local saved-login binding** | A synced device update that changes host, port, protocol, username, jump host, identity file, or certificate file clears the local `credentialId`; cosmetic updates such as renaming keep it (`src-tauri/src/profiles.rs`). |
 | **Synced logon automation never arms a device** | A synced device record cannot enable logon automation: new or changed actions, or actions for a changed destination, are stored disabled, the enabled flag is never synced, and only an existing local enabled state with the same destination and actions is kept (`src-tauri/src/profiles.rs`, `src-tauri/src/ssh.rs`). |
 | **Synced workspace settings are untrusted and never arm automation** | Workspace records travel encrypted with devices and logins; decrypted payloads must be valid UTF-8 JSON within 384 KiB and keyed to a fixed workspace id, and frontend consumers still treat them as untrusted input. Synced Command Dock entries with Run Script, Launch Application, or Credentials references are operator-initiated and never run automatically (`src-tauri/src/sync_workspace.rs`, `src/workspace-sync.ts`). |
-| **Exports redact by default; passphrase >= 8 chars required for saved logins** | `--export` never includes passwords or vault references. The desktop export dialog includes saved logins only when **Include passwords and saved logins** is checked, requiring a passphrase >= 8 chars (`bcrypt-pbkdf` + `AES-256-CBC` + `HMAC-SHA256`). |
+| **Exports redact by default; passphrase >= 8 chars required for saved logins and AI agent settings** | `--export` never includes passwords, vault references, or agent settings. The desktop export dialog includes saved logins only when **Include passwords and saved logins** is checked and agent settings only when **Include AI agent settings and API keys** is checked; ticking either requires a passphrase >= 8 chars (`bcrypt-pbkdf` + `AES-256-CBC` + `HMAC-SHA256`). A backup that carries an agent block is version 3, and older readers (the CLI and earlier builds) reject version 3 instead of dropping data. |
+| **Agent settings and keys travel only opt-in; synced policy never arms itself** | Sync and backups include agent settings only through separate default-off checkboxes; the sync choice is fixed at creation and authenticated into the key-wrap AAD (`includeAgent` with `includeCredentials`), and a join mismatch is refused. Pulled keys go only to the OS credential store. A synced `agent.md` policy block different from the locally approved one is held pending and the agent refuses to run until the operator confirms it in Settings; conversations and transcripts never travel. |
 | **Never log credential-shaped values** | Diagnostic log redacts `password=`, `passphrase:`, `secret=`, `token=` (case-insensitive) before writing (`src-tauri/src/diagnostics.rs:362-417`). Debug mode adds opt-in DEBUG records through the same redaction, single-line, and 4,000-character pipeline, stored per installation in `logs/diagnostics.json` (not synced); passwords, key material, and terminal output are never logged, and `SUNGRAZER_LOG=off` still disables the log. |
 | **PRs target `develop` and never push to `develop`/`pre-release`/`main`** | All changes flow through pull requests against `develop`. Force pushes are rejected; automated dependency updates target `develop` only. |
 | **Commits must be signed with GPG** | Required on all three protected branches. Commits are signed via `.github/actions/sign-commits` using `RELEASE_GPG_KEY` repository secret. |
@@ -93,6 +94,7 @@ sungrazer-ssh --import backup.json
 | `--import FILE` | Read devices from a JSON backup into the library. Does not import saved logins. |
 | `--include PATTERN` | Export only matching devices (repeatable; effective only with `--export`). Pattern matches device name, folder, or `folder/name`; supports `*` and `?`. |
 | `--exclude PATTERN` | Leave out matching devices (repeatable; effective only with `--export`). |
+| `--mcp` | Run the headless stdio MCP bridge to the running desktop app's loopback MCP server (requires the MCP server enabled in the app). |
 | `SUNGRAZER_SSH_CONFIG_DIR` | Override default device library path per OS. |
 
 Filters match a device name, folder path, or `folder/name` and support `*` (any sequence) and `?` (single character). Empty patterns or patterns exceeding 120 characters are rejected.
@@ -130,7 +132,7 @@ Filters match a device name, folder path, or `folder/name` and support `*` (any 
 ### Change storage (device library format, export version, credential store)
 
 1. Modify the Rust on-disk format or vault integration (`src-tauri/src/device_backup.rs`, `src-tauri/src/vault.rs`).
-2. Update the format-version detection logic if needed (v1 = plain JSON; v2 = encrypted credentials block).
+2. Update the format-version detection logic if needed (v1 = plain JSON; v2 = encrypted credentials block; v3 = adds encrypted agent block).
 3. Run `cargo test`; vault tests require an unlocked Secret Service/Keychain/Credential Manager.
 4. If the change affects exported backup format, update `SECURITY.md` regarding encryption and passphrase requirements.
 5. Add/update docs in `docs-site/content/` for any new format or config dir behaviour.
@@ -143,6 +145,7 @@ Filters match a device name, folder path, or `folder/name` and support `*` (any 
 - [Command-line reference](cli.md) — headless export and import switches
 - [Device library](devices.md) — folders, import/export, credentials, connection defaults, key exchange
 - [Sessions & Tabs](sessions.md) — tabs, layouts, snapshots, command window, logging, keyword highlighting, known hosts, logon automation, terminal emulations
+- [AI agent](agent.md) — provider profiles, agent.md policy and instructions, device identification, autonomy modes, approval cards, the agent dock, and the optional loopback MCP server
 - [Getting started](getting-started.md) — install, add first devices, connect, workspace layout
 - [Troubleshooting](troubleshooting.md) — common fixes grounded in code and README
 - [Contributing](contributing.md) — branch flow, commit signing, release-note rules, CI workflows, how to report issues

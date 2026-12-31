@@ -30,7 +30,11 @@
 Sungrazer SSH keeps a whole network reachable from one window. Save devices
 into folders, connect or open SFTP in a click, run the same command across many
 sessions at once, and keep credentials in the operating system credential store
-instead of in a spreadsheet. SSH and SFTP use the system OpenSSH client. The
+instead of in a spreadsheet. An optional, policy-gated AI agent can watch an
+open session with you and run only the commands your `agent.md` rules allow —
+every wider action pauses on an approval card — and an optional loopback MCP
+server shares the same terminal tools with external AI agent harnesses. SSH and
+SFTP use the system OpenSSH client. The
 backend is Rust with Tauri 2 and the terminal front end is xterm.js.
 
 <p align="center"><img src="docs/media/hero.png" alt="Sungrazer SSH workspace: the device library on the left, a live SSH session to a lab server on the right, the workspace header with the layout picker, Find, Tools and settings buttons, and the PQ Safe security badge in the status bar" width="900"></p>
@@ -53,6 +57,7 @@ backend is Rust with Tauri 2 and the terminal front end is xterm.js.
 - [Terminal emulation](#terminal-emulation)
 - [Credentials](#credentials)
 - [Sync across computers](#sync-across-computers)
+- [AI agent](#ai-agent)
 - [Legacy host keys](#legacy-host-keys)
 - [Post-quantum key exchange](#post-quantum-key-exchange)
 - [Updates](#updates)
@@ -120,6 +125,17 @@ platform requirements.
   cloud folder or a free WebDAV server, or the $5/month Sungrazer Sync
   subscription. Everything is encrypted before it leaves your computer. See
   [Sync across computers](#sync-across-computers).
+- **A policy-gated AI agent.** Attach the built-in agent to an open SSH session
+  to read the terminal, identify the platform, and run commands only inside the
+  `agent.md` policy you write — read-only, confirm each change with approval
+  cards (**Run once**, **Allow for this run**, **Deny**), or allow-listed
+  `auto`. Model keys stay in the OS credential store, conversations stay in
+  memory, and sync or backups include agent settings only when you opt in. See
+  [AI agent](#ai-agent).
+- **An MCP server for external agent harnesses.** Optionally expose the same
+  terminal tools to any MCP client on a loopback endpoint with its own bearer
+  token, or bridge a stdio client with `sungrazer-ssh --mcp`; commands follow
+  the same `agent.md` policy and approval cards. See [MCP server](#mcp-server).
 - **Migration from another SSH client.** One import carries over folders,
   transports, jump hosts, identity paths, and the saved logins themselves — each
   password decrypted once and written straight to the vault.
@@ -146,7 +162,7 @@ The workspace header carries a **gear** button, a **Tools** menu, and a **Find**
 button. The gear opens a Settings window with a scrollable list of sections and a
 search field pinned at the top of that list; the sections are Terminal,
 Keyboard shortcuts, Connection defaults, Command Dock, Keyword highlighting,
-Credential vault, Known hosts, Sync, Import and export, Diagnostics, and Updates. Open it with the gear button or
+Credential vault, Known hosts, Sync, AI Agent, MCP Server, Import and export, Diagnostics, and Updates. Open it with the gear button or
 **Ctrl+,**; terminal settings apply immediately. **Tools** holds the actions that
 work on the current workspace: local shells, serial consoles, the command
 window, the byte inspector, the input composer, session logs, transcripts, and
@@ -306,13 +322,23 @@ while it is open.
   backup. By default the backup holds devices only: no passwords and no local
   vault references. Check **Include passwords and saved logins** to add the
   passwords saved for the exported devices and every login in the credential
-  vault; the dialog then requires a passphrase of at least 8 characters and
-  encrypts the saved logins with it.
+  vault, or **Include AI agent settings and API keys** to add the agent
+  provider profiles, `agent.md`, and each profile's API key. Ticking either
+  checkbox requires a passphrase of at least 8 characters and encrypts the
+  backup, so API keys never appear in a plain backup.
+- A backup that includes AI agent settings is a version-3 backup (it may also
+  carry a saved-logins block). Older readers — the command-line import path and
+  earlier app builds — reject a version-3 backup with a clear message instead
+  of dropping the data.
 - Importing a backup that carries saved logins asks for that passphrase,
   restores the logins into the credential store, and relinks each device to its
-  saved login. Skipping the passphrase imports the devices without the saved
-  logins. Re-importing the same backup refreshes its logins instead of
-  duplicating them.
+  saved login. A version-3 backup with an agent block asks for the passphrase
+  once and, before anything agent-related is applied, shows a confirmation
+  naming what will be restored and which local agent configuration it replaces;
+  the keys go straight to the credential store and are never displayed.
+  Skipping the passphrase imports the devices without saved logins and leaves
+  local agent settings and keys untouched. Re-importing the same backup
+  refreshes its logins instead of duplicating them.
 - A backup written from the desktop app also carries the appearance settings —
   the app theme, accent colour, UI font size, line height, and density — and
   importing it applies them. An appearance block is validated strictly: unknown
@@ -360,8 +386,8 @@ Use a header row. The `host` column is required.
 **Manage devices** opens multiple profiles at once, or changes their
 description, folder, username, or port in bulk. **Export selected** shares just
 the selected profiles and omits usernames, key paths, and jump hosts by default.
-It opens the same export dialog, so saved logins can be included with a
-passphrase there too.
+It opens the same export dialog, so saved logins and AI agent settings can be
+included with a passphrase there too.
 
 ## Connection defaults
 
@@ -659,10 +685,13 @@ reserved for the paid option.
 
 To start, pick a provider, choose **Create a new sync**, enter a sync passphrase
 of at least 10 characters, and choose whether to **Sync saved logins and
-passwords**. The one-time recovery code is shown once; store it safely, because
-it is the only way to join another computer if you forget the passphrase. On
-the next computer, choose **Join an existing sync** at the same location and
-enter the passphrase, or the recovery code. Select **Sync now** to exchange
+passwords** and whether to **Sync AI agent settings and API keys** (both
+checkboxes are off by default and independent). The one-time recovery code is
+shown once; store it safely, because it is the only way to join another
+computer if you forget the passphrase. On the next computer, choose **Join an
+existing sync** at the same location and enter the passphrase, or the recovery
+code, and tick the same saved-login and AI agent choices — the join refuses a
+mismatch. Select **Sync now** to exchange
 changes; a ring-style progress window shows the current stage (checking the
 location, syncing records, uploading, finishing) and the pane shows the last
 result and how many records moved. The status line also shows **Workspace
@@ -687,9 +716,13 @@ other computers too. Before remote changes are applied, copies of
 `profiles.json`, `credentials.json`, and `workspace-sync.json` are saved under
 `sync/backups/` (the ten newest are kept).
 
-The sync document is version 3. Versions 1 and 2 remain readable; older clients
-cannot read a version-3 document. The limits stay at 1 MiB total and 5,000
-records, and each workspace asset is stored as valid JSON text up to 384 KiB.
+The sync document is version 4. Versions 1, 2, and 3 remain readable with AI
+agent settings treated as off; older clients cannot read a version-4 document.
+Both setup choices — saved logins and AI agent settings — are authenticated
+into the sync key and fixed when the sync is created, and a computer joining
+the sync must confirm the same choices. The limits stay at 1 MiB total and
+5,000 records, and each workspace asset is stored as valid JSON text up to
+384 KiB.
 
 Workspace settings and data synced as their own encrypted records:
 
@@ -729,11 +762,230 @@ capped at 384 KiB). Synced Command Dock entries can carry Run Script, Launch
 Application, or Credentials references, but they remain operator-initiated
 actions and never run automatically, and settings arriving from another
 computer cannot arm logon automation.
+
+When **Sync AI agent settings and API keys** is chosen when the sync is created,
+the agent provider profiles from `agent.json` (one record), the `agent.md` text
+(one record), and each provider profile's API key (one record each) travel as
+sealed agent records encrypted under the sync data key. Pulled keys are written
+straight to the operating system credential store and are never shown in the
+app or written to `agent.json`. Conversations and terminal transcripts never
+travel. A synced `agent.md` policy block never arms itself: when it differs
+from the policy approved on this computer it is held pending, the agent refuses
+to run, and **Settings → AI Agent** shows a review banner with the differences
+and **Confirm policy** and **Discard** buttons; a prose-body change with the
+same policy applies normally, and keys are used only under the locally
+approved policy.
 **Disconnect** stops syncing on that computer and removes its sync key while
 keeping the local device library, saved logins, and workspace settings. Losing
 both the passphrase and the recovery code is unrecoverable; no key is stored
 on the server. The [security model](SECURITY.md) describes the encryption and
 transport checks.
+
+## AI agent
+
+Open **Settings → AI Agent** to configure an optional assistant that works
+alongside an open SSH session.
+
+- **Providers.** Choose a provider from the **Provider** dropdown: **OpenAI**
+  (chat-completions), **Anthropic** (messages), **OpenRouter**
+  (chat-completions, default base URL `https://openrouter.ai/api/v1`), and
+  **OpenCode Go** (chat-completions, default base URL
+  `https://opencode.ai/inference/go/openai/v1`), any saved custom providers by
+  name, or the final **Custom provider…** option. Choosing any of the four
+  built-in presets hides the Name and Base URL fields because Sungrazer fills
+  in the default endpoint itself, so the **API key** sits directly under the
+  Provider dropdown, followed by **Model**. Each preset binds to its own saved
+  profile (distinguished by base URL), so an OpenAI profile and an OpenRouter
+  profile can coexist; the active one is marked **(active)**. Choosing
+  **Custom provider…** reveals **Name** and **Base URL** in that order,
+  followed by the API key; after **Save provider** the custom provider appears
+  in the dropdown by its name alongside the presets. Saving a leftover legacy
+  profile keeps its stored label and base URL. **Fetch models** queries the
+  endpoint's model list, **Test connection** sends one minimal request, and
+  **Set active** chooses the provider the agent uses. Both buttons also work
+  before saving, using the values currently in the form; when you edit a saved
+  provider, a blank API key field reuses the key already in the credential
+  store, so you can list models, test, or change the model and save without
+  re-entering it. The API key is saved to the operating system credential
+  store under the agent service, is write-only from the settings pane and is
+  never shown again after saving; **Clear key** removes it and **Delete**
+  removes the provider.
+- **OpenCode Go session header.** OpenCode Go rejects requests that omit its
+  required `x-opencode-session` header (HTTP 400 MissingSessionID, shown as a
+  generic rejected-request error). Sungrazer sets this header automatically
+  for OpenCode Go profiles: a stable per-conversation value is sent with
+  **Test connection**, **Fetch models**, and agent chat requests. Only the
+  header name is stored in the non-secret profile metadata in `agent.json`;
+  the value is generated by the app and never stored, and API keys still live
+  only in the credential store. Custom providers do not get this header
+  automatically.
+- **Instructions.** The instructions file `agent.md` lives in the app config
+  directory beside `agent.json`. Create a template, open the file, or edit it
+  in Settings and select **Save instructions**. Its frontmatter is a policy the
+  Rust backend validates fail-closed: `version: 1`, `autonomy` (`read-only`,
+  `confirm`, or `auto`), `tools`, and `commands` with `allow`, `ask`, and `deny`
+  glob-command patterns. A command matching any `deny` pattern is refused even
+  when an `allow` pattern also matches. The Markdown body is guidance for the
+  model.
+- **Agent dock.** Open the dock from the workspace header. It attaches to the
+  open SSH tab only on an explicit action — sending the first message or
+  choosing **Attach to active tab** — and starting an attachment begins a fresh
+  conversation. The dock shows the policy autonomy badge and a card for each
+  tool call, and **Stop** cancels the current turn. Switching tabs does not
+  retarget the conversation; closing the attached session ends it, and
+  conversations are kept in memory only. Agent replies render Markdown —
+  headings, lists, tables, fenced and inline code, emphasis, strikethrough and
+  links — with all model text escaped, raw HTML never injected, images shown as
+  links instead of loaded, and links opened in the system browser only for
+  http/https URLs.
+- **Tools and policy.** The `tools` list in `agent.md` chooses the tools the
+  model may request: `read_terminal` returns recent output from the attached
+  session, and `run_command` types a command into the attached session and
+  returns its output. Every `run_command` request is evaluated in Rust against
+  the policy before anything is written. A command matching any `deny` pattern
+  is refused. In `read-only` autonomy only commands matching `allow` run; in
+  `confirm` mode `allow` matches run while `ask` matches and unmatched commands
+  pause for approval; in `auto` mode `allow` matches run, `ask` matches pause
+  for approval, and unmatched and `deny` matches are refused. Any other tool
+  request is refused in Rust.
+- **Approval cards.** An approval card shows the exact command and the attached
+  session with **Run once**, **Allow for this run**, and **Deny**. **Allow for
+  this run** remembers only that exact normalised command for the attached
+  session in memory, until `agent.md` is saved or reloaded, the active provider
+  changes, the session closes, or the app exits. A 120 s timeout, **Stop**, or a
+  closed session denies.
+- **Command limits.** Commands go only into the attached open SSH session's
+  existing writer; commands containing control characters are rejected, a
+  session still receiving output is refused as busy, each command has a 5–120 s
+  timeout (default 20 s), and output is returned ANSI-stripped and capped at
+  16 KiB with a note when it timed out or the session closed. No command runs
+  on this computer and no new connection is opened.
+
+Using the agent sends your messages, the `agent.md` instructions, terminal
+output returned by `read_terminal`, and command output returned by
+`run_command` from the Rust backend to the provider endpoint you configured. Do not put credentials in `agent.md`. The
+[AI agent guide](https://docs.sungrazer.dev/agent) covers autonomy modes,
+matching rules, and the dock in more detail.
+
+### Device identification
+
+The agent identifies the attached platform and adapts its guidance to it:
+
+- **SSH server banner.** The server software string captured from OpenSSH
+  verbose output is matched locally against a signature table into show-style
+  CLI, display-style CLI, or shell (`detected by banner`, medium confidence).
+- **Login banner or prompt.** If the server string is missing or inconclusive,
+  the last 8 KiB of terminal text is matched the same way (`guessed from
+  prompt`, low confidence).
+- **Version probe.** If the platform is still unknown, the system prompt
+  instructs the agent to run one harmless version probe through the normal
+  `run_command` policy and approval path, trying `show version`, `display
+  version`, `get system status`, `/system resource print`, `uname -s`, and
+  `cat /etc/os-release` in order. A reply that matches a signature is
+  authoritative (`confirmed by probe`, high confidence) and replaces earlier
+  guesses for later calls.
+
+The system prompt then carries the platform label, the version when extracted,
+the method and confidence, and fixed platform guidance: pager off (`terminal
+length 0` for show-style CLI, `screen-length 0 temporary` for display-style
+CLI, or `PAGER=cat` and non-interactive flags in a shell), configuration mode
+(`configure terminal` or `system-view`; none in a shell), and preferred
+read-only commands. Raw banner/MOTD text and the signature evidence never
+enter the model prompt; only the controlled platform label, a sanitized
+version token, the method, and the fixed guidance do.
+
+The dock shows an identity line such as `Show-style CLI 15.2 · detected by
+banner` (or `Platform: unknown`) and a **Platform: auto** select to override
+the platform as show-style CLI, display-style CLI, or shell. The override
+always wins over detection. Identity and override are held in memory per
+session and are never written to disk or synced, and detection never widens
+the agent policy.
+
+### Sync and backups
+
+AI agent settings are off in sync and backups by default and travel only when
+you tick a separate checkbox. In **Settings → Sync** the second checkbox
+**Sync AI agent settings and API keys** sits beside **Sync saved logins and
+passwords** in create and join modes. Its choice is fixed when the sync is
+created and a joining computer must tick the same box or the join is refused
+with the same style of message as saved logins; the saved-login and agent
+choices are independent. In the export dialog, **Include AI agent settings and
+API keys** sits under **Include passwords and saved logins**; ticking either
+checkbox reveals the passphrase fields and encrypts the backup, so API keys
+never appear in a plain backup.
+
+- **What travels:** the provider profiles from `agent.json` (one record), the
+  `agent.md` text (one record), and one record per provider profile for its
+  API key. In sync each record is sealed with XChaCha20-Poly1305 under the sync
+  data key; in a backup the agent block is encrypted under the backup
+  passphrase (bcrypt-pbkdf, AES-256-CBC, HMAC-SHA256) alongside any
+  saved-logins block. Pulled or restored keys are written straight to the OS
+  credential store and are never shown in the app or written to `agent.json`.
+- **Conversations never travel:** conversations and terminal transcripts are
+  never included in sync or backups.
+- **Pending policy review:** a synced `agent.md` policy block (version,
+  autonomy, tools, command lists) never arms itself. When the incoming policy
+  differs from the policy approved on this computer it is stored pending, the
+  agent refuses to run, and **Settings → AI Agent** shows a review banner with
+  the differences and **Confirm policy** / **Discard** buttons. A prose-body
+  change with the same policy applies normally, and keys are used only under
+  the locally approved policy.
+- **Version-3 backups and restore confirmation:** a backup that includes AI
+  agent settings is version 3. Older readers — the command-line `--import`
+  path and earlier app builds — reject version 3 with a clear message instead
+  of dropping the data. Importing in the desktop app asks for the passphrase
+  once and, before anything agent-related is applied, shows a confirmation
+  naming what will be restored and which local agent configuration it
+  replaces; skipping the passphrase imports devices only and leaves local
+  agent settings and keys untouched.
+
+### MCP server
+
+An optional Model Context Protocol (MCP) server lets an external AI agent
+harness — any MCP client — use the app's terminal tools on the SSH sessions you
+have open. It is off by default. Enable it in **Settings → MCP Server** — its own
+section in the Settings rail, immediately after **AI Agent** — set the
+port (default `47125`), and select **Save MCP settings**. The status line shows the loopback URL `http://127.0.0.1:<port>/mcp`;
+**Copy HTTP client config** and **Copy stdio client config** put a ready client
+entry on the clipboard, and **Regenerate token** issues a new bearer token. The
+server listens only on `127.0.0.1` and every request needs `Authorization:
+Bearer <token>`. The random 64-hex token lives in the operating system
+credential store under the service `dev.sungrazer.ssh.mcp` and is never shown in
+the window.
+
+The server exposes four tools: `list_sessions` lists open SSH sessions with
+their id, name, and detected platform identity; `read_terminal` returns recent
+ANSI-stripped output (lines 1–400, default 120, capped at 16 KiB);
+`device_identity` reports the detected platform, version, confidence, and
+method; and `run_command` types a command into an open session with a 5–120 s
+timeout (default 20 s). Every `run_command` goes through the same `agent.md`
+policy as the in-app agent: a pending synced policy blocks it, a missing or
+invalid `agent.md` or one that does not list `run_command` blocks it, and
+`deny` and unmatched refusals follow the autonomy mode. Commands that need your
+decision appear as approval cards in the agent dock (**Run once**, **Allow for
+this run**, **Deny**, 120 s timeout), and **Allow for this run** shares the same
+in-memory per-session allowance as the in-app agent.
+
+MCP tools need no model provider profile; the external harness brings its own
+model. For a client that only speaks stdio, `sungrazer-ssh --mcp` runs a
+headless bridge that reads the saved config and token from the credential store
+and proxies newline-delimited JSON-RPC to the running loopback server; the
+desktop app must be running with the MCP server enabled. See the
+[AI agent guide](https://docs.sungrazer.dev/agent) for client configuration
+examples, the tool table, and the security notes.
+
+**Connecting your AI agent:** the easiest way is to paste this prompt into an
+MCP-capable agent (it uses the stdio bridge, so the client entry contains no
+secret):
+
+```text
+Add the Sungrazer SSH MCP server to your own MCP configuration: use the entry {"mcpServers":{"sungrazer-ssh":{"command":"sungrazer-ssh","args":["--mcp"]}}}, reload your MCP connections, then call list_sessions and tell me which SSH sessions are visible. Sungrazer SSH must be running on this computer with the MCP server enabled in Settings → MCP Server; do not change the app's settings. Use only Sungrazer's four tools on session ids returned by list_sessions. run_command follows the app's agent.md policy; if a call needs approval, tell me to approve the card in the Sungrazer SSH agent dock. Never print or log bearer tokens.
+```
+
+For an HTTP-capable client, paste the entry copied with **Copy HTTP client
+config** and ask the agent to add it to its MCP configuration and verify it
+with `list_sessions`. The
+[AI agent guide](https://docs.sungrazer.dev/agent) has both prompts in full.
 
 ## Legacy host keys
 
@@ -807,6 +1059,7 @@ device library:
 sungrazer-ssh --list-sessions
 sungrazer-ssh --export devices.json --include 'Lab/*' --exclude '*scratch*'
 sungrazer-ssh --import devices.json
+sungrazer-ssh --mcp
 ```
 
 | Switch | Purpose |
@@ -816,15 +1069,18 @@ sungrazer-ssh --import devices.json
 | `--import FILE` | Read devices from a JSON backup into the library. |
 | `--include PATTERN` | Export only matching devices; repeatable, `--export` only. |
 | `--exclude PATTERN` | Leave out matching devices; repeatable, `--export` only. |
+| `--mcp` | Run the headless stdio MCP bridge to the running desktop app's loopback MCP server. |
 
 Filters match a device name, folder, or `folder/name` and support `*` and `?`.
+The `--mcp` bridge requires the desktop app to be running with the MCP server
+enabled in **Settings → MCP Server**; otherwise it exits with a clear error.
 The command-line `--export` never includes passwords or local vault references;
 use the desktop export dialog to include saved logins protected by a passphrase.
 `--import` reads the devices from a version-1 backup and does not import saved
-logins. Version-2 (encrypted) backups are rejected with a message to use the
-desktop app. Set `SUNGRAZER_SSH_CONFIG_DIR` to point the headless switches at
-another device library. On Windows, run the executable from a terminal to see
-output.
+logins. Version-2 and version-3 (encrypted) backups are rejected with a message
+to use the desktop app. Set `SUNGRAZER_SSH_CONFIG_DIR` to point the headless
+switches at another device library. On Windows, run the executable from a
+terminal to see output.
 
 ## Security and license
 

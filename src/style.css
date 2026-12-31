@@ -1491,6 +1491,66 @@ dialog::backdrop { background: var(--backdrop); }
 .sync-action-group .settings-check { font-weight: 500; }
 .sync-form .settings-field .inline-controls { margin-top: 0; }
 #sync-recovery-code-value { font-variant-numeric: tabular-nums; letter-spacing: 0.03em; }
+/* AI agent settings pane */
+.agent-egress-notice {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text-soft);
+}
+.agent-section-title { margin: 4px 0 0; font-size: 13.5px; font-weight: 650; }
+.agent-pending-policy {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--warn-border);
+  border-radius: 9px;
+  background: var(--warn-bg);
+  font-size: 12.5px;
+}
+.agent-pending-policy[hidden] { display: none; }
+.agent-pending-policy-title { margin: 0; font-weight: 650; color: var(--warn); }
+.agent-pending-policy-changes {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 8px 8px 8px 22px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--field-deep);
+  color: var(--text-strong);
+  font-family: ui-monospace, monospace;
+  font-size: 11.5px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.agent-pending-policy-changes:empty { display: none; }
+.agent-pending-policy .inline-controls { margin-top: 0; justify-content: flex-end; }
+.agent-pending-policy .button:disabled { opacity: .5; cursor: default; }
+#agent-provider-status:empty, #agent-policy-status:empty { display: none; }
+#settings-pane-mcp .settings-field { max-width: 150px; }
+#mcp-port { width: 110px; max-width: 100%; }
+#mcp-status:empty { display: none; }
+#mcp-status:not(.form-error) { color: var(--text-soft); }
+#settings-pane-mcp .inline-controls { margin-top: 0; }
+#settings-pane-mcp .button:disabled { opacity: .5; cursor: default; }
+#agent-name-field, #agent-base-url-field { max-width: 420px; }
+#agent-instructions-text {
+  display: block;
+  width: 100%;
+  min-height: 180px;
+  margin-top: 5px;
+  padding: 8px 10px;
+  color: var(--text-strong);
+  background: var(--field);
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  resize: vertical;
+  font-family: ui-monospace, monospace;
+  font-weight: 400;
+}
+#agent-instructions-text:disabled { opacity: 0.6; }
 /* UI density: compact tightens list rows, dialog padding, and toolbar heights,
    and generalises the sidebar's compact-device rules for the whole window. */
 :root[data-density="compact"] .workspace-header { height: 52px; }
@@ -1544,3 +1604,318 @@ dialog::backdrop { background: var(--backdrop); }
 .scheme-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; font-size: 12px; }
 .scheme-row input[type="color"] { width: 44px; height: 28px; padding: 0; margin: 0; background: none; border: 1px solid var(--line-strong); border-radius: 6px; }
 .scheme-row code { color: var(--text-soft); font: 11px ui-monospace, monospace; }
+
+/* AI agent dock: right-side drawer over the terminal surface. */
+.agent-dock {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 5;
+  width: clamp(320px, 32vw, 440px);
+  max-width: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  box-shadow: -18px 0 40px var(--shadow-soft);
+}
+.agent-dock[hidden] { display: none; }
+.agent-dock-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.agent-dock-heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.agent-dock-heading h2 { font-size: 14px; font-weight: 650; }
+.agent-dock-header .icon-button { width: 28px; height: 28px; flex: none; }
+.agent-dock-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.agent-dock-badge[hidden] { display: none; }
+.agent-dock-badge.auto { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-border); }
+.agent-dock-attachment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.agent-dock-chip { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.agent-dock-identity-row {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.agent-dock-identity {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-dock-platform {
+  flex: 0 1 auto;
+  width: auto;
+  max-width: 100%;
+  min-height: 26px;
+  padding: 2px 24px 2px 8px;
+  appearance: none;
+  line-height: 1.2;
+  color: var(--text);
+  background-color: var(--field);
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 13px) calc(50% + 1px), calc(100% - 8px) calc(50% + 1px);
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  font-size: 12px;
+}
+.agent-dock-platform:disabled { opacity: .62; cursor: default; }
+.agent-dock-notice {
+  margin: 0;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  color: var(--text-soft);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.agent-dock-notice[hidden] { display: none; }
+.agent-dock-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+}
+.agent-dock-messages::-webkit-scrollbar { width: 10px; }
+.agent-dock-messages::-webkit-scrollbar-thumb {
+  background: var(--line-mid);
+  border: 2px solid var(--panel);
+  border-radius: 6px;
+}
+.agent-message {
+  max-width: 92%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.agent-message.user {
+  align-self: flex-end;
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-color: var(--accent-border);
+}
+.agent-message.assistant {
+  align-self: flex-start;
+  color: var(--text);
+  background: var(--field);
+  border-color: var(--line);
+  white-space: normal;
+}
+.agent-message.assistant > :first-child { margin-top: 0; }
+.agent-message.assistant > :last-child { margin-bottom: 0; }
+.agent-message.assistant p { margin: 0 0 8px; }
+.agent-message.assistant h1,
+.agent-message.assistant h2,
+.agent-message.assistant h3,
+.agent-message.assistant h4,
+.agent-message.assistant h5,
+.agent-message.assistant h6 {
+  margin: 10px 0 5px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.agent-message.assistant h1 { font-size: 15px; }
+.agent-message.assistant h2 { font-size: 14.5px; }
+.agent-message.assistant h3 { font-size: 14px; }
+.agent-message.assistant h4,
+.agent-message.assistant h5,
+.agent-message.assistant h6 { font-size: 13.5px; }
+.agent-message.assistant ul,
+.agent-message.assistant ol { margin: 4px 0 8px; padding-left: 20px; }
+.agent-message.assistant li { margin: 2px 0; }
+.agent-message.assistant li > ul,
+.agent-message.assistant li > ol { margin: 2px 0; }
+.agent-message.assistant code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--code-bg);
+  font: 12px ui-monospace, monospace;
+}
+.agent-message.assistant pre {
+  margin: 6px 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-2);
+  overflow-x: auto;
+  white-space: pre;
+}
+.agent-message.assistant pre code {
+  padding: 0;
+  background: none;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.agent-message.assistant blockquote {
+  margin: 6px 0 8px;
+  padding: 2px 0 2px 10px;
+  border-left: 3px solid var(--line-mid);
+  color: var(--muted);
+}
+.agent-message.assistant table {
+  margin: 6px 0 8px;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.agent-message.assistant th,
+.agent-message.assistant td {
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+.agent-message.assistant th { background: var(--surface-2); font-weight: 600; }
+.agent-message.assistant hr {
+  margin: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.agent-message.assistant a[data-agent-link] {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.agent-message.assistant del { opacity: 0.75; }
+.agent-message.error {
+  align-self: stretch;
+  color: var(--danger-text);
+  background: var(--danger-soft-bg);
+  border-color: var(--danger-soft-border);
+}
+.agent-note {
+  align-self: center;
+  padding: 4px 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.agent-tool-card {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  font-size: 12.5px;
+}
+.agent-tool-header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.agent-tool-name { font-weight: 650; color: var(--text-strong); }
+.agent-tool-header code {
+  flex: 1;
+  min-width: 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--code-bg);
+  color: var(--text-soft);
+  font-family: ui-monospace, monospace;
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.agent-tool-state { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.agent-tool-output { border-top: 1px solid var(--line-soft); padding-top: 6px; }
+.agent-tool-output summary { cursor: pointer; color: var(--muted); font-size: 11.5px; }
+.agent-tool-output pre {
+  margin: 6px 0 0;
+  max-height: 200px;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--field-deep);
+  color: var(--text-soft);
+  font-family: ui-monospace, monospace;
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.agent-approval-card {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--warn-border);
+  border-radius: 9px;
+  background: var(--warn-bg);
+  font-size: 12.5px;
+}
+.agent-approval-title { font-weight: 650; color: var(--warn); }
+.agent-approval-command {
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--field-deep);
+  color: var(--text-strong);
+  font-family: ui-monospace, monospace;
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.agent-approval-device { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.agent-approval-state { color: var(--text-soft); font-size: 11.5px; font-weight: 650; }
+.agent-approval-state[hidden] { display: none; }
+.agent-approval-actions { display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+.agent-approval-actions .button:disabled { opacity: .5; cursor: default; }
+.agent-dock-form {
+  display: grid;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--panel-deep);
+}
+.agent-dock-form textarea {
+  width: 100%;
+  min-height: 62px;
+  max-height: 180px;
+  padding: 8px 10px;
+  resize: vertical;
+  color: var(--text-strong);
+  background: var(--field);
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  font: inherit;
+}
+.agent-dock-form textarea:disabled { opacity: .55; }
+.agent-dock-actions { display: flex; justify-content: flex-end; gap: 8px; }

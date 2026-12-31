@@ -6,9 +6,15 @@
 
 use crate::profiles::{Profiles, SessionFilter};
 use std::{
-    io::Write,
+    io::{BufRead, Read, Write},
+    net::TcpStream,
     path::{Path, PathBuf},
+    time::Duration,
 };
+
+/// How long the bridge waits for one MCP response. `tools/call` can wait for
+/// an operator approval (up to two minutes) before the remote command runs.
+const BRIDGE_TIMEOUT: Duration = Duration::from_secs(300);
 
 const IDENTIFIER: &str = "dev.sungrazer.ssh";
 /// Identifier used before the namespace moved to sungrazer.dev. A release
@@ -19,6 +25,7 @@ const LEGACY_IDENTIFIER: &str = "com.spawninsane.sungrazer-ssh";
 pub enum Command {
     Help,
     Version,
+    Mcp,
     List,
     Export {
         path: PathBuf,
@@ -39,6 +46,12 @@ fn next_value(args: &[String], index: &mut usize, flag: &str) -> Result<String, 
 pub fn parse(args: &[String]) -> Result<Option<Command>, String> {
     if args.is_empty() {
         return Ok(None);
+    }
+    if args.iter().any(|arg| arg == "--mcp") {
+        if args.len() == 1 {
+            return Ok(Some(Command::Mcp));
+        }
+        return Err("--mcp cannot be combined with other arguments.".into());
     }
     let mut export: Option<PathBuf> = None;
     let mut import: Option<PathBuf> = None;
@@ -108,9 +121,11 @@ pub fn usage() -> String {
          sungrazer-ssh                           open the desktop app\n  \
          sungrazer-ssh --list-sessions           print saved devices\n  \
          sungrazer-ssh --export FILE [--include PATTERN] [--exclude PATTERN]\n  \
-         sungrazer-ssh --import FILE\n\n\
+         sungrazer-ssh --import FILE\n  \
+         sungrazer-ssh --mcp                     run a stdio MCP bridge to the running MCP server\n\n\
          Filters match a device name, folder, or folder/name and support * and ?.\n\
-         Devices are exported without passwords or local vault references.\n\n\
+         Devices are exported without passwords or local vault references.\n\
+         --mcp requires the MCP server to be enabled in Settings → MCP Server inside the running app.\n\n\
          Options:\n  \
          -h, --help      show this help\n  \
          -V, --version   show the version\n",
@@ -227,6 +242,7 @@ fn label(command: &Command) -> &'static str {
         Command::List => "list-sessions",
         Command::Export { .. } => "export",
         Command::Import { .. } => "import",
+        Command::Mcp => "mcp",
     }
 }
 
@@ -234,6 +250,7 @@ pub fn execute(command: Command, store: &Profiles) -> Result<String, String> {
     match command {
         Command::Help => Ok(usage()),
         Command::Version => Ok(format!("Sungrazer SSH {}", env!("CARGO_PKG_VERSION"))),
+        Command::Mcp => Err("--mcp runs before the device library is read.".into()),
         Command::List => {
             let lines = store.summarize()?;
             crate::diagnostics::debug("cli", format!("list-sessions: {} device(s)", lines.len()));
@@ -299,6 +316,9 @@ pub fn run_from_args(args: Vec<String>) -> Option<i32> {
         return Some(0);
     }
     crate::diagnostics::debug("cli", format!("command: {}", label(&command)));
+    if matches!(command, Command::Mcp) {
+        return Some(run_mcp_bridge());
+    }
     let directory = match config_dir() {
         Ok(directory) => directory,
         Err(error) => {
@@ -313,7 +333,10 @@ pub fn run_from_args(args: Vec<String>) -> Option<i32> {
         Ok(text) => {
             crate::diagnostics::info_message(
                 "cli",
-                format!("completed successfully ({} line(s) of output)", text.lines().count()),
+                format!(
+                    "completed successfully ({} line(s) of output)",
+                    text.lines().count()
+                ),
             );
             let _ = writeln!(std::io::stdout(), "{text}");
             Some(0)
@@ -324,6 +347,240 @@ pub fn run_from_args(args: Vec<String>) -> Option<i32> {
             Some(1)
         }
     }
+}
+
+/// Run the `--mcp` stdio bridge against the running loopback MCP server.
+fn run_mcp_bridge() -> i32 {
+    let directory = match config_dir() {
+        Ok(directory) => directory,
+        Err(error) => {
+            crate::diagnostics::error("cli", &error);
+            eprintln!("sungrazer-ssh: {error}");
+            return 1;
+        }
+    };
+    let (url, token) = match crate::mcp::client_target(&directory) {
+        Ok(target) => target,
+        Err(error) => {
+            crate::diagnostics::error("cli", &error);
+            eprintln!("sungrazer-ssh: {error}");
+            return 1;
+        }
+    };
+    let (host_port, path) = match parse_target(&url) {
+        Ok(target) => target,
+        Err(error) => {
+            crate::diagnostics::error("cli", &error);
+            eprintln!("sungrazer-ssh: {error}");
+            return 1;
+        }
+    };
+    let mut output = std::io::stdout();
+    let input = std::io::stdin();
+    match bridge_stdio(&host_port, &path, &token, &url, input.lock(), &mut output) {
+        Ok(()) => {
+            crate::diagnostics::info_message("cli", "MCP bridge finished at end of input");
+            0
+        }
+        Err(error) => {
+            crate::diagnostics::error("cli", &format!("MCP bridge failed: {error}"));
+            eprintln!("sungrazer-ssh: MCP bridge failed: {error}");
+            1
+        }
+    }
+}
+
+/// Forward every JSON-RPC line from `input` to the loopback MCP server and
+/// write each reply as one line on `output`, until `input` reaches EOF.
+fn bridge_stdio<R: BufRead, W: Write>(
+    host_port: &str,
+    path: &str,
+    token: &str,
+    url: &str,
+    mut input: R,
+    mut output: W,
+) -> std::io::Result<()> {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if input.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        let request_line = line.trim_end_matches(['\r', '\n']);
+        if request_line.trim().is_empty() {
+            continue;
+        }
+        if let Some(reply) = forward_line(host_port, path, token, url, request_line) {
+            writeln!(output, "{reply}")?;
+            output.flush()?;
+        }
+    }
+}
+
+/// One request/response exchange with the MCP server. Returns the reply line to
+/// print, or `None` when the server accepted a notification without a body.
+fn forward_line(
+    host_port: &str,
+    path: &str,
+    token: &str,
+    url: &str,
+    request_line: &str,
+) -> Option<String> {
+    let request = build_http_request(host_port, path, token, request_line);
+    match post_request(host_port, &request) {
+        Ok((status, body)) => {
+            if status == 200 {
+                if body.trim().is_empty() {
+                    None
+                } else {
+                    Some(body.trim_end_matches(['\r', '\n']).to_string())
+                }
+            } else if status == 202 {
+                None
+            } else {
+                Some(error_line_for(
+                    request_line,
+                    &format!("HTTP {status} from the MCP server"),
+                ))
+            }
+        }
+        Err(error) => Some(error_line_for(
+            request_line,
+            &format!("could not reach the MCP server at {url}: {error}"),
+        )),
+    }
+}
+
+/// Send one HTTP request to `127.0.0.1`-style `host:port` and read the reply.
+fn post_request(host_port: &str, request: &str) -> Result<(u16, String), String> {
+    let mut stream = TcpStream::connect(host_port).map_err(|error| error.to_string())?;
+    let _ = stream.set_read_timeout(Some(BRIDGE_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(BRIDGE_TIMEOUT));
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|error| error.to_string())?;
+    stream.flush().map_err(|error| error.to_string())?;
+    let response = read_http_message(&mut stream).map_err(|error| error.to_string())?;
+    parse_http_response(&response)
+}
+
+/// Read an HTTP message (headers plus a Content-Length body, or up to EOF when
+/// the server closes the connection) from `stream`.
+fn read_http_message(stream: &mut impl Read) -> std::io::Result<Vec<u8>> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let read = stream.read(&mut chunk)?;
+        if read == 0 {
+            return Ok(buffer);
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if let Some((header_len, body_start)) = header_boundary(&buffer) {
+            let headers = String::from_utf8_lossy(&buffer[..header_len]);
+            if let Some(length) = content_length(&headers) {
+                if buffer.len() - body_start >= length {
+                    return Ok(buffer);
+                }
+            }
+        }
+    }
+}
+
+/// Split an `http://host:port/path` loopback URL into its authority and path.
+fn parse_target(url: &str) -> Result<(String, String), String> {
+    let rest = url.strip_prefix("http://").ok_or_else(|| {
+        format!("unsupported MCP server URL '{url}': only plain http:// loopback is supported")
+    })?;
+    let (authority, path) = match rest.find('/') {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() {
+        return Err(format!(
+            "invalid MCP server URL '{url}': the host is missing"
+        ));
+    }
+    Ok((authority.to_string(), path.to_string()))
+}
+
+/// Build the HTTP/1.1 POST for one JSON-RPC request line.
+fn build_http_request(host_port: &str, path: &str, token: &str, body: &str) -> String {
+    format!(
+        "POST {path} HTTP/1.1\r\n\
+         Host: {host_port}\r\n\
+         Authorization: Bearer {token}\r\n\
+         Content-Type: application/json\r\n\
+         Accept: application/json, text/event-stream\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\
+         \r\n\
+         {body}",
+        body.len()
+    )
+}
+
+/// Parse a raw HTTP response into its status code and body text.
+fn parse_http_response(response: &[u8]) -> Result<(u16, String), String> {
+    let (header_len, body_start) = header_boundary(response).ok_or_else(|| {
+        "the MCP server closed the connection before sending a complete response".to_string()
+    })?;
+    let headers = String::from_utf8_lossy(&response[..header_len]);
+    let status_line = headers.lines().next().unwrap_or_default().trim();
+    let parts: Vec<&str> = status_line.split_whitespace().collect();
+    if parts.len() < 2 || !parts[0].starts_with("HTTP/") {
+        return Err(format!(
+            "unexpected status line from the MCP server: '{status_line}'"
+        ));
+    }
+    let status: u16 = parts[1]
+        .parse()
+        .map_err(|_| format!("unexpected status line from the MCP server: '{status_line}'"))?;
+    let mut body = &response[body_start..];
+    if let Some(length) = content_length(&headers) {
+        if body.len() > length {
+            body = &body[..length];
+        }
+    }
+    Ok((status, String::from_utf8_lossy(body).into_owned()))
+}
+
+/// Locate the end of the header block: returns `(header_len, body_start)`.
+fn header_boundary(bytes: &[u8]) -> Option<(usize, usize)> {
+    find_bytes(bytes, b"\r\n\r\n")
+        .map(|index| (index, index + 4))
+        .or_else(|| find_bytes(bytes, b"\n\n").map(|index| (index, index + 2)))
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// The `Content-Length` header value, if the response declares one.
+fn content_length(headers: &str) -> Option<usize> {
+    headers.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            value.trim().parse().ok()
+        } else {
+            None
+        }
+    })
+}
+
+/// A single JSON-RPC error line for a request that could not be answered.
+fn error_line_for(request_line: &str, reason: &str) -> String {
+    let id = serde_json::from_str::<serde_json::Value>(request_line)
+        .ok()
+        .and_then(|value| value.get("id").cloned())
+        .filter(|id| id.is_string() || id.is_number())
+        .and_then(|id| serde_json::to_string(&id).ok())
+        .unwrap_or_else(|| "null".into());
+    let message = serde_json::to_string(reason).unwrap_or_else(|_| "\"MCP request failed\"".into());
+    format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{{\"code\":-32000,\"message\":{message}}}}}"
+    )
 }
 
 #[cfg(test)]
@@ -452,8 +709,14 @@ mod tests {
         )
         .unwrap();
         let error = store.import_backup(&path).unwrap_err();
-        assert!(error.contains("saved logins"), "error explains why: {error}");
-        assert!(error.contains("desktop app"), "error points to the desktop app: {error}");
+        assert!(
+            error.contains("saved logins"),
+            "error explains why: {error}"
+        );
+        assert!(
+            error.contains("desktop app"),
+            "error points to the desktop app: {error}"
+        );
         assert!(store.summarize().unwrap().is_empty());
     }
 
@@ -505,5 +768,233 @@ mod tests {
         assert!(current.join("nested").join("credentials.json").exists());
         assert!(!legacy.exists());
         assert!(!root.path().join(format!(".{IDENTIFIER}.adopting")).exists());
+    }
+
+    #[test]
+    fn parses_mcp_only_as_the_sole_argument() {
+        assert_eq!(parse(&args(&["--mcp"])).unwrap(), Some(Command::Mcp));
+        assert!(parse(&args(&["--mcp", "--list-sessions"])).is_err());
+        assert!(parse(&args(&["--export", "a.json", "--mcp"])).is_err());
+        assert!(parse(&args(&["--mcp", "extra"])).is_err());
+    }
+
+    #[test]
+    fn usage_lists_the_mcp_bridge_and_its_settings_hint() {
+        let text = usage();
+        assert!(text.contains("sungrazer-ssh --mcp"));
+        assert!(text.contains("stdio MCP bridge"));
+        assert!(text.contains("Settings → MCP Server"));
+        assert!(text.contains("--list-sessions"));
+        assert!(text.contains("--export FILE"));
+        assert!(text.contains("--import FILE"));
+    }
+
+    #[test]
+    fn parse_target_splits_loopback_urls_and_rejects_others() {
+        assert_eq!(
+            parse_target("http://127.0.0.1:47125/mcp").unwrap(),
+            ("127.0.0.1:47125".into(), "/mcp".into())
+        );
+        assert_eq!(
+            parse_target("http://127.0.0.1:47125").unwrap(),
+            ("127.0.0.1:47125".into(), "/".into())
+        );
+        assert!(parse_target("https://127.0.0.1:47125/mcp").is_err());
+        assert!(parse_target("http:///mcp").is_err());
+        assert!(parse_target("127.0.0.1:47125/mcp").is_err());
+    }
+
+    #[test]
+    fn build_http_request_writes_the_bridge_headers_and_body() {
+        let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}";
+        let request = build_http_request("127.0.0.1:47125", "/mcp", "tok-123", body);
+        assert!(request.starts_with("POST /mcp HTTP/1.1\r\n"));
+        assert!(request.contains("\r\nHost: 127.0.0.1:47125\r\n"));
+        assert!(request.contains("\r\nAuthorization: Bearer tok-123\r\n"));
+        assert!(request.contains("\r\nContent-Type: application/json\r\n"));
+        assert!(request.contains("\r\nAccept: application/json, text/event-stream\r\n"));
+        assert!(request.contains(&format!("\r\nContent-Length: {}\r\n", body.len())));
+        assert!(request.contains("\r\nConnection: close\r\n"));
+        assert!(request.ends_with(&format!("\r\n\r\n{body}")));
+    }
+
+    #[test]
+    fn parse_http_response_reads_status_and_content_length_body() {
+        let response = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}trailing";
+        let (status, body) = parse_http_response(response).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(body, "{}");
+
+        let (status, body) =
+            parse_http_response(b"HTTP/1.1 401 Unauthorized\r\n\n{\"error\":\"nope\"}").unwrap();
+        assert_eq!(status, 401);
+        assert_eq!(body, "{\"error\":\"nope\"}");
+
+        assert!(parse_http_response(b"HTTP/1.1 200 OK\r\n").is_err());
+        assert!(parse_http_response(b"not http\r\n\r\n{}").is_err());
+    }
+
+    #[test]
+    fn error_line_echoes_the_request_id_or_null() {
+        let line = error_line_for(
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}",
+            "HTTP 401 from the MCP server",
+        );
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["jsonrpc"], "2.0");
+        assert_eq!(value["id"], 7);
+        assert_eq!(value["error"]["code"], -32000);
+        assert_eq!(value["error"]["message"], "HTTP 401 from the MCP server");
+
+        let line = error_line_for(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"abc\",\"method\":\"ping\"}",
+            "could not reach the MCP server at http://127.0.0.1:1/mcp",
+        );
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["id"], "abc");
+
+        let line = error_line_for("not json", "HTTP 500 from the MCP server");
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert!(value["id"].is_null());
+
+        let line = error_line_for(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+            "HTTP 500 from the MCP server",
+        );
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert!(value["id"].is_null());
+    }
+
+    /// Run one line through the bridge against a one-shot listener that replies
+    /// with `response`. Returns the request bytes the server received and the
+    /// bridge's stdout text.
+    fn bridge_once(input_line: &str, token: &str, response: &str) -> (String, String) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let url = format!("http://{address}/mcp");
+        let response = response.to_string();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let received = read_http_message(&mut stream).unwrap();
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            String::from_utf8(received).unwrap()
+        });
+        let (host_port, path) = parse_target(&url).unwrap();
+        let input = format!("{input_line}\n");
+        let mut output = Vec::new();
+        bridge_stdio(
+            &host_port,
+            &path,
+            token,
+            &url,
+            input.as_bytes(),
+            &mut output,
+        )
+        .unwrap();
+        let received = server.join().unwrap();
+        (received, String::from_utf8(output).unwrap())
+    }
+
+    #[test]
+    fn bridge_forwards_a_line_and_returns_the_response_body() {
+        let request = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}";
+        let body = "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"tools\":[]}}";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let (received, output) = bridge_once(request, "secret-token", &response);
+        assert!(received.starts_with("POST /mcp HTTP/1.1\r\n"), "{received}");
+        assert!(received.contains("\r\nHost: 127.0.0.1:"), "{received}");
+        assert!(
+            received.contains("\r\nAuthorization: Bearer secret-token\r\n"),
+            "{received}"
+        );
+        assert!(
+            received.contains("\r\nContent-Type: application/json\r\n"),
+            "{received}"
+        );
+        assert!(
+            received.contains("\r\nAccept: application/json, text/event-stream\r\n"),
+            "{received}"
+        );
+        assert!(
+            received.contains(&format!("\r\nContent-Length: {}\r\n", request.len())),
+            "{received}"
+        );
+        assert!(received.contains("\r\nConnection: close\r\n"), "{received}");
+        assert!(
+            received.ends_with(&format!("\r\n\r\n{request}")),
+            "{received}"
+        );
+        assert_eq!(output, format!("{body}\n"));
+    }
+
+    #[test]
+    fn bridge_writes_nothing_for_a_202_notification() {
+        let request = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}";
+        let response = "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let (received, output) = bridge_once(request, "secret-token", response);
+        assert!(received.starts_with("POST /mcp HTTP/1.1\r\n"));
+        assert_eq!(output, "");
+    }
+
+    #[test]
+    fn bridge_writes_an_error_line_when_the_server_rejects_the_token() {
+        let request = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}";
+        let response =
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let (_, output) = bridge_once(request, "secret-token", response);
+        let line = output.trim_end_matches('\n');
+        assert!(!line.contains('\n'), "one error line: {output}");
+        assert!(
+            !line.contains("secret-token"),
+            "token is never echoed: {output}"
+        );
+        let value: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(value["jsonrpc"], "2.0");
+        assert_eq!(value["id"], 7);
+        assert_eq!(value["error"]["code"], -32000);
+        assert_eq!(value["error"]["message"], "HTTP 401 from the MCP server");
+    }
+
+    #[test]
+    fn bridge_skips_blank_lines_and_continues_after_a_transport_error() {
+        // The server accepts and closes without a reply, so the bridge reports
+        // one error line for the request and still reaches EOF.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            drop(stream);
+        });
+        let url = format!("http://{address}/mcp");
+        let (host_port, path) = parse_target(&url).unwrap();
+        let input = "\n   \n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n";
+        let mut output = Vec::new();
+        bridge_stdio(
+            &host_port,
+            &path,
+            "secret-token",
+            &url,
+            input.as_bytes(),
+            &mut output,
+        )
+        .unwrap();
+        server.join().unwrap();
+        let output = String::from_utf8(output).unwrap();
+        let lines: Vec<&str> = output.lines().collect();
+        assert_eq!(lines.len(), 1, "{output}");
+        let value: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(value["id"], 3);
+        assert_eq!(value["error"]["code"], -32000);
+        let message = value["error"]["message"].as_str().unwrap();
+        assert!(
+            message.starts_with("could not reach the MCP server at http://127.0.0.1:"),
+            "{message}"
+        );
+        assert!(!output.contains("secret-token"));
     }
 }

@@ -96,6 +96,7 @@
               </select>
             </label>
             <button class="button secondary" id="manage-sessions" type="button">Active sessions</button>
+            <button class="button secondary" id="agent-dock-toggle" type="button" aria-pressed="false" title="AI agent">AI agent</button>
             <button type="button" class="icon-button" id="terminal-find" title="Find in terminal (Ctrl+F)" aria-label="Find in terminal" data-icon="search"></button>
             <details id="tools-menu" class="tools-menu">
               <summary class="button secondary">Tools</summary>
@@ -134,6 +135,34 @@
             <button type="button" class="button secondary" id="welcome-add"><span data-icon="plus"></span>Add device</button>
           </div>
           <div class="session-panes" id="panes"></div>
+          <aside class="agent-dock" id="agent-dock" aria-label="AI agent" hidden>
+            <header class="agent-dock-header">
+              <div class="agent-dock-heading"><h2>AI agent</h2><span class="agent-dock-badge" id="agent-dock-badge" hidden></span></div>
+              <button type="button" class="icon-button" id="agent-dock-minimize" title="Close the AI agent" aria-label="Close the AI agent" data-icon="close"></button>
+            </header>
+            <div class="agent-dock-attachment">
+              <span class="agent-dock-chip" id="agent-dock-chip">No session attached</span>
+              <button type="button" class="button small secondary" id="agent-dock-attach">Attach to active tab</button>
+              <div class="agent-dock-identity-row">
+                <span class="agent-dock-identity" id="agent-dock-identity">Platform: unknown</span>
+                <select class="agent-dock-platform" id="agent-dock-platform" aria-label="Platform override" disabled>
+                  <option value="">Platform: auto</option>
+                  <option value="show-cli">Show-style CLI</option>
+                  <option value="display-cli">Display-style CLI</option>
+                  <option value="shell">Shell</option>
+                </select>
+              </div>
+            </div>
+            <p class="agent-dock-notice" id="agent-dock-notice" role="status" hidden></p>
+            <div class="agent-dock-messages" id="agent-dock-messages" role="log" aria-label="Agent conversation"></div>
+            <form class="agent-dock-form" id="agent-dock-form">
+              <textarea id="agent-dock-input" rows="3" placeholder="Ask about this session. Ctrl+Enter sends." aria-label="Message the AI agent"></textarea>
+              <div class="agent-dock-actions">
+                <button type="submit" class="button primary small" id="agent-dock-send">Send</button>
+                <button type="button" class="button secondary small" id="agent-dock-stop" hidden>Stop</button>
+              </div>
+            </form>
+          </aside>
         </section>
         <div class="button-bar" id="button-bar" hidden aria-label="Button bar"></div>
         <section class="command-panel" id="command-panel" hidden aria-label="Command window">
@@ -266,12 +295,23 @@
         </div></footer>
       </form>
     </dialog>
+    <dialog id="backup-agent-confirm" aria-labelledby="backup-agent-confirm-title">
+      <header class="dialog-header"><h2 id="backup-agent-confirm-title">Restore AI agent settings?</h2></header>
+      <div class="dialog-fields">
+        <p id="backup-agent-confirm-text"></p>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" id="skip-backup-agent">Skip AI agent settings</button>
+        <button type="button" class="button primary" id="confirm-backup-agent">Restore AI agent settings</button>
+      </div></footer>
+    </dialog>
     <dialog id="device-export-dialog" aria-labelledby="device-export-title">
       <form id="device-export-form">
         <header class="dialog-header"><h2 id="device-export-title">Export devices</h2></header>
         <div class="dialog-fields">
           <p id="device-export-summary"></p>
           <label class="checkbox-line"><input type="checkbox" id="device-export-credentials"> Include passwords and saved logins</label>
+          <label class="checkbox-line"><input type="checkbox" id="device-export-agent"> Include AI agent settings and API keys</label>
           <p class="hint">Adds the saved logins used by the exported devices and every login in the vault, including usernames and passwords. The backup is encrypted with the passphrase you enter here.</p>
           <div id="device-export-passphrase-fields" class="field-row" hidden>
             <label>Passphrase<input id="device-export-passphrase" type="password" autocomplete="new-password" minlength="8" maxlength="1024"></label>
@@ -809,7 +849,7 @@
                     <button type="button" class="button primary" id="sync-now">Sync now</button>
                     <button type="button" class="button secondary" id="sync-disconnect">Disconnect</button>
                   </div>
-                  <p class="settings-note">Devices, saved logins, and workspace settings stay on this computer after disconnecting; only syncing stops. The encrypted file at the sync location is left alone.</p>
+                  <p class="settings-note">Devices, saved logins, AI agent settings, and workspace settings stay on this computer after disconnecting; only syncing stops. The encrypted file at the sync location is left alone.</p>
                 </div>
 
                 <form id="sync-setup-form" class="dialog-fields sync-form">
@@ -881,13 +921,18 @@
                     <p class="settings-note">Passwords are end-to-end encrypted inside the sync file and written to each computer's operating system credential store. When creating a sync this decides whether saved logins travel with it. When joining, tick or untick this box to match the existing sync: that setting was fixed when the sync was created.</p>
                   </div>
 
+                  <div id="sync-field-include-agent" class="settings-field">
+                    <label class="settings-check"><input type="checkbox" id="sync-include-agent"> Sync AI agent settings and API keys</label>
+                    <p class="settings-note">Encrypted inside the sync file and written to each computer's credential store. Decided when the sync is created; joining requires the same choice.</p>
+                  </div>
+
                   <div id="sync-join-only-note" class="sync-field-group" hidden>
                     <div id="sync-field-join-passphrase" class="settings-field">
                       <label for="sync-join-passphrase" id="sync-join-passphrase-label">Sync passphrase</label>
                       <input id="sync-join-passphrase" type="password" autocomplete="off">
                     </div>
                     <label class="settings-check"><input type="checkbox" id="sync-use-recovery-code"> Use the recovery code instead</label>
-                    <p class="settings-note">Joining adopts the synced library and workspace settings; devices and settings that exist only on this computer are added, and a backup of the local library and settings is saved first. Saved-login syncing must match the existing sync: tick Sync saved logins and passwords above if it already shares them.</p>
+                    <p class="settings-note">Joining adopts the synced library and workspace settings; devices and settings that exist only on this computer are added, and a backup of the local library and settings is saved first. Saved-login and AI agent syncing must match the existing sync: tick Sync saved logins and passwords and Sync AI agent settings and API keys above to match it.</p>
                   </div>
 
                   <div class="inline-controls">
@@ -895,6 +940,93 @@
                   </div>
                   <p class="settings-note">The cloud-folder and WebDAV options are free and do the same encrypted sync. Sungrazer Sync costs $5/month only to cover the cost of running the relay server.</p>
                 </form>
+              </div>
+            </section>
+            <section class="settings-pane" id="settings-pane-agent" data-settings-pane="agent" aria-labelledby="settings-pane-agent-title">
+              <header class="settings-pane-header">
+                <h3 id="settings-pane-agent-title">AI Agent</h3>
+                <p class="settings-pane-hint">Configure model providers for the AI Agent, keep API keys in the OS credential store, and edit the instructions file (agent.md) that controls what it may do.</p>
+              </header>
+              <div class="settings-pane-body">
+                <p class="settings-note agent-egress-notice">Messages, the instructions file, and terminal output are sent to the configured endpoint when you use the AI Agent.</p>
+                <div class="agent-pending-policy" id="agent-pending-policy" hidden>
+                  <p class="agent-pending-policy-title">A synced agent.md policy is waiting for review. The AI Agent will not run until you confirm it.</p>
+                  <ul id="agent-pending-policy-changes" class="agent-pending-policy-changes"></ul>
+                  <div class="inline-controls">
+                    <button type="button" class="button small secondary" id="agent-discard-pending-policy">Discard</button>
+                    <button type="button" class="button small primary" id="agent-confirm-pending-policy">Confirm policy</button>
+                  </div>
+                </div>
+                <label class="settings-field">Provider
+                  <select id="agent-provider">
+                    <option value="openai">OpenAI</option>
+                    <option value="anthropic">Anthropic</option>
+                    <option value="openrouter">OpenRouter</option>
+                    <option value="opencode-go">OpenCode Go</option>
+                    <option value="__custom__">Custom provider…</option>
+                  </select>
+                </label>
+                <label class="settings-field" id="agent-name-field" data-agent-custom-field hidden>Name
+                  <input id="agent-provider-label" autocomplete="off" spellcheck="false" placeholder="My provider">
+                </label>
+                <label class="settings-field" id="agent-base-url-field" data-agent-custom-field hidden>Base URL
+                  <input id="agent-base-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://…">
+                </label>
+                <label class="settings-field">API key
+                  <input id="agent-api-key" type="password" autocomplete="new-password" spellcheck="false">
+                  <span class="settings-note">Kept in the OS credential store and never shown again after saving.</span>
+                </label>
+                <label class="settings-field">Model
+                  <input id="agent-model" list="agent-model-options" autocomplete="off" spellcheck="false">
+                  <datalist id="agent-model-options"></datalist>
+                </label>
+                <div class="inline-controls">
+                  <button type="button" class="button small secondary" id="agent-fetch-models">Fetch models</button>
+                  <button type="button" class="button small secondary" id="agent-test-provider">Test connection</button>
+                </div>
+                <div class="inline-controls">
+                  <button type="button" class="button small secondary" id="agent-clear-key" disabled>Clear key</button>
+                  <button type="button" class="button small secondary" id="agent-set-active-provider" disabled>Set active</button>
+                  <button type="button" class="button small secondary" id="agent-delete-provider" disabled>Delete</button>
+                  <button type="button" class="button primary" id="agent-save-provider">Save provider</button>
+                </div>
+                <p id="agent-provider-status" class="settings-note" role="status"></p>
+
+                <h4 class="agent-section-title">Instructions</h4>
+                <p class="settings-note">Instructions file: <code id="agent-instructions-path"></code></p>
+                <div class="inline-controls">
+                  <button type="button" class="button small secondary" id="agent-create-instructions">Create template</button>
+                  <button type="button" class="button small secondary" id="agent-open-instructions">Open file</button>
+                  <button type="button" class="button small secondary" id="agent-reload-instructions">Reload</button>
+                </div>
+                <label class="settings-field">Instructions file
+                  <textarea id="agent-instructions-text" rows="10" spellcheck="false" disabled></textarea>
+                </label>
+                <div class="inline-controls">
+                  <button type="button" class="button primary" id="agent-save-instructions" disabled>Save instructions</button>
+                </div>
+                <p id="agent-policy-status" class="settings-note" role="status"></p>
+              </div>
+            </section>
+            <section class="settings-pane" id="settings-pane-mcp" data-settings-pane="mcp" aria-labelledby="settings-pane-mcp-title">
+              <header class="settings-pane-header">
+                <h3 id="settings-pane-mcp-title">MCP Server</h3>
+                <p class="settings-pane-hint">Expose the agent's terminal tools to an external MCP client on this computer. The server listens on 127.0.0.1 only and requires its own bearer token.</p>
+              </header>
+              <div class="settings-pane-body">
+                <label class="settings-check"><input type="checkbox" id="mcp-enabled"> Expose an MCP server on this computer</label>
+                <label class="settings-field">Port
+                  <input id="mcp-port" type="number" min="1024" max="65535" step="1" inputmode="numeric">
+                </label>
+                <div class="inline-controls">
+                  <button type="button" class="button primary" id="mcp-save">Save MCP settings</button>
+                </div>
+                <p id="mcp-status" class="settings-note" role="status"></p>
+                <div class="inline-controls">
+                  <button type="button" class="button small secondary" id="mcp-copy-http">Copy HTTP client config</button>
+                  <button type="button" class="button small secondary" id="mcp-copy-stdio">Copy stdio client config</button>
+                  <button type="button" class="button small secondary" id="mcp-rotate">Regenerate token</button>
+                </div>
               </div>
             </section>
             <section class="settings-pane" id="settings-pane-transfer" data-settings-pane="transfer" aria-labelledby="settings-pane-transfer-title">
@@ -1185,7 +1317,7 @@
     <dialog id="sync-disconnect-dialog" aria-labelledby="sync-disconnect-title">
       <header class="dialog-header"><h2 id="sync-disconnect-title">Disconnect sync?</h2></header>
       <div class="dialog-fields">
-        <p>This computer stops syncing and its sync key is removed. Devices, saved logins, and workspace settings stay on this computer, and the encrypted file at the sync location is left alone.</p>
+        <p>This computer stops syncing and its sync key is removed. Devices, saved logins, AI agent settings, and workspace settings stay on this computer, and the encrypted file at the sync location is left alone.</p>
       </div>
       <footer class="dialog-footer"><div class="dialog-actions">
         <button type="button" class="button secondary" id="sync-disconnect-cancel">Cancel</button>

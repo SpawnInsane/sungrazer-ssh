@@ -414,7 +414,7 @@ fn persist(path: &Path, state: &WorkspaceState) -> Result<(), String> {
 // The pinned uuid dependency only enables v4/serde, so the deterministic v5
 // derivation is implemented locally rather than widening the dependency set.
 
-fn uuid_v5_oid(name: &str) -> Uuid {
+pub(crate) fn uuid_v5_oid(name: &str) -> Uuid {
     let namespace = Uuid::NAMESPACE_OID;
     let mut input = Vec::with_capacity(16 + name.len());
     input.extend_from_slice(namespace.as_bytes());

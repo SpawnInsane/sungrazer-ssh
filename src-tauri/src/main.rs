@@ -1,5 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// The agent core (policy, settings, transcript tap) is built ahead of the
+// Settings pane and agent dock that consume it.
+#[allow(dead_code)]
+mod agent;
+#[allow(dead_code)]
+mod agent_identity;
+#[allow(dead_code)]
+mod agent_policy;
+#[allow(dead_code)]
+mod agent_provider;
 mod askpass;
 mod cipher;
 mod cli;
@@ -8,8 +18,10 @@ mod command_actions;
 mod device_backup;
 mod diagnostics;
 mod exports;
+mod external_links;
 mod known_hosts;
 mod logging;
+mod mcp;
 mod platform;
 mod post_quantum;
 mod profiles;
@@ -26,6 +38,15 @@ mod vault;
 mod window_appearance;
 
 use tauri::{Manager, WindowEvent};
+
+/// Credential-store reads and writes from parallel test threads can race on
+/// some platforms (Windows returns stale or missing entries), so tests that
+/// touch the OS credential store take this lock for their whole run.
+#[cfg(test)]
+pub(crate) fn keyring_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn main() {
     if askpass::is_helper() {
@@ -58,8 +79,11 @@ fn main() {
             // library and saved logins under the old identifier.
             cli::adopt_legacy_library(&directory);
             app.manage(profiles::Profiles::new(directory.clone()));
+            app.manage(agent::AgentState::new(directory.clone()));
+            app.manage(mcp::McpManager::new(directory.clone()));
             app.manage(sync::SyncManager::new(directory.clone()));
             app.manage(vault::Vault::new(directory));
+            mcp::start_on_launch(app.handle().clone());
             // Poll the configured sync in the background so another computer's
             // edits arrive without opening Settings. The first tick waits a
             // little so startup stays quick.
@@ -97,6 +121,33 @@ fn main() {
             vault::list_credentials,
             vault::save_credential,
             vault::delete_credential,
+            agent::agent_status,
+            agent::agent_save_provider,
+            agent::agent_delete_provider,
+            agent::agent_set_active_provider,
+            agent::agent_clear_key,
+            agent::agent_test_provider,
+            agent::agent_fetch_models,
+            agent::agent_test_provider_draft,
+            agent::agent_fetch_models_draft,
+            agent::agent_read_instructions,
+            agent::agent_write_instructions,
+            agent::agent_create_instructions_template,
+            agent::agent_open_instructions,
+            agent::agent_chat,
+            agent::agent_cancel,
+            agent::agent_new_conversation,
+            agent::agent_approve,
+            agent::agent_device_identity,
+            agent::agent_set_platform_override,
+            agent::agent_confirm_pending_policy,
+            agent::agent_discard_pending_policy,
+            mcp::mcp_status,
+            mcp::mcp_update_config,
+            mcp::mcp_copy_config,
+            mcp::mcp_regenerate_token,
+            mcp::mcp_pending_approvals,
+            mcp::mcp_approve,
             sync::sync_status,
             sync::sync_setup,
             sync::sync_now,
@@ -108,6 +159,8 @@ fn main() {
             settings_export::import_settings_logins,
             device_backup::export_device_backup,
             device_backup::import_backup_credentials,
+            device_backup::preview_backup_agent,
+            device_backup::import_backup_agent,
             exports::save_text,
             exports::open_printable,
             clipboard::read_clipboard_text,
@@ -134,6 +187,7 @@ fn main() {
             updates::check_for_update,
             updates::open_release_page,
             updates::open_issue_page,
+            external_links::open_external_url,
             updates::install_update,
             updates::restart_app,
             window_appearance::set_window_appearance,
