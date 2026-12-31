@@ -80,9 +80,9 @@ Per-device key exchange policy is set under **SSH options → Key exchange**:
 | **Post-quantum preferred** | Places every post-quantum method the client offers first, with classical methods as fallback. |
 | **Post-quantum only** | Refuses to connect unless a post-quantum method is negotiated. |
 
-The installed OpenSSH client determines which methods are available. OpenSSH 9.9 and newer prefer `mlkem768x25519-sha256` (a hybrid of ML-KEM-768 with X25519) whenever the server supports it too. The Windows inbox client (9.5p2) supports no post-quantum methods; installing Win32-OpenSSH 9.9 or newer is required (`README:89-91`, `post_quantum.rs:198-202`).
+The installed OpenSSH client determines which methods are available. OpenSSH 9.9 and newer prefer `mlkem768x25519-sha256` (a hybrid of ML-KEM-768 with X25519) whenever the server supports it too. The Windows inbox client (9.5p2) supports no post-quantum methods; installing Win32-OpenSSH 9.9 or newer is required (`README:61-63`, `post_quantum.rs:198-202`).
 
-When a post-quantum hybrid key exchange is negotiated, the status bar badge turns **teal with a "PQ Safe"** line. Its tooltip reports the key exchange and host key algorithm separately; a host key proved with ML-DSA is marked as post-quantum in the tooltip (`README:521-526`).
+When a post-quantum hybrid key exchange is negotiated, the status bar badge turns **teal with a "PQ Safe"** line. Its tooltip reports the key exchange and host key algorithm separately; a host key proved with ML-DSA is marked as post-quantum in the tooltip (`README:285-288`).
 
 **What the app controls**: the per-device key exchange policy. **What the app does not control**: the actual cipher or key exchange negotiated — that is decided by the system OpenSSH client based on its own build and the server's offerings.
 
@@ -107,7 +107,7 @@ The diagnostic log (`logs/sungrazer.log`) redacts credential-shaped values befor
 
 ## Transcript temp-file lifecycle
 
-Printed transcripts are written to a **private file in the app's own cache directory**, not the system temporary directory. The page is removed about ten minutes after the viewer opens it. A page left from an earlier run is cleared the next time a transcript is printed. Transcripts can contain sensitive terminal output, so the private file and cleanup guard against lingering reads by other local accounts (`README:419-428`, SECURITY.md:29-30).
+Printed transcripts are written to a **private file in the app's own cache directory**, not the system temporary directory. The page is removed about ten minutes after the viewer opens it. A page left from an earlier run is cleared the next time a transcript is printed. Transcripts can contain sensitive terminal output, so the private file and cleanup guard against lingering reads by other local accounts (`README:256-258`, SECURITY.md:29-30).
 
 **What is NOT protected**: log files, terminal output (on unencrypted transports), and any data written to unencrypted sessions.
 
