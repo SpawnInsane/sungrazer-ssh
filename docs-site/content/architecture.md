@@ -59,6 +59,7 @@ Terminal output is captured in a background thread (`ssh-output`), chunked into 
 | `src/main.ts` / `src/workspace.ts` | Webview preferences in `localStorage` — `keys.settings` (`sungrazer-ssh-terminal-v1`), `keys.snapshots`, `keys.notes`, `keys.reopen`, `keys.defaults`, `keys.deviceLibrary`, `keys.sidebar`, `keys.appTheme`, `keys.appAccent`, `keys.ui`, `keys.keywords`, `keys.updates`, `keys.shortcuts`, `keys.customSchemes`, `keys.commands`, `keys.commandDock`, `keys.buttonBar`, `keys.commandHistory` |
 | `src/workspace-sync.ts` | Mirrors every syncable `localStorage` key to the backend `workspace-sync.json` store, hydrates before the UI reads settings, and applies remote workspace settings live; strips the local terminal `backgroundImage` and snapshot `credentialId` references and preserves each computer's local values on apply |
 | `src/desktop.ts` | Webview preferences in `localStorage`, `invoke` wrappers for `start_session`, `write_session`, `resize_session`, `close_session`, `set_session_logging` |
+| `src/mcp-settings.ts` | MCP Server settings section in the Settings rail (its own section immediately after AI Agent): enable checkbox, port (default 47125), Save MCP settings, status line, copy HTTP and stdio client config, regenerate token |
 
 ## Session spawn, output, and input
 

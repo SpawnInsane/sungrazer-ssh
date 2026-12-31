@@ -20,22 +20,17 @@ There is no raw shell, no file access, no session management, and no local actio
 
 ## Configure a provider
 
-Open **Settings → AI agent**. A provider profile holds a label, a profile type, a base URL, and a model:
+Open **Settings → AI Agent**. The **Provider** dropdown lists **OpenAI**, **Anthropic**, any custom providers you have saved by name, and a final **Custom provider…** option:
 
-| Profile type | Wire schema | Base URL |
-| --- | --- | --- |
-| **Chat completions** | chat-completions | Built-in default, editable |
-| **Messages** | messages | Built-in default, editable |
-| **Custom endpoint** | chat-completions | Operator supplied |
-
-- **Fetch models** queries the endpoint's model list into the model field when the profile type supports it. **Test connection** sends one minimal request and reports the result.
-- **Save provider** stores the profile in `agent.json` beside the other app config as non-secret metadata: profile id, label, protocol schema, base URL, and model.
-- **Set active** chooses the profile the agent uses. **Delete** removes a profile and its saved key.
+- **OpenAI** and **Anthropic** are the two built-in provider options. Choosing either hides the Name and Base URL fields because Sungrazer fills in the built-in default endpoint itself, so the **API key** field sits directly under the Provider dropdown, followed by the **Model** field.
+- **Custom provider…** reveals a **Name** field and a **Base URL** field, in that order, followed by the API key. **Save provider** stores the custom provider, and it then appears in the Provider dropdown by its name alongside OpenAI and Anthropic. The saved profile in `agent.json` beside the other app config is non-secret metadata only: profile id, label, protocol schema, base URL, and model.
+- **Fetch models** queries the endpoint's model list into the model field when the provider supports it. **Test connection** sends one minimal request and reports the result.
+- **Clear key**, **Set active**, **Delete**, and **Save provider** stay in the action row. **Set active** chooses the provider the agent uses. **Delete** removes a provider and its saved key.
 - The **API key** is written to the operating system credential store under the dedicated agent service and is write-only from the page: it is never shown again after saving and never appears in `agent.json`, logs, or error messages. It leaves the computer only through the encrypted sync or device backup you opt in to below. **Clear key** removes it. The Rust backend reads it from the credential store only when a request is being made, and the web view never contacts the provider.
 
 ## The instructions file
 
-The instructions file `agent.md` lives in the app config directory beside `agent.json`. **Settings → AI agent** shows its path and can create a template, open the file, reload it, and save edits. A missing or invalid file blocks the agent rather than falling back to a default; validation errors include the line number.
+The instructions file `agent.md` lives in the app config directory beside `agent.json`. **Settings → AI Agent** shows its path and can create a template, open the file, reload it, and save edits. A missing or invalid file blocks the agent rather than falling back to a default; validation errors include the line number.
 
 The file is a Markdown document with an optional YAML-style frontmatter block. The frontmatter is the **policy** parsed and enforced in Rust; the Markdown after the closing `---` is **guidance** for the model.
 
@@ -166,7 +161,7 @@ What travels is the provider profiles, the `agent.md` text, and the API keys; ea
 
 ### Pending policy review
 
-A synced `agent.md` policy block never arms itself. The policy block is the frontmatter — `version`, `autonomy`, `tools`, and the command lists. When an incoming policy block differs from the policy you approved on this computer, the synced file is stored as pending instead of being applied: the agent refuses to run, and **Settings → AI agent** shows a review banner listing the differences with **Confirm policy** and **Discard** buttons. Confirm policy adopts the incoming policy; Discard keeps the local approved policy. A change to the prose body with the same policy block applies normally. API keys pulled from sync are used only under the locally approved policy.
+A synced `agent.md` policy block never arms itself. The policy block is the frontmatter — `version`, `autonomy`, `tools`, and the command lists. When an incoming policy block differs from the policy you approved on this computer, the synced file is stored as pending instead of being applied: the agent refuses to run, and **Settings → AI Agent** shows a review banner listing the differences with **Confirm policy** and **Discard** buttons. Confirm policy adopts the incoming policy; Discard keeps the local approved policy. A change to the prose body with the same policy block applies normally. API keys pulled from sync are used only under the locally approved policy.
 
 ### Restoring a backup
 
@@ -178,7 +173,7 @@ Sungrazer SSH can optionally expose a loopback [Model Context Protocol](https://
 
 ### Enabling
 
-Open **Settings → AI agent → MCP server** and tick the checkbox, set the port (default `47125`), and select **Save MCP settings**. The status line shows the loopback URL `http://127.0.0.1:<port>/mcp` once the server is listening. **Copy HTTP client config** and **Copy stdio client config** put a ready client entry on the clipboard, and **Regenerate token** issues a new bearer token.
+Open **Settings → MCP Server** — a separate section in the Settings left rail, immediately after **AI Agent** — and tick the checkbox, set the port (default `47125`), and select **Save MCP settings**. The status line shows the loopback URL `http://127.0.0.1:<port>/mcp` once the server is listening. **Copy HTTP client config** and **Copy stdio client config** put a ready client entry on the clipboard, and **Regenerate token** issues a new bearer token.
 
 The random 64-hex token lives in the operating system credential store under the service `dev.sungrazer.ssh.mcp` (account `token`) and is never returned to the web view; the HTTP client snippet that contains it is assembled and copied to the clipboard from Rust.
 
@@ -220,7 +215,7 @@ Add the Sungrazer SSH MCP server to your own MCP configuration and connect to it
 2. Reload or restart your MCP connections so the server is picked up.
 3. Call the list_sessions tool and tell me which SSH sessions are visible.
 
-The Sungrazer SSH desktop app must be running on this computer with the MCP server enabled in Settings → AI agent → MCP server; do not change the app's settings. If the bridge exits with "The MCP server is not enabled", tell me to enable it in the app. Use only the four Sungrazer tools (list_sessions, read_terminal, device_identity, run_command) on session ids returned by list_sessions. run_command follows the app's agent.md policy; if a call needs operator approval, tell me to approve the card in the Sungrazer SSH agent dock instead of retrying. Never print or log bearer tokens.
+The Sungrazer SSH desktop app must be running on this computer with the MCP server enabled in Settings → MCP Server; do not change the app's settings. If the bridge exits with "The MCP server is not enabled", tell me to enable it in the app. Use only the four Sungrazer tools (list_sessions, read_terminal, device_identity, run_command) on session ids returned by list_sessions. run_command follows the app's agent.md policy; if a call needs operator approval, tell me to approve the card in the Sungrazer SSH agent dock instead of retrying. Never print or log bearer tokens.
 ```
 
 For a client that speaks HTTP, paste the entry you copied with **Copy HTTP client config** together with this prompt:
@@ -229,10 +224,10 @@ For a client that speaks HTTP, paste the entry you copied with **Copy HTTP clien
 Add the Sungrazer SSH MCP server entry below to your own MCP configuration, reload your MCP connections, then call list_sessions and tell me what you see.
 
 - The URL is a loopback address on this computer and the Authorization header is a local bearer token; keep both in your MCP configuration only and never print the token in chat or logs.
-- If the connection fails, tell me what is missing (the Sungrazer SSH app must be running with the MCP server enabled in Settings → AI agent → MCP server).
+- If the connection fails, tell me what is missing (the Sungrazer SSH app must be running with the MCP server enabled in Settings → MCP Server).
 - Sungrazer exposes only list_sessions, read_terminal, device_identity, and run_command; run_command follows the app's agent.md policy and may need me to approve a card in the Sungrazer SSH agent dock.
 
-<paste the HTTP entry copied from Settings → AI agent → MCP server>
+<paste the HTTP entry copied from Settings → MCP Server>
 ```
 
 Either way the agent should discover sessions with `list_sessions` and act only on the ids it returns; a call that needs approval waits in the agent dock for up to 120 seconds before it is denied.

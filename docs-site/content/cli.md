@@ -58,7 +58,7 @@ sungrazer-ssh --mcp
 
 `sungrazer-ssh --mcp` runs a headless Model Context Protocol stdio bridge. It reads the app's saved MCP configuration and the bearer token from the operating system credential store (service `dev.sungrazer.ssh.mcp`) and proxies newline-delimited JSON-RPC between standard input/output and the desktop app's loopback MCP server (`http://127.0.0.1:<port>/mcp`).
 
-The desktop app must be running with **Settings → AI agent → MCP server** enabled. If the app is not running or the MCP server is not enabled, the bridge exits with a clear error and a non-zero exit code. The bridge starts no server of its own and exposes no tools without the running app.
+The desktop app must be running with **Settings → MCP Server** enabled. If the app is not running or the MCP server is not enabled, the bridge exits with a clear error and a non-zero exit code. The bridge starts no server of its own and exposes no tools without the running app.
 
 Client entry for a stdio MCP client:
 

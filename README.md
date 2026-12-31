@@ -162,7 +162,7 @@ The workspace header carries a **gear** button, a **Tools** menu, and a **Find**
 button. The gear opens a Settings window with a scrollable list of sections and a
 search field pinned at the top of that list; the sections are Terminal,
 Keyboard shortcuts, Connection defaults, Command Dock, Keyword highlighting,
-Credential vault, Known hosts, Sync, AI agent, Import and export, Diagnostics, and Updates. Open it with the gear button or
+Credential vault, Known hosts, Sync, AI Agent, MCP Server, Import and export, Diagnostics, and Updates. Open it with the gear button or
 **Ctrl+,**; terminal settings apply immediately. **Tools** holds the actions that
 work on the current workspace: local shells, serial consoles, the command
 window, the byte inspector, the input composer, session logs, transcripts, and
@@ -771,7 +771,7 @@ straight to the operating system credential store and are never shown in the
 app or written to `agent.json`. Conversations and terminal transcripts never
 travel. A synced `agent.md` policy block never arms itself: when it differs
 from the policy approved on this computer it is held pending, the agent refuses
-to run, and **Settings → AI agent** shows a review banner with the differences
+to run, and **Settings → AI Agent** shows a review banner with the differences
 and **Confirm policy** and **Discard** buttons; a prose-body change with the
 same policy applies normally, and keys are used only under the locally
 approved policy.
@@ -783,16 +783,23 @@ transport checks.
 
 ## AI agent
 
-Open **Settings → AI agent** to configure an optional assistant that works
+Open **Settings → AI Agent** to configure an optional assistant that works
 alongside an open SSH session.
 
-- **Providers.** Add a provider profile with a label, profile type (**Chat
-  completions**, **Messages**, or **Custom endpoint**), base URL, and model.
-  **Fetch models** queries the endpoint's model list, **Test connection** sends
-  one minimal request, and **Set active** chooses the profile the agent uses.
-  The API key is saved to the operating system credential store under the
-  agent service, is write-only from the settings pane and is never shown again
-  after saving; **Clear key** removes it and **Delete** removes the profile.
+- **Providers.** Choose a provider from the **Provider** dropdown: **OpenAI**,
+  **Anthropic**, any saved custom providers by name, or the final **Custom
+  provider…** option. Choosing **OpenAI** or **Anthropic** hides the Name and
+  Base URL fields because Sungrazer fills in the built-in default endpoint
+  itself, so the **API key** sits directly under the Provider dropdown,
+  followed by **Model**. Choosing **Custom provider…** reveals **Name** and
+  **Base URL** in that order, followed by the API key; after **Save provider**
+  the custom provider appears in the dropdown by its name alongside OpenAI and
+  Anthropic. **Fetch models** queries the endpoint's model list, **Test
+  connection** sends one minimal request, and **Set active** chooses the
+  provider the agent uses. The API key is saved to the operating system
+  credential store under the agent service, is write-only from the settings
+  pane and is never shown again after saving; **Clear key** removes it and
+  **Delete** removes the provider.
 - **Instructions.** The instructions file `agent.md` lives in the app config
   directory beside `agent.json`. Create a template, open the file, or edit it
   in Settings and select **Save instructions**. Its frontmatter is a policy the
@@ -896,7 +903,7 @@ never appear in a plain backup.
 - **Pending policy review:** a synced `agent.md` policy block (version,
   autonomy, tools, command lists) never arms itself. When the incoming policy
   differs from the policy approved on this computer it is stored pending, the
-  agent refuses to run, and **Settings → AI agent** shows a review banner with
+  agent refuses to run, and **Settings → AI Agent** shows a review banner with
   the differences and **Confirm policy** / **Discard** buttons. A prose-body
   change with the same policy applies normally, and keys are used only under
   the locally approved policy.
@@ -913,9 +920,9 @@ never appear in a plain backup.
 
 An optional Model Context Protocol (MCP) server lets an external AI agent
 harness — any MCP client — use the app's terminal tools on the SSH sessions you
-have open. It is off by default. Enable it in **Settings → AI agent** under
-**MCP server**, set the port (default `47125`), and select **Save MCP
-settings**. The status line shows the loopback URL `http://127.0.0.1:<port>/mcp`;
+have open. It is off by default. Enable it in **Settings → MCP Server** — its own
+section in the Settings rail, immediately after **AI Agent** — set the
+port (default `47125`), and select **Save MCP settings**. The status line shows the loopback URL `http://127.0.0.1:<port>/mcp`;
 **Copy HTTP client config** and **Copy stdio client config** put a ready client
 entry on the clipboard, and **Regenerate token** issues a new bearer token. The
 server listens only on `127.0.0.1` and every request needs `Authorization:
@@ -949,7 +956,7 @@ MCP-capable agent (it uses the stdio bridge, so the client entry contains no
 secret):
 
 ```text
-Add the Sungrazer SSH MCP server to your own MCP configuration: use the entry {"mcpServers":{"sungrazer-ssh":{"command":"sungrazer-ssh","args":["--mcp"]}}}, reload your MCP connections, then call list_sessions and tell me which SSH sessions are visible. Sungrazer SSH must be running on this computer with the MCP server enabled in Settings → AI agent → MCP server; do not change the app's settings. Use only Sungrazer's four tools on session ids returned by list_sessions. run_command follows the app's agent.md policy; if a call needs approval, tell me to approve the card in the Sungrazer SSH agent dock. Never print or log bearer tokens.
+Add the Sungrazer SSH MCP server to your own MCP configuration: use the entry {"mcpServers":{"sungrazer-ssh":{"command":"sungrazer-ssh","args":["--mcp"]}}}, reload your MCP connections, then call list_sessions and tell me which SSH sessions are visible. Sungrazer SSH must be running on this computer with the MCP server enabled in Settings → MCP Server; do not change the app's settings. Use only Sungrazer's four tools on session ids returned by list_sessions. run_command follows the app's agent.md policy; if a call needs approval, tell me to approve the card in the Sungrazer SSH agent dock. Never print or log bearer tokens.
 ```
 
 For an HTTP-capable client, paste the entry copied with **Copy HTTP client
@@ -1043,7 +1050,7 @@ sungrazer-ssh --mcp
 
 Filters match a device name, folder, or `folder/name` and support `*` and `?`.
 The `--mcp` bridge requires the desktop app to be running with the MCP server
-enabled in **Settings → AI agent**; otherwise it exits with a clear error.
+enabled in **Settings → MCP Server**; otherwise it exits with a clear error.
 The command-line `--export` never includes passwords or local vault references;
 use the desktop export dialog to include saved logins protected by a passphrase.
 `--import` reads the devices from a version-1 backup and does not import saved
