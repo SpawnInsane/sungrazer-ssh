@@ -153,6 +153,14 @@ pub fn decrypt_secret(secret: &str, passphrase: &str) -> Result<Zeroizing<String
         return Err(bad_secret());
     }
     let text = std::str::from_utf8(value).map_err(|_| bad_secret())?;
+    // Scheme and supplied state only; never the passphrase or the decrypted value.
+    crate::diagnostics::debug(
+        "export",
+        format!(
+            "settings-export secret decrypted: scheme {prefix}, passphrase supplied: {}",
+            if passphrase.is_empty() { "no" } else { "yes" }
+        ),
+    );
     Ok(Zeroizing::new(text.to_owned()))
 }
 
@@ -197,6 +205,14 @@ pub async fn import_settings_logins(
     if logins.len() > 5000 {
         return Err("Import up to 5,000 saved logins at a time.".into());
     }
+    crate::diagnostics::debug(
+        "export",
+        format!(
+            "settings export login import start: {} login(s), passphrase supplied: {}",
+            logins.len(),
+            if passphrase.is_empty() { "no" } else { "yes" }
+        ),
+    );
     tauri::async_runtime::spawn_blocking(move || {
         let vault = app.state::<Vault>();
         let mut ids = Vec::with_capacity(logins.len());
@@ -254,6 +270,12 @@ pub async fn import_settings_logins(
                 Err(error) => return Err(error.into_message()),
             }
         }
+        crate::diagnostics::debug(
+            "export",
+            format!(
+                "settings export login import finished: {imported} imported, {locked} locked, {skipped} skipped"
+            ),
+        );
         Ok(LoginImport {
             ids,
             imported,

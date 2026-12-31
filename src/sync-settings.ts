@@ -15,6 +15,7 @@ export interface SyncFormValues {
   joinPassphrase: string;
   deviceName: string;
   includeCredentials: boolean;
+  includeAgent: boolean;
   useRecoveryCode: boolean;
 }
 
@@ -102,6 +103,7 @@ export function assembleSyncSetup(values: SyncFormValues): SyncSetup {
     passphrase: join ? values.joinPassphrase : values.passphrase,
     useRecoveryCode: join ? values.useRecoveryCode : false,
     includeCredentials: values.includeCredentials,
+    includeAgent: values.includeAgent,
     deviceName: values.deviceName.trim() || null,
   };
 }
@@ -116,6 +118,8 @@ export function syncStatusSummary(status: SyncStatus): string[] {
   if (status.deviceName) lines.push(`Device: ${status.deviceName}`);
   if (status.username) lines.push(`Username: ${status.username}`);
   lines.push(`Saved logins sync: ${status.includeCredentials ? "yes" : "no"}`);
+  lines.push(`AI agent sync: ${status.includeAgent ? "yes" : "no"}`);
+  lines.push("Workspace settings and data: synced");
   if (status.lastSyncAt) lines.push(`Last sync: ${status.lastSyncAt}${status.lastResult ? ` · ${status.lastResult}` : ""}`);
   else if (status.lastResult) lines.push(`Last result: ${status.lastResult}`);
   return lines;
@@ -163,6 +167,7 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
   const joinPassphraseLabel = get("sync-join-passphrase-label");
   const useRecoveryCheckbox = get<HTMLInputElement>("sync-use-recovery-code");
   const includeCredentials = get<HTMLInputElement>("sync-include-credentials");
+  const includeAgent = get<HTMLInputElement>("sync-include-agent");
   const browseFolderButton = get<HTMLButtonElement>("sync-browse-folder");
   const nowButton = get<HTMLButtonElement>("sync-now");
   const disconnectButton = get<HTMLButtonElement>("sync-disconnect");
@@ -213,9 +218,11 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
     for (const id of ["sync-field-join-passphrase", "sync-join-only-note"]) {
       get(id).hidden = create;
     }
-    // Saved-login sharing belongs to the sync itself, so the checkbox is shown
-    // in both modes: on join the operator must confirm the existing setting.
+    // Saved-login and AI agent sharing belong to the sync itself, so the
+    // checkboxes are shown in both modes: on join the operator must confirm the
+    // existing setting.
     get("sync-field-include-credentials").hidden = false;
+    get("sync-field-include-agent").hidden = false;
     joinPassphraseLabel.textContent = useRecoveryCheckbox.checked ? "Recovery code" : "Sync passphrase";
   }
 
@@ -234,6 +241,7 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
       joinPassphrase: joinPassphraseInput.value,
       deviceName: deviceNameInput.value,
       includeCredentials: includeCredentials.checked,
+      includeAgent: includeAgent.checked,
       useRecoveryCode: useRecoveryCheckbox.checked,
     };
   }

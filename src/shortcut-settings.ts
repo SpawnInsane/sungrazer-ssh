@@ -17,6 +17,7 @@ import {
   type ShortcutDefinition,
 } from "./shortcuts";
 import { keys } from "./workspace";
+import { noteWorkspaceSettingChanged } from "./workspace-sync";
 
 export interface ShortcutSettingsOptions {
   /** Called after every change so the key dispatcher can rebuild its index. */
@@ -61,6 +62,7 @@ export function bindShortcutSettings(options: ShortcutSettingsOptions = {}): Sho
     bindings = next;
     try {
       storage.setItem(keys.shortcuts, JSON.stringify(bindings));
+      noteWorkspaceSettingChanged();
       options.onChange?.(bindings);
     } catch {
       status.textContent = "Could not save shortcuts in local storage.";

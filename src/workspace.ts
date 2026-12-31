@@ -1,4 +1,4 @@
-import type { DeviceTerminalPreferences, EncryptedBackupCredentials, Endpoint, Profile, ProfileFields, SerialOptions, SessionKind, SshOptions, TerminalTheme } from "./desktop";
+import type { DeviceTerminalPreferences, EncryptedBackupAgent, EncryptedBackupCredentials, Endpoint, Profile, ProfileFields, SerialOptions, SessionKind, SshOptions, TerminalTheme } from "./desktop";
 import { parseSettingsExport } from "./settings-export";
 import type { DeviceImport } from "./settings-export";
 import type { ExportedAppearance } from "./appearance-export";
@@ -49,6 +49,8 @@ export interface TerminalSettings {
   backgroundFit?: string;
   /** Raster background image as a data URL. */
   backgroundImage?: string;
+  /** Parallel download connections for the File transfer pane, 1–8. Absent means 4. */
+  sftpDownloadWorkers?: number;
 }
 
 export interface SessionDescriptor {
@@ -82,6 +84,10 @@ export const keys = {
   updates: "sungrazer-ssh-updates-v1",
   shortcuts: "sungrazer-ssh-shortcuts-v1",
   customSchemes: "sungrazer-ssh-custom-schemes-v1",
+  commands: "sungrazer-ssh-commands-v1",
+  commandDock: "sungrazer-ssh-command-dock-v1",
+  buttonBar: "sungrazer-ssh-button-bar-v1",
+  commandHistory: "sungrazer-ssh-command-history-v1",
 };
 
 export function readStored<T>(key: string, initial: T): T {
@@ -359,6 +365,41 @@ function readBackupCredentials(value: unknown): EncryptedBackupCredentials | und
   };
 }
 
+function readBackupAgent(value: unknown): EncryptedBackupAgent | undefined {
+  if (value == null) return undefined;
+  if (typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid backup AI agent data.");
+  const data = value as Record<string, unknown>;
+  if (data.format !== "sungrazer-agent" || data.version !== 1) {
+    throw new Error("This backup uses unsupported AI agent encryption.");
+  }
+  const text = (key: string) => {
+    const field = data[key];
+    if (typeof field !== "string" || !field) throw new Error("Invalid backup AI agent data.");
+    return field;
+  };
+  const number = (key: string, min: number, max: number) => {
+    const field = data[key];
+    if (typeof field !== "number" || !Number.isInteger(field) || field < min || field > max) {
+      throw new Error("Invalid backup AI agent data.");
+    }
+    return field;
+  };
+  return {
+    format: "sungrazer-agent",
+    version: 1,
+    kdf: text("kdf"),
+    rounds: number("rounds", 1, 64),
+    salt: text("salt"),
+    iv: text("iv"),
+    cipher: text("cipher"),
+    mac: text("mac"),
+    data: text("data"),
+    tag: text("tag"),
+    exportId: text("exportId"),
+    count: number("count", 0, 5000),
+  };
+}
+
 export function parseDevices(text: string, filename: string): DeviceImport {
   const content = text.replace(/^\uFEFF/, "");
   if (filename.toLowerCase().endsWith(".xml")) return parseSettingsExport(content);
@@ -367,8 +408,8 @@ export function parseDevices(text: string, filename: string): DeviceImport {
     const backup: unknown = JSON.parse(content);
     if (typeof backup !== "object" || backup === null || !("devices" in backup)
       || !Array.isArray(backup.devices) || !("version" in backup)
-      || (backup.version !== 1 && backup.version !== 2)) {
-      throw new Error("Choose a Sungrazer SSH device backup with version 1 or 2.");
+      || (backup.version !== 1 && backup.version !== 2 && backup.version !== 3)) {
+      throw new Error("Choose a Sungrazer SSH device backup with version 1, 2 or 3.");
     }
     const raw = backup.devices;
     const devices = raw.map(readBackupDevice);
@@ -376,11 +417,13 @@ export function parseDevices(text: string, filename: string): DeviceImport {
     const appearance = record.appearance === undefined ? undefined : parseExportedAppearance(record.appearance);
     if (backup.version === 1) return { ...plain(devices), ...(appearance ? { appearance } : {}) };
     const credentials = readBackupCredentials(record.credentials);
+    const agent = backup.version === 3 ? readBackupAgent(record.agent) : undefined;
     return {
       devices,
       logins: [],
       bindings: raw.map(readBackupCredentialBinding),
       ...(credentials ? { backupCredentials: credentials } : {}),
+      ...(agent ? { backupAgent: agent } : {}),
       ...(appearance ? { appearance } : {}),
     };
   }

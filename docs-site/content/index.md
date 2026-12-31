@@ -28,6 +28,10 @@ It is built with [Tauri 2](https://v2.tauri.app/), a Rust backend, and an [xterm
     <strong>Security model</strong>
     <span>Credential vault, export encryption, host keys, post-quantum key exchange, signed updates.</span>
   </a>
+  <a class="doc-card" href="agent">
+    <strong>AI agent</strong>
+    <span>Provider profiles (OpenAI, Anthropic, OpenRouter, OpenCode Go, or custom), the agent.md policy and instructions file, device identification, autonomy modes, approval cards, the agent dock, and the optional loopback MCP server with client setup prompts.</span>
+  </a>
   <a class="doc-card" href="architecture">
     <strong>Architecture</strong>
     <span>How the frontend, Rust backend, IPC surface, and on-disk data fit together.</span>
@@ -50,9 +54,11 @@ It is built with [Tauri 2](https://v2.tauri.app/), a Rust backend, and an [xterm
 | --- | --- |
 | Platforms | Windows x64, macOS universal, Linux x64 |
 | Transports | SSH, SFTP, Telnet, raw TCP, serial consoles, local shells |
+| File transfer | Browse remote folders, queue uploads and downloads with progress, resume and retry, and edit remote files with a diff and checksum-verified save-back from the File transfer pane |
 | Encryption | Whatever your OpenSSH client negotiates; post-quantum hybrids (`mlkem768x25519-sha256`) can be preferred or required per device |
 | Credentials | Operating system credential store via `SSH_ASKPASS` (Keychain, Credential Manager, Secret Service) |
-| Backups | JSON, redacted by default; optional passphrase-encrypted saved logins |
+| Backups | JSON, redacted by default; optional passphrase-encrypted saved logins and AI agent settings |
+| Sync | End-to-end encrypted devices, saved logins, workspace settings, and optionally AI agent settings via cloud folder, WebDAV, or Sungrazer Sync |
 | Updates | Signed in-place updates verified against a key built into the app |
 | Stack | Tauri 2, Rust, TypeScript, xterm.js, OpenSSH client |
 | License | MPL-2.0 — see [TRADEMARK.md](https://github.com/SpawnInsane/sungrazer-ssh/blob/main/TRADEMARK.md) for the name and logo |

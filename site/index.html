@@ -4,12 +4,12 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Sungrazer SSH — Every device on your network, one calm window</title>
-    <meta name="description" content="Sungrazer SSH is a desktop workspace for routers, switches, firewalls, and other hosts. SSH, SFTP, Telnet, raw TCP, and serial consoles with post-quantum key exchange, a live security badge, and end-to-end encrypted sync across computers.">
+    <meta name="description" content="Sungrazer SSH is a desktop workspace for routers, switches, firewalls, and other hosts. SSH, visual SFTP file transfer, Telnet, raw TCP, and serial consoles with post-quantum key exchange, a live security badge, and end-to-end encrypted sync across computers.">
     <meta name="theme-color" content="#070c14">
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="Sungrazer SSH">
     <meta property="og:title" content="Sungrazer SSH — Every device on your network, one calm window">
-    <meta property="og:description" content="A desktop SSH workspace for real networks: device library, many sessions at once, broadcast commands, post-quantum key exchange, and a live security badge.">
+    <meta property="og:description" content="A desktop SSH workspace for real networks: device library, many sessions at once, broadcast commands, visual SFTP file transfer, post-quantum key exchange, and a live security badge.">
     <meta property="og:url" content="https://sungrazer.dev/">
     <meta property="og:image" content="https://sungrazer.dev/assets/media/hero.png">
     <meta name="twitter:card" content="summary_large_image">
@@ -74,7 +74,7 @@
               <li>macOS universal</li>
               <li>Linux x64</li>
             </ul>
-            <p class="hero-meta" data-reveal style="--d: 300ms">Open source under MPL-2.0 · Signed in-place updates · Post-quantum ready</p>
+            <p class="hero-meta" data-reveal style="--d: 300ms">Open source under MPL-2.0 · Signed in-place updates · Post-quantum ready · AI agent &amp; MCP server · Visual SFTP transfer</p>
           </div>
 
           <div class="hero-visual" data-reveal style="--d: 160ms">
@@ -99,7 +99,7 @@
                 <span class="frame-lights"><i></i><i></i><i></i></span>
                 <span class="frame-title">Sungrazer SSH — Workspace</span>
               </div>
-              <img src="assets/media/hero.png" width="1440" height="900" alt="The Sungrazer SSH workspace: a device library sidebar with folders on the left, a live SSH session to a lab switch on the right, and a teal PQ Safe security badge in the status bar" fetchpriority="high">
+              <img src="assets/media/hero.png" width="1440" height="900" alt="The Sungrazer SSH workspace: a device library sidebar with folders on the left, a live SSH session to a lab switch on the right, an AI agent button in the workspace header, a Commands and Files rail on the right edge, and a teal PQ Safe security badge in the status bar" fetchpriority="high">
             </figure>
             <div class="pq-chip" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
@@ -112,8 +112,8 @@
 
       <div class="ticker" aria-hidden="true">
         <div class="ticker-track">
-          <span>SSH</span><i>◆</i><span>SFTP</span><i>◆</i><span>Telnet</span><i>◆</i><span>Raw TCP</span><i>◆</i><span>Serial consoles</span><i>◆</i><span>ML-KEM-768 hybrid</span><i>◆</i><span>Jump hosts</span><i>◆</i><span>Port forwards</span><i>◆</i><span>10 terminal emulations</span><i>◆</i><span>Expect / send automation</span><i>◆</i><span>Workspace snapshots</span><i>◆</i>
-          <span>SSH</span><i>◆</i><span>SFTP</span><i>◆</i><span>Telnet</span><i>◆</i><span>Raw TCP</span><i>◆</i><span>Serial consoles</span><i>◆</i><span>ML-KEM-768 hybrid</span><i>◆</i><span>Jump hosts</span><i>◆</i><span>Port forwards</span><i>◆</i><span>10 terminal emulations</span><i>◆</i><span>Expect / send automation</span><i>◆</i><span>Workspace snapshots</span><i>◆</i>
+          <span>SSH</span><i>◆</i><span>SFTP</span><i>◆</i><span>File transfer</span><i>◆</i><span>Telnet</span><i>◆</i><span>Raw TCP</span><i>◆</i><span>Serial consoles</span><i>◆</i><span>ML-KEM-768 hybrid</span><i>◆</i><span>Jump hosts</span><i>◆</i><span>Port forwards</span><i>◆</i><span>10 terminal emulations</span><i>◆</i><span>Expect / send automation</span><i>◆</i><span>Workspace snapshots</span><i>◆</i><span>AI agent</span><i>◆</i><span>MCP server</span><i>◆</i>
+          <span>SSH</span><i>◆</i><span>SFTP</span><i>◆</i><span>File transfer</span><i>◆</i><span>Telnet</span><i>◆</i><span>Raw TCP</span><i>◆</i><span>Serial consoles</span><i>◆</i><span>ML-KEM-768 hybrid</span><i>◆</i><span>Jump hosts</span><i>◆</i><span>Port forwards</span><i>◆</i><span>10 terminal emulations</span><i>◆</i><span>Expect / send automation</span><i>◆</i><span>Workspace snapshots</span><i>◆</i><span>AI agent</span><i>◆</i><span>MCP server</span><i>◆</i>
         </div>
       </div>
 
@@ -167,6 +167,67 @@
             <p class="card-foot">Needs OpenSSH 9.9+ on your system — the editor disables the options when the installed client supports none.</p>
           </article>
 
+          <article class="card card-agent" data-reveal>
+            <div class="card-copy">
+              <p class="card-kicker">AI agent &amp; MCP server</p>
+              <h3>Ask the terminal. Keep the rules in a file.</h3>
+              <p>Attach the built-in agent to any open SSH session and ask about the device or the output on screen. Your <code>agent.md</code> policy decides what it may do — read-only, confirm every change, or allow-listed commands — and anything that needs your say pauses on an approval card first.</p>
+              <ul class="tick-list">
+                <li>Approval cards: Run once, Allow for this run, or Deny</li>
+                <li>Detects the platform from the SSH banner, the prompt, or one policy-checked probe</li>
+                <li>Optional loopback MCP server with its own bearer token lets an external agent harness use the same tools</li>
+                <li>Keys in the OS vault, conversations in memory, sync and backups opt-in</li>
+              </ul>
+            </div>
+            <div class="agent-demo" aria-hidden="true">
+              <div class="ad-head">Agent dock · core-sw-01</div>
+              <div class="ad-chips">
+                <span class="ad-chip">autonomy <b>confirm</b></span>
+                <span class="ad-chip">show-style CLI</span>
+                <span class="ad-chip ad-chip-mcp">MCP · loopback</span>
+              </div>
+              <div class="ad-bubble ad-bubble-user">What changed on the uplink?</div>
+              <div class="ad-bubble">Reading the last 120 lines of terminal output…</div>
+              <div class="ad-approval">
+                <span class="ad-approval-title">Approval required</span>
+                <code>show interfaces status</code>
+                <div class="ad-actions"><span class="ad-run">Run once</span><span>Allow for this run</span><span>Deny</span></div>
+              </div>
+            </div>
+          </article>
+
+          <article class="card card-filetransfer" data-reveal style="--d: 60ms">
+            <div class="card-copy">
+              <p class="card-kicker">Visual SFTP file transfer</p>
+              <h3>Browse the server. Queue the files. Stay in the session.</h3>
+              <p>Open the <strong>File transfer</strong> pane from the <strong>Files</strong> rail or <strong>Tools</strong> and work beside the terminal — no separate SFTP client. It follows the active SSH or SFTP session, searches folders recursively, and moves files through a real queue.</p>
+              <ul class="tick-list">
+                <li>Multi-select downloads with Shift-click or Alt-click and bounded recursive search</li>
+                <li>Downloads of 1 MB and larger split across 1–8 connections (default 4), resumable after cancel</li>
+                <li>Progress, cancel, retry, overwrite prompts, and SHA-256 checksums on completion</li>
+                <li>Remote edit with a local diff and checksum-verified <strong>Save back</strong></li>
+              </ul>
+            </div>
+            <div class="ft-demo" aria-hidden="true">
+              <div class="ftd-head"><span>File transfer</span><em>core-sw-01 · /home/operator/configs</em></div>
+              <div class="ftd-search"><span>edge</span><em>2 matches</em></div>
+              <div class="ftd-select"><span>2 files selected</span><span class="ftd-cta">Download selected (2)</span><span class="ftd-ghost">Clear</span></div>
+              <div class="ftd-file is-selected"><span>edge-fw-01.cfg<small>backups/2026-11-30</small></span><em>5.9 KB</em></div>
+              <div class="ftd-file is-selected"><span>edge-fw-01.cfg<small>configs</small></span><em>6 KB</em></div>
+              <div class="ftd-queue">
+                <div class="ftd-qhead">Transfers</div>
+                <div class="ftd-qrow"><span>Download · edge-fw-01.cfg</span><b>Done</b></div>
+                <div class="ftd-check">SHA-256 3fa9c1d84b7e</div>
+                <div class="ftd-qrow"><span>Upload · lab-rtr-01.cfg</span><b>61%</b></div>
+                <div class="ftd-track"><i></i></div>
+              </div>
+              <div class="ftd-edit">
+                <div class="ftd-edit-head"><span>Open remote file · edge-fw-01.cfg</span><b>Local changes</b></div>
+                <div class="ftd-actions"><span class="ftd-ghost">Diff</span><span class="ftd-cta">Save back</span><span class="ftd-ghost">Discard</span></div>
+              </div>
+            </div>
+          </article>
+
           <article class="card card-vault" data-reveal>
             <p class="card-kicker">Credentials</p>
             <h3>Passwords live in the OS vault. Not in a spreadsheet.</h3>
@@ -183,7 +244,7 @@
             <div class="card-copy">
               <p class="card-kicker">Command window &amp; button bar</p>
               <h3>One command. Every session.</h3>
-              <p>Send typed text or a saved command to the active session, the visible sessions, or every open session — with a local history of what was sent and a target preview before it goes.</p>
+              <p>Send typed text or a saved command to the active session, the visible sessions, or every open session — with a history of what was sent and a target preview before it goes.</p>
               <ul class="tick-list">
                 <li>Saved commands in the Command Dock with JSON backup and import</li>
                 <li>Reusable buttons that send text to a chosen scope</li>
@@ -258,6 +319,7 @@
           <div class="showcase-tabs" role="tablist" aria-label="Feature showcase">
             <button type="button" role="tab" id="tab-library" aria-controls="panel-library" aria-selected="true" data-tab="library">Device library</button>
             <button type="button" role="tab" id="tab-workspaces" aria-controls="panel-workspaces" aria-selected="false" data-tab="workspaces" tabindex="-1">Workspaces</button>
+            <button type="button" role="tab" id="tab-transfer" aria-controls="panel-transfer" aria-selected="false" data-tab="transfer" tabindex="-1">File transfer</button>
             <button type="button" role="tab" id="tab-commands" aria-controls="panel-commands" aria-selected="false" data-tab="commands" tabindex="-1">Command Dock</button>
             <button type="button" role="tab" id="tab-badge" aria-controls="panel-badge" aria-selected="false" data-tab="badge" tabindex="-1">Security badge</button>
             <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" data-tab="settings" tabindex="-1">Settings</button>
@@ -301,6 +363,24 @@
               </figure>
             </section>
 
+            <section class="showcase-panel" id="panel-transfer" role="tabpanel" aria-labelledby="tab-transfer" data-panel="transfer" hidden>
+              <div class="panel-copy">
+                <h3>SFTP that lives beside the terminal</h3>
+                <p>Open the File transfer pane from <strong>Tools → File transfer</strong> or the <strong>Files</strong> rail on the right edge. It follows the active SSH or SFTP session: browse remote folders, search recursively, select several files, and move them through a queue with progress, retries, and checksums.</p>
+                <ul class="tick-list">
+                  <li>Select several files with Shift-click or Alt-click and <strong>Download selected</strong></li>
+                  <li>Segmented downloads across 1–8 connections (default 4), resumable after cancel</li>
+                  <li>Remote edit with local diff and checksum-verified <strong>Save back</strong></li>
+                </ul>
+              </div>
+              <figure class="panel-shot panel-shot-rail">
+                <button class="zoom-shot zoom-shot-rail" type="button" aria-label="Open larger view of the File transfer screenshot">
+                  <img src="assets/media/file-transfer.png" width="760" height="1800" loading="lazy" alt="The File transfer pane with two selected files, Download selected (2), a completed download with SHA-256 checksum, an upload at 61 percent, and an open remote file with local changes ready to save back">
+                </button>
+                <figcaption>File transfer: recursive search, multi-select, queue progress, and remote-edit save-back.</figcaption>
+              </figure>
+            </section>
+
             <section class="showcase-panel" id="panel-commands" role="tabpanel" aria-labelledby="tab-commands" data-panel="commands" hidden>
               <div class="panel-copy">
                 <h3>Commands, one click away</h3>
@@ -340,7 +420,7 @@
             <section class="showcase-panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" data-panel="settings" hidden>
               <div class="panel-copy">
                 <h3>Every option, searchable</h3>
-                <p>A Settings window with a pinned search field covers terminal appearance, keyboard shortcuts, key exchange, Command Dock, keyword highlighting, credential vault, known hosts, imports and exports, diagnostics, and updates.</p>
+                <p>A Settings window with a pinned search field covers terminal appearance, keyboard shortcuts, key exchange, AI Agent, MCP server, File transfer, Command Dock, keyword highlighting, credential vault, known hosts, imports and exports, diagnostics, and updates.</p>
                 <ul class="tick-list">
                   <li>Remap every command with chord capture and conflict handoff</li>
                   <li>Keyword sets with colour, bold, reverse, underline, blink, regex</li>
@@ -430,7 +510,7 @@
         <div class="section-head" data-reveal>
           <p class="eyebrow"><span class="eyebrow-num">04</span> Sync &amp; pricing</p>
           <h2>One device library.<br><span class="sun-text">Every computer you use.</span></h2>
-          <p class="section-note">Settings &rarr; Sync keeps your device library — and, if you choose, your saved logins — encrypted on your computer and in step across computers. Pick the transport that fits: two are free, and the hosted relay is priced only to cover what it costs to run.</p>
+          <p class="section-note">Settings &rarr; Sync keeps your device library, your saved logins (if you choose), and all workspace settings and data &mdash; encrypted on your computer and in step across computers. Pick the transport that fits: two are free, and the hosted relay is priced only to cover what it costs to run.</p>
         </div>
 
         <div class="sync-tiers">
@@ -440,7 +520,7 @@
             <p>Point Sync at a folder inside the cloud drive you already use — Dropbox, iCloud Drive, OneDrive, Google Drive, or Nextcloud. Sungrazer writes one end-to-end encrypted file there and your existing cloud client copies it between computers.</p>
             <ul class="sync-features">
               <li>No Sungrazer account or subscription</li>
-              <li>Same encrypted document as every transport</li>
+              <li>Same encrypted document with devices, logins, and workspace settings</li>
               <li>Works with any folder your cloud client syncs</li>
             </ul>
             <p class="sync-price"><strong>$0</strong><span>use your own cloud drive</span></p>
@@ -463,7 +543,7 @@
           <article class="sync-card sync-card-paid" data-reveal style="--d: 160ms">
             <p class="card-kicker">Hosted relay</p>
             <h3>Sungrazer Sync</h3>
-            <p>A hosted relay at <code>sync.sungrazer.dev</code> for when you would rather not set up a folder or a server. We store one encrypted file and your subscription status — never your devices, logins, or passphrase.</p>
+            <p>A hosted relay at <code>sync.sungrazer.dev</code> for when you would rather not set up a folder or a server. We store one encrypted file and your subscription status — never your devices, logins, workspace settings, or passphrase.</p>
             <ul class="sync-features">
               <li>Encrypted on your computer before upload</li>
               <li>Use one account key on every computer</li>
@@ -549,12 +629,13 @@
           <div class="docs-lead">
             <p class="eyebrow"><span class="eyebrow-num">07</span> Documentation</p>
             <h2>Go deeper at <span class="mono-accent">docs.sungrazer.dev</span></h2>
-            <p class="section-note">A full manual and an internals reference — written for people who operate networks and for AI agents that need to understand the app.</p>
+            <p class="section-note">A full manual, an internals reference, and a step-by-step AI agent guide — written for people who operate networks and for AI agents that need to understand the app.</p>
             <a class="btn btn-primary" href="https://docs.sungrazer.dev/">Open the docs <span class="ext" aria-hidden="true">↗</span></a>
           </div>
           <ul class="docs-links">
             <li><a href="https://docs.sungrazer.dev/getting-started"><strong>Getting started</strong><span>Install, requirements, first connection</span></a></li>
             <li><a href="https://docs.sungrazer.dev/security"><strong>Security model</strong><span>Vault, exports, host keys, PQ, updates</span></a></li>
+            <li><a href="https://docs.sungrazer.dev/agent"><strong>AI agent &amp; MCP server</strong><span>Policy, approvals, platform detection, client setup prompts</span></a></li>
             <li><a href="https://docs.sungrazer.dev/architecture"><strong>Architecture</strong><span>Tauri, Rust backend, data layout</span></a></li>
             <li><a href="https://docs.sungrazer.dev/ai-agents"><strong>Guide for AI agents</strong><span>Invariants, commands, machine-readable index</span></a></li>
           </ul>
@@ -590,6 +671,7 @@
           <a href="https://docs.sungrazer.dev/getting-started">Getting started</a>
           <a href="https://docs.sungrazer.dev/sync">Sync across computers</a>
           <a href="https://docs.sungrazer.dev/changelog">Changelog</a>
+          <a href="https://docs.sungrazer.dev/agent">AI agent &amp; MCP server</a>
           <a href="https://docs.sungrazer.dev/architecture">Architecture</a>
           <a href="https://docs.sungrazer.dev/ai-agents">For AI agents</a>
         </nav>

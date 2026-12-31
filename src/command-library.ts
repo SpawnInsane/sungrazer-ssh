@@ -7,6 +7,8 @@ import {
   type CommandFunction,
   type CredentialFieldChoice,
 } from "./command-functions";
+import { keys } from "./workspace";
+import { noteWorkspaceSettingChanged } from "./workspace-sync";
 
 export type CommandColor = "red" | "orange" | "yellow" | "green" | "teal" | "blue" | "purple" | "pink";
 
@@ -69,8 +71,8 @@ export type SendSegment =
   | { type: "pause"; ms: number }
   | { type: "clipboard" };
 
-export const COMMAND_STORAGE_KEY = "sungrazer-ssh-commands-v1";
-export const COMMAND_STATE_KEY = "sungrazer-ssh-command-dock-v1";
+export const COMMAND_STORAGE_KEY = keys.commands;
+export const COMMAND_STATE_KEY = keys.commandDock;
 export const MAX_COMMANDS = 1000;
 
 const MAX_NAME = 80;
@@ -205,6 +207,7 @@ export function readCommands(): SavedCommand[] {
 export function writeCommands(commands: SavedCommand[]): void {
   // Quota and storage errors are left for the caller to surface.
   localStorage.setItem(COMMAND_STORAGE_KEY, JSON.stringify(commands));
+  noteWorkspaceSettingChanged();
 }
 
 export function parseCommandState(value: unknown): CommandDockState {
@@ -239,6 +242,7 @@ export function readCommandState(): CommandDockState {
 
 export function writeCommandState(state: CommandDockState): void {
   localStorage.setItem(COMMAND_STATE_KEY, JSON.stringify(state));
+  noteWorkspaceSettingChanged();
 }
 
 function withAncestors(paths: Iterable<string>, target: Set<string>): void {

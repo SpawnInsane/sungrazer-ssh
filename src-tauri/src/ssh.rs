@@ -11,13 +11,14 @@ use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, nativ
 use serde::{Deserialize, Serialize};
 use serial2::{CharSize, FlowControl, Parity, SerialPort, Settings, StopBits};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{Read, Write},
     net::{Ipv6Addr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
     path::Path,
     sync::{
-        Arc, Mutex, mpsc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -105,7 +106,9 @@ impl LogonActions {
         }
         for step in &self.expect_send {
             if step.expect.trim().is_empty() || step.expect.chars().count() > 200 {
-                return Err("Every logon step needs an expect string of up to 200 characters.".into());
+                return Err(
+                    "Every logon step needs an expect string of up to 200 characters.".into(),
+                );
             }
             if step.send.chars().count() > 4000
                 || step
@@ -263,7 +266,9 @@ impl TerminalPreferences {
         if self.font_family.as_ref().is_some_and(|family| {
             family.chars().count() > 120 || family.chars().any(char::is_control)
         }) {
-            return Err("Use a font family of at most 120 characters without control characters.".into());
+            return Err(
+                "Use a font family of at most 120 characters without control characters.".into(),
+            );
         }
         terminal_size(self.columns.unwrap_or(80), self.rows.unwrap_or(24))?;
         Ok(())
@@ -439,70 +444,19 @@ impl Endpoint {
         legacy_host_keys: bool,
         kex: Option<&str>,
     ) -> CommandBuilder {
-        let (program, port_flag) = match kind {
-            SessionKind::Ssh => (executable("ssh"), "-p"),
-            SessionKind::Sftp => (executable("sftp"), "-P"),
-            SessionKind::Local | SessionKind::Telnet | SessionKind::Raw => {
-                unreachable!("this session kind does not use OpenSSH")
-            }
-        };
-        let mut command = CommandBuilder::new(program);
-        if matches!(kind, SessionKind::Ssh) {
-            command.arg("-tt");
+        if matches!(
+            kind,
+            SessionKind::Local | SessionKind::Telnet | SessionKind::Raw
+        ) {
+            unreachable!("this session kind does not use OpenSSH")
         }
-        // Verbose mode is what makes OpenSSH log the negotiated key exchange.
-        // The session hides those debug lines from the terminal and reads
-        // the cipher out of them.
-        command.arg("-v");
-        if using_vault {
-            command.args([
-                "-o",
-                "StrictHostKeyChecking=ask",
-                "-o",
-                "PasswordAuthentication=yes",
-                "-o",
-                "KbdInteractiveAuthentication=no",
-                "-o",
-                "PubkeyAuthentication=no",
-                "-o",
-                "PreferredAuthentications=password",
-                "-o",
-                "NumberOfPasswordPrompts=1",
-                "-o",
-                "BatchMode=no",
-                "-o",
-                "ControlMaster=no",
-                "-o",
-                "ControlPath=none",
-                "-o",
-                "PermitLocalCommand=no",
-                "-o",
-                "ProxyCommand=none",
-                "-o",
-                "ProxyJump=none",
-            ]);
-        } else {
-            command.args(["-o", "StrictHostKeyChecking=ask"]);
+        let mode = CommandMode::Session(kind);
+        let args = self.openssh_arguments(mode, using_vault, legacy_host_keys, kex);
+        let program = executable(mode.program());
+        let mut command = CommandBuilder::new(program.clone());
+        for arg in args {
+            command.arg(arg);
         }
-        if legacy_host_keys {
-            command.args(["-o", "HostKeyAlgorithms=+ssh-rsa"]);
-        }
-        command.args(["-o", "ConnectTimeout=15"]);
-        if let Some(kex) = kex {
-            command.args(["-o", &format!("KexAlgorithms={kex}")]);
-        }
-        self.options.apply(&mut command, kind);
-        if let Some(port) = self.port {
-            command.args([port_flag, &port.to_string()]);
-        }
-        if !self.username.is_empty() {
-            command.args(["-o", &format!("User={}", self.username)]);
-        }
-        let destination = match kind {
-            SessionKind::Sftp if self.host.contains(':') => format!("[{}]", self.host),
-            _ => self.host.clone(),
-        };
-        command.args(["--", &destination]);
         if matches!(kind, SessionKind::Ssh) {
             command.env(
                 "TERM",
@@ -515,7 +469,147 @@ impl Endpoint {
             command.env("TERM", "xterm-256color");
         }
         command.env("SSH_ASKPASS_REQUIRE", "never");
+        if crate::diagnostics::debug_enabled() {
+            let argv = command
+                .get_argv()
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" ");
+            crate::diagnostics::debug(
+                "ssh",
+                format!("{} client {program} for {}; argv: {argv}", kind.label(), self.host),
+            );
+        }
         command
+    }
+
+    /// `ssh -s -- <destination> sftp` for the binary file transfer channel:
+    /// stdin/stdout carry SFTP v3 frames, stderr carries OpenSSH messages.
+    /// Manual connections must never read a prompt from stdin (the SFTP
+    /// protocol stream): `SSH_ASKPASS_REQUIRE=force` routes password,
+    /// passphrase, keyboard-interactive, and host-key prompts through the
+    /// askpass broker that the file transfer layer attaches, and fails closed
+    /// if no broker is present. `BatchMode=yes` is deliberately not used for
+    /// manual connections because it would disable the password,
+    /// keyboard-interactive, and host-key prompts the broker answers.
+    pub(crate) fn transfer_command(
+        &self,
+        using_vault: bool,
+        legacy_host_keys: bool,
+        kex: Option<&str>,
+    ) -> std::process::Command {
+        let mode = CommandMode::Transfer;
+        let args = self.openssh_arguments(mode, using_vault, legacy_host_keys, kex);
+        let mut command = std::process::Command::new(executable(mode.program()));
+        command.args(args);
+        command.env(
+            "SSH_ASKPASS_REQUIRE",
+            if using_vault { "never" } else { "force" },
+        );
+        command
+    }
+
+    pub(crate) fn has_jump_host(&self) -> bool {
+        !self.options.jump_host.is_empty()
+    }
+
+    fn openssh_arguments(
+        &self,
+        mode: CommandMode,
+        using_vault: bool,
+        legacy_host_keys: bool,
+        kex: Option<&str>,
+    ) -> Vec<String> {
+        let mut args: Vec<String> = Vec::new();
+        let kind = match mode {
+            CommandMode::Session(kind) => {
+                if matches!(kind, SessionKind::Ssh) {
+                    args.push("-tt".into());
+                }
+                // Verbose mode is what makes OpenSSH log the negotiated key
+                // exchange. The session hides those debug lines from the
+                // terminal and reads the cipher out of them.
+                args.push("-v".into());
+                Some(kind)
+            }
+            CommandMode::Transfer => {
+                args.push("-s".into());
+                None
+            }
+        };
+        if using_vault {
+            for option in [
+                "StrictHostKeyChecking=ask",
+                "PasswordAuthentication=yes",
+                "KbdInteractiveAuthentication=no",
+                "PubkeyAuthentication=no",
+                "PreferredAuthentications=password",
+                "NumberOfPasswordPrompts=1",
+                "BatchMode=no",
+                "ControlMaster=no",
+                "ControlPath=none",
+                "PermitLocalCommand=no",
+                "ProxyCommand=none",
+                "ProxyJump=none",
+            ] {
+                args.push("-o".into());
+                args.push(option.into());
+            }
+        } else {
+            args.push("-o".into());
+            args.push("StrictHostKeyChecking=ask".into());
+        }
+        if legacy_host_keys {
+            args.push("-o".into());
+            args.push("HostKeyAlgorithms=+ssh-rsa".into());
+        }
+        args.push("-o".into());
+        args.push("ConnectTimeout=15".into());
+        if let Some(kex) = kex {
+            args.push("-o".into());
+            args.push(format!("KexAlgorithms={kex}"));
+        }
+        self.options.apply(&mut args, mode);
+        let port_flag = if matches!(kind, Some(SessionKind::Sftp)) {
+            "-P"
+        } else {
+            "-p"
+        };
+        if let Some(port) = self.port {
+            args.push(port_flag.into());
+            args.push(port.to_string());
+        }
+        if !self.username.is_empty() {
+            args.push("-o".into());
+            args.push(format!("User={}", self.username));
+        }
+        let destination = match kind {
+            Some(SessionKind::Sftp) if self.host.contains(':') => format!("[{}]", self.host),
+            _ => self.host.clone(),
+        };
+        args.push("--".into());
+        args.push(destination);
+        if matches!(mode, CommandMode::Transfer) {
+            args.push("sftp".into());
+        }
+        args
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommandMode {
+    Session(SessionKind),
+    Transfer,
+}
+
+impl CommandMode {
+    fn program(self) -> &'static str {
+        match self {
+            Self::Transfer => "ssh",
+            Self::Session(SessionKind::Sftp) => "sftp",
+            Self::Session(_) => "ssh",
+        }
     }
 }
 
@@ -529,7 +623,7 @@ pub(crate) fn valid_username(username: &str) -> bool {
 
 /// OpenSSH silently falls back to the local account name when no user is given,
 /// so an SSH/SFTP connection with a blank username must ask instead of connecting.
-fn needs_ssh_username(kind: SessionKind, username: &str) -> bool {
+pub(crate) fn needs_ssh_username(kind: SessionKind, username: &str) -> bool {
     matches!(kind, SessionKind::Ssh | SessionKind::Sftp) && username.trim().is_empty()
 }
 
@@ -591,8 +685,7 @@ impl SshOptions {
         // Accept a comma-separated chain of trusted OpenSSH aliases; full proxy
         // syntax belongs in ssh_config.
         if !self.jump_host.is_empty()
-            && (self.jump_host.len() > 1024
-                || self.jump_host.split(',').any(|hop| !valid_hop(hop)))
+            && (self.jump_host.len() > 1024 || self.jump_host.split(',').any(|hop| !valid_hop(hop)))
         {
             return Err("Enter a hostname or OpenSSH alias for each jump host.".into());
         }
@@ -622,39 +715,40 @@ impl SshOptions {
         Ok(())
     }
 
-    fn apply(&self, command: &mut CommandBuilder, kind: SessionKind) {
+    fn apply(&self, args: &mut Vec<String>, mode: CommandMode) {
+        let push = |args: &mut Vec<String>, values: &[&str]| {
+            for value in values {
+                args.push((*value).to_owned());
+            }
+        };
         if !self.identity_file.is_empty() {
-            command.args(["-i", &self.identity_file]);
+            push(args, &["-i", &self.identity_file]);
         }
         if !self.certificate_file.is_empty() {
-            command.args([
-                "-o",
-                &format!("CertificateFile=\"{}\"", self.certificate_file),
-            ]);
+            args.push("-o".into());
+            args.push(format!("CertificateFile=\"{}\"", self.certificate_file));
         }
         if !self.jump_host.is_empty() {
-            command.args(["-J", &self.jump_host]);
+            push(args, &["-J", &self.jump_host]);
         }
         if let Some(seconds) = self.keep_alive {
-            command.args([
-                "-o",
-                &format!("ServerAliveInterval={seconds}"),
-                "-o",
-                "ServerAliveCountMax=3",
-            ]);
+            args.push("-o".into());
+            args.push(format!("ServerAliveInterval={seconds}"));
+            push(args, &["-o", "ServerAliveCountMax=3"]);
         }
         if self.compression {
-            command.arg("-C");
+            args.push("-C".into());
         }
         if self.forward_agent {
-            command.arg("-A");
+            args.push("-A".into());
         }
-        if matches!(kind, SessionKind::Ssh) {
+        if matches!(mode, CommandMode::Session(SessionKind::Ssh)) {
             if self.forward_x11 {
-                command.arg("-X");
+                args.push("-X".into());
             }
             if let Some(port) = self.socks_port {
-                command.args(["-D", &format!("127.0.0.1:{port}")]);
+                args.push("-D".into());
+                args.push(format!("127.0.0.1:{port}"));
             }
             for forward in self.tcp_forward.iter().chain(self.forwards.iter()) {
                 let flag = match forward.direction {
@@ -666,19 +760,15 @@ impl SshOptions {
                 } else {
                     forward.target_host.clone()
                 };
-                command.args([
-                    flag,
-                    &format!(
-                        "127.0.0.1:{}:{target}:{}",
-                        forward.listen_port, forward.target_port
-                    ),
-                ]);
+                args.push(flag.into());
+                args.push(format!(
+                    "127.0.0.1:{}:{target}:{}",
+                    forward.listen_port, forward.target_port
+                ));
             }
-            if self.socks_port.is_some()
-                || self.tcp_forward.is_some()
-                || !self.forwards.is_empty()
+            if self.socks_port.is_some() || self.tcp_forward.is_some() || !self.forwards.is_empty()
             {
-                command.args(["-o", "ExitOnForwardFailure=yes"]);
+                push(args, &["-o", "ExitOnForwardFailure=yes"]);
             }
         }
     }
@@ -708,15 +798,300 @@ fn local_shell() -> CommandBuilder {
 
 type SessionLog = Arc<Mutex<Option<LogWriter>>>;
 
+/// Bounded in-memory copy of a session's terminal output. The ring lives only
+/// in memory for the life of the session and is never written to a log.
+const TRANSCRIPT_CAPACITY: usize = 256 * 1024;
+type SessionTranscript = Arc<Mutex<Transcript>>;
+
+#[derive(Default)]
+pub(crate) struct Transcript {
+    bytes: VecDeque<u8>,
+    written: u64,
+    last_output: Option<Instant>,
+}
+
+impl Transcript {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
+        self.push_at(bytes, Instant::now());
+    }
+
+    pub(crate) fn push_at(&mut self, bytes: &[u8], at: Instant) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.bytes.extend(bytes);
+        self.written += bytes.len() as u64;
+        let excess = self.bytes.len().saturating_sub(TRANSCRIPT_CAPACITY);
+        if excess > 0 {
+            self.bytes.drain(..excess);
+        }
+        self.last_output = Some(at);
+    }
+}
+
+/// Read-side helpers are consumed by the agent tools in a later phase; they are
+/// compiled and tested now, so silence dead-code warnings until then.
+#[allow(dead_code)]
+impl Transcript {
+    /// Total bytes ever appended: the end-of-stream sequence.
+    pub(crate) fn written(&self) -> u64 {
+        self.written
+    }
+
+    /// Sequence of the oldest byte still retained.
+    pub(crate) fn oldest(&self) -> u64 {
+        self.written - self.bytes.len() as u64
+    }
+
+    pub(crate) fn last_output(&self) -> Option<Instant> {
+        self.last_output
+    }
+
+    pub(crate) fn is_idle(&self, now: Instant, quiet: Duration) -> bool {
+        match self.last_output {
+            None => true,
+            Some(last) => now.saturating_duration_since(last) >= quiet,
+        }
+    }
+
+    /// Retained bytes from sequence `mark` to `written`.
+    pub(crate) fn slice_since(&self, mark: u64) -> TranscriptSlice {
+        if mark >= self.written {
+            return TranscriptSlice {
+                bytes: Vec::new(),
+                start: self.written,
+                end: self.written,
+                truncated: false,
+            };
+        }
+        let oldest = self.oldest();
+        let truncated = mark < oldest;
+        let start = mark.max(oldest);
+        let offset = (start - oldest) as usize;
+        TranscriptSlice {
+            bytes: self.bytes.iter().skip(offset).copied().collect(),
+            start,
+            end: self.written,
+            truncated,
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TranscriptSlice {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) start: u64,
+    pub(crate) end: u64,
+    pub(crate) truncated: bool,
+}
+
+#[allow(dead_code)]
+pub(crate) struct TranscriptTail {
+    pub(crate) text: String,
+    pub(crate) truncated: bool,
+}
+
+/// Turn raw terminal bytes into readable text: drop ANSI control sequences,
+/// decode UTF-8 lossily, and remove control characters other than tab and
+/// newline (CRLF becomes LF, a lone CR is dropped).
+#[allow(dead_code)]
+pub(crate) fn terminal_text(bytes: &[u8]) -> String {
+    fn strip_ansi(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] != 0x1b {
+                out.push(bytes[i]);
+                i += 1;
+                continue;
+            }
+            i += 1;
+            if i >= bytes.len() {
+                break;
+            }
+            match bytes[i] {
+                b'[' => {
+                    i += 1;
+                    while i < bytes.len() {
+                        let byte = bytes[i];
+                        if (0x40..=0x7e).contains(&byte) {
+                            i += 1;
+                            break;
+                        } else if (0x20..=0x3f).contains(&byte) {
+                            i += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                b']' => {
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == 0x07 {
+                            i += 1;
+                            break;
+                        }
+                        if bytes[i] == 0x1b {
+                            if i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                                i += 2;
+                                break;
+                            }
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+                b'P' | b'X' | b'^' | b'_' => {
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == 0x1b {
+                            if i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                                i += 2;
+                                break;
+                            }
+                            if i + 1 >= bytes.len() {
+                                i += 1;
+                                break;
+                            }
+                        }
+                        i += 1;
+                    }
+                }
+                0x20..=0x2f => {
+                    i += 1;
+                    while i < bytes.len() {
+                        let byte = bytes[i];
+                        if (0x20..=0x2f).contains(&byte) {
+                            i += 1;
+                        } else if (0x30..=0x7e).contains(&byte) {
+                            i += 1;
+                            break;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                0x30..=0x7e => i += 1,
+                _ => {}
+            }
+        }
+        out
+    }
+
+    let cleaned = strip_ansi(bytes);
+    let text = String::from_utf8_lossy(&cleaned);
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                    out.push('\n');
+                }
+            }
+            '\n' | '\t' => out.push(ch),
+            '\u{0}'..='\u{1f}' | '\u{7f}' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Return the last `max_lines` lines of the terminal text, capped to
+/// `max_bytes` UTF-8 bytes from the end. A cut mid-line drops everything up to
+/// and including the next newline so the result starts on a line boundary.
+#[allow(dead_code)]
+pub(crate) fn transcript_tail(bytes: &[u8], max_lines: usize, max_bytes: usize) -> TranscriptTail {
+    let text = terminal_text(bytes);
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if text.is_empty() || text.ends_with('\n') {
+        lines.pop();
+    }
+    let total = lines.len();
+    let mut truncated = false;
+    if max_lines == 0 {
+        if total > 0 {
+            truncated = true;
+        }
+        lines.clear();
+    } else if total > max_lines {
+        lines.drain(..total - max_lines);
+        truncated = true;
+    }
+    let mut tail = lines.join("\n");
+    if tail.len() > max_bytes {
+        truncated = true;
+        if max_bytes == 0 {
+            tail.clear();
+        } else {
+            let mut start = tail.len() - max_bytes;
+            while start < tail.len() && !tail.is_char_boundary(start) {
+                start += 1;
+            }
+            let kept = &tail[start..];
+            let cut_mid_line = start > 0 && tail.as_bytes()[start - 1] != b'\n';
+            let kept = if cut_mid_line {
+                match kept.find('\n') {
+                    Some(offset) => &kept[offset + 1..],
+                    None => kept,
+                }
+            } else {
+                kept
+            };
+            tail = kept.to_owned();
+        }
+    }
+    TranscriptTail {
+        text: tail,
+        truncated,
+    }
+}
+
 struct Session {
+    kind: SessionKind,
     master: Option<Box<dyn MasterPty + Send>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     stop: SessionStop,
     log: SessionLog,
+    transcript: SessionTranscript,
     host: String,
     telnet: Option<Arc<Mutex<TelnetCodec>>>,
+    server_banner: Arc<Mutex<Option<String>>>,
     _askpass: Option<Askpass>,
 }
+
+/// Retained transcript bytes for an AI agent read.
+#[allow(dead_code)]
+pub(crate) struct AgentTranscript {
+    pub(crate) bytes: Vec<u8>,
+    /// True when older bytes from the start of the session were already dropped.
+    pub(crate) dropped: bool,
+}
+
+/// Outcome of an agent-supplied command typed into a live SSH session.
+#[allow(dead_code)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AgentCommandOutcome {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) truncated: bool,
+    pub(crate) timed_out: bool,
+    pub(crate) closed: bool,
+}
+
+/// Quiet window after the last output before a session is considered idle.
+const AGENT_IDLE_QUIET: Duration = Duration::from_millis(400);
+/// Longest the agent waits for a busy session to become idle before typing.
+const AGENT_IDLE_WAIT: Duration = Duration::from_secs(5);
+/// Quiet window after the last output before command capture finishes.
+const AGENT_OUTPUT_QUIET: Duration = Duration::from_millis(700);
+/// Polling interval while waiting for idle, output, or cancellation.
+const AGENT_POLL: Duration = Duration::from_millis(25);
 
 enum SessionStop {
     Process(Box<dyn ChildKiller + Send + Sync>),
@@ -761,10 +1136,20 @@ impl Sessions {
             if !sessions.is_empty() {
                 crate::diagnostics::info_message(
                     "ssh",
-                    format!("Closing {} session(s) because the window closed", sessions.len()),
+                    format!(
+                        "Closing {} session(s) because the window closed",
+                        sessions.len()
+                    ),
                 );
             }
-            for session in sessions.values_mut() {
+            for (id, session) in sessions.iter_mut() {
+                crate::diagnostics::debug(
+                    "ssh",
+                    format!(
+                        "session {} stopping: window closed",
+                        &id.simple().to_string()[..8]
+                    ),
+                );
                 let _ = session.stop.stop();
                 if let Ok(mut log) = session.log.lock()
                     && let Some(writer) = log.as_mut()
@@ -783,16 +1168,239 @@ impl Sessions {
             .and_then(|mut sessions| sessions.remove(&id));
         drop(session);
     }
+
+    /// The agent may only attach to a live SSH session.
+    #[allow(dead_code)]
+    pub(crate) fn agent_attach_check(&self, id: Uuid) -> Result<(), String> {
+        let sessions = self.0.lock().map_err(|err| err.to_string())?;
+        let session = sessions.get(&id).ok_or("This session has ended.")?;
+        if session.kind != SessionKind::Ssh {
+            return Err("The AI agent can only attach to an SSH session.".into());
+        }
+        Ok(())
+    }
+
+    /// SSH server software string captured from the client's verbose output.
+    pub(crate) fn agent_server_banner(&self, id: Uuid) -> Result<Option<String>, String> {
+        let banner = {
+            let sessions = self.0.lock().map_err(|err| err.to_string())?;
+            let session = sessions.get(&id).ok_or("This session has ended.")?;
+            session.server_banner.clone()
+        };
+        let banner = banner
+            .lock()
+            .map_err(|_| "Could not access the session banner.".to_owned())?;
+        Ok(banner.clone())
+    }
+
+    /// Snapshot of the open SSH sessions as (id, host), ordered by host then id.
+    pub(crate) fn agent_open_sessions(&self) -> Result<Vec<(Uuid, String)>, String> {
+        let sessions = self
+            .0
+            .lock()
+            .map_err(|_| "Could not access the open sessions.".to_string())?;
+        let mut open: Vec<(Uuid, String)> = sessions
+            .iter()
+            .filter(|(_, session)| session.kind == SessionKind::Ssh)
+            .map(|(id, session)| (*id, session.host.clone()))
+            .collect();
+        open.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        Ok(open)
+    }
+
+    /// Snapshot of the retained transcript for an SSH session.
+    #[allow(dead_code)]
+    pub(crate) fn agent_transcript(&self, id: Uuid) -> Result<AgentTranscript, String> {
+        let transcript = {
+            let sessions = self.0.lock().map_err(|err| err.to_string())?;
+            let session = sessions.get(&id).ok_or("This session has ended.")?;
+            if session.kind != SessionKind::Ssh {
+                return Err("The AI agent can only attach to an SSH session.".into());
+            }
+            session.transcript.clone()
+        };
+        let transcript = transcript.lock().map_err(|err| err.to_string())?;
+        let slice = transcript.slice_since(0);
+        Ok(AgentTranscript {
+            bytes: slice.bytes,
+            dropped: slice.truncated,
+        })
+    }
+
+    /// Run an agent-supplied command in a live SSH session and capture the
+    /// output produced after the command was typed.
+    #[allow(dead_code)]
+    pub(crate) async fn agent_run_command(
+        &self,
+        id: Uuid,
+        command: &str,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<AgentCommandOutcome, String> {
+        self.drive_agent_command(id, command, timeout, AGENT_IDLE_WAIT, cancel)
+            .await
+    }
+
+    async fn drive_agent_command(
+        &self,
+        id: Uuid,
+        command: &str,
+        timeout: Duration,
+        idle_wait: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<AgentCommandOutcome, String> {
+        self.agent_attach_check(id)?;
+        let (writer, transcript) = {
+            let sessions = self.0.lock().map_err(|err| err.to_string())?;
+            let session = sessions.get(&id).ok_or("This session has ended.")?;
+            (session.writer.clone(), session.transcript.clone())
+        };
+        let transcript_error =
+            |_err: std::sync::PoisonError<_>| "Could not access the session transcript.".to_owned();
+
+        // Wait until the terminal has been quiet long enough to type into it.
+        let idle_start = Instant::now();
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled.".into());
+            }
+            let idle = {
+                let transcript = transcript.lock().map_err(transcript_error)?;
+                transcript.is_idle(Instant::now(), AGENT_IDLE_QUIET)
+            };
+            if idle {
+                break;
+            }
+            if idle_start.elapsed() >= idle_wait {
+                return Err("The session is busy and did not become idle.".into());
+            }
+            tokio::time::sleep(AGENT_POLL).await;
+        }
+
+        let mark = transcript.lock().map_err(transcript_error)?.written();
+        let mut input = Vec::with_capacity(command.len() + 1);
+        input.extend_from_slice(command.as_bytes());
+        input.push(b'\r');
+        writer
+            .lock()
+            .map_err(|err| err.to_string())?
+            .write_all(&input)
+            .map_err(|err| format!("Could not send terminal input: {err}"))?;
+
+        let deadline = Instant::now() + timeout;
+        let mut timed_out = false;
+        let mut closed = false;
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled.".into());
+            }
+            let present = {
+                let sessions = self.0.lock().map_err(|err| err.to_string())?;
+                sessions.contains_key(&id)
+            };
+            if !present {
+                closed = true;
+                break;
+            }
+            let done = {
+                let transcript = transcript.lock().map_err(transcript_error)?;
+                let slice = transcript.slice_since(mark);
+                slice.end > mark && transcript.is_idle(Instant::now(), AGENT_OUTPUT_QUIET)
+            };
+            if done {
+                break;
+            }
+            if Instant::now() >= deadline {
+                timed_out = true;
+                break;
+            }
+            tokio::time::sleep(AGENT_POLL).await;
+        }
+
+        // Snapshot from the cloned transcript even if the session was removed,
+        // so output observed before close is preserved.
+        let slice = transcript
+            .lock()
+            .map_err(transcript_error)?
+            .slice_since(mark);
+        Ok(AgentCommandOutcome {
+            bytes: slice.bytes,
+            truncated: slice.truncated,
+            timed_out,
+            closed,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_for_test(
+        &self,
+        id: Uuid,
+        kind: SessionKind,
+        transcript: SessionTranscript,
+    ) {
+        self.insert_for_test_with_writer(
+            id,
+            kind,
+            transcript,
+            Arc::new(Mutex::new(Box::new(std::io::sink()))),
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_for_test_with_writer(
+        &self,
+        id: Uuid,
+        kind: SessionKind,
+        transcript: SessionTranscript,
+        writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    ) {
+        self.0.lock().expect("sessions lock").insert(
+            id,
+            Session {
+                kind,
+                master: None,
+                writer,
+                stop: SessionStop::Serial(Arc::new(AtomicBool::new(false))),
+                log: SessionLog::default(),
+                transcript,
+                host: "test".to_owned(),
+                telnet: None,
+                server_banner: Arc::new(Mutex::new(None)),
+                _askpass: None,
+            },
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_server_banner_for_test(&self, id: Uuid, software: Option<&str>) {
+        let banner = {
+            let sessions = self.0.lock().expect("sessions lock");
+            sessions
+                .get(&id)
+                .expect("test session")
+                .server_banner
+                .clone()
+        };
+        *banner.lock().expect("banner lock") = software.map(str::to_owned);
+    }
 }
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum SessionEvent {
-    Output { data: String },
+    Output {
+        data: String,
+    },
     /// The algorithms this connection negotiated, once OpenSSH logs them.
-    Cipher { cipher: CipherInfo },
-    Exit { status: String },
-    LogError { message: String },
+    Cipher {
+        cipher: CipherInfo,
+    },
+    Exit {
+        status: String,
+    },
+    LogError {
+        message: String,
+    },
 }
 
 fn terminal_size(cols: u16, rows: u16) -> Result<PtySize, String> {
@@ -815,7 +1423,7 @@ pub fn validate_endpoint(endpoint: Endpoint) -> Result<Endpoint, String> {
 /// Pick the endpoint a session starts from. A vault session uses the saved
 /// profile when one is selected, otherwise it may run one-time against the
 /// supplied endpoint as long as that endpoint names a saved login.
-fn session_endpoint(
+pub(crate) fn session_endpoint(
     use_vault: bool,
     profile_id: Option<Uuid>,
     endpoint: Option<Endpoint>,
@@ -853,6 +1461,7 @@ pub async fn start_session(
                 &app.state::<Sessions>(),
                 |_legacy| Ok((local_shell(), None::<Askpass>)),
                 "local shell".to_owned(),
+                SessionKind::Local,
                 size,
                 output,
                 false,
@@ -883,6 +1492,44 @@ pub async fn start_session(
                     ),
                 );
                 let kex = endpoint.resolved_kex(crate::post_quantum::capabilities())?;
+                if crate::diagnostics::debug_enabled() {
+                    let auth = if use_vault {
+                        "saved login"
+                    } else if !endpoint.options.identity_file.is_empty() {
+                        "key"
+                    } else if endpoint.username.is_empty() {
+                        "none"
+                    } else {
+                        "manual"
+                    };
+                    let term = if matches!(kind, SessionKind::Ssh) {
+                        endpoint
+                            .terminal
+                            .term
+                            .as_ref()
+                            .map_or("xterm-256color", TerminalType::as_str)
+                    } else {
+                        "xterm-256color"
+                    };
+                    crate::diagnostics::debug(
+                        "ssh",
+                        format!(
+                            "session options for {}@{}:{}: kind {}, auth {}, username {}, logon automation {} ({} step(s), initial command {}), jump host {}, key exchange policy {:?} (override {}), host-key policy client default with legacy ssh-rsa retry, terminal {term} {cols}x{rows}",
+                            if endpoint.username.is_empty() { "-" } else { &endpoint.username },
+                            endpoint.host,
+                            endpoint.port.unwrap_or(22),
+                            kind.label(),
+                            auth,
+                            !endpoint.username.is_empty(),
+                            endpoint.logon.enabled,
+                            endpoint.logon.expect_send.len(),
+                            if endpoint.logon.initial_command.is_empty() { "not set" } else { "set" },
+                            !endpoint.options.jump_host.is_empty(),
+                            endpoint.options.key_exchange,
+                            if kex.is_some() { "set" } else { "none" },
+                        ),
+                    );
+                }
                 if use_vault {
                     let id = endpoint
                         .credential_id
@@ -906,37 +1553,7 @@ pub async fn start_session(
                             "Enter an SSH username in the device or the saved login.".into()
                         );
                     }
-                    let dialog_app = app.clone();
-                    let dialog_host = endpoint.host.clone();
-                    let confirm: HostKeyConfirmation =
-                        Arc::new(move |prompt, timeout| {
-                            use tauri_plugin_dialog::{
-                                DialogExt, MessageDialogButtons, MessageDialogKind,
-                            };
-
-                            let (respond, response) = std::sync::mpsc::channel();
-                            dialog_app
-                                .dialog()
-                                .message(format!("Verify the fingerprint against a trusted source before accepting.\n\n{}", prompt.trim_end()))
-                                .title(format!("Verify SSH host key for {dialog_host}"))
-                                .kind(MessageDialogKind::Warning)
-                                .buttons(MessageDialogButtons::OkCancelCustom(
-                                    "Trust host key".into(),
-                                    "Cancel".into(),
-                                ))
-                                .show(move |accepted| {
-                                    let _ = respond.send(accepted);
-                                });
-                            let accepted = response.recv_timeout(timeout).unwrap_or(false);
-                            crate::diagnostics::info_message(
-                                "ssh",
-                                format!(
-                                    "Host key prompt for {dialog_host}: {}",
-                                    if accepted { "accepted" } else { "declined" }
-                                ),
-                            );
-                            accepted
-                        });
+                    let confirm = host_key_confirmation(app.clone(), endpoint.host.clone(), "ssh");
                     let build = move |legacy: bool| {
                         let mut command = endpoint.command_with_vault(kind, true, legacy, kex.as_deref());
                         let broker = crate::askpass::attach(
@@ -952,6 +1569,7 @@ pub async fn start_session(
                         &app.state::<Sessions>(),
                         build,
                         host,
+                        kind,
                         size,
                         output,
                         true,
@@ -970,6 +1588,7 @@ pub async fn start_session(
                         &app.state::<Sessions>(),
                         build,
                         host,
+                        kind,
                         size,
                         output,
                         true,
@@ -1008,13 +1627,16 @@ enum Trial {
 /// The message OpenSSH prints when it rejects every host key the server offers
 /// because they are all legacy (ssh-rsa/SHA-1 or ssh-dss, which current OpenSSH
 /// builds can no longer use even when told to).
-const LEGACY_HOST_KEY_MARKER: &str = "no matching host key type found";
+pub(crate) const LEGACY_HOST_KEY_MARKER: &str = "no matching host key type found";
 const LEGACY_PROBE_LIMIT: usize = 16 * 1024;
 const LEGACY_PROBE_DEADLINE: Duration = Duration::from_secs(2);
 const LEGACY_PROBE_IDLE: Duration = Duration::from_millis(400);
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
 }
 
 fn spawn_pty(
@@ -1034,6 +1656,17 @@ fn spawn_pty(
     let child = pair.slave.spawn_command(command).map_err(|err| {
         format!("Could not start {program}. Check that it is installed and available. ({err})")
     })?;
+    crate::diagnostics::debug(
+        "ssh",
+        format!(
+            "spawned {program} in a {}x{} pty (pid {})",
+            size.cols,
+            size.rows,
+            child
+                .process_id()
+                .map_or_else(|| "-".to_owned(), |pid| pid.to_string())
+        ),
+    );
     drop(pair.slave);
 
     let (sender, output) = mpsc::channel();
@@ -1081,6 +1714,13 @@ fn classify_host_key_trial(output: &mpsc::Receiver<Chunk>) -> Trial {
     loop {
         let now = Instant::now();
         if now >= deadline {
+            crate::diagnostics::debug(
+                "ssh",
+                format!(
+                    "host-key trial: proceeding with modern host keys after {} buffered byte(s) (deadline)",
+                    prefix.len()
+                ),
+            );
             return Trial::Proceed(prefix);
         }
         let remaining = deadline - now;
@@ -1094,9 +1734,23 @@ fn classify_host_key_trial(output: &mpsc::Receiver<Chunk>) -> Trial {
                 prefix.extend_from_slice(&bytes);
                 let visible = strip_debug_lines(&prefix);
                 if contains_bytes(&visible, LEGACY_HOST_KEY_MARKER.as_bytes()) {
+                    crate::diagnostics::debug(
+                        "ssh",
+                        format!(
+                            "host-key trial: server offers only legacy host keys after {} buffered byte(s); retrying with ssh-rsa",
+                            prefix.len()
+                        ),
+                    );
                     return Trial::Legacy;
                 }
                 if visible.len() > LEGACY_PROBE_LIMIT || visible.contains(&b'\n') {
+                    crate::diagnostics::debug(
+                        "ssh",
+                        format!(
+                            "host-key trial: proceeding with modern host keys after {} buffered byte(s)",
+                            prefix.len()
+                        ),
+                    );
                     return Trial::Proceed(prefix);
                 }
             }
@@ -1104,15 +1758,38 @@ fn classify_host_key_trial(output: &mpsc::Receiver<Chunk>) -> Trial {
                 let visible = strip_debug_lines(&prefix);
                 return decide_trial(&visible, prefix);
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => return Trial::Proceed(prefix),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                crate::diagnostics::debug(
+                    "ssh",
+                    format!(
+                        "host-key trial: proceeding with modern host keys after {} buffered byte(s) (idle)",
+                        prefix.len()
+                    ),
+                );
+                return Trial::Proceed(prefix);
+            }
         }
     }
 }
 
 fn decide_trial(visible: &[u8], prefix: Vec<u8>) -> Trial {
     if contains_bytes(visible, LEGACY_HOST_KEY_MARKER.as_bytes()) {
+        crate::diagnostics::debug(
+            "ssh",
+            format!(
+                "host-key trial: server offers only legacy host keys after {} buffered byte(s); retrying with ssh-rsa",
+                prefix.len()
+            ),
+        );
         Trial::Legacy
     } else {
+        crate::diagnostics::debug(
+            "ssh",
+            format!(
+                "host-key trial: proceeding with modern host keys after {} buffered byte(s) (stream ended)",
+                prefix.len()
+            ),
+        );
         Trial::Proceed(prefix)
     }
 }
@@ -1133,6 +1810,7 @@ fn start_process(
     state: &Sessions,
     build: impl Fn(bool) -> Result<(CommandBuilder, Option<Askpass>), String>,
     host: String,
+    kind: SessionKind,
     size: PtySize,
     output: Channel<SessionEvent>,
     verbose: bool,
@@ -1188,7 +1866,17 @@ fn start_process(
         askpass,
     } = spawned;
     let id = Uuid::new_v4();
+    crate::diagnostics::debug(
+        "ssh",
+        format!(
+            "session {} on {host}: verbose debug stream {}",
+            &id.simple().to_string()[..8],
+            if verbose { "on" } else { "off" }
+        ),
+    );
     let log = SessionLog::default();
+    let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
+    let server_banner: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let killer = child.clone_killer();
     let writer = Arc::new(Mutex::new(writer));
     {
@@ -1196,12 +1884,15 @@ fn start_process(
         sessions.insert(
             id,
             Session {
+                kind,
                 master: Some(master),
                 writer: writer.clone(),
                 stop: SessionStop::Process(killer),
                 log: log.clone(),
+                transcript: transcript.clone(),
                 host: host.clone(),
                 telnet: None,
+                server_banner: server_banner.clone(),
                 _askpass: askpass,
             },
         );
@@ -1213,37 +1904,52 @@ fn start_process(
 
     let pump_state = state.clone();
     let pump_log = log.clone();
+    let pump_transcript = transcript.clone();
     let pump_host = host.clone();
+    let pump_banner = server_banner.clone();
     let sink = output.clone();
-    let pump = thread::Builder::new().name("ssh-output".into()).spawn(move || {
-        let mut stream = DebugStream::new(verbose);
-        let mut forward = |bytes: &[u8]| {
-            let (visible, cipher) = stream.feed(bytes);
-            if let Some(cipher) = cipher {
-                crate::diagnostics::info_message(
-                    "ssh",
-                    format!(
-                        "{}: kex {}, host key {}, cipher {} / {}",
-                        pump_host, cipher.kex, cipher.host_key, cipher.client_to_server, cipher.server_to_client
-                    ),
-                );
-                let _ = sink.send(SessionEvent::Cipher { cipher });
+    let pump = thread::Builder::new()
+        .name("ssh-output".into())
+        .spawn(move || {
+            let mut stream = DebugStream::new(verbose);
+            let mut forward = |bytes: &[u8]| {
+                let (visible, cipher) = stream.feed(bytes);
+                if let Some(software) = stream.take_server_software()
+                    && let Ok(mut banner) = pump_banner.lock()
+                    && banner.is_none()
+                {
+                    *banner = Some(software);
+                }
+                if let Some(cipher) = cipher {
+                    crate::diagnostics::info_message(
+                        "ssh",
+                        format!(
+                            "{}: kex {}, host key {}, cipher {} / {}",
+                            pump_host,
+                            cipher.kex,
+                            cipher.host_key,
+                            cipher.client_to_server,
+                            cipher.server_to_client
+                        ),
+                    );
+                    let _ = sink.send(SessionEvent::Cipher { cipher });
+                }
+                if !visible.is_empty() && !send_output(&sink, &pump_log, &pump_transcript, &visible)
+                {
+                    let _ = pump_state.close(id);
+                    return false;
+                }
+                true
+            };
+            if !buffered.is_empty() && !forward(&buffered) {
+                return;
             }
-            if !visible.is_empty() && !send_output(&sink, &pump_log, &visible) {
-                let _ = pump_state.close(id);
-                return false;
+            while let Ok(Chunk::Data(bytes)) = chunks.recv() {
+                if !forward(&bytes) {
+                    break;
+                }
             }
-            true
-        };
-        if !buffered.is_empty() && !forward(&buffered) {
-            return;
-        }
-        while let Ok(Chunk::Data(bytes)) = chunks.recv() {
-            if !forward(&bytes) {
-                break;
-            }
-        }
-    });
+        });
     let pump = match pump {
         Ok(pump) => pump,
         Err(err) => {
@@ -1254,24 +1960,26 @@ fn start_process(
     };
 
     let waiter_state = state.clone();
-    let waiter = thread::Builder::new().name("ssh-exit".into()).spawn(move || {
-        let mut child = child;
-        let status = match child.wait() {
-            Ok(exit) => exit.to_string(),
-            Err(err) => format!("Could not read SSH exit status: {err}"),
-        };
-        // ConPTY can keep its output pipe open until the master closes.
-        waiter_state.remove(id);
-        let _ = pump.join();
-        crate::diagnostics::info_message(
-            "ssh",
-            format!(
-                "Session {} closed after {host} exited ({status})",
-                &id.simple().to_string()[..8]
-            ),
-        );
-        let _ = output.send(SessionEvent::Exit { status });
-    });
+    let waiter = thread::Builder::new()
+        .name("ssh-exit".into())
+        .spawn(move || {
+            let mut child = child;
+            let status = match child.wait() {
+                Ok(exit) => exit.to_string(),
+                Err(err) => format!("Could not read SSH exit status: {err}"),
+            };
+            // ConPTY can keep its output pipe open until the master closes.
+            waiter_state.remove(id);
+            let _ = pump.join();
+            crate::diagnostics::info_message(
+                "ssh",
+                format!(
+                    "Session {} closed after {host} exited ({status})",
+                    &id.simple().to_string()[..8]
+                ),
+            );
+            let _ = output.send(SessionEvent::Exit { status });
+        });
     if let Err(err) = waiter {
         let _ = state.close(id);
         state.remove(id);
@@ -1291,6 +1999,10 @@ struct DebugStream {
     pending: Vec<u8>,
     raw: Vec<u8>,
     cipher: Option<CipherInfo>,
+    server_software: Option<String>,
+    /// Survives `take_server_software()` so later chunks are not rescanned for
+    /// a banner after the value has been handed to the session.
+    software_done: bool,
 }
 
 impl DebugStream {
@@ -1300,21 +2012,47 @@ impl DebugStream {
             pending: Vec::new(),
             raw: Vec::new(),
             cipher: None,
+            server_software: None,
+            software_done: !verbose,
         }
+    }
+
+    fn take_server_software(&mut self) -> Option<String> {
+        self.server_software.take()
     }
 
     /// Feed one chunk of terminal output. Returns the bytes the operator should
     /// see and, the first time OpenSSH logs it, the negotiated algorithms.
     fn feed(&mut self, bytes: &[u8]) -> (Vec<u8>, Option<CipherInfo>) {
-        let cipher = if self.cipher.is_none() {
+        let want_cipher = self.cipher.is_none();
+        let want_software = self.verbose && !self.software_done;
+        let cipher = if want_cipher || want_software {
             self.raw.extend_from_slice(bytes);
             if self.raw.len() > CIPHER_SCAN_LIMIT {
                 let cut = self.raw.len() - CIPHER_SCAN_LIMIT;
                 self.raw.drain(..cut);
             }
-            let found = parse_debug_cipher(&String::from_utf8_lossy(&self.raw));
-            if found.is_some() {
-                self.cipher = found.clone();
+            let text = String::from_utf8_lossy(&self.raw);
+            let mut found = None;
+            if want_cipher {
+                let parsed = parse_debug_cipher(&text);
+                if parsed.is_some() {
+                    self.cipher = parsed.clone();
+                    found = parsed;
+                }
+            }
+            if want_software
+                && let Some(software) = crate::agent_identity::server_software_from_debug(&text)
+            {
+                self.server_software = Some(software);
+                self.software_done = true;
+            }
+            if self.cipher.is_some() {
+                // OpenSSH logs the remote software version before the key
+                // exchange. Once the cipher is known no banner can still
+                // arrive, so stop scanning and release the raw buffer even
+                // when no banner was stored.
+                self.software_done = true;
                 self.raw = Vec::new();
             }
             found
@@ -1349,7 +2087,15 @@ impl DebugStream {
     }
 }
 
-fn send_output(channel: &Channel<SessionEvent>, log: &SessionLog, bytes: &[u8]) -> bool {
+fn send_output(
+    channel: &Channel<SessionEvent>,
+    log: &SessionLog,
+    transcript: &SessionTranscript,
+    bytes: &[u8],
+) -> bool {
+    if let Ok(mut transcript) = transcript.lock() {
+        transcript.push(bytes);
+    }
     if let Err(message) = log_output(log, bytes) {
         crate::diagnostics::warn("ssh", format!("Session transcript: {message}"));
         let _ = channel.send(SessionEvent::LogError { message });
@@ -1418,6 +2164,13 @@ impl SerialOptions {
         connection
             .set_write_timeout(Duration::from_secs(2))
             .map_err(|err| err.to_string())?;
+        crate::diagnostics::debug(
+            "ssh",
+            format!(
+                "serial {port}: {} baud, {} data bits, parity {}, {} stop bits, flow {}",
+                self.baud, self.data_bits, self.parity, self.stop_bits, self.flow
+            ),
+        );
         Ok(connection)
     }
 }
@@ -1483,23 +2236,25 @@ pub fn start_serial_session(
         err
     })?;
     let host = format!("serial {}", options.port.trim());
-    crate::diagnostics::info_message(
-        "ssh",
-        format!("Opening {host} at {} baud", options.baud),
-    );
+    crate::diagnostics::info_message("ssh", format!("Opening {host} at {} baud", options.baud));
     let writer = port.try_clone().map_err(|err| err.to_string())?;
     let cancelled = Arc::new(AtomicBool::new(false));
     let log = SessionLog::default();
+    let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
     let id = Uuid::new_v4();
     sessions.insert(
         id,
         Session {
+            // Serial sessions are not SSH, so the AI agent cannot attach.
+            kind: SessionKind::Local,
             master: None,
             writer: Arc::new(Mutex::new(Box::new(writer))),
             stop: SessionStop::Serial(cancelled.clone()),
             log: log.clone(),
+            transcript: transcript.clone(),
             host: host.clone(),
             telnet: None,
+            server_banner: Arc::new(Mutex::new(None)),
             _askpass: None,
         },
     );
@@ -1520,7 +2275,7 @@ pub fn start_serial_session(
                 match port.read(&mut buffer) {
                     Ok(0) => break,
                     Ok(len) => {
-                        if !send_output(&output, &log, &buffer[..len]) {
+                        if !send_output(&output, &log, &transcript, &buffer[..len]) {
                             break;
                         }
                     }
@@ -1533,10 +2288,18 @@ pub fn start_serial_session(
                         ) => {}
                     Err(err) => {
                         status = format!("Serial connection ended: {err}");
+                        crate::diagnostics::debug(
+                            "ssh",
+                            format!("{worker_host}: {status}"),
+                        );
                         break;
                     }
                 }
             }
+            crate::diagnostics::debug(
+                "ssh",
+                format!("{worker_host}: serial read loop ended ({status})"),
+            );
             drop(port);
             reader_state.remove(id);
             crate::diagnostics::info_message(
@@ -1596,6 +2359,14 @@ pub fn start_network_session(
         .map_or("xterm-256color", |term| term.as_str())
         .to_owned();
     let address = resolve_address(&endpoint.host, port)?;
+    crate::diagnostics::debug(
+        "ssh",
+        format!(
+            "{} session {}:{port} resolved to {address}",
+            options.kind.label(),
+            endpoint.host
+        ),
+    );
     crate::diagnostics::info_message(
         "ssh",
         format!(
@@ -1610,6 +2381,16 @@ pub fn start_network_session(
         message
     })?;
     let _ = stream.set_nodelay(true);
+    crate::diagnostics::debug(
+        "ssh",
+        format!(
+            "{} TCP connected: local {} -> {address}",
+            options.kind.label(),
+            stream
+                .local_addr()
+                .map_or_else(|_| "-".to_owned(), |local| local.to_string())
+        ),
+    );
     let mut reader = stream.try_clone().map_err(|err| err.to_string())?;
     let mut raw_writer = stream.try_clone().map_err(|err| err.to_string())?;
 
@@ -1631,17 +2412,21 @@ pub fn start_network_session(
     }
     let id = Uuid::new_v4();
     let log = SessionLog::default();
+    let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
     let host = endpoint.host.clone();
     let writer: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(Box::new(raw_writer)));
     sessions.insert(
         id,
         Session {
+            kind: options.kind,
             master: None,
             writer: writer.clone(),
             stop: SessionStop::Network(stream),
             log: log.clone(),
+            transcript: transcript.clone(),
             host: endpoint.host,
             telnet: codec.clone(),
+            server_banner: Arc::new(Mutex::new(None)),
             _askpass: None,
         },
     );
@@ -1664,7 +2449,13 @@ pub fn start_network_session(
             let mut status = "Connection closed".to_owned();
             loop {
                 match reader.read(&mut buffer) {
-                    Ok(0) => break,
+                    Ok(0) => {
+                        crate::diagnostics::debug(
+                            "ssh",
+                            format!("{worker_host}: peer closed the connection"),
+                        );
+                        break;
+                    }
                     Ok(len) => {
                         let payload = match &codec {
                             Some(codec) => {
@@ -1686,13 +2477,18 @@ pub fn start_network_session(
                             }
                             None => buffer[..len].to_vec(),
                         };
-                        if !payload.is_empty() && !send_output(&output, &log, &payload) {
+                        if !payload.is_empty() && !send_output(&output, &log, &transcript, &payload)
+                        {
                             break;
                         }
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(err) => {
                         status = format!("Connection ended: {err}");
+                        crate::diagnostics::debug(
+                            "ssh",
+                            format!("{worker_host}: {status}"),
+                        );
                         break;
                     }
                 }
@@ -1743,26 +2539,95 @@ pub fn set_session_logging(
         if let Some(writer) = log.as_mut() {
             let _ = writer.flush();
         }
+        crate::diagnostics::debug(
+            "ssh",
+            format!(
+                "session {} on {host}: session log stopped",
+                &id.simple().to_string()[..8]
+            ),
+        );
         *log = None;
         return Ok(None);
     }
     if let Some(writer) = log.as_ref() {
+        crate::diagnostics::debug(
+            "ssh",
+            format!(
+                "session {} on {host}: session log already recording at {}",
+                &id.simple().to_string()[..8],
+                writer.path().to_string_lossy()
+            ),
+        );
         return Ok(Some(writer.path().to_string_lossy().into_owned()));
     }
     let directory = app.path().app_log_dir().map_err(|err| err.to_string())?;
-    let writer = LogWriter::open(&directory, id, &host, &settings.unwrap_or_default()).map_err(
-        |err| {
-            crate::diagnostics::warn("ssh", format!("Session log for {host}: {err}"));
-            err
-        },
-    )?;
+    let settings = settings.unwrap_or_default();
+    let writer = LogWriter::open(&directory, id, &host, &settings).map_err(|err| {
+        crate::diagnostics::warn("ssh", format!("Session log for {host}: {err}"));
+        err
+    })?;
     let path = writer.path().to_string_lossy().into_owned();
+    crate::diagnostics::debug(
+        "ssh",
+        format!(
+            "session {} on {host}: started session log (mode {}, timestamp {}, midnight rollover {}, unique name {}, append {}, start on connect {}, filename template {}) at {path}",
+            &id.simple().to_string()[..8],
+            match settings.mode {
+                crate::logging::LogMode::Raw => "raw",
+                crate::logging::LogMode::Screen => "screen",
+            },
+            settings.timestamp,
+            settings.midnight_rollover,
+            settings.unique_name,
+            settings.append,
+            settings.start_on_connect,
+            if settings.filename.is_empty() { "default" } else { "custom" },
+        ),
+    );
     crate::diagnostics::info_message(
         "ssh",
         format!("Recording the {host} session transcript to {path}"),
     );
     *log = Some(writer);
     Ok(Some(path))
+}
+
+/// The in-app confirmation shown when OpenSSH asks to trust a new host key.
+/// Shared by terminal sessions and the file transfer channel so both use the
+/// same wording and diagnostics.
+pub(crate) fn host_key_confirmation(
+    app: tauri::AppHandle,
+    host: String,
+    target: &'static str,
+) -> HostKeyConfirmation {
+    Arc::new(move |prompt, timeout| {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+        let (respond, response) = std::sync::mpsc::channel();
+        app.dialog()
+            .message(format!(
+                "Verify the fingerprint against a trusted source before accepting.\n\n{}",
+                prompt.trim_end()
+            ))
+            .title(format!("Verify SSH host key for {host}"))
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Trust host key".into(),
+                "Cancel".into(),
+            ))
+            .show(move |accepted| {
+                let _ = respond.send(accepted);
+            });
+        let accepted = response.recv_timeout(timeout).unwrap_or(false);
+        crate::diagnostics::info_message(
+            target,
+            format!(
+                "Host key prompt for {host}: {}",
+                if accepted { "accepted" } else { "declined" }
+            ),
+        );
+        accepted
+    })
 }
 
 #[tauri::command]
@@ -1773,6 +2638,16 @@ pub async fn write_session(
 ) -> Result<(), String> {
     if bytes.len() > 16 * 1024 {
         return Err("Terminal input is too large.".into());
+    }
+    if crate::diagnostics::debug_enabled() {
+        crate::diagnostics::debug(
+            "ssh",
+            format!(
+                "session {}: received {} input byte(s)",
+                &id.simple().to_string()[..8],
+                bytes.len()
+            ),
+        );
     }
     let writer = state
         .0
@@ -1824,6 +2699,10 @@ pub fn resize_session(
     let Some(session) = sessions.get(&id) else {
         return Ok(());
     };
+    crate::diagnostics::debug(
+        "ssh",
+        format!("session {}: resize to {cols}x{rows}", &id.simple().to_string()[..8]),
+    );
     if let Some(master) = &session.master {
         master.resize(size).map_err(|err| err.to_string())?;
     }
@@ -1849,7 +2728,10 @@ pub fn close_session(state: tauri::State<'_, Sessions>, id: Uuid) -> Result<(), 
     let short = &id.simple().to_string()[..8];
     match state.close(id) {
         Ok(()) => {
-            crate::diagnostics::info_message("ssh", format!("Session {short} closed by the operator"));
+            crate::diagnostics::info_message(
+                "ssh",
+                format!("Session {short} closed by the operator"),
+            );
             Ok(())
         }
         Err(err) => {
@@ -1970,6 +2852,82 @@ mod tests {
             assert!(!valid_serial_port("/dev/serial/by-id/../ttyUSB0"));
         }
         assert!(!valid_serial_port("general.txt"));
+    }
+
+    #[test]
+    fn transfer_command_uses_the_sftp_subsystem_over_ssh() {
+        let endpoint: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+            "host": "router", "username": "operator", "port": 2222
+        }))
+        .unwrap()
+        .validated()
+        .unwrap();
+        let collect = |command: std::process::Command| {
+            let envs = command
+                .get_envs()
+                .map(|(key, value)| {
+                    (
+                        key.to_string_lossy().into_owned(),
+                        value.map(|value| value.to_string_lossy().into_owned()),
+                    )
+                })
+                .collect::<HashMap<_, _>>();
+            (
+                command.get_program().to_string_lossy().into_owned(),
+                command
+                    .get_args()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+                envs,
+            )
+        };
+        let (program, args, manual_env) = collect(endpoint.transfer_command(false, false, None));
+        assert_eq!(program, executable("ssh"));
+        assert!(!args.iter().any(|arg| arg == "BatchMode=yes"));
+        assert_eq!(
+            manual_env
+                .get("SSH_ASKPASS_REQUIRE")
+                .and_then(Option::as_deref),
+            Some("force"),
+            "manual transfers must route prompts through askpass instead of stdin"
+        );
+        assert!(args.iter().any(|arg| arg == "-p"));
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg == "-tt" || arg == "-v" || arg == "-sftp")
+        );
+        let marker = args.iter().position(|arg| arg == "--").unwrap();
+        let port = args.iter().position(|arg| arg == "-p").unwrap();
+        assert_eq!(args[port + 1], "2222");
+        assert_eq!(args[marker - 1], "User=operator");
+        assert_eq!(args[marker + 1], "router");
+        assert_eq!(args[marker + 2], "sftp");
+        assert!(args.contains(&"-s".to_string()));
+
+        let (_, vault_args, vault_env) =
+            collect(endpoint.transfer_command(true, true, Some("mlkem768x25519-sha256")));
+        for expected in [
+            "StrictHostKeyChecking=ask",
+            "PasswordAuthentication=yes",
+            "PubkeyAuthentication=no",
+            "BatchMode=no",
+            "ProxyJump=none",
+            "HostKeyAlgorithms=+ssh-rsa",
+            "KexAlgorithms=mlkem768x25519-sha256",
+        ] {
+            assert!(
+                vault_args.iter().any(|arg| arg == expected),
+                "missing {expected}"
+            );
+        }
+        assert!(!vault_args.iter().any(|arg| arg == "BatchMode=yes"));
+        assert_eq!(
+            vault_env
+                .get("SSH_ASKPASS_REQUIRE")
+                .and_then(Option::as_deref),
+            Some("never")
+        );
     }
 
     #[test]
@@ -2176,7 +3134,8 @@ mod tests {
         };
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));
-        let panicked = std::panic::catch_unwind(move || endpoint.command(SessionKind::Telnet)).is_err();
+        let panicked =
+            std::panic::catch_unwind(move || endpoint.command(SessionKind::Telnet)).is_err();
         std::panic::set_hook(hook);
         assert!(panicked);
         assert_eq!(resolve_address("127.0.0.1", 23).unwrap().port(), 23);
@@ -2198,7 +3157,8 @@ mod tests {
     fn the_trial_ignores_verbose_log_lines() {
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(Chunk::Data(
-            b"debug1: Reading configuration data\r\ndebug1: Connecting to router port 22.\r\n".to_vec(),
+            b"debug1: Reading configuration data\r\ndebug1: Connecting to router port 22.\r\n"
+                .to_vec(),
         ))
         .unwrap();
         tx.send(Chunk::Data(
@@ -2249,8 +3209,14 @@ mod tests {
                 .iter()
                 .any(|arg| arg.to_string_lossy().contains("HostKeyAlgorithms=+ssh-rsa"))
         };
-        assert!(!offers_legacy(false), "the first attempt must stay modern-only");
-        assert!(offers_legacy(true), "the retry must offer the legacy algorithms");
+        assert!(
+            !offers_legacy(false),
+            "the first attempt must stay modern-only"
+        );
+        assert!(
+            offers_legacy(true),
+            "the retry must offer the legacy algorithms"
+        );
     }
 
     #[test]
@@ -2305,9 +3271,8 @@ mod tests {
     #[test]
     fn hides_debug_lines_and_keeps_prompts() {
         let mut stream = DebugStream::new(true);
-        let (visible, cipher) = stream.feed(
-            b"debug1: Reading configuration data\r\nWelcome\r\nlogin as: ",
-        );
+        let (visible, cipher) =
+            stream.feed(b"debug1: Reading configuration data\r\nWelcome\r\nlogin as: ");
         assert_eq!(visible, b"Welcome\r\nlogin as: ".to_vec());
         assert!(cipher.is_none());
     }
@@ -2349,6 +3314,130 @@ mod tests {
     }
 
     #[test]
+    fn captures_server_software_from_the_verbose_banner() {
+        let mut stream = DebugStream::new(true);
+        let (visible, cipher) = stream.feed(
+            b"debug1: Remote protocol version 2.0, remote software version ExampleSSH_1.0\r\n",
+        );
+        assert!(visible.is_empty(), "debug lines never reach the terminal");
+        assert!(cipher.is_none());
+        assert_eq!(
+            stream.take_server_software().as_deref(),
+            Some("ExampleSSH_1.0")
+        );
+    }
+
+    #[test]
+    fn captures_server_software_split_across_chunks() {
+        let mut stream = DebugStream::new(true);
+        let first = stream.feed(b"debug1: Remote protocol version 2.0, remote soft");
+        assert!(
+            first.0.is_empty(),
+            "a debug line is held back until it ends"
+        );
+        assert!(stream.take_server_software().is_none());
+        let second = stream.feed(b"ware version ExampleSSH_1.0\r\n");
+        assert!(second.0.is_empty());
+        assert_eq!(
+            stream.take_server_software().as_deref(),
+            Some("ExampleSSH_1.0")
+        );
+    }
+
+    #[test]
+    fn taking_server_software_clears_it() {
+        let mut stream = DebugStream::new(true);
+        let _ = stream.feed(
+            b"debug1: Remote protocol version 2.0, remote software version ExampleSSH_1.0\r\n",
+        );
+        assert_eq!(
+            stream.take_server_software().as_deref(),
+            Some("ExampleSSH_1.0")
+        );
+        assert!(stream.take_server_software().is_none());
+    }
+
+    #[test]
+    fn captures_cipher_and_server_software_from_one_stream() {
+        let mut stream = DebugStream::new(true);
+        let log = concat!(
+            "debug1: Remote protocol version 2.0, remote software version ExampleSSH_1.0\r\n",
+            "debug1: kex: server->client cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n",
+            "debug1: kex: client->server cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n",
+        );
+        let (visible, cipher) = stream.feed(log.as_bytes());
+        assert!(visible.is_empty());
+        let cipher = cipher.expect("the key exchange is readable");
+        assert_eq!(cipher.client_to_server, "aes256-ctr");
+        assert_eq!(
+            stream.take_server_software().as_deref(),
+            Some("ExampleSSH_1.0")
+        );
+    }
+
+    #[test]
+    fn taking_server_software_stops_rescanning_later_chunks() {
+        let mut stream = DebugStream::new(true);
+        let log = concat!(
+            "debug1: Remote protocol version 2.0, remote software version ExampleSSH_1.0\r\n",
+            "debug1: kex: server->client cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n",
+            "debug1: kex: client->server cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n",
+        );
+        let (visible, cipher) = stream.feed(log.as_bytes());
+        assert!(visible.is_empty());
+        assert!(cipher.is_some());
+        assert_eq!(
+            stream.take_server_software().as_deref(),
+            Some("ExampleSSH_1.0")
+        );
+        assert!(stream.raw.is_empty(), "the cipher scan released its buffer");
+
+        let (visible, cipher) = stream
+            .feed(b"debug1: Remote protocol version 2.0, remote software version LaterSSH_9.9\r\n");
+        assert!(visible.is_empty());
+        assert!(cipher.is_none());
+        assert!(
+            stream.take_server_software().is_none(),
+            "later chunks are not rescanned for a banner"
+        );
+        assert!(stream.raw.is_empty());
+    }
+
+    #[test]
+    fn cipher_capture_releases_the_raw_buffer_without_a_banner() {
+        let mut stream = DebugStream::new(true);
+        let log = concat!(
+            "debug1: kex: server->client cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n",
+            "debug1: kex: client->server cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n",
+        );
+        let (visible, cipher) = stream.feed(log.as_bytes());
+        assert!(visible.is_empty());
+        assert!(cipher.is_some());
+        assert!(stream.take_server_software().is_none());
+        assert!(
+            stream.raw.is_empty(),
+            "no banner was stored, so the raw buffer is released"
+        );
+
+        let (visible, _) = stream
+            .feed(b"debug1: Remote protocol version 2.0, remote software version LaterSSH_9.9\r\n");
+        assert!(visible.is_empty());
+        assert!(
+            stream.take_server_software().is_none(),
+            "output after the key exchange is never parsed as a banner"
+        );
+    }
+
+    #[test]
+    fn non_verbose_stream_never_captures_server_software() {
+        let mut stream = DebugStream::new(false);
+        let _ = stream.feed(
+            b"debug1: Remote protocol version 2.0, remote software version ExampleSSH_1.0\r\n",
+        );
+        assert!(stream.take_server_software().is_none());
+    }
+
+    #[test]
     fn ssh_and_sftp_require_a_username_instead_of_the_os_default() {
         assert!(needs_ssh_username(SessionKind::Ssh, ""));
         assert!(needs_ssh_username(SessionKind::Sftp, "   "));
@@ -2360,10 +3449,7 @@ mod tests {
     fn post_quantum_capabilities() -> SshCapabilities {
         SshCapabilities {
             version: "10.6p1".into(),
-            kex: vec![
-                "mlkem768x25519-sha256".into(),
-                "curve25519-sha256".into(),
-            ],
+            kex: vec!["mlkem768x25519-sha256".into(), "curve25519-sha256".into()],
             host_key_algorithms: vec!["ssh-ed25519".into()],
             post_quantum_kex: vec!["mlkem768x25519-sha256".into()],
             post_quantum_host_keys: Vec::new(),
@@ -2517,5 +3603,614 @@ mod tests {
             .unwrap();
         assert_eq!(selected.host, supplied.host);
         assert_eq!(selected.credential_id, None);
+    }
+}
+
+#[cfg(test)]
+mod transcript_tests {
+    use super::*;
+
+    #[test]
+    fn push_tracks_written_oldest_and_ignores_empty_input() {
+        let start = Instant::now();
+        let mut transcript = Transcript::new();
+        assert_eq!(transcript.written(), 0);
+        assert_eq!(transcript.oldest(), 0);
+        assert_eq!(transcript.last_output(), None);
+
+        transcript.push(b"");
+        assert_eq!(transcript.written(), 0);
+        assert_eq!(transcript.oldest(), 0);
+        assert_eq!(transcript.last_output(), None);
+
+        transcript.push_at(b"abc", start);
+        assert_eq!(transcript.written(), 3);
+        assert_eq!(transcript.oldest(), 0);
+        assert_eq!(transcript.last_output(), Some(start));
+
+        transcript.push_at(b"", start + Duration::from_secs(5));
+        assert_eq!(transcript.written(), 3);
+        assert_eq!(transcript.last_output(), Some(start));
+
+        transcript.push(b"");
+        assert_eq!(transcript.written(), 3);
+        assert_eq!(transcript.last_output(), Some(start));
+    }
+
+    #[test]
+    fn sequence_is_continuous_across_chunks() {
+        let start = Instant::now();
+        let mut transcript = Transcript::new();
+        transcript.push_at(b"hello", start);
+        transcript.push_at(b" world", start + Duration::from_millis(10));
+        transcript.push_at(b"!", start + Duration::from_millis(20));
+
+        assert_eq!(transcript.written(), 12);
+        assert_eq!(transcript.oldest(), 0);
+
+        let whole = transcript.slice_since(0);
+        assert_eq!(whole.bytes, b"hello world!".to_vec());
+        assert_eq!(whole.start, 0);
+        assert_eq!(whole.end, 12);
+        assert!(!whole.truncated);
+
+        let middle = transcript.slice_since(5);
+        assert_eq!(middle.bytes, b" world!".to_vec());
+        assert_eq!(middle.start, 5);
+        assert_eq!(middle.end, 12);
+        assert!(!middle.truncated);
+
+        let last_chunk = transcript.slice_since(11);
+        assert_eq!(last_chunk.bytes, b"!".to_vec());
+        assert_eq!(last_chunk.start, 11);
+        assert_eq!(last_chunk.end, 12);
+        assert!(!last_chunk.truncated);
+    }
+
+    #[test]
+    fn slice_since_handles_range_boundaries_and_future_marks() {
+        let start = Instant::now();
+        let mut transcript = Transcript::new();
+        transcript.push_at(b"abc", start);
+        transcript.push_at(b"def", start + Duration::from_millis(5));
+
+        let at_end = transcript.slice_since(transcript.written());
+        assert!(at_end.bytes.is_empty());
+        assert_eq!(at_end.start, 6);
+        assert_eq!(at_end.end, 6);
+        assert!(!at_end.truncated);
+
+        let future = transcript.slice_since(100);
+        assert!(future.bytes.is_empty());
+        assert_eq!(future.start, 6);
+        assert_eq!(future.end, 6);
+        assert!(!future.truncated);
+
+        let from_start = transcript.slice_since(0);
+        assert_eq!(from_start.start, transcript.oldest());
+        assert_eq!(from_start.end, transcript.written());
+        assert!(!from_start.truncated);
+    }
+
+    #[test]
+    fn ring_rollover_keeps_last_capacity_and_marks_truncation() {
+        let start = Instant::now();
+        let mut transcript = Transcript::new();
+        let big: Vec<u8> = (0..(TRANSCRIPT_CAPACITY + 5_000))
+            .map(|index| (index % 251) as u8)
+            .collect();
+        transcript.push_at(&big, start);
+
+        assert_eq!(transcript.written(), big.len() as u64);
+        assert_eq!(transcript.oldest(), 5_000);
+        let all = transcript.slice_since(0);
+        assert!(all.truncated);
+        assert_eq!(all.start, 5_000);
+        assert_eq!(all.end, big.len() as u64);
+        assert_eq!(all.bytes.len(), TRANSCRIPT_CAPACITY);
+        assert_eq!(all.bytes.as_slice(), &big[5_000..]);
+
+        let from_oldest = transcript.slice_since(transcript.oldest());
+        assert!(!from_oldest.truncated);
+        assert_eq!(from_oldest.bytes, all.bytes);
+
+        let before_oldest = transcript.slice_since(transcript.oldest() - 1);
+        assert!(before_oldest.truncated);
+        assert_eq!(before_oldest.start, transcript.oldest());
+        assert_eq!(before_oldest.bytes, all.bytes);
+
+        let at_end = transcript.slice_since(transcript.written());
+        assert!(at_end.bytes.is_empty());
+        assert_eq!(at_end.start, big.len() as u64);
+        assert_eq!(at_end.end, big.len() as u64);
+        assert!(!at_end.truncated);
+    }
+
+    #[test]
+    fn ring_rollover_across_chunks_retains_tail_bytes() {
+        let start = Instant::now();
+        let mut transcript = Transcript::new();
+        transcript.push_at(&vec![b'a'; TRANSCRIPT_CAPACITY], start);
+        transcript.push_at(b"bbb", start + Duration::from_millis(1));
+
+        assert_eq!(transcript.written(), (TRANSCRIPT_CAPACITY + 3) as u64);
+        assert_eq!(transcript.oldest(), 3);
+        let all = transcript.slice_since(0);
+        assert!(all.truncated);
+        assert_eq!(all.start, 3);
+        assert_eq!(all.end, (TRANSCRIPT_CAPACITY + 3) as u64);
+        assert_eq!(all.bytes.len(), TRANSCRIPT_CAPACITY);
+        assert!(
+            all.bytes[..TRANSCRIPT_CAPACITY - 3]
+                .iter()
+                .all(|&b| b == b'a')
+        );
+        assert_eq!(&all.bytes[TRANSCRIPT_CAPACITY - 3..], b"bbb");
+
+        let from_oldest = transcript.slice_since(3);
+        assert!(!from_oldest.truncated);
+        assert_eq!(from_oldest.bytes, all.bytes);
+    }
+
+    #[test]
+    fn idle_tracks_never_output_and_quiet_boundary() {
+        let start = Instant::now();
+        let quiet = Duration::from_millis(400);
+        let mut transcript = Transcript::new();
+        assert!(transcript.is_idle(start, quiet));
+        assert!(transcript.is_idle(start + Duration::from_secs(60), quiet));
+
+        transcript.push_at(b"x", start);
+        assert!(!transcript.is_idle(start + Duration::from_millis(399), quiet));
+        assert!(transcript.is_idle(start + Duration::from_millis(400), quiet));
+        assert!(transcript.is_idle(start + Duration::from_secs(10), quiet));
+
+        transcript.push_at(b"y", start + Duration::from_millis(1_000));
+        assert!(!transcript.is_idle(
+            start + Duration::from_millis(1_400) - Duration::from_millis(1),
+            quiet
+        ));
+        assert!(transcript.is_idle(start + Duration::from_millis(1_400), quiet));
+    }
+
+    #[test]
+    fn terminal_text_strips_csi_and_keeps_text() {
+        assert_eq!(
+            terminal_text(b"\x1b[31mred\x1b[0m \x1b[2J\x1b[3;5Hdone"),
+            "red done"
+        );
+        assert_eq!(terminal_text(b"\x1b[?25lvisible\x1b[?25h"), "visible");
+    }
+
+    #[test]
+    fn terminal_text_strips_osc_bel_and_st() {
+        assert_eq!(terminal_text(b"\x1b]0;window title\x07after"), "after");
+        assert_eq!(
+            terminal_text(b"\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\"),
+            "link"
+        );
+    }
+
+    #[test]
+    fn terminal_text_drops_unterminated_and_other_escapes() {
+        assert_eq!(terminal_text(b"prompt\x1b[38;5"), "prompt");
+        assert_eq!(terminal_text(b"prompt\x1b]0;title"), "prompt");
+        assert_eq!(terminal_text(b"a\x1bPfoo"), "a");
+        assert_eq!(terminal_text(b"a\x1bP1$r0m\x1b\\b"), "ab");
+        assert_eq!(
+            terminal_text(b"a\x1bXhidden\x1b\\b\x1b^pm\x1b\\c\x1b_apc\x1b\\d"),
+            "abcd"
+        );
+        assert_eq!(terminal_text(b"\x1b7saved\x1b8restored"), "savedrestored");
+        assert_eq!(terminal_text(b"\x1b(Bok"), "ok");
+        assert_eq!(terminal_text(b"tail\x1b"), "tail");
+    }
+
+    #[test]
+    fn terminal_text_normalizes_newlines_and_controls() {
+        assert_eq!(terminal_text(b"one\r\ntwo\r\n"), "one\ntwo\n");
+        assert_eq!(terminal_text(b"one\rtwo"), "onetwo");
+        assert_eq!(terminal_text(b"a\tb"), "a\tb");
+        assert_eq!(terminal_text(b"\x00\x01a\x07b\x08c\x0bd\x7fe\x1f"), "abcde");
+    }
+
+    #[test]
+    fn terminal_text_decodes_utf8_lossily() {
+        assert_eq!(terminal_text("héllo 世界".as_bytes()), "héllo 世界");
+        assert_eq!(terminal_text(b"ok\xffbad"), "ok\u{fffd}bad");
+        assert_eq!(terminal_text(b"\xc3"), "\u{fffd}");
+    }
+
+    #[test]
+    fn transcript_tail_enforces_line_cap_and_keeps_partial_tail() {
+        let capped = transcript_tail(b"one\ntwo\nthree\nfour", 2, 1024);
+        assert_eq!(capped.text, "three\nfour");
+        assert!(capped.truncated);
+
+        let partial = transcript_tail(b"one\ntwo\nthree", 2, 1024);
+        assert_eq!(partial.text, "two\nthree");
+        assert!(partial.truncated);
+
+        let trailing_newline = transcript_tail(b"one\ntwo\n", 10, 1024);
+        assert_eq!(trailing_newline.text, "one\ntwo");
+        assert!(!trailing_newline.truncated);
+
+        let capped_trailing = transcript_tail(b"one\ntwo\nthree\n", 2, 1024);
+        assert_eq!(capped_trailing.text, "two\nthree");
+        assert!(capped_trailing.truncated);
+    }
+
+    #[test]
+    fn transcript_tail_caps_bytes_on_char_boundaries() {
+        let aligned = transcript_tail("aa\néé".as_bytes(), 5, 4);
+        assert_eq!(aligned.text, "éé");
+        assert!(aligned.truncated);
+
+        let shifted = transcript_tail("ab\nééé".as_bytes(), 5, 5);
+        assert_eq!(shifted.text, "éé");
+        assert!(shifted.truncated);
+        assert!(shifted.text.len() <= 5);
+    }
+
+    #[test]
+    fn transcript_tail_starts_on_clean_line_after_byte_cut() {
+        let cut_mid_line = transcript_tail(b"alpha\nbeta\ngamma", 5, 9);
+        assert_eq!(cut_mid_line.text, "gamma");
+        assert!(cut_mid_line.truncated);
+
+        let cut_on_newline = transcript_tail(b"alpha\nbeta\ngamma", 5, 5);
+        assert_eq!(cut_on_newline.text, "gamma");
+        assert!(cut_on_newline.truncated);
+
+        let cut_including_newline = transcript_tail(b"alpha\nbeta\ngamma", 5, 6);
+        assert_eq!(cut_including_newline.text, "gamma");
+        assert!(cut_including_newline.truncated);
+    }
+
+    #[test]
+    fn transcript_tail_reports_no_truncation_under_limits() {
+        let full = transcript_tail(b"hello\nworld", 5, 100);
+        assert_eq!(full.text, "hello\nworld");
+        assert!(!full.truncated);
+
+        let empty = transcript_tail(b"", 5, 100);
+        assert_eq!(empty.text, "");
+        assert!(!empty.truncated);
+    }
+
+    #[test]
+    fn transcript_tail_combines_ansi_and_tail() {
+        let bytes = b"\x1b[32mok\x1b[0m\n\x1b]0;title\x07line2";
+        let full = transcript_tail(bytes, 5, 1024);
+        assert_eq!(full.text, "ok\nline2");
+        assert!(!full.truncated);
+
+        let last_line = transcript_tail(bytes, 1, 1024);
+        assert_eq!(last_line.text, "line2");
+        assert!(last_line.truncated);
+
+        let byte_capped = transcript_tail(bytes, 5, 5);
+        assert_eq!(byte_capped.text, "line2");
+        assert!(byte_capped.truncated);
+    }
+
+    #[test]
+    fn agent_attach_check_allows_only_live_ssh_sessions() {
+        let sessions = Sessions::default();
+        let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
+
+        assert_eq!(
+            sessions.agent_attach_check(Uuid::new_v4()),
+            Err("This session has ended.".to_owned())
+        );
+
+        let ssh = Uuid::new_v4();
+        sessions.insert_for_test(ssh, SessionKind::Ssh, transcript.clone());
+        assert_eq!(sessions.agent_attach_check(ssh), Ok(()));
+
+        for kind in [
+            SessionKind::Sftp,
+            SessionKind::Local,
+            SessionKind::Telnet,
+            SessionKind::Raw,
+        ] {
+            let id = Uuid::new_v4();
+            sessions.insert_for_test(id, kind, transcript.clone());
+            assert_eq!(
+                sessions.agent_attach_check(id),
+                Err("The AI agent can only attach to an SSH session.".to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn agent_open_sessions_lists_only_ssh_sessions() {
+        let sessions = Sessions::default();
+        let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
+        assert_eq!(sessions.agent_open_sessions().unwrap(), Vec::new());
+
+        let ssh_a = Uuid::new_v4();
+        let ssh_b = Uuid::new_v4();
+        sessions.insert_for_test(ssh_a, SessionKind::Ssh, transcript.clone());
+        sessions.insert_for_test(ssh_b, SessionKind::Ssh, transcript.clone());
+        for kind in [
+            SessionKind::Sftp,
+            SessionKind::Local,
+            SessionKind::Telnet,
+            SessionKind::Raw,
+        ] {
+            sessions.insert_for_test(Uuid::new_v4(), kind, transcript.clone());
+        }
+        let mut expected = vec![(ssh_a, "test".to_owned()), (ssh_b, "test".to_owned())];
+        expected.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        assert_eq!(sessions.agent_open_sessions().unwrap(), expected);
+    }
+
+    #[test]
+    fn agent_transcript_returns_retained_snapshot_with_drop_flag() {
+        let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
+        let sessions = Sessions::default();
+        let id = Uuid::new_v4();
+        sessions.insert_for_test(id, SessionKind::Ssh, transcript.clone());
+
+        transcript.lock().unwrap().push_at(b"hello", Instant::now());
+        let snapshot = sessions.agent_transcript(id).unwrap();
+        assert_eq!(snapshot.bytes, b"hello".to_vec());
+        assert!(!snapshot.dropped);
+
+        let big = vec![b'x'; TRANSCRIPT_CAPACITY + 10];
+        transcript.lock().unwrap().push_at(&big, Instant::now());
+        let snapshot = sessions.agent_transcript(id).unwrap();
+        assert!(snapshot.dropped);
+        assert_eq!(snapshot.bytes.len(), TRANSCRIPT_CAPACITY);
+        assert_eq!(snapshot.bytes.last(), Some(&b'x'));
+    }
+
+    #[test]
+    fn agent_server_banner_reports_session_banner_or_missing() {
+        let sessions = Sessions::default();
+        let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
+        assert_eq!(
+            sessions.agent_server_banner(Uuid::new_v4()),
+            Err("This session has ended.".to_owned())
+        );
+
+        let id = Uuid::new_v4();
+        sessions.insert_for_test(id, SessionKind::Ssh, transcript.clone());
+        assert_eq!(sessions.agent_server_banner(id), Ok(None));
+
+        sessions.set_server_banner_for_test(id, Some("ExampleSSH_1.0"));
+        assert_eq!(
+            sessions.agent_server_banner(id),
+            Ok(Some("ExampleSSH_1.0".to_owned()))
+        );
+    }
+
+    #[test]
+    fn agent_transcript_rejects_missing_and_non_ssh_sessions() {
+        let sessions = Sessions::default();
+        let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
+        assert_eq!(
+            sessions.agent_transcript(Uuid::new_v4()).err().as_deref(),
+            Some("This session has ended.")
+        );
+
+        let id = Uuid::new_v4();
+        sessions.insert_for_test(id, SessionKind::Sftp, transcript.clone());
+        assert_eq!(
+            sessions.agent_transcript(id).err().as_deref(),
+            Some("The AI agent can only attach to an SSH session.")
+        );
+    }
+
+    /// Echoes whatever the agent writes into the transcript and then appends a
+    /// canned response, recording every byte it received.
+    struct EchoWriter {
+        transcript: SessionTranscript,
+        received: Arc<Mutex<Vec<u8>>>,
+        response: Vec<u8>,
+    }
+
+    impl Write for EchoWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.received.lock().unwrap().extend_from_slice(buf);
+            if let Ok(mut transcript) = self.transcript.lock() {
+                transcript.push(buf);
+                transcript.push(&self.response);
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Accepts and discards writes without producing any output.
+    struct SilentWriter;
+
+    impl Write for SilentWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn echo_session(response: &[u8]) -> (Sessions, Uuid, SessionTranscript, Arc<Mutex<Vec<u8>>>) {
+        let sessions = Sessions::default();
+        let id = Uuid::new_v4();
+        let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let writer = EchoWriter {
+            transcript: transcript.clone(),
+            received: received.clone(),
+            response: response.to_vec(),
+        };
+        sessions.insert_for_test_with_writer(
+            id,
+            SessionKind::Ssh,
+            transcript.clone(),
+            Arc::new(Mutex::new(Box::new(writer))),
+        );
+        (sessions, id, transcript, received)
+    }
+
+    fn silent_session() -> (Sessions, Uuid, SessionTranscript) {
+        let sessions = Sessions::default();
+        let id = Uuid::new_v4();
+        let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
+        sessions.insert_for_test_with_writer(
+            id,
+            SessionKind::Ssh,
+            transcript.clone(),
+            Arc::new(Mutex::new(Box::new(SilentWriter))),
+        );
+        (sessions, id, transcript)
+    }
+
+    #[test]
+    fn agent_run_command_captures_echo_and_response() {
+        let (sessions, id, _transcript, received) = echo_session(b"\r\nlab-switch# ");
+        let cancel = AtomicBool::new(false);
+        let outcome = tauri::async_runtime::block_on(sessions.drive_agent_command(
+            id,
+            "show version",
+            Duration::from_secs(3),
+            Duration::from_millis(60),
+            &cancel,
+        ))
+        .unwrap();
+        assert!(!outcome.timed_out);
+        assert!(!outcome.closed);
+        assert!(!outcome.truncated);
+        let text = String::from_utf8_lossy(&outcome.bytes);
+        assert!(text.contains("show version"), "got {text:?}");
+        assert!(text.contains("lab-switch# "), "got {text:?}");
+        assert_eq!(&*received.lock().unwrap(), b"show version\r");
+    }
+
+    #[test]
+    fn agent_run_command_flags_truncated_output() {
+        let response = vec![b'y'; TRANSCRIPT_CAPACITY + 1024];
+        let (sessions, id, _transcript, _received) = echo_session(&response);
+        let cancel = AtomicBool::new(false);
+        let outcome = tauri::async_runtime::block_on(sessions.drive_agent_command(
+            id,
+            "show version",
+            Duration::from_secs(3),
+            Duration::from_millis(60),
+            &cancel,
+        ))
+        .unwrap();
+        assert!(outcome.truncated);
+        assert!(outcome.bytes.len() <= TRANSCRIPT_CAPACITY);
+        assert!(!outcome.timed_out);
+        assert!(!outcome.closed);
+    }
+
+    #[test]
+    fn agent_run_command_reports_timeout_with_empty_output() {
+        let (sessions, id, _transcript) = silent_session();
+        let cancel = AtomicBool::new(false);
+        let outcome = tauri::async_runtime::block_on(sessions.drive_agent_command(
+            id,
+            "show version",
+            Duration::from_millis(120),
+            Duration::from_millis(60),
+            &cancel,
+        ))
+        .unwrap();
+        assert!(outcome.timed_out);
+        assert!(outcome.bytes.is_empty());
+        assert!(!outcome.closed);
+        assert!(!outcome.truncated);
+    }
+
+    #[test]
+    fn agent_run_command_rejects_a_busy_session() {
+        let (sessions, id, transcript) = silent_session();
+        transcript.lock().unwrap().push(b".");
+        let feeder = transcript.clone();
+        let feeder_thread = thread::spawn(move || {
+            for _ in 0..4 {
+                thread::sleep(Duration::from_millis(60));
+                feeder.lock().unwrap().push(b".");
+            }
+        });
+        let cancel = AtomicBool::new(false);
+        let result = tauri::async_runtime::block_on(sessions.drive_agent_command(
+            id,
+            "show version",
+            Duration::from_secs(3),
+            Duration::from_millis(150),
+            &cancel,
+        ));
+        feeder_thread.join().unwrap();
+        assert!(
+            result.unwrap_err().contains("busy"),
+            "expected a busy error"
+        );
+    }
+
+    #[test]
+    fn agent_run_command_returns_cancelled_when_already_cancelled() {
+        let (sessions, id, _transcript) = silent_session();
+        let cancel = AtomicBool::new(true);
+        let result = tauri::async_runtime::block_on(sessions.drive_agent_command(
+            id,
+            "show version",
+            Duration::from_secs(3),
+            Duration::from_millis(60),
+            &cancel,
+        ));
+        assert_eq!(result.unwrap_err(), "Cancelled.");
+    }
+
+    #[test]
+    fn agent_run_command_stops_promptly_when_cancelled_while_waiting() {
+        let (sessions, id, _transcript) = silent_session();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let canceller = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(80));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        let result = tauri::async_runtime::block_on(sessions.drive_agent_command(
+            id,
+            "show version",
+            Duration::from_secs(3),
+            Duration::from_millis(60),
+            cancel.as_ref(),
+        ));
+        canceller.join().unwrap();
+        assert_eq!(result.unwrap_err(), "Cancelled.");
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn agent_run_command_reports_closed_session() {
+        let (sessions, id, _transcript) = silent_session();
+        let remover = sessions.clone();
+        let closer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            remover.remove(id);
+        });
+        let cancel = AtomicBool::new(false);
+        let outcome = tauri::async_runtime::block_on(sessions.drive_agent_command(
+            id,
+            "show version",
+            Duration::from_secs(3),
+            Duration::from_millis(60),
+            &cancel,
+        ))
+        .unwrap();
+        closer.join().unwrap();
+        assert!(outcome.closed);
+        assert!(!outcome.timed_out);
+        assert!(outcome.bytes.is_empty());
     }
 }

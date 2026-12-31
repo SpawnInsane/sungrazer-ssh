@@ -55,6 +55,8 @@ This page covers practical fixes for common issues in Sungrazer SSH. All fixes a
 
 - The application log is at `logs/sungrazer.log` inside the app data directory. On first run, the directory is created automatically. The log rotates by size (1 MB per file, 5 archives kept). Credential-shaped values (`password=`, `passphrase:`, `secret=`, `token=`) are replaced with `[redacted]`. To reveal the log folder, use **Settings → Diagnostics → Reveal in file manager**, or run `sungrazer-ssh` with the Diagnostics window open.
 - Diagnostic records capture startup, connection attempts with host/user names, negotiated algorithms, update outcomes, and errors, plus front-end errors forwarded as one-line messages. They never record key material or terminal output. Values assigned to credential markers are replaced with `[redacted]`.
+- **Debug mode** in **Settings → Diagnostics** is off by default and adds detailed DEBUG records to the same log while you troubleshoot: connection setup, the host-key trial, authentication prompt handling, saved-login lookups by id, sync stages and record counts, and update check details. The choice is stored on this computer (`logs/diagnostics.json`) and is not synced. DEBUG records go through the same redaction, single-line, and length limits, so credential-shaped values stay redacted and passwords, key material, and terminal output are never logged. Turn it off when troubleshooting is done.
+- The `SUNGRAZER_LOG` environment variable overrides the level: `debug` forces debug records without the toggle, `info`, `warn`, and `error` set the threshold, and `off` disables the log entirely.
 
 ## Updates check/install failures
 
@@ -100,6 +102,14 @@ Do not include passwords, private keys, or sensitive terminal output in bug repo
 
 - Confirm the host is reachable with `ssh user@host` from a terminal. Sungrazer SSH uses the same `ssh`/`sftp` binaries, so anything that fails there fails here too.
 - For Telnet/raw TCP, Telnet negotiates terminal type and window size; raw TCP is a byte pipe. If neither connects, check the host, port, and any firewall between client and device.
+
+## File transfer pane
+
+- **A manual connection shows a sign-in dialog** for the password, key passphrase, or keyboard-interactive/MFA prompt OpenSSH asks for; the answer goes only to the OpenSSH client and is not stored. Cancelling the dialog ends the sign-in and the pane reports *Permission denied*.
+- **A manual connection fails with Permission denied** after answering: the password or passphrase was rejected. Save a login on the device for direct password authentication, or load the key into `ssh-agent`. A device with a jump host and a saved login stays direct-only; manual connections support jump hosts through OpenSSH options.
+- **Saving a remote edit reports a conflict**: the remote file changed after it was opened for editing. Review the diff and confirm **Save back** again to overwrite the remote file with the local copy.
+- **A search stops early** (*stopped early — refine the query*): the folder tree reached the search limits of 200 matches, 500 folders, 20,000 entries, 10 levels, or 8 seconds. Narrow the query or open a subfolder to search from there. Symlinked folders are not followed.
+- **A large download runs at single-connection speed**: downloads of 1 MB and larger use up to the **Download connections** set in **Settings → File transfer** (default 4, range 1–8) parallel segment connections, and only when the extra connections can sign in without a new prompt. A manual password or passphrase sign-in reuses the answer from the connection's sign-in dialog; a one-time keyboard-interactive code cannot be reused, so the download falls back to one connection. Saved logins always allow the extra connections.
 
 ## Not covered
 

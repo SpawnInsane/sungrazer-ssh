@@ -6,6 +6,7 @@
 //! encrypted document. The sync data key and the provider secret live in the
 //! operating system credential store, never in the config file.
 
+use crate::agent::{AgentStore, ProviderProfile};
 use crate::profiles::Profiles;
 use crate::sync_crypto::{self, SyncKey};
 use crate::sync_model::{
@@ -13,6 +14,9 @@ use crate::sync_model::{
     MergeOutcome, RecordKind, SyncDocument, SyncState, SyncedRecord,
 };
 use crate::sync_transport::{self, Fetched, ProviderConfig, TransportError};
+use crate::sync_workspace::{
+    WORKSPACE_FILE, WorkspaceSnapshot, WorkspaceStore, WorkspaceValueChange, uuid_v5_oid,
+};
 use crate::vault::{CredentialScope, SyncVaultEntry, Vault};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -36,6 +40,12 @@ const KEY_DATA_KEY: &str = "data-key";
 const KEY_WEBDAV_PASSWORD: &str = "webdav-password";
 const KEY_RELAY_TOKEN: &str = "relay-token";
 const MAX_ATTEMPTS: usize = 3;
+const AGENT_FILE: &str = "agent.json";
+const AGENT_INSTRUCTIONS_FILE: &str = "agent.md";
+const AGENT_PENDING_FILE: &str = "agent.pending.md";
+const AGENT_RECORD_VERSION: u32 = 1;
+const AGENT_PROFILES_RECORD_NAME: &str = "sungrazer-ssh-agent:profiles";
+const AGENT_INSTRUCTIONS_RECORD_NAME: &str = "sungrazer-ssh-agent:instructions";
 
 /// Managed through Tauri so one sync runs at a time.
 pub struct SyncManager {
@@ -44,14 +54,22 @@ pub struct SyncManager {
     /// Sync working directory (config, state, encrypted backups/conflicts).
     directory: PathBuf,
     lock: Mutex<()>,
+    /// Workspace settings synced as `workspace` records.
+    workspace: WorkspaceStore,
+    /// AI agent settings synced as `agent` records.
+    agent: AgentStore,
 }
 
 impl SyncManager {
     pub fn new(base: PathBuf) -> Self {
+        let workspace = WorkspaceStore::new(&base);
+        let agent = AgentStore::new(base.clone());
         Self {
             directory: base.join("sync"),
             base,
             lock: Mutex::new(()),
+            workspace,
+            agent,
         }
     }
 }
@@ -62,6 +80,8 @@ struct SyncConfig {
     provider: ProviderConfig,
     device_name: String,
     include_credentials: bool,
+    #[serde(default)]
+    include_agent: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -73,6 +93,7 @@ pub struct SyncStatus {
     username: Option<String>,
     device_name: String,
     include_credentials: bool,
+    include_agent: bool,
     last_sync_at: Option<String>,
     last_result: Option<String>,
 }
@@ -97,6 +118,8 @@ pub struct SyncSetupRequest {
     use_recovery_code: bool,
     #[serde(default)]
     include_credentials: bool,
+    #[serde(default)]
+    include_agent: bool,
     #[serde(default)]
     device_name: Option<String>,
 }
@@ -162,6 +185,90 @@ struct CredentialPayload {
     scope: CredentialScope,
     #[serde(default)]
     password: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentProfilesPayload {
+    id: String,
+    version: u32,
+    providers: Vec<ProviderProfile>,
+    active: Option<Uuid>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentInstructionsPayload {
+    id: String,
+    version: u32,
+    text: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentKeyPayloadRef<'a> {
+    id: &'a str,
+    version: u32,
+    profile: &'a Uuid,
+    key: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentKeyPayload {
+    id: String,
+    version: u32,
+    profile: Uuid,
+    key: String,
+}
+
+fn agent_profiles_uuid() -> Uuid {
+    uuid_v5_oid(AGENT_PROFILES_RECORD_NAME)
+}
+
+fn agent_instructions_uuid() -> Uuid {
+    uuid_v5_oid(AGENT_INSTRUCTIONS_RECORD_NAME)
+}
+
+fn agent_key_uuid(profile: &Uuid) -> Uuid {
+    uuid_v5_oid(&format!("sungrazer-ssh-agent:key:{profile}"))
+}
+
+fn agent_profiles_payload(
+    id: &Uuid,
+    providers: Vec<ProviderProfile>,
+    active: Option<Uuid>,
+) -> Result<Vec<u8>, String> {
+    let payload = AgentProfilesPayload {
+        id: id.to_string(),
+        version: AGENT_RECORD_VERSION,
+        providers,
+        active,
+    };
+    serde_json::to_vec(&payload)
+        .map_err(|_| "Could not prepare AI agent settings for sync.".to_string())
+}
+
+fn agent_instructions_payload(id: &Uuid, text: &str) -> Result<Vec<u8>, String> {
+    let payload = AgentInstructionsPayload {
+        id: id.to_string(),
+        version: AGENT_RECORD_VERSION,
+        text: text.to_string(),
+    };
+    serde_json::to_vec(&payload)
+        .map_err(|_| "Could not prepare AI agent instructions for sync.".to_string())
+}
+
+fn agent_key_payload(id: &Uuid, profile: &Uuid, key: &str) -> Result<Vec<u8>, String> {
+    let id = id.to_string();
+    let payload = AgentKeyPayloadRef {
+        id: &id,
+        version: AGENT_RECORD_VERSION,
+        profile,
+        key,
+    };
+    serde_json::to_vec(&payload)
+        .map_err(|_| "Could not prepare an AI agent API key for sync.".to_string())
 }
 
 fn keyring_error(error: keyring::Error) -> String {
@@ -250,12 +357,7 @@ impl DocumentTransport for OsDocumentTransport {
         bytes: &[u8],
         precondition: Option<&str>,
     ) -> Result<(), TransportError> {
-        tauri::async_runtime::block_on(sync_transport::store(
-            provider,
-            secret,
-            bytes,
-            precondition,
-        ))
+        tauri::async_runtime::block_on(sync_transport::store(provider, secret, bytes, precondition))
     }
 }
 
@@ -266,11 +368,7 @@ type SecretSnapshot = Vec<(String, Option<Zeroizing<String>>)>;
 fn snapshot_secrets(backend: &impl SecretBackend) -> Result<SecretSnapshot, String> {
     SYNC_SECRET_NAMES
         .iter()
-        .map(|name| {
-            backend
-                .get(name)
-                .map(|value| ((*name).to_string(), value))
-        })
+        .map(|name| backend.get(name).map(|value| ((*name).to_string(), value)))
         .collect()
 }
 
@@ -348,6 +446,7 @@ fn unconfigured_status() -> SyncStatus {
         username: None,
         device_name: String::new(),
         include_credentials: false,
+        include_agent: false,
         last_sync_at: None,
         last_result: None,
     }
@@ -361,6 +460,7 @@ fn status_from_parts(config: &SyncConfig, state: Option<&SyncState>) -> SyncStat
         username: config.provider.username.clone(),
         device_name: config.device_name.clone(),
         include_credentials: config.include_credentials,
+        include_agent: config.include_agent,
         last_sync_at: state.and_then(|state| state.last_sync_at.clone()),
         last_result: state.and_then(|state| state.last_result.clone()),
     }
@@ -390,7 +490,10 @@ fn secret_str(secret: &Option<Zeroizing<String>>) -> Option<&str> {
     secret.as_deref().map(String::as_str)
 }
 
-fn validate_provider_secret(secret: Option<&str>, missing: &str) -> Result<Zeroizing<String>, String> {
+fn validate_provider_secret(
+    secret: Option<&str>,
+    missing: &str,
+) -> Result<Zeroizing<String>, String> {
     let value = secret.ok_or_else(|| missing.to_string())?;
     if value.len() > 1024 || value.chars().any(char::is_control) {
         return Err("The sync secret contains characters that cannot be used.".into());
@@ -564,9 +667,7 @@ fn load_data_key() -> Result<SyncKey, String> {
     SyncKey::from_base64(stored.as_str())
 }
 
-fn credentials_payload(
-    entry: &SyncVaultEntry,
-) -> Result<Vec<u8>, String> {
+fn credentials_payload(entry: &SyncVaultEntry) -> Result<Vec<u8>, String> {
     let id = entry.id.to_string();
     let payload = CredentialPayloadRef {
         id: &id,
@@ -579,11 +680,14 @@ fn credentials_payload(
         .map_err(|_| "Could not prepare a saved login for sync.".to_string())
 }
 
-/// Build the local record map from the device library and credential vault.
+/// Build the local record map from the device library, credential vault,
+/// workspace settings store and (when opted in) AI agent settings.
 fn local_records(
+    manager: &SyncManager,
     profiles: &Profiles,
     vault: &Vault,
     include_credentials: bool,
+    include_agent: bool,
 ) -> Result<BTreeMap<String, LocalRecord>, String> {
     let mut records = BTreeMap::new();
     for (id, payload) in profiles.sync_snapshot()? {
@@ -595,19 +699,82 @@ fn local_records(
         let record = LocalRecord::new(RecordKind::Credential, &entry.id.to_string(), payload);
         records.insert(record.key(), record);
     }
+    for record in manager.workspace.sync_records()? {
+        records.insert(record.key(), record);
+    }
+    if include_agent {
+        if let Some((providers, active)) = manager.agent.sync_profiles()? {
+            let id = agent_profiles_uuid();
+            let payload = agent_profiles_payload(&id, providers, active)?;
+            let record = LocalRecord::new(RecordKind::Agent, &id.to_string(), payload);
+            records.insert(record.key(), record);
+        }
+        let instructions = match manager.agent.sync_instructions()? {
+            Some(text) => Some(text),
+            None => manager.agent.pending_policy()?,
+        };
+        if let Some(text) = instructions {
+            let id = agent_instructions_uuid();
+            let payload = agent_instructions_payload(&id, &text)?;
+            let record = LocalRecord::new(RecordKind::Agent, &id.to_string(), payload);
+            records.insert(record.key(), record);
+        }
+        for (profile, key) in manager.agent.sync_keys()? {
+            let id = agent_key_uuid(&profile);
+            let payload = agent_key_payload(&id, &profile, key.as_str())?;
+            let record = LocalRecord::new(RecordKind::Agent, &id.to_string(), payload);
+            records.insert(record.key(), record);
+        }
+    }
+    // Kinds and counts only; record payloads hold library data and logins.
+    let devices = records
+        .values()
+        .filter(|record| record.kind == RecordKind::Device)
+        .count();
+    let logins = records
+        .values()
+        .filter(|record| record.kind == RecordKind::Credential)
+        .count();
+    let workspace = records
+        .values()
+        .filter(|record| record.kind == RecordKind::Workspace)
+        .count();
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "local snapshot: {devices} devices, {logins} saved logins, {workspace} workspace records"
+        ),
+    );
     Ok(records)
 }
 
-/// Apply decrypted remote changes to the device library and credential vault.
+fn agent_profile_ids(manager: &SyncManager) -> Result<Vec<Uuid>, String> {
+    Ok(manager
+        .agent
+        .sync_profiles()?
+        .map(|(providers, _)| providers.into_iter().map(|profile| profile.id).collect())
+        .unwrap_or_default())
+}
+
+/// Apply decrypted remote changes to the device library, credential vault,
+/// workspace settings store and (when opted in) AI agent settings.
 fn apply_local_changes(
+    manager: &SyncManager,
     profiles: &Profiles,
     vault: &Vault,
     changes: Vec<LocalChange>,
+    include_agent: bool,
 ) -> Result<(), String> {
     let mut device_upserts = Vec::new();
     let mut device_deletes = Vec::new();
     let mut login_upserts: Vec<SyncVaultEntry> = Vec::new();
     let mut login_deletes = Vec::new();
+    let mut workspace_upserts = Vec::new();
+    let mut workspace_deletes = Vec::new();
+    let mut agent_profiles_change: Option<Option<AgentProfilesPayload>> = None;
+    let mut agent_instructions_change: Option<Option<String>> = None;
+    let mut agent_key_upserts: Vec<(Uuid, Zeroizing<String>)> = Vec::new();
+    let mut agent_key_tombstones: Vec<Uuid> = Vec::new();
     for change in changes {
         let id = Uuid::parse_str(&change.id)
             .map_err(|_| "A synced record has an invalid identifier.".to_string())?;
@@ -629,12 +796,108 @@ fn apply_local_changes(
                 });
             }
             (RecordKind::Credential, None) => login_deletes.push(id),
+            (RecordKind::Workspace, Some(payload)) => workspace_upserts.push((id, payload)),
+            (RecordKind::Workspace, None) => workspace_deletes.push(id),
+            (RecordKind::Agent, _) if !include_agent => {}
+            (RecordKind::Agent, Some(payload)) => {
+                if id == agent_profiles_uuid() {
+                    let parsed: AgentProfilesPayload = serde_json::from_slice(&payload)
+                        .map_err(|_| "Synced AI agent settings could not be read.".to_string())?;
+                    if parsed.id != change.id {
+                        return Err(
+                            "Synced AI agent settings do not match their identifier.".into()
+                        );
+                    }
+                    agent_profiles_change = Some(Some(parsed));
+                } else if id == agent_instructions_uuid() {
+                    let parsed: AgentInstructionsPayload = serde_json::from_slice(&payload)
+                        .map_err(|_| {
+                            "Synced AI agent instructions could not be read.".to_string()
+                        })?;
+                    if parsed.id != change.id {
+                        return Err(
+                            "Synced AI agent instructions do not match their identifier.".into(),
+                        );
+                    }
+                    agent_instructions_change = Some(Some(parsed.text));
+                } else {
+                    let parsed: AgentKeyPayload = serde_json::from_slice(&payload)
+                        .map_err(|_| "A synced AI agent API key could not be read.".to_string())?;
+                    if parsed.version != AGENT_RECORD_VERSION {
+                        return Err("A synced AI agent API key uses an unsupported version.".into());
+                    }
+                    if parsed.id != change.id || id != agent_key_uuid(&parsed.profile) {
+                        return Err("A synced AI agent API key does not match its provider.".into());
+                    }
+                    agent_key_upserts.push((parsed.profile, Zeroizing::new(parsed.key)));
+                }
+            }
+            (RecordKind::Agent, None) => {
+                if id == agent_profiles_uuid() {
+                    agent_profiles_change = Some(None);
+                } else if id == agent_instructions_uuid() {
+                    agent_instructions_change = Some(None);
+                } else {
+                    agent_key_tombstones.push(id);
+                }
+            }
         }
     }
+    let (device_ups, device_dels) = (device_upserts.len(), device_deletes.len());
+    let (login_ups, login_dels) = (login_upserts.len(), login_deletes.len());
+    let (workspace_ups, workspace_dels) = (workspace_upserts.len(), workspace_deletes.len());
+    // Key tombstones only carry the deterministic record id, so capture the
+    // provider ids this device knew before the profiles change is applied and
+    // again after it, to resolve the tombstone to a provider either way.
+    let agent_profiles_before = if include_agent {
+        agent_profile_ids(manager)?
+    } else {
+        Vec::new()
+    };
     profiles.apply_sync(device_upserts, device_deletes)?;
     let referenced = profiles.referenced_credentials()?;
     login_deletes.retain(|id| !referenced.contains(id));
     vault.apply_sync(login_upserts, login_deletes)?;
+    manager
+        .workspace
+        .apply_sync(workspace_upserts, workspace_deletes)?;
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "applied remote changes: devices {device_ups} up/{device_dels} del, logins {login_ups} up/{login_dels} del, workspace {workspace_ups} up/{workspace_dels} del"
+        ),
+    );
+    if include_agent {
+        if let Some(change) = agent_profiles_change {
+            match change {
+                Some(payload) => manager
+                    .agent
+                    .apply_synced_profiles(payload.providers, payload.active)?,
+                None => manager.agent.clear_synced_profiles()?,
+            }
+        }
+        if let Some(change) = agent_instructions_change {
+            match change {
+                Some(text) => manager.agent.apply_synced_instructions(Some(&text))?,
+                None => manager.agent.apply_synced_instructions(None)?,
+            }
+        }
+        let mut known_profiles = agent_profiles_before;
+        known_profiles.extend(agent_profile_ids(manager)?);
+        for tombstone in agent_key_tombstones {
+            if let Some(profile) = known_profiles
+                .iter()
+                .find(|profile| agent_key_uuid(profile) == tombstone)
+            {
+                manager.agent.set_synced_api_key(*profile, None)?;
+            }
+        }
+        for (profile, key) in agent_key_upserts {
+            manager
+                .agent
+                .set_synced_api_key(profile, Some(key.as_str()))?;
+        }
+    }
     Ok(())
 }
 
@@ -660,13 +923,20 @@ fn prune_entries(directory: &Path, keep: usize) {
 /// Copy the local library stores before remote changes are applied, keeping
 /// the ten most recent snapshots under `sync/backups/`.
 fn backup_local_library(manager: &SyncManager) -> Result<Option<PathBuf>, String> {
-    let profiles = manager.base.join("profiles.json");
-    let credentials = manager.base.join("credentials.json");
-    if !profiles.exists() && !credentials.exists() {
+    let files = [
+        "profiles.json",
+        "credentials.json",
+        WORKSPACE_FILE,
+        AGENT_FILE,
+        AGENT_INSTRUCTIONS_FILE,
+        AGENT_PENDING_FILE,
+    ];
+    if !files.iter().any(|name| manager.base.join(name).exists()) {
         return Ok(None);
     }
     let root = manager.directory.join(BACKUP_DIR);
-    fs::create_dir_all(&root).map_err(|_| "Could not create the sync backup folder.".to_string())?;
+    fs::create_dir_all(&root)
+        .map_err(|_| "Could not create the sync backup folder.".to_string())?;
     let stamp = stamp_at(&jiff::ZonedDateTime::now());
     let mut directory = root.join(&stamp);
     let mut suffix = 1;
@@ -674,10 +944,12 @@ fn backup_local_library(manager: &SyncManager) -> Result<Option<PathBuf>, String
         directory = root.join(format!("{stamp}-{suffix}"));
         suffix += 1;
     }
-    fs::create_dir_all(&directory).map_err(|_| "Could not create the sync backup folder.".to_string())?;
-    for (name, source) in [("profiles.json", &profiles), ("credentials.json", &credentials)] {
+    fs::create_dir_all(&directory)
+        .map_err(|_| "Could not create the sync backup folder.".to_string())?;
+    for name in files {
+        let source = manager.base.join(name);
         if source.exists() {
-            fs::copy(source, directory.join(name))
+            fs::copy(&source, directory.join(name))
                 .map_err(|_| "Could not back up the local library before syncing.".to_string())?;
         }
     }
@@ -685,10 +957,18 @@ fn backup_local_library(manager: &SyncManager) -> Result<Option<PathBuf>, String
     Ok(Some(directory))
 }
 
-/// Put `profiles.json` and `credentials.json` back exactly as they were before
-/// a failed setup attempt, removing files that did not exist yet.
+/// Put `profiles.json`, `credentials.json`, `workspace-sync.json` and the
+/// agent files back exactly as they were before a failed setup attempt,
+/// removing files that did not exist yet.
 fn restore_local_library(manager: &SyncManager, backup: Option<&Path>) -> Result<(), String> {
-    for name in ["profiles.json", "credentials.json"] {
+    for name in [
+        "profiles.json",
+        "credentials.json",
+        WORKSPACE_FILE,
+        AGENT_FILE,
+        AGENT_INSTRUCTIONS_FILE,
+        AGENT_PENDING_FILE,
+    ] {
         let target = manager.base.join(name);
         let source = backup.map(|directory| directory.join(name));
         match source {
@@ -706,6 +986,14 @@ fn restore_local_library(manager: &SyncManager, backup: Option<&Path>) -> Result
     if let Some(directory) = backup {
         let _ = fs::remove_dir_all(directory);
     }
+    crate::diagnostics::debug(
+        "sync",
+        if backup.is_some() {
+            "restored local library from the pre-apply backup"
+        } else {
+            "restored local library by removing files created during the failed attempt"
+        },
+    );
     Ok(())
 }
 
@@ -722,13 +1010,31 @@ fn archive_conflicts(
     let directory = manager.directory.join(CONFLICT_DIR);
     fs::create_dir_all(&directory)
         .map_err(|_| "Could not create the sync conflict folder.".to_string())?;
+    // Kinds and counts only; each losing payload is sealed before it is written.
+    let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+    for conflict in conflicts {
+        *kinds.entry(conflict.kind.as_str()).or_default() += 1;
+    }
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "archiving {} conflicts to {CONFLICT_DIR} ({})",
+            conflicts.len(),
+            kinds
+                .iter()
+                .map(|(kind, count)| format!("{kind} {count}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    );
     for (index, conflict) in conflicts.iter().enumerate() {
         let aad = format!(
             "sungrazer-sync-conflict-v1|{}|{}",
             conflict.kind.as_str(),
             conflict.id
         );
-        let sealed = sync_crypto::seal(key, &aad, conflict.loser_payload.as_deref().unwrap_or(&[]))?;
+        let sealed =
+            sync_crypto::seal(key, &aad, conflict.loser_payload.as_deref().unwrap_or(&[]))?;
         let stamp = stamp_at(&jiff::ZonedDateTime::now());
         let document = serde_json::json!({
             "kind": conflict.kind.as_str(),
@@ -818,17 +1124,65 @@ fn run_sync_loop_with_backend(
 ) -> Result<SyncRunResult, String> {
     let secret = provider_secret_with(backend, &config)?;
     for _attempt in 0..MAX_ATTEMPTS {
+        // Provider kind, retry attempt and saved-login flag only; never the
+        // target URL, account key or passphrase.
+        crate::diagnostics::debug(
+            "sync",
+            format!(
+                "sync run attempt {}/{}: provider {}, saved logins: {}, workspace sync: enabled",
+                _attempt + 1,
+                MAX_ATTEMPTS,
+                config.provider.provider,
+                config.include_credentials
+            ),
+        );
         report_progress(progress, "connecting", 0, 1);
         let fetched = transport.fetch(&config.provider, secret_str(&secret))?;
         report_progress(progress, "connecting", 1, 1);
         let (mut document, etag) = match fetched {
             Fetched::Missing => {
+                crate::diagnostics::debug(
+                    "sync",
+                    format!(
+                        "sync fetch: no document at the {} sync location",
+                        config.provider.provider
+                    ),
+                );
                 return Err(
                     "The sync file is missing at this location. Set up sync again to recreate it."
                         .to_string(),
-                )
+                );
             }
-            Fetched::Present { bytes, etag } => (sync_model::decode_document(&bytes)?, etag),
+            Fetched::Present { bytes, etag } => {
+                let document = sync_model::decode_document(&bytes)?;
+                // Counts by kind only; record contents stay encrypted in the
+                // document and are never logged.
+                let devices = document
+                    .records
+                    .values()
+                    .filter(|record| record.kind == RecordKind::Device)
+                    .count();
+                let logins = document
+                    .records
+                    .values()
+                    .filter(|record| record.kind == RecordKind::Credential)
+                    .count();
+                let workspace = document
+                    .records
+                    .values()
+                    .filter(|record| record.kind == RecordKind::Workspace)
+                    .count();
+                crate::diagnostics::debug(
+                    "sync",
+                    format!(
+                        "sync fetch: {} bytes, document version {}, {devices} devices, {logins} saved logins, {workspace} workspace records, etag present: {}",
+                        bytes.len(),
+                        document.version,
+                        etag.is_some()
+                    ),
+                );
+                (document, etag)
+            }
         };
         // Whether saved logins travel with sync is decided when this device is
         // set up. Never let another device widen a local `false` to `true` (or
@@ -839,7 +1193,19 @@ fn run_sync_loop_with_backend(
                     .into(),
             );
         }
-        let local = local_records(profiles, vault, config.include_credentials)?;
+        if document.include_agent != config.include_agent {
+            return Err(
+                "The sync document's AI agent setting does not match this device's sync settings. Set up sync again to change whether AI agent settings and API keys are shared."
+                    .into(),
+            );
+        }
+        let local = local_records(
+            manager,
+            profiles,
+            vault,
+            config.include_credentials,
+            config.include_agent,
+        )?;
         let mut working_state = state.clone();
         let now = sync_model::now_ms();
         let MergeOutcome {
@@ -861,6 +1227,14 @@ fn run_sync_loop_with_backend(
         // applying local changes: if either later step fails, the losing
         // plaintext is still recoverable. A Conflict retry may archive the same
         // loser twice, which is harmless.
+        crate::diagnostics::debug(
+            "sync",
+            format!(
+                "merge outcome: {pulled} pulled, {pushed} pushed, {} conflicts, {} local changes",
+                conflicts.len(),
+                local_changes.len()
+            ),
+        );
         if !conflicts.is_empty() {
             archive_conflicts(manager, key, &conflicts)?;
         }
@@ -869,7 +1243,25 @@ fn run_sync_loop_with_backend(
             // that only pulled remote changes (or found nothing) leaves the
             // remote document untouched, saving a request and a D1 write.
             document.records = records;
+            // Never bump a legacy envelope to version 4: the key wrap is
+            // authenticated with AAD labels chosen from the document version,
+            // so changing version 3 to 4 would make the stored data key
+            // unreadable. Version 2 may safely move to version 3 because both
+            // versions use the same credentials-only wrapping labels.
+            if document.version == 2 {
+                document.version = 3;
+            }
+            document.include_agent = config.include_agent;
             let bytes = sync_model::encode_document(&document)?;
+            crate::diagnostics::debug(
+                "sync",
+                format!(
+                    "uploading sync document: {} bytes, {} records, etag precondition: {}",
+                    bytes.len(),
+                    document.records.len(),
+                    etag.is_some()
+                ),
+            );
             report_progress(progress, "uploading", 0, 1);
             match transport.store(
                 &config.provider,
@@ -877,8 +1269,20 @@ fn run_sync_loop_with_backend(
                 &bytes,
                 etag.as_deref().or(Some("*")),
             ) {
-                Ok(()) => {}
-                Err(TransportError::Conflict) => continue,
+                Ok(()) => {
+                    crate::diagnostics::debug("sync", "upload accepted by the sync location");
+                }
+                Err(TransportError::Conflict) => {
+                    crate::diagnostics::debug(
+                        "sync",
+                        format!(
+                            "upload conflict: another device saved first, retrying (attempt {}/{})",
+                            _attempt + 1,
+                            MAX_ATTEMPTS
+                        ),
+                    );
+                    continue;
+                }
                 Err(TransportError::Message(message)) => return Err(message),
             }
             report_progress(progress, "uploading", 1, 1);
@@ -890,7 +1294,24 @@ fn run_sync_loop_with_backend(
         } else {
             backup_local_library(manager)?
         };
-        if let Err(error) = apply_local_changes(profiles, vault, local_changes) {
+        // Directory name only; the backup holds copies of local library files.
+        if let Some(name) = backup
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+        {
+            crate::diagnostics::debug(
+                "sync",
+                format!("saved local library backup {BACKUP_DIR}/{name}"),
+            );
+        }
+        if let Err(error) = apply_local_changes(
+            manager,
+            profiles,
+            vault,
+            local_changes,
+            config.include_agent,
+        ) {
             // A partial apply (profiles written, vault rejected a login) must
             // not leave the library ahead of the saved sync state: put the
             // pre-apply snapshot back so the next sync starts from it. If the
@@ -977,11 +1398,18 @@ fn confirm_upload(
     for attempt in 0..3 {
         match transport.fetch(provider, secret) {
             Ok(Fetched::Present { bytes: fetched, .. }) if fetched == bytes => {
-                return UploadConfirmation::Landed
+                return UploadConfirmation::Landed;
             }
             Ok(Fetched::Present { .. }) => return UploadConfirmation::Unknown,
             Ok(Fetched::Missing) => return UploadConfirmation::NotLanded,
             Err(_) if attempt < 2 => {
+                crate::diagnostics::debug(
+                    "sync",
+                    format!(
+                        "upload confirmation fetch failed; retrying in {} ms",
+                        delay.as_millis()
+                    ),
+                );
                 std::thread::sleep(delay);
                 delay *= 2;
             }
@@ -1003,6 +1431,14 @@ fn create_sync_with_backend_and_transport(
     let (provider, secret) = build_provider(request)?;
     let device_name = normalize_device_name(request.device_name.clone())?;
     sync_crypto::validate_new_passphrase(&request.passphrase)?;
+    // Provider kind and flags only; never the passphrase, secret or URLs.
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "sync setup create: provider {}, saved logins: {}, passphrase supplied: yes, device: {device_name}",
+            provider.provider, request.include_credentials
+        ),
+    );
     report_progress(progress, "connecting", 0, 1);
     let fetched = transport.fetch(&provider, secret_str(&secret))?;
     report_progress(progress, "connecting", 1, 1);
@@ -1014,23 +1450,29 @@ fn create_sync_with_backend_and_transport(
     }
     report_progress(progress, "preparing", 0, 1);
     let include_credentials = request.include_credentials;
-    let (key, envelope, recovery_code) =
-        sync_crypto::create_envelope(&request.passphrase, include_credentials)?;
+    let include_agent = request.include_agent;
+    let (key, envelope, recovery_code) = sync_crypto::create_envelope_with_options(
+        &request.passphrase,
+        include_credentials,
+        include_agent,
+    )?;
     report_progress(progress, "preparing", 1, 1);
     let config = SyncConfig {
         provider,
         device_name,
         include_credentials,
+        include_agent,
     };
     let mut document = SyncDocument {
         format: DOCUMENT_FORMAT.to_string(),
         version: DOCUMENT_VERSION,
         include_credentials,
+        include_agent,
         envelope,
         records: BTreeMap::new(),
     };
     let mut state = SyncState::new(Uuid::new_v4().to_string());
-    let local = local_records(profiles, vault, include_credentials)?;
+    let local = local_records(manager, profiles, vault, include_credentials, include_agent)?;
     let now = sync_model::now_ms();
     let MergeOutcome {
         records,
@@ -1063,8 +1505,14 @@ fn create_sync_with_backend_and_transport(
     }
     report_progress(progress, "uploading", 0, 1);
     match transport.store(&config.provider, secret_str(&secret), &bytes, None) {
-        Ok(()) => {}
+        Ok(()) => {
+            crate::diagnostics::debug("sync", "setup create upload accepted");
+        }
         Err(TransportError::Conflict) => {
+            crate::diagnostics::debug(
+                "sync",
+                "setup create upload rejected: a sync already exists at this location",
+            );
             restore_secrets(backend, &snapshot);
             return Err(
                 "A sync already exists at this location. Join it instead of creating a new one."
@@ -1077,12 +1525,25 @@ fn create_sync_with_backend_and_transport(
             // the one-time recovery code; if our document is there, continue
             // as a success so the code is returned and the config is saved.
             match confirm_upload(transport, &config.provider, secret_str(&secret), &bytes) {
-                UploadConfirmation::Landed => {}
+                UploadConfirmation::Landed => {
+                    crate::diagnostics::debug(
+                        "sync",
+                        "setup create upload confirmation: document is on the server",
+                    );
+                }
                 UploadConfirmation::NotLanded => {
+                    crate::diagnostics::debug(
+                        "sync",
+                        "setup create upload confirmation: document did not land",
+                    );
                     restore_secrets(backend, &snapshot);
                     return Err(error.message());
                 }
                 UploadConfirmation::Unknown => {
+                    crate::diagnostics::debug(
+                        "sync",
+                        "setup create upload confirmation: outcome unknown, keeping key material and recovery code",
+                    );
                     // The upload may or may not have landed and the transport
                     // cannot tell. Keep the key material and the recovery
                     // code, save the state and config so Sync can reconcile
@@ -1120,7 +1581,7 @@ fn create_sync_with_backend_and_transport(
         let result = (|| -> Result<(), String> {
             save_state(manager, &state)?;
             save_config(manager, &config)?;
-            apply_local_changes(profiles, vault, local_changes)?;
+            apply_local_changes(manager, profiles, vault, local_changes, include_agent)?;
             Ok(())
         })();
         if result.is_err() {
@@ -1216,6 +1677,14 @@ fn join_sync_with_backend_and_transport(
             "Enter the sync passphrase.".into()
         });
     }
+    // Provider kind and flags only; never the passphrase, recovery code or secret.
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "sync setup join: provider {}, saved logins: {}, unlock with recovery code: {}, device: {device_name}",
+            provider.provider, request.include_credentials, request.use_recovery_code
+        ),
+    );
     report_progress(progress, "connecting", 0, 1);
     let fetched = transport.fetch(&provider, secret_str(&secret))?;
     report_progress(progress, "connecting", 1, 1);
@@ -1223,30 +1692,32 @@ fn join_sync_with_backend_and_transport(
         Fetched::Missing => {
             return Err(
                 "No sync exists at this location yet. Create it on your first device.".to_string(),
-            )
+            );
         }
         Fetched::Present { bytes, .. } => bytes,
     };
     let document = sync_model::decode_document(&bytes)?;
     report_progress(progress, "unlocking", 0, 1);
     let key = if request.use_recovery_code {
-        sync_crypto::unlock_envelope_with_recovery(
+        sync_crypto::unlock_envelope_with_recovery_with_options(
             &document.envelope,
             &request.passphrase,
             document.version,
             document.include_credentials,
+            document.include_agent,
         )?
     } else {
-        sync_crypto::unlock_envelope(
+        sync_crypto::unlock_envelope_with_options(
             &document.envelope,
             &request.passphrase,
             document.version,
             document.include_credentials,
+            document.include_agent,
         )?
     };
     report_progress(progress, "unlocking", 1, 1);
     // Never adopt the document's saved-login flag silently. The operator's
-    // explicit choice must match the existing sync; on version-2 documents the
+    // explicit choice must match the existing sync; on versions 2 and 3 the
     // flag is authenticated by the key wrap above, while on legacy version-1
     // documents this confirmation is the protection against a flipped flag.
     if request.include_credentials != document.include_credentials {
@@ -1258,11 +1729,22 @@ fn join_sync_with_backend_and_transport(
                 .into()
         });
     }
+    if request.include_agent != document.include_agent {
+        return Err(if document.include_agent {
+            "The existing sync shares AI agent settings and API keys, but this computer is set to join without them. Tick \"Sync AI agent settings and API keys\" to match the existing sync and try again."
+                .into()
+        } else {
+            "The existing sync does not share AI agent settings and API keys, but this computer is set to join with them. Untick \"Sync AI agent settings and API keys\" to match the existing sync and try again."
+                .into()
+        });
+    }
     let include_credentials = request.include_credentials;
+    let include_agent = request.include_agent;
     let config = SyncConfig {
         provider,
         device_name,
         include_credentials,
+        include_agent,
     };
     let mut state = SyncState::new(Uuid::new_v4().to_string());
     let mut changes = Vec::new();
@@ -1304,6 +1786,18 @@ fn join_sync_with_backend_and_transport(
     }
     state.records = state_records;
     let pulled_count = changes.len();
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "sync setup join: unlocked envelope (version {}, saved logins: {}), {pulled_count} remote records decrypted, {} deleted",
+            document.version,
+            document.include_credentials,
+            changes
+                .iter()
+                .filter(|change| change.payload.is_none())
+                .count()
+        ),
+    );
     report_progress(progress, "finishing", 0, 1);
     // Snapshot every keychain entry and the local library before a join may
     // overwrite or delete them, so a failed apply/save restores the device
@@ -1314,10 +1808,14 @@ fn join_sync_with_backend_and_transport(
         store_secrets_with(backend, &config, &key, &secret)?;
         save_state(manager, &state)?;
         save_config(manager, &config)?;
-        apply_local_changes(profiles, vault, changes)?;
+        apply_local_changes(manager, profiles, vault, changes, include_agent)?;
         Ok(())
     })();
     if let Err(error) = finish {
+        crate::diagnostics::debug(
+            "sync",
+            "sync setup join: apply failed, restoring secrets and local library",
+        );
         restore_secrets(backend, &snapshot);
         let _ = restore_local_library(manager, backup.as_deref());
         let _ = fs::remove_file(manager.directory.join(CONFIG_FILE));
@@ -1373,6 +1871,14 @@ fn setup_sync(
         .lock
         .lock()
         .map_err(|_| "Could not lock sync.".to_string())?;
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "sync setup: action {}, provider {}",
+            request.action.trim(),
+            request.provider.trim()
+        ),
+    );
     if load_config(manager)?.is_some() {
         return Err(
             "Sync is already set up on this device. Disconnect it before changing providers."
@@ -1432,9 +1938,11 @@ fn sync_now_blocking_with_progress(
 pub fn auto_sync(app: &tauri::AppHandle) -> Result<Option<SyncRunResult>, String> {
     let manager = app.state::<SyncManager>();
     let Ok(_guard) = manager.lock.try_lock() else {
+        crate::diagnostics::debug("sync", "auto-sync tick: idle (another sync is running)");
         return Ok(None);
     };
     if load_config(&manager)?.is_none() {
+        crate::diagnostics::debug("sync", "auto-sync tick: not configured");
         return Ok(None);
     }
     let profiles = app.state::<Profiles>();
@@ -1449,12 +1957,24 @@ pub fn auto_sync_tick(app: &tauri::AppHandle) {
     match auto_sync(app) {
         Ok(Some(run)) => {
             let changed = run.pulled > 0 || run.pushed > 0 || run.conflicts > 0;
+            // One outcome line per tick: changed / unchanged.
+            crate::diagnostics::debug(
+                "sync",
+                format!(
+                    "auto-sync tick: {} ({} pulled, {} pushed, {} conflicts)",
+                    if changed { "changed" } else { "unchanged" },
+                    run.pulled,
+                    run.pushed,
+                    run.conflicts
+                ),
+            );
             if changed {
                 let _ = app.emit("sync-finished", &run);
             }
         }
         Ok(None) => {}
         Err(error) => {
+            crate::diagnostics::debug("sync", "auto-sync tick: error recorded in sync status");
             let manager = app.state::<SyncManager>();
             record_failure(&manager, &error);
             let _ = app.emit("sync-finished", &error);
@@ -1485,6 +2005,10 @@ fn disconnect_sync(manager: &SyncManager) -> Result<SyncStatus, String> {
             "Sync stopped on this device, but the stored sync key could not be cleared: {error}"
         ));
     }
+    crate::diagnostics::debug(
+        "sync",
+        "sync disconnected: removed config and state files and cleared stored sync keys",
+    );
     Ok(unconfigured_status())
 }
 
@@ -1519,6 +2043,10 @@ pub async fn sync_setup(
     app: tauri::AppHandle,
     request: SyncSetupRequest,
 ) -> Result<SyncSetupResult, String> {
+    crate::diagnostics::debug(
+        "sync",
+        format!("sync run start: setup ({})", request.action.trim()),
+    );
     tauri::async_runtime::spawn_blocking(move || {
         let app_progress = app.clone();
         let progress = move |event: SyncProgress| {
@@ -1542,6 +2070,7 @@ pub async fn sync_setup(
 
 #[tauri::command]
 pub async fn sync_now(app: tauri::AppHandle) -> Result<SyncRunResult, String> {
+    crate::diagnostics::debug("sync", "sync run start: manual");
     tauri::async_runtime::spawn_blocking(move || {
         let app_progress = app.clone();
         let progress = move |event: SyncProgress| {
@@ -1573,10 +2102,75 @@ pub async fn sync_disconnect(app: tauri::AppHandle) -> Result<SyncStatus, String
     .map_err(|_| "Could not stop sync.".to_string())?
 }
 
+#[tauri::command]
+pub fn workspace_sync_bootstrap(
+    manager: State<'_, SyncManager>,
+    local: BTreeMap<String, String>,
+) -> Result<WorkspaceSnapshot, String> {
+    let _guard = manager
+        .lock
+        .lock()
+        .map_err(|_| "Could not lock sync.".to_string())?;
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "workspace bridge bootstrap: {} local keys supplied",
+            local.len()
+        ),
+    );
+    manager.workspace.bootstrap(local)
+}
+
+#[tauri::command]
+pub fn workspace_sync_update(
+    manager: State<'_, SyncManager>,
+    changes: Vec<WorkspaceValueChange>,
+) -> Result<(), String> {
+    // Serialize with a sync run so a local change cannot land between the
+    // run's local snapshot and a remote workspace apply.
+    let _guard = manager
+        .lock
+        .lock()
+        .map_err(|_| "Could not lock sync.".to_string())?;
+    // Changed key names only; workspace values can hold local settings data.
+    let keys: Vec<&str> = changes.iter().map(|change| change.key.as_str()).collect();
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "workspace bridge update: {} changes [{}]",
+            changes.len(),
+            keys.join(", ")
+        ),
+    );
+    manager.workspace.update(changes)
+}
+
+#[tauri::command]
+pub fn workspace_sync_snapshot(
+    manager: State<'_, SyncManager>,
+) -> Result<WorkspaceSnapshot, String> {
+    let _guard = manager
+        .lock
+        .lock()
+        .map_err(|_| "Could not lock sync.".to_string())?;
+    let snapshot = manager.workspace.snapshot()?;
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "workspace bridge snapshot: {} managed keys, {} values",
+            snapshot.managed.len(),
+            snapshot.values.len()
+        ),
+    );
+    Ok(snapshot)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync_crypto::{create_envelope_with, create_legacy_envelope_with};
+    use crate::sync_crypto::{
+        create_envelope_with, create_envelope_with_options_and_cost, create_legacy_envelope_with,
+    };
 
     fn request(provider: &str) -> SyncSetupRequest {
         SyncSetupRequest {
@@ -1590,6 +2184,7 @@ mod tests {
             passphrase: "correct horse battery".into(),
             use_recovery_code: false,
             include_credentials: false,
+            include_agent: false,
             device_name: None,
         }
     }
@@ -1625,13 +2220,19 @@ mod tests {
         assert!(build_provider(&webdav).is_err(), "password is required");
         webdav.secret = Some("secret".into());
         let (provider, secret) = build_provider(&webdav).unwrap();
-        assert_eq!(provider.webdav_url.as_deref(), Some("https://cloud.example/dav"));
+        assert_eq!(
+            provider.webdav_url.as_deref(),
+            Some("https://cloud.example/dav")
+        );
         assert_eq!(secret.unwrap().as_str(), "secret");
 
         let mut relay = request("relay");
         assert!(build_provider(&relay).is_err(), "account key is required");
         relay.secret = Some("account-key".into());
-        assert!(build_provider(&relay).is_ok(), "the default relay URL is used");
+        assert!(
+            build_provider(&relay).is_ok(),
+            "the default relay URL is used"
+        );
     }
 
     #[test]
@@ -1639,7 +2240,10 @@ mod tests {
         let mut relay = request("relay");
         relay.secret = Some("account-key".into());
         let (provider, _) = build_provider(&relay).unwrap();
-        assert_eq!(provider.relay_url.as_deref(), Some("https://sync.sungrazer.dev"));
+        assert_eq!(
+            provider.relay_url.as_deref(),
+            Some("https://sync.sungrazer.dev")
+        );
         relay.relay_url = Some("http://localhost:8787/".into());
         let (provider, _) = build_provider(&relay).unwrap();
         assert_eq!(provider.relay_url.as_deref(), Some("http://localhost:8787"));
@@ -1668,6 +2272,7 @@ mod tests {
             },
             device_name: "Laptop".into(),
             include_credentials: true,
+            include_agent: false,
         };
         let mut state = SyncState::new(Uuid::new_v4().to_string());
         state.last_sync_at = Some("2026-01-02T03:04:05Z".into());
@@ -1677,7 +2282,10 @@ mod tests {
         assert_eq!(status.provider.as_deref(), Some("relay"));
         assert_eq!(status.target, "https://sync.sungrazer.dev");
         assert!(status.include_credentials);
-        assert_eq!(status.last_result.as_deref(), Some("Synced: 1 pulled, 2 pushed"));
+        assert_eq!(
+            status.last_result.as_deref(),
+            Some("Synced: 1 pulled, 2 pushed")
+        );
         let json = serde_json::to_value(&status).unwrap();
         assert_eq!(json["lastSyncAt"], "2026-01-02T03:04:05Z");
         assert!(json.get("lastResult").is_some());
@@ -1687,7 +2295,9 @@ mod tests {
     fn conflict_archives_are_encrypted_and_readable_with_the_key() {
         let directory = tempfile::tempdir().unwrap();
         let manager = SyncManager::new(directory.path().to_path_buf());
-        let (key, _envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
+        let (key, _envelope, _) =
+            create_envelope_with_options_and_cost("correct horse battery", 8, 1, 1, false, false)
+                .unwrap();
         let id = Uuid::new_v4().to_string();
         let conflicts = vec![ConflictArchive {
             kind: RecordKind::Device,
@@ -1704,7 +2314,10 @@ mod tests {
             .collect();
         assert_eq!(files.len(), 1);
         let raw = fs::read_to_string(files[0].path()).unwrap();
-        assert!(!raw.contains("lost"), "the losing payload must be encrypted");
+        assert!(
+            !raw.contains("lost"),
+            "the losing payload must be encrypted"
+        );
         let document: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(document["winner"], "remote");
         assert_eq!(document["loserDeleted"], false);
@@ -1769,17 +2382,22 @@ mod tests {
             provider: provider.clone(),
             device_name: "A".into(),
             include_credentials: false,
+            include_agent: false,
         };
         let config_b = SyncConfig {
             provider,
             device_name: "B".into(),
             include_credentials: false,
+            include_agent: false,
         };
-        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
+        let (key, envelope, _) =
+            create_envelope_with_options_and_cost("correct horse battery", 8, 1, 1, false, false)
+                .unwrap();
         let empty = SyncDocument {
             format: DOCUMENT_FORMAT.to_string(),
             version: DOCUMENT_VERSION,
             include_credentials: false,
+            include_agent: false,
             envelope,
             records: BTreeMap::new(),
         };
@@ -1799,7 +2417,9 @@ mod tests {
             "host": "10.0.0.1", "username": "netops"
         }))
         .unwrap();
-        profiles_a.apply_sync(vec![(device_id, payload)], vec![]).unwrap();
+        profiles_a
+            .apply_sync(vec![(device_id, payload)], vec![])
+            .unwrap();
         let login_id = Uuid::new_v4();
         vault_a
             .apply_sync(
@@ -1951,12 +2571,16 @@ mod tests {
             provider,
             device_name: "A".into(),
             include_credentials: false,
+            include_agent: false,
         };
-        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
+        let (key, envelope, _) =
+            create_envelope_with_options_and_cost("correct horse battery", 8, 1, 1, false, false)
+                .unwrap();
         let empty = SyncDocument {
             format: DOCUMENT_FORMAT.to_string(),
             version: DOCUMENT_VERSION,
             include_credentials: false,
+            include_agent: false,
             envelope,
             records: BTreeMap::new(),
         };
@@ -1995,8 +2619,7 @@ mod tests {
             .apply_sync(vec![(device_id, local_payload)], vec![])
             .unwrap();
         let fetched =
-            tauri::async_runtime::block_on(sync_transport::fetch(&config.provider, None))
-                .unwrap();
+            tauri::async_runtime::block_on(sync_transport::fetch(&config.provider, None)).unwrap();
         let (mut document, etag) = match fetched {
             Fetched::Present { bytes, etag } => {
                 (sync_model::decode_document(&bytes).unwrap(), etag)
@@ -2039,7 +2662,10 @@ mod tests {
         .unwrap();
 
         let outcome = run_sync_loop(&manager, &profiles, &vault, config, state, &key).err();
-        assert!(outcome.is_some(), "applying the invalid remote device fails");
+        assert!(
+            outcome.is_some(),
+            "applying the invalid remote device fails"
+        );
         let conflicts = manager.directory.join(CONFLICT_DIR);
         assert!(
             conflicts.exists() && fs::read_dir(&conflicts).unwrap().next().is_some(),
@@ -2068,12 +2694,16 @@ mod tests {
             provider,
             device_name: "A".into(),
             include_credentials: false,
+            include_agent: false,
         };
-        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
+        let (key, envelope, _) =
+            create_envelope_with_options_and_cost("correct horse battery", 8, 1, 1, false, false)
+                .unwrap();
         let empty = SyncDocument {
             format: DOCUMENT_FORMAT.to_string(),
             version: DOCUMENT_VERSION,
             include_credentials: false,
+            include_agent: false,
             envelope,
             records: BTreeMap::new(),
         };
@@ -2083,7 +2713,9 @@ mod tests {
 
         let events = std::cell::RefCell::new(Vec::new());
         let progress = |event: SyncProgress| {
-            events.borrow_mut().push((event.stage, event.done, event.total));
+            events
+                .borrow_mut()
+                .push((event.stage, event.done, event.total));
         };
         run_sync_loop_with_progress(
             &manager,
@@ -2096,12 +2728,22 @@ mod tests {
         )
         .unwrap();
         let captured = events.borrow();
-        let stages: Vec<&str> = captured.iter().map(|(stage, _, _)| stage.as_str()).collect();
+        let stages: Vec<&str> = captured
+            .iter()
+            .map(|(stage, _, _)| stage.as_str())
+            .collect();
         assert!(stages.contains(&"connecting"));
         assert!(stages.contains(&"syncing"));
         assert!(stages.contains(&"finishing"));
-        let syncing = captured.iter().find(|(stage, _, _)| stage == "syncing").unwrap();
-        assert_eq!((syncing.1, syncing.2), (0, 0), "empty library reports an empty record total");
+        let syncing = captured
+            .iter()
+            .find(|(stage, _, _)| stage == "syncing")
+            .unwrap();
+        assert_eq!(
+            (syncing.1, syncing.2),
+            (0, 0),
+            "empty library reports an empty record total"
+        );
     }
 
     struct FakeSecretBackend(std::cell::RefCell<BTreeMap<String, String>>);
@@ -2147,7 +2789,11 @@ mod tests {
     }
 
     impl DocumentTransport for FakeTransport {
-        fn fetch(&self, _provider: &ProviderConfig, _secret: Option<&str>) -> Result<Fetched, String> {
+        fn fetch(
+            &self,
+            _provider: &ProviderConfig,
+            _secret: Option<&str>,
+        ) -> Result<Fetched, String> {
             self.fetch_calls.set(self.fetch_calls.get() + 1);
             Ok(match &self.fetch_bytes {
                 Some(bytes) => Fetched::Present {
@@ -2194,24 +2840,22 @@ mod tests {
             provider,
             device_name: "A".into(),
             include_credentials: false,
+            include_agent: false,
         };
         let (key, envelope, _) =
-            create_envelope_with("correct horse battery", 8, 1, 1, true).unwrap();
+            create_envelope_with_options_and_cost("correct horse battery", 8, 1, 1, true, false)
+                .unwrap();
         let remote = SyncDocument {
             format: DOCUMENT_FORMAT.to_string(),
             version: DOCUMENT_VERSION,
             include_credentials: true,
+            include_agent: false,
             envelope,
             records: BTreeMap::new(),
         };
         let bytes = sync_model::encode_document(&remote).unwrap();
-        tauri::async_runtime::block_on(sync_transport::store(
-            &config.provider,
-            None,
-            &bytes,
-            None,
-        ))
-        .unwrap();
+        tauri::async_runtime::block_on(sync_transport::store(&config.provider, None, &bytes, None))
+            .unwrap();
 
         let error = run_sync_loop(
             &manager,
@@ -2227,29 +2871,26 @@ mod tests {
             load_config(&manager).unwrap().is_none(),
             "the local false setting must not be overwritten or saved"
         );
-        let fetched =
-            tauri::async_runtime::block_on(sync_transport::fetch(
-                &ProviderConfig {
-                    provider: "folder".into(),
-                    folder: Some(
-                        directory
-                            .path()
-                            .join("cloud")
-                            .to_string_lossy()
-                            .to_string(),
-                    ),
-                    webdav_url: None,
-                    relay_url: None,
-                    username: None,
-                },
-                None,
-            ))
-            .unwrap();
+        let fetched = tauri::async_runtime::block_on(sync_transport::fetch(
+            &ProviderConfig {
+                provider: "folder".into(),
+                folder: Some(directory.path().join("cloud").to_string_lossy().to_string()),
+                webdav_url: None,
+                relay_url: None,
+                username: None,
+            },
+            None,
+        ))
+        .unwrap();
         let bytes = match fetched {
             Fetched::Present { bytes, .. } => bytes,
             Fetched::Missing => panic!("expected the remote document"),
         };
-        assert!(sync_model::decode_document(&bytes).unwrap().include_credentials);
+        assert!(
+            sync_model::decode_document(&bytes)
+                .unwrap()
+                .include_credentials
+        );
     }
 
     struct MemoryTransport {
@@ -2295,17 +2936,19 @@ mod tests {
         folder: &std::path::Path,
         passphrase: &str,
         include_credentials: bool,
+        include_agent: bool,
     ) -> SyncSetupRequest {
         let mut join = request("folder");
         join.action = "join".into();
         join.folder = Some(folder.to_string_lossy().to_string());
         join.passphrase = passphrase.into();
         join.include_credentials = include_credentials;
+        join.include_agent = include_agent;
         join
     }
 
     #[test]
-    fn join_rejects_a_version_two_document_with_a_flipped_saved_login_flag() {
+    fn join_rejects_a_current_document_with_a_flipped_saved_login_flag() {
         let directory = tempfile::tempdir().unwrap();
         let folder = directory.path().join("cloud");
         fs::create_dir_all(&folder).unwrap();
@@ -2315,24 +2958,24 @@ mod tests {
         let profiles = Profiles::new(base.clone());
         let vault = Vault::new(base);
         let (_key, envelope, recovery) =
-            create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
+            create_envelope_with_options_and_cost("correct horse battery", 8, 1, 1, false, false)
+                .unwrap();
         // The document claims saved-login sharing even though the key wrap was
         // bound to false, as a storage operator could flip it after creation.
         let document = SyncDocument {
             format: DOCUMENT_FORMAT.to_string(),
             version: DOCUMENT_VERSION,
             include_credentials: true,
+            include_agent: false,
             envelope,
             records: BTreeMap::new(),
         };
-        let transport = FakeTransport::new(
-            Some(sync_model::encode_document(&document).unwrap()),
-            None,
-        );
+        let transport =
+            FakeTransport::new(Some(sync_model::encode_document(&document).unwrap()), None);
 
         for use_recovery in [false, true] {
             let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
-            let mut join = join_request(&folder, "correct horse battery", false);
+            let mut join = join_request(&folder, "correct horse battery", false, false);
             join.use_recovery_code = use_recovery;
             if use_recovery {
                 join.passphrase = recovery.clone();
@@ -2349,13 +2992,13 @@ mod tests {
             assert!(error.contains(expected), "unexpected error: {error}");
             assert!(
                 load_config(&manager).unwrap().is_none(),
-                "a tampered version-2 document must not configure sync"
+                "a tampered document must not configure sync"
             );
         }
     }
 
     #[test]
-    fn version_two_join_requires_a_matching_saved_login_choice() {
+    fn current_document_join_requires_a_matching_saved_login_choice() {
         let directory = tempfile::tempdir().unwrap();
         let folder = directory.path().join("cloud");
         fs::create_dir_all(&folder).unwrap();
@@ -2366,22 +3009,28 @@ mod tests {
         let vault = Vault::new(base.clone());
 
         for remote_flag in [false, true] {
-            let (_key, envelope, _) =
-                create_envelope_with("correct horse battery", 8, 1, 1, remote_flag).unwrap();
+            let (_key, envelope, _) = create_envelope_with_options_and_cost(
+                "correct horse battery",
+                8,
+                1,
+                1,
+                remote_flag,
+                false,
+            )
+            .unwrap();
             let document = SyncDocument {
                 format: DOCUMENT_FORMAT.to_string(),
                 version: DOCUMENT_VERSION,
                 include_credentials: remote_flag,
+                include_agent: false,
                 envelope,
                 records: BTreeMap::new(),
             };
-            let transport = FakeTransport::new(
-                Some(sync_model::encode_document(&document).unwrap()),
-                None,
-            );
+            let transport =
+                FakeTransport::new(Some(sync_model::encode_document(&document).unwrap()), None);
             let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
 
-            let wrong = join_request(&folder, "correct horse battery", !remote_flag);
+            let wrong = join_request(&folder, "correct horse battery", !remote_flag, false);
             let error = join_sync_with_backend_and_transport(
                 &manager, &profiles, &vault, &wrong, None, &backend, &transport,
             )
@@ -2396,15 +3045,9 @@ mod tests {
                 "a mismatched join must not configure sync"
             );
 
-            let matching = join_request(&folder, "correct horse battery", remote_flag);
+            let matching = join_request(&folder, "correct horse battery", remote_flag, false);
             let result = join_sync_with_backend_and_transport(
-                &manager,
-                &profiles,
-                &vault,
-                &matching,
-                None,
-                &backend,
-                &transport,
+                &manager, &profiles, &vault, &matching, None, &backend, &transport,
             )
             .unwrap();
             assert_eq!(result.run.status.include_credentials, remote_flag);
@@ -2433,16 +3076,15 @@ mod tests {
             format: DOCUMENT_FORMAT.to_string(),
             version: sync_model::LEGACY_DOCUMENT_VERSION,
             include_credentials: true,
+            include_agent: false,
             envelope,
             records: BTreeMap::new(),
         };
-        let transport = FakeTransport::new(
-            Some(sync_model::encode_document(&document).unwrap()),
-            None,
-        );
+        let transport =
+            FakeTransport::new(Some(sync_model::encode_document(&document).unwrap()), None);
 
         let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
-        let unticked = join_request(&folder, "correct horse battery", false);
+        let unticked = join_request(&folder, "correct horse battery", false, false);
         let error = join_sync_with_backend_and_transport(
             &manager, &profiles, &vault, &unticked, None, &backend, &transport,
         )
@@ -2456,7 +3098,7 @@ mod tests {
             "a forged legacy flag must not be adopted when the box is unticked"
         );
 
-        let ticked = join_request(&folder, "correct horse battery", true);
+        let ticked = join_request(&folder, "correct horse battery", true, false);
         let result = join_sync_with_backend_and_transport(
             &manager, &profiles, &vault, &ticked, None, &backend, &transport,
         )
@@ -2516,7 +3158,7 @@ mod tests {
             assert!(!document.records.is_empty());
 
             let backend_b = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
-            let join = join_request(&folder, "correct horse battery", include_credentials);
+            let join = join_request(&folder, "correct horse battery", include_credentials, false);
             let joined = join_sync_with_backend_and_transport(
                 &manager_b,
                 &profiles_b,
@@ -2529,7 +3171,10 @@ mod tests {
             .unwrap();
             assert_eq!(joined.run.status.include_credentials, include_credentials);
             assert_eq!(
-                load_config(&manager_b).unwrap().unwrap().include_credentials,
+                load_config(&manager_b)
+                    .unwrap()
+                    .unwrap()
+                    .include_credentials,
                 include_credentials
             );
             let snapshot = profiles_b.sync_snapshot().unwrap();
@@ -2555,7 +3200,9 @@ mod tests {
             relay_url: None,
             username: None,
         };
-        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
+        let (key, envelope, _) =
+            create_envelope_with_options_and_cost("correct horse battery", 8, 1, 1, false, false)
+                .unwrap();
         let device_id = Uuid::new_v4();
         let other_device = Uuid::new_v4().to_string();
         let revision = sync_model::Revision {
@@ -2586,17 +3233,13 @@ mod tests {
             format: DOCUMENT_FORMAT.to_string(),
             version: DOCUMENT_VERSION,
             include_credentials: false,
+            include_agent: false,
             envelope,
             records,
         };
         let bytes = sync_model::encode_document(&remote).unwrap();
-        tauri::async_runtime::block_on(sync_transport::store(
-            &provider,
-            None,
-            &bytes,
-            None,
-        ))
-        .unwrap();
+        tauri::async_runtime::block_on(sync_transport::store(&provider, None, &bytes, None))
+            .unwrap();
 
         let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::from([
             (KEY_DATA_KEY.to_string(), "still-valid-data-key".to_string()),
@@ -2609,15 +3252,8 @@ mod tests {
         join.action = "join".into();
         join.folder = Some(folder.to_string_lossy().to_string());
         join.passphrase = "correct horse battery".into();
-        let error = join_sync_with_backend(
-            &manager,
-            &profiles,
-            &vault,
-            &join,
-            None,
-            &backend,
-        )
-        .unwrap_err();
+        let error =
+            join_sync_with_backend(&manager, &profiles, &vault, &join, None, &backend).unwrap_err();
         assert!(!error.is_empty());
         assert!(
             load_config(&manager).unwrap().is_none(),
@@ -2794,7 +3430,10 @@ mod tests {
             result.recovery_code.is_some(),
             "the one-time recovery code is still delivered"
         );
-        assert!(result.run.status.configured, "config is saved so Sync can reconcile");
+        assert!(
+            result.run.status.configured,
+            "config is saved so Sync can reconcile"
+        );
         assert!(
             result
                 .run
@@ -2870,7 +3509,10 @@ mod tests {
             result.recovery_code.is_some(),
             "a present-but-different document is not proof the upload failed"
         );
-        assert!(result.run.status.configured, "config is kept for reconciliation");
+        assert!(
+            result.run.status.configured,
+            "config is kept for reconciliation"
+        );
         assert!(
             result
                 .run
@@ -2903,8 +3545,18 @@ mod tests {
             .apply_sync(vec![(local_id, local_payload)], vec![])
             .unwrap();
         let before_profiles = fs::read(base.join("profiles.json")).unwrap();
+        manager
+            .workspace
+            .bootstrap(BTreeMap::from([(
+                "terminal".to_string(),
+                r#"{"theme":"dark"}"#.to_string(),
+            )]))
+            .unwrap();
+        let before_workspace = fs::read(base.join(WORKSPACE_FILE)).unwrap();
 
-        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
+        let (key, envelope, _) =
+            create_envelope_with_options_and_cost("correct horse battery", 8, 1, 1, false, false)
+                .unwrap();
         let remote_device_id = Uuid::new_v4();
         let remote_device_payload = serde_json::to_vec(&serde_json::json!({
             "id": remote_device_id, "name": "Remote switch", "group": "Lab",
@@ -2924,15 +3576,10 @@ mod tests {
         let other_device = Uuid::new_v4().to_string();
         let mut records = BTreeMap::new();
         for (kind, id, payload) in [
-            (
-                RecordKind::Device,
-                remote_device_id,
-                remote_device_payload,
-            ),
+            (RecordKind::Device, remote_device_id, remote_device_payload),
             (RecordKind::Credential, bad_login_id, bad_login_payload),
         ] {
-            let aad =
-                sync_model::record_aad(kind, &id.to_string(), revision, &other_device, false);
+            let aad = sync_model::record_aad(kind, &id.to_string(), revision, &other_device, false);
             let sealed = sync_crypto::seal(&key, &aad, &payload).unwrap();
             records.insert(
                 sync_model::record_key(kind, &id.to_string()),
@@ -2950,6 +3597,7 @@ mod tests {
             format: DOCUMENT_FORMAT.to_string(),
             version: DOCUMENT_VERSION,
             include_credentials: false,
+            include_agent: false,
             envelope,
             records,
         };
@@ -2966,6 +3614,7 @@ mod tests {
             },
             device_name: "A".into(),
             include_credentials: false,
+            include_agent: false,
         };
         let error = run_sync_loop_with_backend(
             &manager,
@@ -2987,6 +3636,372 @@ mod tests {
             fs::read(base.join("profiles.json")).unwrap(),
             before_profiles,
             "a failed apply restores the local library snapshot taken before it"
+        );
+        assert_eq!(
+            fs::read(base.join(WORKSPACE_FILE)).unwrap(),
+            before_workspace,
+            "a failed apply also restores workspace-sync.json"
+        );
+    }
+
+    #[test]
+    fn workspace_settings_sync_between_two_devices() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cloud");
+        fs::create_dir_all(&folder).unwrap();
+        let base_a = directory.path().join("a");
+        let base_b = directory.path().join("b");
+        fs::create_dir_all(&base_a).unwrap();
+        fs::create_dir_all(&base_b).unwrap();
+        let manager_a = SyncManager::new(base_a.clone());
+        let manager_b = SyncManager::new(base_b.clone());
+        let profiles_a = Profiles::new(base_a.clone());
+        let vault_a = Vault::new(base_a);
+        let profiles_b = Profiles::new(base_b.clone());
+        let vault_b = Vault::new(base_b.clone());
+        let provider = ProviderConfig {
+            provider: "folder".into(),
+            folder: Some(folder.to_string_lossy().to_string()),
+            webdav_url: None,
+            relay_url: None,
+            username: None,
+        };
+        let config_a = SyncConfig {
+            provider: provider.clone(),
+            device_name: "A".into(),
+            include_credentials: false,
+            include_agent: false,
+        };
+        let config_b = SyncConfig {
+            provider,
+            device_name: "B".into(),
+            include_credentials: false,
+            include_agent: false,
+        };
+        let (key, envelope, _) =
+            create_envelope_with_options_and_cost("correct horse battery", 8, 1, 1, false, false)
+                .unwrap();
+        let empty = SyncDocument {
+            format: DOCUMENT_FORMAT.to_string(),
+            version: DOCUMENT_VERSION,
+            include_credentials: false,
+            include_agent: false,
+            envelope,
+            records: BTreeMap::new(),
+        };
+        let bytes = sync_model::encode_document(&empty).unwrap();
+        tauri::async_runtime::block_on(sync_transport::store(
+            &config_a.provider,
+            None,
+            &bytes,
+            None,
+        ))
+        .unwrap();
+
+        manager_a
+            .workspace
+            .bootstrap(BTreeMap::from([(
+                "terminal".to_string(),
+                r#"{"theme":"dark"}"#.to_string(),
+            )]))
+            .unwrap();
+        let first_a = run_sync_loop(
+            &manager_a,
+            &profiles_a,
+            &vault_a,
+            config_a.clone(),
+            SyncState::new(Uuid::new_v4().to_string()),
+            &key,
+        )
+        .unwrap();
+        assert_eq!(first_a.pushed, 1);
+        assert_eq!(first_a.pulled, 0);
+
+        let first_b = run_sync_loop(
+            &manager_b,
+            &profiles_b,
+            &vault_b,
+            config_b.clone(),
+            SyncState::new(Uuid::new_v4().to_string()),
+            &key,
+        )
+        .unwrap();
+        assert_eq!(first_b.pulled, 1);
+        assert_eq!(first_b.pushed, 0);
+        let snapshot_b = manager_b.workspace.snapshot().unwrap();
+        assert_eq!(snapshot_b.managed, vec!["terminal"]);
+        assert_eq!(snapshot_b.values["terminal"], r#"{"theme":"dark"}"#);
+        let persisted: serde_json::Value =
+            serde_json::from_slice(&fs::read(base_b.join(WORKSPACE_FILE)).unwrap()).unwrap();
+        assert_eq!(persisted["values"]["terminal"], r#"{"theme":"dark"}"#);
+
+        // A later setting change on device A reaches device B.
+        manager_a
+            .workspace
+            .update(vec![WorkspaceValueChange {
+                key: "terminal".into(),
+                value: Some(r#"{"theme":"light"}"#.into()),
+            }])
+            .unwrap();
+        let updated_a = run_sync_loop(
+            &manager_a,
+            &profiles_a,
+            &vault_a,
+            config_a,
+            load_state(&manager_a).unwrap().unwrap(),
+            &key,
+        )
+        .unwrap();
+        assert_eq!(updated_a.pushed, 1);
+        let updated_b = run_sync_loop(
+            &manager_b,
+            &profiles_b,
+            &vault_b,
+            config_b,
+            load_state(&manager_b).unwrap().unwrap(),
+            &key,
+        )
+        .unwrap();
+        assert_eq!(updated_b.pulled, 1);
+        assert_eq!(
+            manager_b.workspace.snapshot().unwrap().values["terminal"],
+            r#"{"theme":"light"}"#
+        );
+    }
+
+    #[test]
+    fn legacy_version_two_document_unlocks_and_upgrades_to_version_three() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cloud");
+        fs::create_dir_all(&folder).unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base);
+        manager
+            .workspace
+            .bootstrap(BTreeMap::from([(
+                "terminal".to_string(),
+                r#"{"theme":"dark"}"#.to_string(),
+            )]))
+            .unwrap();
+        let (key, envelope, recovery) =
+            create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
+        let legacy = SyncDocument {
+            format: DOCUMENT_FORMAT.to_string(),
+            version: 2,
+            include_credentials: false,
+            include_agent: false,
+            envelope,
+            records: BTreeMap::new(),
+        };
+        let transport = MemoryTransport::new();
+        *transport.stored.borrow_mut() = Some(sync_model::encode_document(&legacy).unwrap());
+        let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let join = join_request(&folder, "correct horse battery", false, false);
+        let result = join_sync_with_backend_and_transport(
+            &manager, &profiles, &vault, &join, None, &backend, &transport,
+        )
+        .unwrap();
+        assert!(result.run.status.configured);
+        let stored = transport.stored.borrow().clone().unwrap();
+        let document = sync_model::decode_document(&stored).unwrap();
+        assert_eq!(document.version, 3);
+        // The upgraded document must still unlock with the same envelope.
+        assert_eq!(
+            sync_crypto::unlock_envelope_with_options(
+                &document.envelope,
+                "correct horse battery",
+                document.version,
+                false,
+                false,
+            )
+            .unwrap()
+            .expose(),
+            key.expose()
+        );
+        assert_eq!(
+            sync_crypto::unlock_envelope_with_recovery_with_options(
+                &document.envelope,
+                &recovery,
+                document.version,
+                false,
+                false,
+            )
+            .unwrap()
+            .expose(),
+            key.expose()
+        );
+        let workspace_id = crate::sync_workspace::workspace_uuid("terminal").to_string();
+        assert!(
+            document
+                .records
+                .contains_key(&format!("workspace:{workspace_id}"))
+        );
+        assert_eq!(
+            manager.workspace.snapshot().unwrap().values["terminal"],
+            r#"{"theme":"dark"}"#
+        );
+
+        // A fresh device can still join the upgraded document.
+        let base_b = directory.path().join("b");
+        fs::create_dir_all(&base_b).unwrap();
+        let manager_b = SyncManager::new(base_b.clone());
+        let profiles_b = Profiles::new(base_b.clone());
+        let vault_b = Vault::new(base_b);
+        let backend_b = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let joined = join_sync_with_backend_and_transport(
+            &manager_b,
+            &profiles_b,
+            &vault_b,
+            &join,
+            None,
+            &backend_b,
+            &transport,
+        )
+        .unwrap();
+        assert!(joined.run.status.configured);
+        assert_eq!(
+            manager_b.workspace.snapshot().unwrap().values["terminal"],
+            r#"{"theme":"dark"}"#
+        );
+    }
+
+    #[test]
+    fn legacy_version_three_document_keeps_its_version_and_unlocks_after_sync() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cloud");
+        fs::create_dir_all(&folder).unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base);
+        manager
+            .workspace
+            .bootstrap(BTreeMap::from([(
+                "terminal".to_string(),
+                r#"{"theme":"light"}"#.to_string(),
+            )]))
+            .unwrap();
+        let (key, envelope, recovery) =
+            create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
+        let legacy = SyncDocument {
+            format: DOCUMENT_FORMAT.to_string(),
+            version: 3,
+            include_credentials: false,
+            include_agent: false,
+            envelope,
+            records: BTreeMap::new(),
+        };
+        let transport = MemoryTransport::new();
+        *transport.stored.borrow_mut() = Some(sync_model::encode_document(&legacy).unwrap());
+        let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let join = join_request(&folder, "correct horse battery", false, false);
+        let result = join_sync_with_backend_and_transport(
+            &manager, &profiles, &vault, &join, None, &backend, &transport,
+        )
+        .unwrap();
+        assert!(result.run.status.configured);
+        let stored = transport.stored.borrow().clone().unwrap();
+        let document = sync_model::decode_document(&stored).unwrap();
+        assert_eq!(
+            document.version, 3,
+            "a version-3 envelope must not be bumped to version 4"
+        );
+        assert_eq!(
+            sync_crypto::unlock_envelope_with_options(
+                &document.envelope,
+                "correct horse battery",
+                document.version,
+                false,
+                false,
+            )
+            .unwrap()
+            .expose(),
+            key.expose()
+        );
+        assert_eq!(
+            sync_crypto::unlock_envelope_with_recovery_with_options(
+                &document.envelope,
+                &recovery,
+                document.version,
+                false,
+                false,
+            )
+            .unwrap()
+            .expose(),
+            key.expose()
+        );
+    }
+
+    #[test]
+    fn legacy_version_one_document_keeps_its_version_and_unlocks_after_sync() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cloud");
+        fs::create_dir_all(&folder).unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base);
+        manager
+            .workspace
+            .bootstrap(BTreeMap::from([(
+                "terminal".to_string(),
+                r#"{"theme":"dark"}"#.to_string(),
+            )]))
+            .unwrap();
+        let (key, envelope, recovery) =
+            create_legacy_envelope_with("correct horse battery", 8, 1, 1).unwrap();
+        let legacy = SyncDocument {
+            format: DOCUMENT_FORMAT.to_string(),
+            version: sync_model::LEGACY_DOCUMENT_VERSION,
+            include_credentials: false,
+            include_agent: false,
+            envelope,
+            records: BTreeMap::new(),
+        };
+        let transport = MemoryTransport::new();
+        *transport.stored.borrow_mut() = Some(sync_model::encode_document(&legacy).unwrap());
+        let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let join = join_request(&folder, "correct horse battery", false, false);
+        let result = join_sync_with_backend_and_transport(
+            &manager, &profiles, &vault, &join, None, &backend, &transport,
+        )
+        .unwrap();
+        assert!(result.run.status.configured);
+        let stored = transport.stored.borrow().clone().unwrap();
+        let document = sync_model::decode_document(&stored).unwrap();
+        assert_eq!(
+            document.version,
+            sync_model::LEGACY_DOCUMENT_VERSION,
+            "a version-1 envelope must keep its legacy AAD version"
+        );
+        assert_eq!(
+            sync_crypto::unlock_envelope_with_options(
+                &document.envelope,
+                "correct horse battery",
+                document.version,
+                false,
+                false,
+            )
+            .unwrap()
+            .expose(),
+            key.expose()
+        );
+        assert_eq!(
+            sync_crypto::unlock_envelope_with_recovery_with_options(
+                &document.envelope,
+                &recovery,
+                document.version,
+                false,
+                false,
+            )
+            .unwrap()
+            .expose(),
+            key.expose()
         );
     }
 
@@ -3048,7 +4063,9 @@ mod tests {
             .unwrap();
         let before_profiles = fs::read(base.join("profiles.json")).unwrap();
 
-        let (key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
+        let (key, envelope, _) =
+            create_envelope_with_options_and_cost("correct horse battery", 8, 1, 1, false, false)
+                .unwrap();
         let remote_device_id = Uuid::new_v4();
         let remote_device_payload = serde_json::to_vec(&serde_json::json!({
             "id": remote_device_id, "name": "Remote switch", "group": "Lab",
@@ -3068,19 +4085,10 @@ mod tests {
         let other_device = Uuid::new_v4().to_string();
         let mut records = BTreeMap::new();
         for (kind, id, payload) in [
-            (
-                RecordKind::Device,
-                remote_device_id,
-                remote_device_payload,
-            ),
-            (
-                RecordKind::Credential,
-                bad_login_id,
-                bad_login_payload,
-            ),
+            (RecordKind::Device, remote_device_id, remote_device_payload),
+            (RecordKind::Credential, bad_login_id, bad_login_payload),
         ] {
-            let aad =
-                sync_model::record_aad(kind, &id.to_string(), revision, &other_device, false);
+            let aad = sync_model::record_aad(kind, &id.to_string(), revision, &other_device, false);
             let sealed = sync_crypto::seal(&key, &aad, &payload).unwrap();
             records.insert(
                 sync_model::record_key(kind, &id.to_string()),
@@ -3098,6 +4106,7 @@ mod tests {
             format: DOCUMENT_FORMAT.to_string(),
             version: DOCUMENT_VERSION,
             include_credentials: false,
+            include_agent: false,
             envelope,
             records,
         };
@@ -3115,7 +4124,10 @@ mod tests {
             &manager, &profiles, &vault, &join, None, &backend, &transport,
         )
         .unwrap_err();
-        assert!(error.contains("invalid username"), "unexpected error: {error}");
+        assert!(
+            error.contains("invalid username"),
+            "unexpected error: {error}"
+        );
         assert!(load_config(&manager).unwrap().is_none());
         assert!(load_state(&manager).unwrap().is_none());
         assert_eq!(
@@ -3161,11 +4173,14 @@ mod tests {
             .apply_sync(vec![(local_id, local_payload)], vec![])
             .unwrap();
 
-        let (_key, envelope, _) = create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
+        let (_key, envelope, _) =
+            create_envelope_with_options_and_cost("correct horse battery", 8, 1, 1, false, false)
+                .unwrap();
         let remote = SyncDocument {
             format: DOCUMENT_FORMAT.to_string(),
             version: DOCUMENT_VERSION,
             include_credentials: false,
+            include_agent: false,
             envelope,
             records: BTreeMap::new(),
         };
@@ -3211,11 +4226,13 @@ mod tests {
             "the join must stay configured so the next sync can retry"
         );
         let saved_state = load_state(&manager).unwrap().unwrap();
-        assert!(saved_state
-            .last_result
-            .as_deref()
-            .unwrap_or("")
-            .contains("push failed"));
+        assert!(
+            saved_state
+                .last_result
+                .as_deref()
+                .unwrap_or("")
+                .contains("push failed")
+        );
         let stages: Vec<String> = events
             .borrow()
             .iter()
@@ -3233,14 +4250,727 @@ mod tests {
         let manager = SyncManager::new(directory.path().to_path_buf());
         fs::create_dir_all(manager.directory.join(BACKUP_DIR)).unwrap();
         for name in 0..12 {
-            let dir = manager.directory.join(BACKUP_DIR).join(format!("2026010{name:02}-000000"));
+            let dir = manager
+                .directory
+                .join(BACKUP_DIR)
+                .join(format!("2026010{name:02}-000000"));
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("profiles.json"), b"[]").unwrap();
         }
         // Simulate the prune inside backup_local_library without touching the
         // real library files.
         prune_entries(&manager.directory.join(BACKUP_DIR), 10);
-        let remaining = fs::read_dir(manager.directory.join(BACKUP_DIR)).unwrap().count();
+        let remaining = fs::read_dir(manager.directory.join(BACKUP_DIR))
+            .unwrap()
+            .count();
         assert_eq!(remaining, 10);
+    }
+
+    const TEST_KEY_1: &str = "test-key-value";
+    const TEST_KEY_2: &str = "changed-key-value";
+    const TEST_KEY_3: &str = "second-key-value";
+    const POLICY_BODY_1: &str =
+        "---\nversion: 1\nautonomy: confirm\ntools: [read_terminal]\n---\nFirst prose.\n";
+    const POLICY_BODY_2: &str =
+        "---\nversion: 1\nautonomy: confirm\ntools: [read_terminal]\n---\nSecond prose.\n";
+
+    fn test_provider(id: Uuid, label: &str) -> ProviderProfile {
+        ProviderProfile {
+            id,
+            label: label.into(),
+            protocol: crate::agent::ProviderProtocol::ChatCompletions,
+            base_url: "https://api.example/v1".into(),
+            model: "model-x".into(),
+            session_header: None,
+        }
+    }
+
+    fn folder_create_request(
+        folder: &std::path::Path,
+        include_credentials: bool,
+        include_agent: bool,
+    ) -> SyncSetupRequest {
+        let mut create = request("folder");
+        create.folder = Some(folder.to_string_lossy().to_string());
+        create.include_credentials = include_credentials;
+        create.include_agent = include_agent;
+        create
+    }
+
+    fn api_key_text(manager: &SyncManager, profile: Uuid) -> Option<String> {
+        manager
+            .agent
+            .api_key(profile)
+            .unwrap()
+            .map(|key| key.to_string())
+    }
+
+    #[test]
+    fn create_with_agent_uploads_v4_agent_records_and_seals_keys() {
+        let _keyring = crate::keyring_test_lock();
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cloud");
+        fs::create_dir_all(&folder).unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base);
+
+        let profile_id = Uuid::new_v4();
+        manager
+            .agent
+            .save_provider(test_provider(profile_id, "Lab"))
+            .unwrap();
+        manager.agent.set_api_key(profile_id, TEST_KEY_1).unwrap();
+        manager.agent.write_instructions(POLICY_BODY_1).unwrap();
+
+        let transport = MemoryTransport::new();
+        let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let create = folder_create_request(&folder, false, true);
+        let created = create_sync_with_backend_and_transport(
+            &manager, &profiles, &vault, &create, None, &backend, &transport,
+        )
+        .unwrap();
+        assert!(created.recovery_code.is_some());
+
+        let stored = transport.stored.borrow().clone().unwrap();
+        let document = sync_model::decode_document(&stored).unwrap();
+        assert_eq!(document.version, 4);
+        assert_eq!(document.version, DOCUMENT_VERSION);
+        assert!(document.include_agent);
+        assert!(!document.include_credentials);
+        let profiles_key = format!("agent:{}", agent_profiles_uuid());
+        let instructions_key = format!("agent:{}", agent_instructions_uuid());
+        let key_record_id = agent_key_uuid(&profile_id);
+        let key_key = format!("agent:{key_record_id}");
+        assert!(document.records.contains_key(&profiles_key));
+        assert!(document.records.contains_key(&instructions_key));
+        assert!(document.records.contains_key(&key_key));
+
+        let raw = String::from_utf8_lossy(&stored);
+        assert!(
+            !raw.contains(TEST_KEY_1),
+            "the agent API key must be sealed in the document"
+        );
+        let key = sync_crypto::unlock_envelope_with_options(
+            &document.envelope,
+            "correct horse battery",
+            document.version,
+            document.include_credentials,
+            document.include_agent,
+        )
+        .unwrap();
+        let key_payload = sync_model::decrypt_record(&document.records[&key_key], &key)
+            .unwrap()
+            .unwrap();
+        let key_value: serde_json::Value = serde_json::from_slice(&key_payload).unwrap();
+        assert_eq!(key_value["id"], key_record_id.to_string());
+        assert_eq!(key_value["version"], 1);
+        assert_eq!(key_value["profile"], profile_id.to_string());
+        assert_eq!(key_value["key"], TEST_KEY_1);
+        let profiles_payload = sync_model::decrypt_record(&document.records[&profiles_key], &key)
+            .unwrap()
+            .unwrap();
+        let profiles_value: serde_json::Value = serde_json::from_slice(&profiles_payload).unwrap();
+        assert_eq!(profiles_value["id"], agent_profiles_uuid().to_string());
+        assert_eq!(profiles_value["version"], 1);
+        assert_eq!(profiles_value["providers"][0]["id"], profile_id.to_string());
+        assert_eq!(profiles_value["active"], profile_id.to_string());
+        let instructions_payload =
+            sync_model::decrypt_record(&document.records[&instructions_key], &key)
+                .unwrap()
+                .unwrap();
+        let instructions_value: serde_json::Value =
+            serde_json::from_slice(&instructions_payload).unwrap();
+        assert_eq!(instructions_value["text"], POLICY_BODY_1);
+
+        assert!(
+            manager
+                .agent
+                .providers()
+                .unwrap()
+                .iter()
+                .any(|profile| profile.id == profile_id)
+        );
+        assert_eq!(
+            api_key_text(&manager, profile_id).as_deref(),
+            Some(TEST_KEY_1)
+        );
+        assert_eq!(
+            manager.agent.read_instructions().unwrap().as_deref(),
+            Some(POLICY_BODY_1)
+        );
+        let _ = manager.agent.clear_api_key(profile_id);
+    }
+
+    #[test]
+    fn create_without_agent_flag_excludes_agent_records_and_joins_without_them() {
+        let _keyring = crate::keyring_test_lock();
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cloud");
+        fs::create_dir_all(&folder).unwrap();
+        let base_a = directory.path().join("a");
+        let base_b = directory.path().join("b");
+        fs::create_dir_all(&base_a).unwrap();
+        fs::create_dir_all(&base_b).unwrap();
+        let manager_a = SyncManager::new(base_a.clone());
+        let profiles_a = Profiles::new(base_a.clone());
+        let vault_a = Vault::new(base_a);
+        let manager_b = SyncManager::new(base_b.clone());
+        let profiles_b = Profiles::new(base_b.clone());
+        let vault_b = Vault::new(base_b.clone());
+
+        let profile_id = Uuid::new_v4();
+        manager_a
+            .agent
+            .save_provider(test_provider(profile_id, "Lab"))
+            .unwrap();
+        manager_a.agent.set_api_key(profile_id, TEST_KEY_1).unwrap();
+        manager_a.agent.write_instructions(POLICY_BODY_1).unwrap();
+
+        let transport = MemoryTransport::new();
+        let backend_a = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let create = folder_create_request(&folder, false, false);
+        create_sync_with_backend_and_transport(
+            &manager_a,
+            &profiles_a,
+            &vault_a,
+            &create,
+            None,
+            &backend_a,
+            &transport,
+        )
+        .unwrap();
+        let stored = transport.stored.borrow().clone().unwrap();
+        let document = sync_model::decode_document(&stored).unwrap();
+        assert_eq!(document.version, 4);
+        assert!(!document.include_agent);
+        assert!(
+            !document.records.keys().any(|key| key.starts_with("agent:")),
+            "no agent records may be uploaded when the agent flag is off"
+        );
+
+        let backend_b = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let join = join_request(&folder, "correct horse battery", false, false);
+        let joined = join_sync_with_backend_and_transport(
+            &manager_b,
+            &profiles_b,
+            &vault_b,
+            &join,
+            None,
+            &backend_b,
+            &transport,
+        )
+        .unwrap();
+        assert!(!joined.run.status.include_agent);
+        assert!(!load_config(&manager_b).unwrap().unwrap().include_agent);
+        assert!(!base_b.join(AGENT_FILE).exists());
+        assert!(!base_b.join(AGENT_INSTRUCTIONS_FILE).exists());
+        assert!(!base_b.join(AGENT_PENDING_FILE).exists());
+        let _ = manager_a.agent.clear_api_key(profile_id);
+    }
+
+    #[test]
+    fn join_rejects_agent_sharing_mismatch_in_both_directions() {
+        for remote_agent in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let folder = directory.path().join("cloud");
+            fs::create_dir_all(&folder).unwrap();
+            let base = directory.path().join("a");
+            fs::create_dir_all(&base).unwrap();
+            let manager = SyncManager::new(base.clone());
+            let profiles = Profiles::new(base.clone());
+            let vault = Vault::new(base);
+            let (_key, envelope, _) = create_envelope_with_options_and_cost(
+                "correct horse battery",
+                8,
+                1,
+                1,
+                false,
+                remote_agent,
+            )
+            .unwrap();
+            let document = SyncDocument {
+                format: DOCUMENT_FORMAT.to_string(),
+                version: DOCUMENT_VERSION,
+                include_credentials: false,
+                include_agent: remote_agent,
+                envelope,
+                records: BTreeMap::new(),
+            };
+            let transport =
+                FakeTransport::new(Some(sync_model::encode_document(&document).unwrap()), None);
+            let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+            let wrong = join_request(&folder, "correct horse battery", false, !remote_agent);
+            let error = join_sync_with_backend_and_transport(
+                &manager, &profiles, &vault, &wrong, None, &backend, &transport,
+            )
+            .unwrap_err();
+            let expected = if remote_agent {
+                "The existing sync shares AI agent settings and API keys, but this computer is set to join without them. Tick \"Sync AI agent settings and API keys\" to match the existing sync and try again."
+            } else {
+                "The existing sync does not share AI agent settings and API keys, but this computer is set to join with them. Untick \"Sync AI agent settings and API keys\" to match the existing sync and try again."
+            };
+            assert_eq!(error, expected);
+            assert!(load_config(&manager).unwrap().is_none());
+
+            let matching = join_request(&folder, "correct horse battery", false, remote_agent);
+            let result = join_sync_with_backend_and_transport(
+                &manager, &profiles, &vault, &matching, None, &backend, &transport,
+            )
+            .unwrap();
+            assert_eq!(result.run.status.include_agent, remote_agent);
+            assert_eq!(
+                load_config(&manager).unwrap().unwrap().include_agent,
+                remote_agent
+            );
+        }
+    }
+
+    #[test]
+    fn join_pre_version_four_document_treats_agent_sharing_as_off() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cloud");
+        fs::create_dir_all(&folder).unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base);
+        let (_key, envelope, _) =
+            create_envelope_with("correct horse battery", 8, 1, 1, false).unwrap();
+        let legacy = SyncDocument {
+            format: DOCUMENT_FORMAT.to_string(),
+            version: 3,
+            include_credentials: false,
+            include_agent: false,
+            envelope,
+            records: BTreeMap::new(),
+        };
+        let transport = MemoryTransport::new();
+        *transport.stored.borrow_mut() = Some(sync_model::encode_document(&legacy).unwrap());
+        let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let join = join_request(&folder, "correct horse battery", false, false);
+        let result = join_sync_with_backend_and_transport(
+            &manager, &profiles, &vault, &join, None, &backend, &transport,
+        )
+        .unwrap();
+        assert!(result.run.status.configured);
+        assert!(!result.run.status.include_agent);
+        assert!(!load_config(&manager).unwrap().unwrap().include_agent);
+    }
+
+    #[test]
+    fn flipped_include_agent_flag_fails_to_unlock() {
+        for (envelope_agent, flipped_agent) in [(true, false), (false, true)] {
+            let directory = tempfile::tempdir().unwrap();
+            let folder = directory.path().join("cloud");
+            fs::create_dir_all(&folder).unwrap();
+            let base = directory.path().join("a");
+            fs::create_dir_all(&base).unwrap();
+            let manager = SyncManager::new(base.clone());
+            let profiles = Profiles::new(base.clone());
+            let vault = Vault::new(base);
+            let (_key, envelope, recovery) = create_envelope_with_options_and_cost(
+                "correct horse battery",
+                8,
+                1,
+                1,
+                false,
+                envelope_agent,
+            )
+            .unwrap();
+            let document = SyncDocument {
+                format: DOCUMENT_FORMAT.to_string(),
+                version: DOCUMENT_VERSION,
+                include_credentials: false,
+                include_agent: envelope_agent,
+                envelope,
+                records: BTreeMap::new(),
+            };
+            let mut value = serde_json::to_value(&document).unwrap();
+            value["includeAgent"] = serde_json::Value::Bool(flipped_agent);
+            let tampered = serde_json::to_vec(&value).unwrap();
+            let transport = FakeTransport::new(Some(tampered), None);
+
+            for use_recovery in [false, true] {
+                let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+                let mut join = join_request(&folder, "correct horse battery", false, flipped_agent);
+                join.use_recovery_code = use_recovery;
+                if use_recovery {
+                    join.passphrase = recovery.clone();
+                }
+                let error = join_sync_with_backend_and_transport(
+                    &manager, &profiles, &vault, &join, None, &backend, &transport,
+                )
+                .unwrap_err();
+                let expected = if use_recovery {
+                    "recovery code did not unlock"
+                } else {
+                    "passphrase did not unlock"
+                };
+                assert!(error.contains(expected), "unexpected error: {error}");
+                assert!(load_config(&manager).unwrap().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn two_device_agent_sync_parks_a_different_policy_as_pending() {
+        let _keyring = crate::keyring_test_lock();
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cloud");
+        fs::create_dir_all(&folder).unwrap();
+        let base_a = directory.path().join("a");
+        let base_b = directory.path().join("b");
+        fs::create_dir_all(&base_a).unwrap();
+        fs::create_dir_all(&base_b).unwrap();
+        let manager_a = SyncManager::new(base_a.clone());
+        let profiles_a = Profiles::new(base_a.clone());
+        let vault_a = Vault::new(base_a);
+        let manager_b = SyncManager::new(base_b.clone());
+        let profiles_b = Profiles::new(base_b.clone());
+        let vault_b = Vault::new(base_b.clone());
+
+        let profile_id = Uuid::new_v4();
+        manager_a
+            .agent
+            .save_provider(test_provider(profile_id, "Lab"))
+            .unwrap();
+        manager_a.agent.set_api_key(profile_id, TEST_KEY_1).unwrap();
+        manager_a.agent.write_instructions(POLICY_BODY_1).unwrap();
+
+        let transport = MemoryTransport::new();
+        let backend_a = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let create = folder_create_request(&folder, false, true);
+        create_sync_with_backend_and_transport(
+            &manager_a,
+            &profiles_a,
+            &vault_a,
+            &create,
+            None,
+            &backend_a,
+            &transport,
+        )
+        .unwrap();
+        let stored = transport.stored.borrow().clone().unwrap();
+        assert!(sync_model::decode_document(&stored).unwrap().include_agent);
+
+        let backend_b = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let join = join_request(&folder, "correct horse battery", false, true);
+        let joined = join_sync_with_backend_and_transport(
+            &manager_b,
+            &profiles_b,
+            &vault_b,
+            &join,
+            None,
+            &backend_b,
+            &transport,
+        )
+        .unwrap();
+        assert!(joined.run.status.include_agent);
+        assert!(base_b.join(AGENT_FILE).exists());
+        assert!(
+            manager_b
+                .agent
+                .providers()
+                .unwrap()
+                .iter()
+                .any(|profile| profile.id == profile_id)
+        );
+        assert_eq!(
+            manager_b.agent.active().unwrap().map(|profile| profile.id),
+            Some(profile_id)
+        );
+        assert!(
+            !manager_b.agent.instructions_path().exists(),
+            "a policy with different frontmatter must not be applied directly"
+        );
+        assert!(manager_b.agent.pending_policy_path().exists());
+        assert_eq!(
+            manager_b.agent.pending_policy().unwrap().as_deref(),
+            Some(POLICY_BODY_1)
+        );
+        assert_eq!(
+            api_key_text(&manager_b, profile_id).as_deref(),
+            Some(TEST_KEY_1)
+        );
+
+        manager_b.agent.confirm_pending_policy().unwrap();
+        assert_eq!(
+            manager_b.agent.read_instructions().unwrap().as_deref(),
+            Some(POLICY_BODY_1)
+        );
+        assert!(!manager_b.agent.pending_policy_path().exists());
+        let _ = manager_a.agent.clear_api_key(profile_id);
+        let _ = manager_b.agent.clear_api_key(profile_id);
+    }
+
+    #[test]
+    fn same_policy_body_update_applies_without_a_pending_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cloud");
+        fs::create_dir_all(&folder).unwrap();
+        let base_a = directory.path().join("a");
+        let base_b = directory.path().join("b");
+        fs::create_dir_all(&base_a).unwrap();
+        fs::create_dir_all(&base_b).unwrap();
+        let manager_a = SyncManager::new(base_a.clone());
+        let profiles_a = Profiles::new(base_a.clone());
+        let vault_a = Vault::new(base_a);
+        let manager_b = SyncManager::new(base_b.clone());
+        let profiles_b = Profiles::new(base_b.clone());
+        let vault_b = Vault::new(base_b.clone());
+
+        manager_a.agent.write_instructions(POLICY_BODY_2).unwrap();
+        manager_b.agent.write_instructions(POLICY_BODY_1).unwrap();
+        assert_ne!(POLICY_BODY_1, POLICY_BODY_2);
+        assert_eq!(
+            POLICY_BODY_1.split("---").nth(1),
+            POLICY_BODY_2.split("---").nth(1),
+            "the test policies differ only in body prose"
+        );
+
+        let transport = MemoryTransport::new();
+        let backend_a = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let create = folder_create_request(&folder, false, true);
+        create_sync_with_backend_and_transport(
+            &manager_a,
+            &profiles_a,
+            &vault_a,
+            &create,
+            None,
+            &backend_a,
+            &transport,
+        )
+        .unwrap();
+
+        let backend_b = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let join = join_request(&folder, "correct horse battery", false, true);
+        join_sync_with_backend_and_transport(
+            &manager_b,
+            &profiles_b,
+            &vault_b,
+            &join,
+            None,
+            &backend_b,
+            &transport,
+        )
+        .unwrap();
+        assert_eq!(
+            manager_b.agent.read_instructions().unwrap().as_deref(),
+            Some(POLICY_BODY_2)
+        );
+        assert!(!manager_b.agent.pending_policy_path().exists());
+        assert_eq!(
+            fs::read_to_string(base_b.join(AGENT_INSTRUCTIONS_FILE)).unwrap(),
+            POLICY_BODY_2
+        );
+    }
+
+    #[test]
+    fn apply_local_changes_ignores_agent_records_when_flag_is_off() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path().join("a");
+        fs::create_dir_all(&base).unwrap();
+        let manager = SyncManager::new(base.clone());
+        let profiles = Profiles::new(base.clone());
+        let vault = Vault::new(base.clone());
+        let profile_id = Uuid::new_v4();
+        let id = agent_profiles_uuid();
+        let payload = agent_profiles_payload(
+            &id,
+            vec![test_provider(profile_id, "Lab")],
+            Some(profile_id),
+        )
+        .unwrap();
+        apply_local_changes(
+            &manager,
+            &profiles,
+            &vault,
+            vec![LocalChange {
+                kind: RecordKind::Agent,
+                id: id.to_string(),
+                payload: Some(payload),
+            }],
+            false,
+        )
+        .unwrap();
+        assert!(!base.join(AGENT_FILE).exists());
+        assert!(!base.join(AGENT_INSTRUCTIONS_FILE).exists());
+        assert!(!base.join(AGENT_PENDING_FILE).exists());
+        assert!(manager.agent.sync_profiles().unwrap().is_none());
+    }
+
+    #[test]
+    fn agent_profile_and_key_changes_propagate_between_devices() {
+        let _keyring = crate::keyring_test_lock();
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cloud");
+        fs::create_dir_all(&folder).unwrap();
+        let base_a = directory.path().join("a");
+        let base_b = directory.path().join("b");
+        fs::create_dir_all(&base_a).unwrap();
+        fs::create_dir_all(&base_b).unwrap();
+        let manager_a = SyncManager::new(base_a.clone());
+        let profiles_a = Profiles::new(base_a.clone());
+        let vault_a = Vault::new(base_a);
+        let manager_b = SyncManager::new(base_b.clone());
+        let profiles_b = Profiles::new(base_b.clone());
+        let vault_b = Vault::new(base_b.clone());
+
+        let provider_1 = Uuid::new_v4();
+        let provider_2 = Uuid::new_v4();
+        manager_a
+            .agent
+            .save_provider(test_provider(provider_1, "First"))
+            .unwrap();
+        manager_a.agent.set_api_key(provider_1, TEST_KEY_1).unwrap();
+        manager_a.agent.write_instructions(POLICY_BODY_1).unwrap();
+
+        let transport = MemoryTransport::new();
+        let backend_a = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let create = folder_create_request(&folder, false, true);
+        create_sync_with_backend_and_transport(
+            &manager_a,
+            &profiles_a,
+            &vault_a,
+            &create,
+            None,
+            &backend_a,
+            &transport,
+        )
+        .unwrap();
+        let stored = transport.stored.borrow().clone().unwrap();
+        let document = sync_model::decode_document(&stored).unwrap();
+        let key = sync_crypto::unlock_envelope_with_options(
+            &document.envelope,
+            "correct horse battery",
+            document.version,
+            document.include_credentials,
+            document.include_agent,
+        )
+        .unwrap();
+        let config_a = load_config(&manager_a).unwrap().unwrap();
+        assert!(config_a.include_agent);
+
+        let backend_b = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let join = join_request(&folder, "correct horse battery", false, true);
+        join_sync_with_backend_and_transport(
+            &manager_b,
+            &profiles_b,
+            &vault_b,
+            &join,
+            None,
+            &backend_b,
+            &transport,
+        )
+        .unwrap();
+        manager_b.agent.confirm_pending_policy().unwrap();
+        assert_eq!(
+            manager_b.agent.read_instructions().unwrap().as_deref(),
+            Some(POLICY_BODY_1)
+        );
+        let config_b = load_config(&manager_b).unwrap().unwrap();
+
+        // Device A edits the policy prose, rotates one key and adds a provider.
+        manager_a.agent.write_instructions(POLICY_BODY_2).unwrap();
+        manager_a.agent.set_api_key(provider_1, TEST_KEY_2).unwrap();
+        manager_a
+            .agent
+            .save_provider(test_provider(provider_2, "Second"))
+            .unwrap();
+        manager_a.agent.set_api_key(provider_2, TEST_KEY_3).unwrap();
+        let backend_a_sync = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let pushed_a = run_sync_loop_with_backend(
+            &manager_a,
+            &profiles_a,
+            &vault_a,
+            config_a.clone(),
+            load_state(&manager_a).unwrap().unwrap(),
+            &key,
+            None,
+            &backend_a_sync,
+            &transport,
+        )
+        .unwrap();
+        assert_eq!(pushed_a.pushed, 4);
+        assert_eq!(pushed_a.pulled, 0);
+
+        // Simulate separate device keychains: A's new keys are not yet on B.
+        manager_b.agent.clear_api_key(provider_1).unwrap();
+        manager_a.agent.clear_api_key(provider_2).unwrap();
+        let backend_b_sync = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let pulled_b = run_sync_loop_with_backend(
+            &manager_b,
+            &profiles_b,
+            &vault_b,
+            config_b.clone(),
+            load_state(&manager_b).unwrap().unwrap(),
+            &key,
+            None,
+            &backend_b_sync,
+            &transport,
+        )
+        .unwrap();
+        assert_eq!(pulled_b.pulled, 4);
+        assert_eq!(pulled_b.pushed, 0);
+        assert_eq!(
+            manager_b.agent.read_instructions().unwrap().as_deref(),
+            Some(POLICY_BODY_2)
+        );
+        assert_eq!(
+            api_key_text(&manager_b, provider_1).as_deref(),
+            Some(TEST_KEY_2)
+        );
+        assert_eq!(
+            api_key_text(&manager_b, provider_2).as_deref(),
+            Some(TEST_KEY_3)
+        );
+        let providers_b = manager_b.agent.providers().unwrap();
+        assert_eq!(providers_b.len(), 2);
+        assert!(providers_b.iter().any(|profile| profile.id == provider_2));
+
+        // Deleting a provider on A removes it (and its key) on B.
+        manager_a.agent.delete_provider(provider_2).unwrap();
+        let backend_a_delete = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let deleted_a = run_sync_loop_with_backend(
+            &manager_a,
+            &profiles_a,
+            &vault_a,
+            config_a,
+            load_state(&manager_a).unwrap().unwrap(),
+            &key,
+            None,
+            &backend_a_delete,
+            &transport,
+        )
+        .unwrap();
+        assert_eq!(deleted_a.pushed, 2);
+        let backend_b_delete = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        run_sync_loop_with_backend(
+            &manager_b,
+            &profiles_b,
+            &vault_b,
+            config_b,
+            load_state(&manager_b).unwrap().unwrap(),
+            &key,
+            None,
+            &backend_b_delete,
+            &transport,
+        )
+        .unwrap();
+        let providers_b = manager_b.agent.providers().unwrap();
+        assert_eq!(providers_b.len(), 1);
+        assert!(providers_b.iter().any(|profile| profile.id == provider_1));
+        assert_eq!(
+            api_key_text(&manager_b, provider_1).as_deref(),
+            Some(TEST_KEY_2)
+        );
+        assert_eq!(api_key_text(&manager_b, provider_2), None);
+        let _ = manager_a.agent.clear_api_key(provider_1);
+        let _ = manager_b.agent.clear_api_key(provider_1);
+        let _ = manager_a.agent.clear_api_key(provider_2);
     }
 }

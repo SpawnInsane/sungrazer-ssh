@@ -74,7 +74,7 @@ describe("Settings registry integrity", () => {
   });
 
   it("registry covers the expected section ids", () => {
-    const expectedIds = ["appearance", "schemes", "terminal", "connection", "commands", "keywords", "vault", "known-hosts", "transfer", "updates", "diagnostics"];
+    const expectedIds = ["appearance", "schemes", "terminal", "connection", "agent", "mcp", "sftp", "commands", "keywords", "vault", "known-hosts", "transfer", "updates", "diagnostics"];
     for (const id of expectedIds) {
       expect(settingsSections.some(s => s.id === id)).toBe(true);
     }
@@ -87,9 +87,10 @@ describe("Settings registry integrity", () => {
       "terminal-theme","terminal-font-family","terminal-line-height","terminal-font-weight","terminal-font-weight-bold","terminal-letter-spacing","terminal-font-size","terminal-scrollback","terminal-padding","terminal-cursor-style","terminal-cursor-inactive","terminal-cursor-width","terminal-cursor-blink","terminal-contrast-floor","terminal-bright-bold","terminal-bundled-font","terminal-ligatures","terminal-unicode11","terminal-webgl","reopen-devices",
       "terminal-theme","terminal-font-family","terminal-line-height","terminal-font-weight","terminal-font-weight-bold","terminal-letter-spacing","terminal-font-size","terminal-scrollback","terminal-padding","terminal-cursor-style","terminal-cursor-inactive","terminal-cursor-width","terminal-cursor-blink","terminal-contrast-floor","terminal-bright-bold","terminal-bg-opacity","terminal-bg-blur","terminal-bg-dim","terminal-bg-fit","terminal-bg-image","terminal-bg-image-clear","reopen-devices",
       "connection-options","device-terminal-options","dialog-submit","reset-connection-defaults",
+      "sftp-download-workers",
       "import-commands","export-commands","keyword-sets","vault-entries","known-hosts-list",
       "import-devices","export-devices","update-check","update-auto","update-prereleases",
-      "diagnostic-log-path","reveal-diagnostic-log"
+      "diagnostic-log-path","reveal-diagnostic-log","diagnostic-debug-mode"
     ];
     const allAnchors = new Set<string>();
     for (const section of settingsSections) {
@@ -113,6 +114,41 @@ describe("Settings registry integrity", () => {
     // Changing this key silently drops the section a user last had open; it is
     // tied to the product name so a rename carries it over deliberately.
     expect(settingsLastSectionKey).toBe("sungrazer-ssh.settings.section");
+  });
+
+  it("lists File transfer in App preferences with its download connections row", () => {
+    const ids = settingsSections.map((section) => section.id);
+    const sftpIndex = ids.indexOf("sftp");
+    expect(sftpIndex).toBeGreaterThanOrEqual(0);
+    expect(sftpIndex).toBeGreaterThan(ids.indexOf("connection"));
+    expect(sftpIndex).toBeLessThan(ids.indexOf("commands"));
+    const sftp = settingsSections[sftpIndex];
+    expect(sftp.label).toBe("File transfer");
+    expect(sftp.group).toBe("App preferences");
+    expect(sftp.icon).toBe("transfer");
+    expect(sftp.items).toContainEqual({
+      anchor: "sftp-download-workers",
+      label: "Parallel download connections",
+      terms: expect.arrayContaining(["sftp", "download", "workers", "connections", "streams", "segments", "parallel", "speed"]),
+    });
+  });
+
+  it("renders the File transfer pane with a bounded download connections input", () => {
+    const paneMatch = indexHtml.match(/<section[^>]*data-settings-pane="sftp"[^>]*>[\s\S]*?<\/section>/);
+    expect(paneMatch).not.toBeNull();
+    const pane = paneMatch![0];
+    expect(pane).toContain('id="settings-pane-sftp"');
+    expect(pane).toContain('aria-labelledby="settings-pane-sftp-title"');
+    expect(pane).toContain("File transfer");
+    expect(pane).toContain("Parallel download connections for the File transfer pane.");
+    const inputMatch = pane.match(/<input[^>]*id="sftp-download-workers"[^>]*>/);
+    expect(inputMatch).not.toBeNull();
+    const input = inputMatch![0];
+    expect(input).toContain('type="number"');
+    expect(input).toContain('min="1"');
+    expect(input).toContain('max="8"');
+    expect(input).toContain('step="1"');
+    expect(input).toContain("required");
   });
 });
 

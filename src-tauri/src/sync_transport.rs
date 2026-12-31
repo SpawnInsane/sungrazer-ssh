@@ -81,6 +81,10 @@ fn hash_hex(bytes: &[u8]) -> String {
 }
 
 fn client() -> Result<reqwest::Client, String> {
+    crate::diagnostics::debug(
+        "sync",
+        "sync HTTP client: timeout 30s, connect timeout 10s",
+    );
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .timeout(Duration::from_secs(30))
@@ -186,9 +190,16 @@ fn fetch_folder(config: &ProviderConfig) -> Result<Fetched, String> {
                 return Err("The sync file is larger than the 1 MiB limit.".into());
             }
             let etag = hash_hex(&bytes);
+            crate::diagnostics::debug(
+                "sync",
+                format!("sync fetch folder: read {} bytes", bytes.len()),
+            );
             Ok(Fetched::Present { bytes, etag: Some(etag) })
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Fetched::Missing),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            crate::diagnostics::debug("sync", "sync fetch folder: no sync file yet");
+            Ok(Fetched::Missing)
+        }
         Err(_) => Err("The sync file could not be read.".into()),
     }
 }
@@ -214,6 +225,10 @@ fn store_folder(
         _ => false,
     };
     if !matches {
+        crate::diagnostics::debug(
+            "sync",
+            "sync store folder: remote etag does not match (conflict)",
+        );
         return Err(TransportError::Conflict);
     }
     let mut temporary = NamedTempFile::new_in(folder)
@@ -225,6 +240,10 @@ fn store_folder(
     temporary
         .persist(&file)
         .map_err(|_| TransportError::Message("Could not write the sync file.".into()))?;
+    crate::diagnostics::debug(
+        "sync",
+        format!("sync store folder: wrote {} bytes (etag precondition: {})", bytes.len(), etag.is_some()),
+    );
     Ok(())
 }
 
@@ -246,7 +265,20 @@ async fn fetch_http(
         .await
         .map_err(|_| "Could not reach the sync server.".to_string())?;
     let status = response.status();
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "sync fetch HTTP: GET status {} ({} auth), content length: {}",
+            status.as_u16(),
+            if relay { "account key" } else { "basic" },
+            response
+                .content_length()
+                .map(|length| length.to_string())
+                .unwrap_or_else(|| "unknown".to_string())
+        ),
+    );
     if status == reqwest::StatusCode::NOT_FOUND {
+        crate::diagnostics::debug("sync", "sync fetch HTTP: remote document missing (404)");
         return Ok(Fetched::Missing);
     }
     if !status.is_success() {
@@ -256,6 +288,13 @@ async fn fetch_http(
         .content_length()
         .is_some_and(|length| length > MAX_RESPONSE_BYTES)
     {
+        crate::diagnostics::debug(
+            "sync",
+            format!(
+                "sync fetch HTTP: response exceeds {} byte limit, refusing",
+                MAX_RESPONSE_BYTES
+            ),
+        );
         return Err("The sync server sent a response that is too large.".into());
     }
     let etag = response
@@ -276,6 +315,14 @@ async fn fetch_http(
             Err(_) => return Err("The sync server response could not be read.".into()),
         }
     }
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "sync fetch HTTP: downloaded {} bytes, etag present: {}",
+            bytes.len(),
+            etag.is_some()
+        ),
+    );
     // Keep a missing ETag as None rather than inventing a value the server
     // never issued; callers use an existence-only precondition for updates.
     Ok(Fetched::Present { bytes, etag })
@@ -331,6 +378,16 @@ async fn store_http(
         .await
         .map_err(|_| TransportError::Message("Could not reach the sync server.".into()))?;
     let status = response.status();
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "sync store HTTP: PUT {} bytes, status {} ({} auth, etag precondition: {})",
+            bytes.len(),
+            status.as_u16(),
+            if relay { "account key" } else { "basic" },
+            etag.is_some()
+        ),
+    );
     if status.is_success() {
         return Ok(());
     }
@@ -405,6 +462,10 @@ async fn store_relay(
 /// Fetch the current remote document. `secret` is the WebDAV password or the
 /// relay account key; folder syncing needs none.
 pub async fn fetch(config: &ProviderConfig, secret: Option<&str>) -> Result<Fetched, String> {
+    crate::diagnostics::debug(
+        "sync",
+        format!("sync fetch: provider {}", config.provider),
+    );
     match config.provider.as_str() {
         "folder" => fetch_folder(config),
         "webdav" => fetch_webdav(config, secret).await,
@@ -426,6 +487,15 @@ pub async fn store(
             "The sync file is larger than the 1 MiB limit.".into(),
         ));
     }
+    crate::diagnostics::debug(
+        "sync",
+        format!(
+            "sync store: provider {}, {} bytes, etag precondition: {}",
+            config.provider,
+            bytes.len(),
+            etag.is_some()
+        ),
+    );
     match config.provider.as_str() {
         "folder" => store_folder(config, bytes, etag),
         "webdav" => store_webdav(config, secret, bytes, etag).await,

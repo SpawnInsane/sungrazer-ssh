@@ -7,10 +7,10 @@ import { LigaturesAddon } from "@xterm/addon-ligatures";
 import "@xterm/xterm/css/xterm.css";
 import "./style.css";
 import * as desktop from "./desktop";
-import type { Endpoint, KeyExchangePolicy, Profile, SerialOptions, SessionCipher, SessionKind, SshCapabilities } from "./desktop";
+import type { Endpoint, KeyExchangePolicy, McpPendingApproval, Profile, SerialOptions, SessionCipher, SessionKind, SshCapabilities } from "./desktop";
 import { icon, type Icon } from "./icons";
 import { bindDeviceManager } from "./device-library";
-import { bindDeviceExport } from "./device-export";
+import { bindDeviceExport, backupAgentConfirmText } from "./device-export";
 import { bindSavedSessions } from "./saved-sessions";
 import { bindSidebarLayout } from "./sidebar-layout";
 import { expandSendString, type SavedCommand } from "./command-library";
@@ -19,7 +19,8 @@ import {
   TELNET_FUNCTIONS, VT_FUNCTIONS, TELNET_SEQUENCES, VT_SEQUENCES,
   splitCommandArguments, type CredentialFieldChoice,
 } from "./command-functions";
-import { bindCommandDock } from "./command-dock";
+import { bindCommandDock, type CommandDockHandle } from "./command-dock";
+import { bindTransferPanel, type TransferPanelHandle } from "./transfer-panel";
 import { bindContextMenu, bindContextMenuControls, openContextMenu, type ContextAction } from "./context-menu";
 import { selectTabsToClose, type TabCloseScope } from "./tab-close";
 import { isReconnectOnEnter } from "./reconnect-input";
@@ -38,6 +39,8 @@ import versionInfo from "./version.json";
 import { buildIssueUrl, detectPlatform, type FeedbackKind } from "./feedback";
 import { bindKnownHosts } from "./known-hosts";
 import { bindSettingsWindow } from "./settings-window";
+import { describeDiagnosticStatus } from "./diagnostics";
+import { clampSftpDownloadWorkers } from "./sftp-settings";
 import { clampPasteDelay, countPasteLines, hasLineBreak, needsPasteConfirmation, shouldPacePaste, splitPasteLines } from "./paste";
 import { defaultLogSettings } from "./desktop";
 import type { LogSettings } from "./desktop";
@@ -49,6 +52,9 @@ import { importLogins } from "./import-logins";
 import { actionsForChord, chordFromEvent, loadBindings, shortcutDefinitions, type ShortcutBindings } from "./shortcuts";
 import { bindShortcutSettings } from "./shortcut-settings";
 import { bindSyncSettings } from "./sync-settings";
+import { bindAgentSettings } from "./agent-settings";
+import { bindMcpSettings } from "./mcp-settings";
+import { bindAgentDock } from "./agent-dock";
 import { listen } from "@tauri-apps/api/event";
 import {
   accentContrastWarning, accentPresets, normalizeHexColor, parseAccent, parseThemeSelection,
@@ -62,6 +68,13 @@ import {
   clampTerminalPadding, DEFAULT_TERMINAL_APPEARANCE, FONT_FAMILY_SUGGESTIONS,
   parseCursorInactiveStyle, parseCursorStyle, terminalFontFamily,
 } from "./terminal-typography";
+import {
+  applyRemoteWorkspaceSettings,
+  flushWorkspaceSettingChanges,
+  hydrateWorkspaceSettings,
+  noteWorkspaceSettingChanged,
+  type SyncedWorkspaceKey,
+} from "./workspace-sync";
 
 import { appearanceForExport } from "./appearance-export";
 import {
@@ -71,10 +84,25 @@ import {
   type BackgroundFit, type TerminalBackground,
 } from "./terminal-background";
 import { DEFAULT_BRIGHT_BOLD, DEFAULT_MINIMUM_CONTRAST_RATIO, colourSchemes } from "./terminal-schemes";
+import { conptyCompatibility, sessionUsesConpty, type ConptyCompatibility } from "./terminal-platform";
+import { beginConptyResize, finishConptyResize, type ConptyResizeGuard } from "./conpty-resize";
 import {
   createCustomScheme, EDITABLE_SLOTS, importScheme, isKnownScheme, MAX_CUSTOM_SCHEMES, mergeCustomSchemes, parseCustomSchemes,
   resetSchemeSlot, resolveSchemeWithCustom, schemeShareJson, setSchemeSlot, type CustomScheme, type EditableSlot,
 } from "./custom-schemes";
+
+// Hydrate synced settings before the workspace reads localStorage. The bridge
+// falls back to the local values when this is a browser preview or no sync is
+// configured, so the rest of startup is unchanged.
+await hydrateWorkspaceSettings();
+
+// ConPTY (the Windows pseudoconsole used by PTY-backed sessions) reflows and
+// repaints its own screen when the window resizes. Tell xterm.js so its reflow
+// and scrollback handling match instead of disagreeing with that repaint; null
+// on other platforms.
+const windowsPty: ConptyCompatibility | undefined = conptyCompatibility(
+  await desktop.windowsBuildNumber().catch(() => null),
+);
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 for (const item of document.querySelectorAll<HTMLElement>("[data-icon]")) {
@@ -134,7 +162,7 @@ async function loadSshCapabilities(): Promise<SshCapabilities | null> {
 }
 let libraryError = "";
 let layout: Layout = "tabs";
-let settings = readStored<TerminalSettings>(keys.settings, { theme: "dark", fontSize: 14, scrollback: 5000, confirmMultilinePaste: true });
+let settings = readStored<TerminalSettings>(keys.settings, { theme: "dark", fontSize: 14, scrollback: 5000, confirmMultilinePaste: true, sftpDownloadWorkers: 4 });
 const storedAppTheme = readStored<string>(keys.appTheme, "");
 let appThemeId: ThemeSelection = storedAppTheme
   ? parseThemeSelection(storedAppTheme)
@@ -187,11 +215,46 @@ interface Session extends SessionDescriptor {
   pendingInitial: (() => void) | null;
   pasteJob: PasteJob | null;
   decoder: TextDecoder;
+  resizeGuard: ConptyResizeGuard | null;
+  resizeTimer: number | null;
+  sentCols: number | null;
+  sentRows: number | null;
 }
 const sessions: Session[] = [];
 const selectedSessions = new Set<Session>();
 let active: Session | null = null;
 let deviceRestoreReady = false;
+let transferPanel: TransferPanelHandle | null = null;
+const sessionKeys = new WeakMap<Session, number>();
+let nextSessionKey = 1;
+
+function sessionKey(session: Session): string {
+  let key = sessionKeys.get(session);
+  if (key === undefined) {
+    key = nextSessionKey;
+    nextSessionKey += 1;
+    sessionKeys.set(session, key);
+  }
+  return `${session.kind}:${key}`;
+}
+
+function activeSessionDescriptor(): {
+  key: string; label: string; kind: SessionKind; state: string; endpoint: Endpoint | null;
+  profileId: string | null; usingVault: boolean; id: string | null;
+} | null {
+  const session = active;
+  if (!session || session.removed) return null;
+  return {
+    key: sessionKey(session),
+    label: session.name,
+    kind: session.kind,
+    state: session.state,
+    endpoint: session.endpoint,
+    profileId: session.profileId,
+    usingVault: session.usingVault,
+    id: session.id,
+  };
+}
 
 interface ReopenDevice {
   id: string;
@@ -539,6 +602,7 @@ form.addEventListener("submit", async (event) => {
       const { username, port, options, terminal } = await desktop.validateEndpoint({ ...endpoint, host: "localhost" });
       const next = { username, port, options, terminal };
       localStorage.setItem(keys.defaults, JSON.stringify(next));
+      noteWorkspaceSettingChanged();
       connectionDefaults = next;
       if (form.dataset.host === "pane") defaultsStatus.textContent = "Connection defaults saved.";
       else dialog.close();
@@ -765,6 +829,7 @@ function renderSessions() {
   renderSessionStatus();
   if (manager.open) renderSessionManager();
   rememberOpenDevices();
+  transferPanel?.onSessionChange();
 }
 
 function rememberOpenDevices() {
@@ -807,6 +872,7 @@ function selectSession(session: Session, focus = true) {
     active?.find.clearDecorations();
     active = session;
     renderSessions();
+    transferPanel?.onSessionChange();
     if (!findBar.hidden) findInTerminal();
   }
   fitTerminals(focus);
@@ -817,18 +883,70 @@ function fitTerminals(focus = false) {
     if (session.pane.hidden) continue;
     const { columns, rows } = session.endpoint?.terminal ?? {};
     if (columns == null && rows == null) {
-      session.fit.fit();
+      resizeSessionTerminal(session, () => session.fit.fit());
     } else {
       const fitted = session.fit.proposeDimensions();
       const nextCols = columns ?? (fitted ? Math.min(fitted.cols, 1000) : session.terminal.cols);
       const nextRows = rows ?? (fitted ? Math.min(fitted.rows, 500) : session.terminal.rows);
       if (Number.isInteger(nextCols) && Number.isInteger(nextRows)
         && (nextCols !== session.terminal.cols || nextRows !== session.terminal.rows)) {
-        session.terminal.resize(nextCols, nextRows);
+        resizeSessionTerminal(session, () => session.terminal.resize(nextCols, nextRows));
       }
     }
   }
   if (focus) active?.terminal.focus();
+}
+
+/** How long the terminal size must hold still before the PTY is resized. */
+const RESIZE_SETTLE_MS = 90;
+
+/**
+ * Resize a terminal locally. The PTY resize and ConPTY alignment wait for the
+ * size to settle, so a window drag cannot feed ConPTY every intermediate
+ * frame: it would drop rows from its screen and its repaints would race the
+ * local reflow, leaving blank gaps in the terminal.
+ */
+function resizeSessionTerminal(session: Session, resize: () => void) {
+  const cols = session.terminal.cols;
+  const rows = session.terminal.rows;
+  // Anchor once per drag so the top line is compared with where the drag began.
+  const guard = session.resizeGuard ?? beginConptyResize(session.terminal);
+  resize();
+  if (session.terminal.cols === cols && session.terminal.rows === rows) return;
+  session.resizeGuard = guard;
+  if (session.resizeTimer !== null) clearTimeout(session.resizeTimer);
+  session.resizeTimer = window.setTimeout(() => settleSessionResize(session), RESIZE_SETTLE_MS);
+}
+
+/** Realign xterm.js with ConPTY once the drag ends, then tell the PTY its new size. */
+function settleSessionResize(session: Session) {
+  session.resizeTimer = null;
+  const guard = session.resizeGuard;
+  session.resizeGuard = null;
+  if (session.removed || !session.id) return;
+  finishConptyResize(
+    session.terminal,
+    guard,
+    session.highlight.atBoundary() ? (data) => session.terminal.write(data) : null,
+  );
+  void syncSessionSize(session);
+}
+
+/** Send the terminal's current size to the PTY when it differs from the last size sent. */
+function syncSessionSize(session: Session): Promise<void> {
+  const id = session.id;
+  if (!id || session.removed) return Promise.resolve();
+  const size = terminalSize(session);
+  if (session.sentCols === size.cols && session.sentRows === size.rows) return Promise.resolve();
+  return desktop.resizeSession(id, size).then(() => {
+    session.sentCols = size.cols;
+    session.sentRows = size.rows;
+  }).catch((error: unknown) => {
+    if (session.state === "open" && !session.removed) {
+      session.detail = errorMessage(error);
+      renderSessionStatus();
+    }
+  });
 }
 
 function queueInput(session: Session, bytes: Uint8Array) {
@@ -866,9 +984,15 @@ function startLogon(session: Session, actions: LogonActions) {
     if (actions.initialCommand.trim()) session.pendingInitial = sendInitial;
     return;
   }
+  let stepIndex = 0;
   const runner = new LogonRunner(actions.expectSend, {
-    onSend: (text) => send(text),
-    onTimeout: (step) => {
+    onSend: (text) => {
+      void desktop.logUiDebug("logon", `step ${stepIndex} matched`);
+      stepIndex += 1;
+      send(text);
+    },
+    onTimeout: (step, index) => {
+      void desktop.logUiDebug("logon", `step ${index} timed out`);
       session.terminal.writeln(`\r\n[Sungrazer SSH] Logon automation timed out waiting for "${step.expect}".`);
     },
     onDone: () => {
@@ -975,11 +1099,14 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
     });
     return;
   }
+  const authSource = usingVault ? "saved" : endpoint?.options?.identityFile ? "key" : "manual";
+  void desktop.logUiDebug("session", `connect request kind=${kind} host=${endpoint?.host || "none"} auth=${authSource}`);
   const { columns, rows } = endpoint?.terminal ?? {};
   const terminal = new Terminal({
     ...terminalOptions(endpoint),
     cols: columns ?? 80,
     rows: rows ?? 24,
+    ...(windowsPty && sessionUsesConpty(kind) ? { windowsPty } : {}),
     allowProposedApi: true, // xterm's search addon uses terminal decorations.
   });
   const fit = new FitAddon();
@@ -1009,6 +1136,7 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
     usingVault: useVault && Boolean(endpoint?.credentialId),
     highlight: createHighlighter(() => keywords.rules()),
     logonRunner: null, pendingInitial: null, pasteJob: null, decoder: new TextDecoder(),
+    resizeGuard: null, resizeTimer: null, sentCols: null, sentRows: null,
   };
   paneLabel.addEventListener("click", () => selectSession(session));
   bindContextMenu(paneLabel, paneLabel, (event, anchor) => showSessionMenu(event, anchor, session));
@@ -1045,19 +1173,13 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
     queueInput(session, new TextEncoder().encode(text));
   });
   terminal.onBinary((text) => queueInput(session, Uint8Array.from(text, (byte) => byte.charCodeAt(0))));
-  terminal.onResize((size) => {
-    if (session.id && !session.removed) {
-      void desktop.resizeSession(session.id, size).catch((error: unknown) => {
-        if (session.state === "open") {
-          session.detail = errorMessage(error);
-          renderSessionStatus();
-        }
-      });
-    }
-  });
+  // PTY resizes are sent by settleSessionResize(); see resizeSessionTerminal().
 
   if (session.usingVault) terminal.writeln("[Sungrazer SSH] Using a saved password. Verify the host key if prompted.");
-  void desktop.startSession(endpoint, kind, serial, session.usingVault, session.profileId, terminalSize(session), (event) => {
+  const startSize = terminalSize(session);
+  session.sentCols = startSize.cols;
+  session.sentRows = startSize.rows;
+  void desktop.startSession(endpoint, kind, serial, session.usingVault, session.profileId, startSize, (event) => {
     if (session.removed) return;
     if (event.type === "output") {
       const bytes = Uint8Array.from(atob(event.data), (byte) => byte.charCodeAt(0));
@@ -1097,12 +1219,7 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
       session.pendingInput = [];
       for (const chunk of queued) queueInput(session, chunk);
     }
-    void desktop.resizeSession(id, terminalSize(session)).catch((error: unknown) => {
-      if (session.state === "open" && !session.removed) {
-        session.detail = errorMessage(error);
-        renderSessionStatus();
-      }
-    });
+    void syncSessionSize(session);
     const logon = endpoint?.logon;
     const hasLogon = Boolean(logon && (logon.expectSend.length || logon.initialCommand || logon.sendInitialCarriageReturn));
     if (logon && hasLogon) {
@@ -1120,8 +1237,14 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
 
 function endSession(session: Session, detail: string) {
   if (session.state === "ended") return;
+  const endedId = session.id;
   session.state = "ended";
   session.id = null;
+  if (session.resizeTimer !== null) clearTimeout(session.resizeTimer);
+  session.resizeTimer = null;
+  session.resizeGuard = null;
+  session.sentCols = null;
+  session.sentRows = null;
   session.pendingInput = [];
   session.logging = false;
   session.logonRunner?.cancel();
@@ -1131,6 +1254,8 @@ function endSession(session: Session, detail: string) {
   session.detail = detail;
   session.terminal.writeln(`\r\n[Sungrazer SSH] ${detail}`);
   renderSessions();
+  if (endedId) agentDock.sessionEnded(endedId);
+  transferPanel?.onSessionChange();
 }
 
 async function disconnect(session: Session) {
@@ -1153,6 +1278,10 @@ async function disconnect(session: Session) {
 async function removeSession(session: Session) {
   if (session.removed) return;
   session.removed = true;
+  if (session.resizeTimer !== null) clearTimeout(session.resizeTimer);
+  session.resizeTimer = null;
+  session.resizeGuard = null;
+  const removedId = session.id;
   cancelPasteJob(session);
   selectedSessions.delete(session);
   const index = sessions.indexOf(session);
@@ -1170,6 +1299,7 @@ async function removeSession(session: Session) {
       status.textContent = errorMessage(error);
     }
   }
+  if (removedId) agentDock.sessionEnded(removedId);
 }
 
 function reconnectSession(session: Session, useVault = session.usingVault) {
@@ -1259,6 +1389,7 @@ function setConfirmMultilinePaste(value: boolean): void {
   if (confirmMultilinePaste() === value) return;
   settings = { ...settings, confirmMultilinePaste: value };
   localStorage.setItem(keys.settings, JSON.stringify(settings));
+  noteWorkspaceSettingChanged();
   const toggle = element<HTMLInputElement>("confirm-multiline-paste");
   if (toggle) toggle.checked = value;
 }
@@ -1806,6 +1937,7 @@ function persistSnapshots(next: Snapshot[], selected?: string) {
   try {
     localStorage.setItem(keys.snapshots, JSON.stringify(next));
     snapshots = next;
+    noteWorkspaceSettingChanged();
     setWorkspaceError("");
     renderSnapshots(selected);
     return true;
@@ -1985,7 +2117,10 @@ element("export-transcript").addEventListener("click", () => {
   if (active) void saveText("transcript", getTranscript(active.terminal));
 });
 const deviceExport = bindDeviceExport({
-  message,
+  message: (text) => {
+    void desktop.logUiDebug("settings", `export finished: ${text}`);
+    message(text);
+  },
   appearance: () => appearanceForExport({
     theme: appThemeId,
     accent: accentColor,
@@ -1996,6 +2131,7 @@ const deviceExport = bindDeviceExport({
   }),
 });
 element("export-devices").addEventListener("click", () => {
+  void desktop.logUiDebug("settings", `export devices started count=${profiles.length}`);
   void deviceExport.open(profiles);
 });
 
@@ -2140,19 +2276,30 @@ async function exportFingerprint(text: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+type BackupPassphraseKind = "logins" | "agent";
+
 /**
- * A version-2 backup encrypts its saved logins with a passphrase chosen at
- * export time. Ask until it unlocks, or skip to import the devices alone.
+ * A version-2 or version-3 backup encrypts its saved logins or AI agent
+ * settings with a passphrase chosen at export time. Ask until it unlocks, or
+ * skip to import the devices alone.
  */
-function askBackupPassphrase(wrong: boolean): Promise<string | null> {
+function askBackupPassphrase(wrong: boolean, kind: BackupPassphraseKind = "logins"): Promise<string | null> {
   const passphraseDialog = element<HTMLDialogElement>("backup-passphrase");
   const passphraseForm = element<HTMLFormElement>("backup-passphrase-form");
+  const title = element("backup-passphrase-title");
   const input = element<HTMLInputElement>("backup-passphrase-value");
   const error = element("backup-passphrase-error");
   const skip = element<HTMLButtonElement>("skip-backup-passphrase");
+  const agent = kind === "agent";
+  title.textContent = agent ? "AI agent settings passphrase" : "Saved login passphrase";
+  skip.textContent = agent ? "Skip AI agent settings" : "Skip logins";
   element("backup-passphrase-hint").textContent = wrong
-    ? "That passphrase did not unlock the saved logins. Try again, or skip to import the devices without them."
-    : "This backup includes saved logins protected with a passphrase. Enter it to restore them, or skip to import the devices without them.";
+    ? agent
+      ? "That passphrase did not unlock the AI agent settings. Try again, or skip to import the devices without them."
+      : "That passphrase did not unlock the saved logins. Try again, or skip to import the devices without them."
+    : agent
+      ? "This backup includes AI agent settings protected with a passphrase. Enter it to restore them, or skip to import the devices without them."
+      : "This backup includes saved logins protected with a passphrase. Enter it to restore them, or skip to import the devices without them.";
   error.hidden = true;
   input.value = "";
   passphraseDialog.showModal();
@@ -2170,7 +2317,9 @@ function askBackupPassphrase(wrong: boolean): Promise<string | null> {
       event.preventDefault();
       const value = input.value;
       if (!value) {
-        error.textContent = "Enter the backup passphrase, or skip the logins.";
+        error.textContent = agent
+          ? "Enter the backup passphrase, or skip the AI agent settings."
+          : "Enter the backup passphrase, or skip the logins.";
         error.hidden = false;
         return;
       }
@@ -2189,13 +2338,13 @@ function askBackupPassphrase(wrong: boolean): Promise<string | null> {
 
 async function unlockBackupCredentials(
   credentials: desktop.EncryptedBackupCredentials,
-): Promise<desktop.BackupCredentialImport | null> {
+): Promise<{ result: desktop.BackupCredentialImport; passphrase: string } | null> {
   let wrong = false;
   for (;;) {
     const passphrase = await askBackupPassphrase(wrong);
     if (passphrase === null) return null;
     try {
-      return await desktop.importBackupCredentials(passphrase, credentials);
+      return { result: await desktop.importBackupCredentials(passphrase, credentials), passphrase };
     } catch (error) {
       if (error instanceof desktop.BackupPassphraseError) {
         wrong = true;
@@ -2204,6 +2353,75 @@ async function unlockBackupCredentials(
       throw error;
     }
   }
+}
+
+function confirmBackupAgent(preview: desktop.BackupAgentPreview): Promise<boolean> {
+  const dialog = element<HTMLDialogElement>("backup-agent-confirm");
+  const text = element("backup-agent-confirm-text");
+  const skip = element<HTMLButtonElement>("skip-backup-agent");
+  const confirm = element<HTMLButtonElement>("confirm-backup-agent");
+  text.textContent = backupAgentConfirmText(preview);
+  dialog.showModal();
+  confirm.focus();
+  return new Promise((resolve) => {
+    const finish = (value: boolean) => {
+      skip.removeEventListener("click", onSkip);
+      confirm.removeEventListener("click", onConfirm);
+      dialog.removeEventListener("cancel", onCancel);
+      if (dialog.open) dialog.close();
+      resolve(value);
+    };
+    const onSkip = () => finish(false);
+    const onConfirm = () => finish(true);
+    const onCancel = (event: Event) => {
+      event.preventDefault();
+      finish(false);
+    };
+    skip.addEventListener("click", onSkip);
+    confirm.addEventListener("click", onConfirm);
+    dialog.addEventListener("cancel", onCancel);
+  });
+}
+
+/**
+ * Preview a backup's encrypted AI agent block, ask the operator to confirm the
+ * replacement, then restore it. Keys stay in the backend and are never shown.
+ */
+async function restoreBackupAgent(
+  agent: desktop.EncryptedBackupAgent,
+  knownPassphrase: string | null,
+): Promise<"restored" | "skipped" | "wrong-passphrase"> {
+  let secret: string | null = knownPassphrase;
+  let preview: desktop.BackupAgentPreview | null = null;
+  if (secret !== null) {
+    try {
+      preview = await desktop.previewBackupAgent(secret, agent);
+    } catch (error) {
+      if (error instanceof desktop.BackupPassphraseError) return "wrong-passphrase";
+      throw error;
+    }
+  } else {
+    let wrong = false;
+    for (;;) {
+      const entered = await askBackupPassphrase(wrong, "agent");
+      if (entered === null) return "skipped";
+      try {
+        preview = await desktop.previewBackupAgent(entered, agent);
+        secret = entered;
+        break;
+      } catch (error) {
+        if (error instanceof desktop.BackupPassphraseError) {
+          wrong = true;
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+  if (preview === null || secret === null) return "skipped";
+  if (!await confirmBackupAgent(preview)) return "skipped";
+  await desktop.importBackupAgent(secret, agent);
+  return "restored";
 }
 
 /**
@@ -2230,18 +2448,20 @@ importFile.addEventListener("change", async () => {
   const file = importFile.files?.[0];
   importFile.value = "";
   if (!file) return;
+  void desktop.logUiDebug("settings", `import started bytes=${file.size}`);
   try {
     if (file.size > 32 * 1024 * 1024) throw new Error("Choose a device backup or settings export under 32 MB.");
     reportImportProgress("reading", 0, Math.max(file.size, 1));
     const text = await readImportFile(file, (read, total) => reportImportProgress("reading", read, Math.max(total, 1)));
     reportImportProgress("parsing");
     await nextPaint();
-    const { devices, logins, bindings, backupCredentials, appearance } = parseDevices(text, file.name);
+    const { devices, logins, bindings, backupCredentials, backupAgent, appearance } = parseDevices(text, file.name);
     const source = await exportFingerprint(text);
     const slots = new Map<string, string | null>();
     let totalLogins = 0;
     let importedLogins = 0;
     let skippedLogins = 0;
+    let backupPassphrase: string | null = null;
     if (logins.length) {
       const stored = logins.filter((login) => login.secret).length;
       reportImportProgress("logins", 0, Math.max(stored, 1));
@@ -2256,8 +2476,10 @@ importFile.addEventListener("change", async () => {
       if (desktop.isDesktop()) {
         reportImportProgress("logins", 1, 1);
         paintImportProgress("logins", 1, 1, "Unlocking saved logins…");
-        const result = await unlockBackupCredentials(backupCredentials);
-        if (result) {
+        const unlocked = await unlockBackupCredentials(backupCredentials);
+        if (unlocked) {
+          backupPassphrase = unlocked.passphrase;
+          const result = unlocked.result;
           for (const [key, id] of Object.entries(result.ids)) slots.set(key, id);
           totalLogins += result.imported + result.skipped;
           importedLogins += result.imported;
@@ -2269,6 +2491,19 @@ importFile.addEventListener("change", async () => {
       } else {
         totalLogins += backupCredentials.count;
         skippedLogins += backupCredentials.count;
+      }
+    }
+    let agentNote = "";
+    if (backupAgent) {
+      if (desktop.isDesktop()) {
+        paintImportProgress("logins", 1, 1, "Checking AI agent settings…");
+        const outcome = await restoreBackupAgent(backupAgent, backupPassphrase);
+        if (outcome === "restored") agentNote = " AI agent settings were restored.";
+        else if (outcome === "wrong-passphrase") {
+          agentNote = " AI agent settings were not restored because the passphrase did not unlock them.";
+        }
+      } else {
+        agentNote = " AI agent settings were not restored; open the desktop app to restore them.";
       }
     }
     reportImportProgress("logins", 1, 1);
@@ -2283,6 +2518,7 @@ importFile.addEventListener("change", async () => {
     setProfiles(await desktop.importProfiles(devices));
     renderDevices();
     const added = profiles.length - before;
+    void desktop.logUiDebug("settings", `import finished devices=${devices.length} added=${added} logins=${importedLogins} skipped=${skippedLogins}`);
     const suffix = totalLogins
       ? ` and ${importedLogins} ${importedLogins === 1 ? "login" : "logins"}${skippedLogins ? ` (${skippedLogins} password${skippedLogins === 1 ? "" : "s"} left out)` : ""}.`
       : ".";
@@ -2292,6 +2528,7 @@ importFile.addEventListener("change", async () => {
         const merged = mergeCustomSchemes(customSchemes, appearance.customSchemes);
         customSchemes = merged.schemes;
         localStorage.setItem(keys.customSchemes, JSON.stringify(customSchemes));
+        noteWorkspaceSettingChanged();
         populateSchemeSelect();
         refreshSchemeSettings();
         if (merged.added || merged.skipped) {
@@ -2307,15 +2544,17 @@ importFile.addEventListener("change", async () => {
       localStorage.setItem(keys.appTheme, JSON.stringify(appThemeId));
       localStorage.setItem(keys.appAccent, JSON.stringify(accentColor));
       localStorage.setItem(keys.ui, JSON.stringify(uiAppearance));
+      noteWorkspaceSettingChanged();
       applyAppearance();
       applyUiAppearance();
       refreshAppearanceSettings();
     }
-    message(`Imported ${added} ${added === 1 ? "device" : "devices"}${suffix}${appearance ? ` Appearance settings were applied.${schemeNote}` : ""}`);
+    message(`Imported ${added} ${added === 1 ? "device" : "devices"}${suffix}${appearance ? ` Appearance settings were applied.${schemeNote}` : ""}${agentNote}`);
     paintImportProgress("devices", 1, 1, "Import complete");
     // Let the full ring read as finished before the window goes away.
     if (importProgressOpen) await new Promise((resolve) => window.setTimeout(resolve, 260));
   } catch (error) {
+    void desktop.logUiDebug("settings", "import failed");
     message(`Import failed. ${errorMessage(error)}`);
   } finally {
     closeImportProgress();
@@ -2324,7 +2563,7 @@ importFile.addEventListener("change", async () => {
 
 // ---- Update checks ------------------------------------------------------
 const appVersion = versionInfo.version;
-const updatePreferences = parseUpdatePreferences(localStorage.getItem(keys.updates));
+let updatePreferences = parseUpdatePreferences(localStorage.getItem(keys.updates));
 const updateStatus = element("update-status");
 const updateResult = element("update-result");
 const updateVersion = element("update-version");
@@ -2364,6 +2603,13 @@ function persistUpdatePreferences() {
   updatePreferences.auto = updateAuto.checked;
   updatePreferences.prereleases = updatePrereleases.checked;
   localStorage.setItem(keys.updates, JSON.stringify(updatePreferences));
+  noteWorkspaceSettingChanged();
+}
+
+function refreshUpdatePreferences() {
+  updatePreferences = parseUpdatePreferences(localStorage.getItem(keys.updates));
+  updateAuto.checked = updatePreferences.auto;
+  updatePrereleases.checked = updatePreferences.prereleases;
 }
 
 function showUpdate(info: UpdateInfo | null) {
@@ -2537,6 +2783,7 @@ const bgFileInput = element<HTMLInputElement>("terminal-bg-file");
 const bgStatus = element("terminal-bg-status");
 const reopenDevices = element<HTMLInputElement>("reopen-devices");
 const confirmPaste = element<HTMLInputElement>("confirm-multiline-paste");
+const sftpWorkersInput = element<HTMLInputElement>("sftp-download-workers");
 
 const fontFamilies = element<HTMLDataListElement>("terminal-font-families");
 for (const family of FONT_FAMILY_SUGGESTIONS) {
@@ -2550,9 +2797,14 @@ function clampSetting(value: number, fallback: number, min: number, max: number)
   return Math.min(max, Math.max(min, Math.round(value)));
 }
 
+function sftpDownloadWorkers(): number {
+  return clampSftpDownloadWorkers(settings.sftpDownloadWorkers);
+}
+
 function saveAppearance(): void {
   localStorage.setItem(keys.appTheme, JSON.stringify(appThemeId));
   localStorage.setItem(keys.appAccent, JSON.stringify(accentColor));
+  noteWorkspaceSettingChanged();
   applyAppearance();
 }
 
@@ -2577,6 +2829,7 @@ function applyUiSettings(): void {
   uiFontSizeInput.value = String(uiAppearance.fontSize);
   uiLineHeightInput.value = String(uiAppearance.lineHeight);
   localStorage.setItem(keys.ui, JSON.stringify(uiAppearance));
+  noteWorkspaceSettingChanged();
   applyUiAppearance();
 }
 
@@ -2630,6 +2883,7 @@ function refreshTerminalSettings(): void {
   cursorBlinkInput.checked = settings.cursorBlink ?? DEFAULT_TERMINAL_APPEARANCE.cursorBlink;
   reopenDevices.checked = Boolean(settings.reopenDevices);
   confirmPaste.checked = confirmMultilinePaste();
+  sftpWorkersInput.value = String(sftpDownloadWorkers());
   contrastFloorSelect.value = String(contrastFloor(settings.minimumContrastRatio));
   brightBoldToggle.checked = settings.brightBold ?? DEFAULT_BRIGHT_BOLD;
   bundledFontToggle.checked = settings.bundledFont !== false;
@@ -2672,6 +2926,7 @@ function applyTerminalSettings(): void {
     backgroundDim: clampBackgroundDim(bgDimInput.value),
     backgroundFit: parseBackgroundFit(bgFitSelect.value),
     backgroundImage: parseBackgroundImage(settings.backgroundImage),
+    sftpDownloadWorkers: clampSftpDownloadWorkers(sftpWorkersInput.valueAsNumber, sftpDownloadWorkers()),
   };
   bgOpacityInput.value = String(settings.backgroundOpacity);
   bgBlurInput.value = String(settings.backgroundBlur);
@@ -2687,6 +2942,7 @@ function applyTerminalSettings(): void {
   paddingInput.value = String(settings.padding);
   cursorWidthInput.value = String(settings.cursorWidth);
   localStorage.setItem(keys.settings, JSON.stringify(settings));
+  noteWorkspaceSettingChanged();
   if (settings.reopenDevices) rememberOpenDevices();
   else localStorage.removeItem(keys.reopen);
   applyTerminalPadding();
@@ -2702,6 +2958,7 @@ for (const input of [
   contrastFloorSelect, brightBoldToggle, bundledFontToggle, ligaturesToggle, unicode11Toggle, webglToggle,
   bgOpacityInput, bgBlurInput, bgDimInput, bgFitSelect,
   reopenDevices, confirmPaste,
+  sftpWorkersInput,
 ]) {
   input.addEventListener("change", applyTerminalSettings);
 }
@@ -2732,6 +2989,7 @@ bgFileInput.addEventListener("change", () => {
       const image = validateBackgroundImage(reader.result);
       settings = { ...settings, backgroundImage: image };
       localStorage.setItem(keys.settings, JSON.stringify(settings));
+      noteWorkspaceSettingChanged();
       refreshTerminalSettings();
       updateTerminalSettings();
       applyAppearance();
@@ -2746,6 +3004,7 @@ bgFileInput.addEventListener("change", () => {
 bgImageClearButton.addEventListener("click", () => {
   settings = { ...settings, backgroundImage: "" };
   localStorage.setItem(keys.settings, JSON.stringify(settings));
+  noteWorkspaceSettingChanged();
   refreshTerminalSettings();
   updateTerminalSettings();
   applyAppearance();
@@ -2795,6 +3054,7 @@ function activeCustomScheme(): CustomScheme | undefined {
 
 function persistCustomSchemes(): void {
   localStorage.setItem(keys.customSchemes, JSON.stringify(customSchemes));
+  noteWorkspaceSettingChanged();
   populateSchemeSelect();
   refreshSchemeSettings();
   if (appThemeId === "terminal") applyAppearance();
@@ -2917,6 +3177,7 @@ schemeDeleteButton.addEventListener("click", () => {
   if (settings.theme === active.id) {
     settings = { ...settings, theme: "dark" };
     localStorage.setItem(keys.settings, JSON.stringify(settings));
+    noteWorkspaceSettingChanged();
   }
   persistCustomSchemes();
   refreshTerminalSettings();
@@ -2996,25 +3257,37 @@ systemTheme.addEventListener("change", () => {
 
 const diagnosticPath = element<HTMLInputElement>("diagnostic-log-path");
 const diagnosticStatus = element("diagnostic-log-status");
-
-function logSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} bytes`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+const diagnosticDebugMode = element<HTMLInputElement>("diagnostic-debug-mode");
 
 async function refreshDiagnostics() {
   diagnosticStatus.textContent = "Loading…";
+  const desktopOnly = !desktop.isDesktop();
+  diagnosticDebugMode.disabled = desktopOnly;
+  diagnosticDebugMode.title = desktopOnly ? "Open the desktop app to change debug logging." : "";
   try {
     const info = await desktop.diagnosticLog();
     diagnosticPath.value = info.path;
-    diagnosticStatus.textContent = info.exists
-      ? `${logSize(info.size)}, newest records last`
-      : "The log is created on the next launch or error.";
+    diagnosticDebugMode.checked = info.debug;
+    diagnosticStatus.textContent = describeDiagnosticStatus(info);
   } catch (error) {
     diagnosticStatus.textContent = errorMessage(error);
   }
 }
+
+diagnosticDebugMode.addEventListener("change", async () => {
+  const next = diagnosticDebugMode.checked;
+  diagnosticDebugMode.disabled = true;
+  try {
+    const info = await desktop.setDebugLogging(next);
+    diagnosticDebugMode.checked = info.debug;
+    diagnosticStatus.textContent = describeDiagnosticStatus(info);
+  } catch (error) {
+    diagnosticDebugMode.checked = !next;
+    diagnosticStatus.textContent = errorMessage(error);
+  } finally {
+    diagnosticDebugMode.disabled = !desktop.isDesktop();
+  }
+});
 
 element("reveal-diagnostic-log").addEventListener("click", async () => {
   try {
@@ -3122,14 +3395,142 @@ async function runSyncWithProgress<T>(title: string, work: () => Promise<T>): Pr
 
 const syncSettings = bindSyncSettings({
   syncStatus: () => desktop.syncStatus(),
-  syncSetup: (request) => runSyncWithProgress("Setting up sync", () => desktop.syncSetup(request)),
-  syncNow: () => runSyncWithProgress("Syncing", () => desktop.syncNow()),
+  syncSetup: async (request) => {
+    // Settings changed in the debounce window must be in the backend store
+    // before the first snapshot is uploaded.
+    await flushWorkspaceSettingChanges();
+    return runSyncWithProgress("Setting up sync", () => desktop.syncSetup(request));
+  },
+  syncNow: async () => {
+    await flushWorkspaceSettingChanges();
+    return runSyncWithProgress("Syncing", () => desktop.syncNow());
+  },
   syncDisconnect: () => desktop.syncDisconnect(),
   pickSyncFolder: () => desktop.pickSyncFolder(),
   onSyncApplied: () => {
-    void refreshDevices().then(() => credentialVault.refresh());
+    void applyWorkspaceAfterSync();
   },
 });
+
+const agentSettings = bindAgentSettings({
+  status: () => desktop.agentStatus(),
+  saveProvider: (profile, key) => desktop.saveAgentProvider(profile, key),
+  deleteProvider: (id) => desktop.deleteAgentProvider(id),
+  setActiveProvider: (id) => desktop.setActiveAgentProvider(id),
+  clearKey: (id) => desktop.clearAgentKey(id),
+  testProvider: (draft) => desktop.testAgentProviderDraft(draft),
+  fetchModels: (draft) => desktop.fetchAgentModelsDraft(draft),
+  readInstructions: () => desktop.readAgentInstructions(),
+  writeInstructions: (text) => desktop.writeAgentInstructions(text),
+  createInstructionsTemplate: () => desktop.createAgentInstructionsTemplate(),
+  openInstructions: () => desktop.openAgentInstructions(),
+  confirmPendingPolicy: () => desktop.agentConfirmPendingPolicy(),
+  discardPendingPolicy: () => desktop.agentDiscardPendingPolicy(),
+});
+
+const mcpSettings = bindMcpSettings({
+  mcpStatus: () => desktop.mcpStatus(),
+  updateMcp: (enabled, port) => desktop.mcpUpdateConfig(enabled, port),
+  copyMcpConfig: (kind) => desktop.mcpCopyConfig(kind),
+  regenerateMcpToken: () => desktop.mcpRegenerateToken(),
+});
+
+const agentDock = bindAgentDock({
+  chat: (sessionId, message, onEvent) => desktop.agentChat(sessionId, message, onEvent),
+  cancel: (sessionId) => desktop.cancelAgentChat(sessionId),
+  newConversation: (sessionId) => desktop.newAgentConversation(sessionId),
+  approve: (requestId, decision) => desktop.approveAgentRequest(requestId, decision),
+  status: () => desktop.agentStatus(),
+  deviceIdentity: (sessionId) => desktop.agentDeviceIdentity(sessionId),
+  setPlatformOverride: (sessionId, platform) => desktop.setAgentPlatformOverride(sessionId, platform),
+  openExternalUrl: (url) => desktop.openExternalUrl(url),
+  mcpPendingApprovals: () => desktop.mcpPendingApprovals(),
+  approveMcp: (requestId, decision) => desktop.mcpApprove(requestId, decision),
+  activeSession: () => {
+    if (active && active.state === "open" && active.id && active.kind === "ssh") {
+      return { id: active.id, name: active.name, kind: active.kind };
+    }
+    return null;
+  },
+});
+
+/** Apply settings pulled by sync, then refresh the device list and vault. */
+function applyWorkspaceAfterSync(): Promise<void> {
+  return applyRemoteWorkspaceSettings()
+    .then((changed) => {
+      applySyncedWorkspaceSettings(changed);
+      return refreshDevices();
+    })
+    .then(() => credentialVault.refresh());
+}
+
+function applySyncedWorkspaceSettings(changedKeys: SyncedWorkspaceKey[]): void {
+  if (!changedKeys.length) return;
+  void desktop.logUiDebug("sync", `workspace settings applied: ${changedKeys.join(", ")}`);
+  const changed = new Set(changedKeys);
+  if (changed.has("app-theme") || changed.has("app-accent")) {
+    const storedTheme = readStored<string>(keys.appTheme, "");
+    appThemeId = storedTheme
+      ? parseThemeSelection(storedTheme)
+      : themeFromLegacyMode(readStored<unknown>(keys.appearance, null));
+    accentColor = parseAccent(readStored<unknown>(keys.appAccent, ""));
+    refreshAppearanceSettings();
+  }
+  if (changed.has("ui-appearance")) {
+    uiAppearance = readUiAppearance();
+    refreshAppearanceSettings();
+  }
+  if (changed.has("custom-schemes")) {
+    try {
+      customSchemes = parseCustomSchemes(readStored<unknown>(keys.customSchemes, []));
+    } catch {
+      customSchemes = [];
+    }
+    populateSchemeSelect();
+    refreshSchemeSettings();
+  }
+  if (changed.has("terminal")) {
+    settings = readStored<TerminalSettings>(keys.settings, {
+      theme: "dark", fontSize: 14, scrollback: 5000, confirmMultilinePaste: true, sftpDownloadWorkers: 4,
+    });
+    applyTerminalPadding();
+    refreshTerminalSettings();
+  }
+  if (changed.has("app-theme") || changed.has("app-accent") || changed.has("ui-appearance")
+    || changed.has("custom-schemes") || changed.has("terminal")) {
+    // Terminal settings and custom schemes feed the app chrome when the app
+    // theme follows the terminal, so reapply appearance for those keys too.
+    if (changed.has("app-accent") || changed.has("app-theme")
+      || changed.has("terminal") || changed.has("custom-schemes")) {
+      applyAppearance();
+    }
+    if (changed.has("ui-appearance")) applyUiAppearance();
+    updateTerminalSettings();
+  }
+  if (changed.has("snapshots")) {
+    snapshots = readStored<Snapshot[]>(keys.snapshots, []);
+    renderSnapshots();
+  }
+  if (changed.has("notes")) {
+    notesText.value = readStored(keys.notes, "");
+  }
+  if (changed.has("connection-defaults")) {
+    connectionDefaults = readStored<Partial<Pick<Endpoint, "username" | "port" | "options" | "terminal">>>(keys.defaults, {});
+    if (settingsWindow.open) prepareDefaultsPane();
+  }
+  if (changed.has("device-library")) savedSessions.reload();
+  if (changed.has("sidebar")) sidebarLayout?.reload();
+  if (changed.has("keywords")) {
+    keywords.reload();
+    keywordEditor.refresh();
+  }
+  if (changed.has("shortcuts")) shortcutSettings.refresh();
+  if (changed.has("commands") || changed.has("command-dock")) commandDock.reload();
+  if (changed.has("button-bar")) buttonBar.reload();
+  if (changed.has("command-history")) commandWindow.reload();
+  if (changed.has("updates")) refreshUpdatePreferences();
+  message("Workspace settings updated from sync.");
+}
 
 // Background sync (or a sync triggered elsewhere) can change the library while
 // the window is open, so refresh the device list, vault and Sync pane when it
@@ -3141,9 +3542,14 @@ if (desktop.isDesktop()) {
     reportSyncProgress(event.payload.stage, event.payload.done ?? 0, event.payload.total ?? 0);
   }).catch((error) => console.error("sync-progress listener failed", error));
   void listen("sync-finished", () => {
-    void refreshDevices().then(() => credentialVault.refresh());
-    void syncSettings.refresh();
+    void applyWorkspaceAfterSync().then(() => syncSettings.refresh());
   }).catch(() => {});
+  void listen<McpPendingApproval>("mcp-approval-request", (event) => {
+    agentDock.mcpApprovalRequested(event.payload);
+  }).catch((error) => console.error("mcp-approval-request listener failed", error));
+  void listen<{ id: string }>("mcp-approval-resolved", (event) => {
+    agentDock.mcpApprovalResolved(event.payload.id);
+  }).catch((error) => console.error("mcp-approval-resolved listener failed", error));
 }
 
 const settingsHandle = bindSettingsWindow({
@@ -3164,6 +3570,8 @@ const settingsHandle = bindSettingsWindow({
     else if (sectionId === "vault") credentialVault.open();
     else if (sectionId === "known-hosts") knownHosts.open();
     else if (sectionId === "sync") void syncSettings.refresh();
+    else if (sectionId === "agent") void agentSettings.refresh();
+    else if (sectionId === "mcp") void mcpSettings.refresh();
     else if (sectionId === "diagnostics") void refreshDiagnostics();
     else if (sectionId === "shortcuts") shortcutSettings.refresh();
     else if (sectionId === "schemes") refreshSchemeSettings();
@@ -3179,7 +3587,10 @@ element("open-notes").addEventListener("click", () => {
   notesText.value = readStored(keys.notes, "");
   element<HTMLDialogElement>("notes-dialog").showModal();
 });
-notesText.addEventListener("input", () => localStorage.setItem(keys.notes, JSON.stringify(notesText.value)));
+notesText.addEventListener("input", () => {
+  localStorage.setItem(keys.notes, JSON.stringify(notesText.value));
+  noteWorkspaceSettingChanged();
+});
 element("export-notes").addEventListener("click", () => void saveText("notes", notesText.value));
 element("local-shell").addEventListener("click", () => openSession(null, "Local shell", "local"));
 
@@ -3428,6 +3839,7 @@ element("reset-connection-defaults").addEventListener("click", () => {
   if (submit.disabled) return;
   try {
     localStorage.removeItem(keys.defaults);
+    noteWorkspaceSettingChanged();
     connectionDefaults = {};
     prepareDefaultsPane();
     defaultsStatus.textContent = "Connection defaults restored.";
@@ -3710,7 +4122,7 @@ const commandWindow = bindCommandWindow({
   count: (scope) => scopeSessions(scope).length,
 });
 const buttonBar = bindButtonBar({ send: sendToScope });
-const commandDock = bindCommandDock({
+const commandDockBase = bindCommandDock({
   execute: executeCommand,
   review: (command) => {
     const session = active;
@@ -3724,6 +4136,46 @@ const commandDock = bindCommandDock({
     if (active && !active.removed && active.state === "open") active.terminal.focus();
   },
 });
+function hideTransferForDock(): boolean {
+  if (!transferPanel?.isOpen) return true;
+  transferPanel.hide();
+  return !transferPanel.isOpen;
+}
+const commandDock: CommandDockHandle = {
+  open(options) {
+    if (!hideTransferForDock()) return;
+    commandDockBase.open(options);
+  },
+  hide: () => commandDockBase.hide(),
+  minimize: () => commandDockBase.minimize(),
+  unminimize() {
+    if (!hideTransferForDock()) return;
+    commandDockBase.unminimize();
+  },
+  toggle() {
+    if (commandDockBase.isOpen) {
+      commandDockBase.hide();
+      return;
+    }
+    if (!hideTransferForDock()) return;
+    commandDockBase.open();
+  },
+  focusFilter: () => commandDockBase.focusFilter(),
+  reload: () => commandDockBase.reload(),
+  get isOpen() {
+    return commandDockBase.isOpen;
+  },
+};
+transferPanel = bindTransferPanel({
+  activeSession: activeSessionDescriptor,
+  focusSession: () => {
+    if (active && !active.removed && active.state === "open") active.terminal.focus();
+  },
+  hideCommandDock: () => commandDockBase.hide(),
+  sftpDownloadWorkers: () => sftpDownloadWorkers(),
+});
+element<HTMLButtonElement>("transfer-expand").addEventListener("click", () => transferPanel?.open());
+element<HTMLButtonElement>("open-transfer").addEventListener("click", () => transferPanel?.toggle());
 bindContextMenuControls();
 const sidebarLayout = bindSidebarLayout();
 const keywordEditor = bindKeywordEditor();

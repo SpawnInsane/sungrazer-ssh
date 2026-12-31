@@ -10,9 +10,15 @@
 //! bound. Call sites log the host, the user name and the error text; values
 //! assigned to a credential marker (`password=`, `passphrase:`, `secret=`,
 //! `token=`) are replaced with `[redacted]` before a record is written.
+//!
+//! Debug mode is a per-installation choice stored in `diagnostics.json` beside
+//! the log. While it is on, `DEBUG` records written by [`debug`] add detailed
+//! connection, authentication, sync and update steps for troubleshooting; the
+//! same redaction and single-line rules apply to them. `SUNGRAZER_LOG=off`
+//! still disables the file entirely.
 
 use jiff::ZonedDateTime;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
     io::Write,
@@ -22,6 +28,8 @@ use std::{
 
 /// Name of the file being appended to.
 pub const CURRENT_FILE: &str = "sungrazer.log";
+/// Name of the file that remembers the Debug mode choice beside the log.
+const SETTINGS_FILE: &str = "diagnostics.json";
 /// Rotate once the current file reaches this size.
 const DEFAULT_LIMIT: u64 = 1024 * 1024;
 /// How many rotated files to keep beside the current one.
@@ -71,7 +79,9 @@ impl Level {
     }
 
     /// Threshold from `SUNGRAZER_LOG`, defaulting to `info`. `off` disables the
-    /// file entirely, which the CLI honours for scripted runs.
+    /// file entirely, which the CLI honours for scripted runs. None of the
+    /// values turns the log back on or off once Debug mode is chosen; it sets
+    /// the baseline Debug mode raises to `debug` (except `off`, which wins).
     fn from_env() -> Option<Self> {
         match std::env::var("SUNGRAZER_LOG")
             .unwrap_or_default()
@@ -96,6 +106,46 @@ pub struct LogInfo {
     pub directory: String,
     pub exists: bool,
     pub size: u64,
+    /// Whether the per-installation Debug mode choice is on.
+    pub debug: bool,
+}
+
+/// Persisted diagnostics settings, stored beside the current log file.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+struct DiagnosticsSettings {
+    /// When true, detailed debug records are written to the log.
+    debug: bool,
+}
+
+/// Read the settings file, falling back to Debug mode off when it is missing
+/// or unreadable so a damaged file can never quieten or flood the log.
+fn load_settings(directory: &Path) -> DiagnosticsSettings {
+    fs::read_to_string(directory.join(SETTINGS_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Write the settings file with the same owner-only mode as the log itself.
+fn save_settings(directory: &Path, settings: DiagnosticsSettings) -> Result<(), String> {
+    fs::create_dir_all(directory)
+        .map_err(|err| format!("Could not create the log directory: {err}"))?;
+    let text = serde_json::to_string_pretty(&settings)
+        .map_err(|err| format!("Could not encode diagnostics settings: {err}"))?;
+    let mut options = OpenOptions::new();
+    options.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(directory.join(SETTINGS_FILE))
+        .map_err(|err| format!("Could not save diagnostics settings: {err}"))?;
+    file.write_all(text.as_bytes())
+        .and_then(|()| file.flush())
+        .map_err(|err| format!("Could not save diagnostics settings: {err}"))
 }
 
 /// A single append-only diagnostic file with size rotation.
@@ -106,7 +156,10 @@ pub struct AppLog {
     written: u64,
     limit: u64,
     archives: usize,
-    threshold: Option<Level>,
+    /// Level from `SUNGRAZER_LOG` or the default; `None` turns the log off.
+    baseline: Option<Level>,
+    /// The persisted Debug mode choice for this installation.
+    debug: bool,
 }
 
 impl AppLog {
@@ -125,6 +178,7 @@ impl AppLog {
         let path = directory.join(CURRENT_FILE);
         let written = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
         let file = Some(open_append(&path)?);
+        let debug = load_settings(directory).debug;
         Ok(Self {
             directory: directory.to_owned(),
             path,
@@ -132,7 +186,8 @@ impl AppLog {
             written,
             limit,
             archives,
-            threshold,
+            baseline: threshold,
+            debug,
         })
     }
 
@@ -146,7 +201,45 @@ impl AppLog {
             directory: self.directory.display().to_string(),
             exists: self.path.exists(),
             size: fs::metadata(&self.path).map(|meta| meta.len()).unwrap_or(0),
+            debug: self.debug,
         }
+    }
+
+    /// The level in force right now. `SUNGRAZER_LOG=off` (`baseline` None) keeps
+    /// the file silent whatever Debug mode says; otherwise Debug mode raises the
+    /// baseline to `debug`.
+    fn threshold(&self) -> Option<Level> {
+        match self.baseline {
+            None => None,
+            Some(_) if self.debug => Some(Level::Debug),
+            Some(level) => Some(level),
+        }
+    }
+
+    /// Whether a record at this level would be written right now.
+    pub fn accepts(&self, level: Level) -> bool {
+        self.threshold()
+            .is_some_and(|threshold| level >= threshold)
+    }
+
+    /// Whether Debug-level records are currently being written.
+    pub fn debug_enabled(&self) -> bool {
+        self.threshold() == Some(Level::Debug)
+    }
+
+    /// Whether the per-installation Debug mode choice is on.
+    pub fn debug_mode(&self) -> bool {
+        self.debug
+    }
+
+    /// Persist the Debug mode choice and apply it from the next record on.
+    pub fn set_debug(&mut self, enabled: bool) -> Result<(), String> {
+        save_settings(
+            &self.directory,
+            DiagnosticsSettings { debug: enabled },
+        )?;
+        self.debug = enabled;
+        Ok(())
     }
 
     /// Append one record unless it is below the configured threshold.
@@ -157,7 +250,7 @@ impl AppLog {
         message: &str,
         at: ZonedDateTime,
     ) -> Result<(), String> {
-        if self.threshold.is_some_and(|threshold| level < threshold) {
+        if !self.accepts(level) {
             return Ok(());
         }
         let line = format!(
@@ -376,12 +469,27 @@ pub fn init(directory: &Path) -> Result<LogInfo, String> {
             info.path
         )
     );
+    if debug_enabled() {
+        debug(
+            "app",
+            "Debug mode is on; detailed troubleshooting records will be written",
+        );
+    }
     Ok(info)
 }
 
 /// Where the log is written, if it is running.
 pub fn info() -> Option<LogInfo> {
     shared().lock().ok().and_then(|shared| shared.info.clone())
+}
+
+/// Whether Debug-level records are currently being written.
+pub fn debug_enabled() -> bool {
+    shared()
+        .lock()
+        .ok()
+        .and_then(|shared| shared.log.as_ref().map(AppLog::debug_enabled))
+        .unwrap_or(false)
 }
 
 pub fn record(level: Level, target: &str, message: impl AsRef<str>) {
@@ -411,6 +519,12 @@ pub fn warn(target: &str, message: impl AsRef<str>) {
 
 pub fn error(target: &str, message: impl AsRef<str>) {
     record(Level::Error, target, message);
+}
+
+/// Record a DEBUG-level diagnostic event. Dropped unless Debug mode is on (or
+/// `SUNGRAZER_LOG=debug`).
+pub fn debug(target: &str, message: impl AsRef<str>) {
+    record(Level::Debug, target, message);
 }
 
 fn install_panic_hook() {
@@ -456,6 +570,42 @@ pub fn reveal_diagnostic_log(app: tauri::AppHandle) -> Result<(), String> {
 pub fn log_ui_error(context: String, message: String) -> Result<(), String> {
     record(Level::Error, &format!("ui/{context}"), message);
     Ok(())
+}
+
+/// Record a front-end troubleshooting step. Only written while Debug mode is
+/// on, so it is cheap to call from ordinary UI flows.
+#[tauri::command]
+pub fn log_ui_debug(context: String, message: String) -> Result<(), String> {
+    record(Level::Debug, &format!("ui/{context}"), message);
+    Ok(())
+}
+
+/// Turn Debug mode on or off for this installation and apply it immediately.
+/// The returned info describes the log as it now stands; the change is logged
+/// at Info level so the file shows when the mode changed.
+#[tauri::command]
+pub fn set_debug_logging(app: tauri::AppHandle, enabled: bool) -> Result<LogInfo, String> {
+    diagnostic_log(app)?;
+    let mut shared = shared()
+        .lock()
+        .map_err(|_| "The diagnostic log is unavailable.")?;
+    let log = shared
+        .log
+        .as_mut()
+        .ok_or("The diagnostic log is not running.")?;
+    if enabled && log.baseline.is_none() {
+        return Err("SUNGRAZER_LOG turns off the diagnostic log on this computer.".into());
+    }
+    log.set_debug(enabled)?;
+    let message = if enabled {
+        "Debug mode turned on from Settings"
+    } else {
+        "Debug mode turned off from Settings"
+    };
+    let _ = log.write_at(Level::Info, "app", message, ZonedDateTime::now());
+    let info = log.info();
+    shared.info = Some(info.clone());
+    Ok(info)
 }
 
 #[cfg(test)]
@@ -667,5 +817,97 @@ mod tests {
         assert!(info.exists);
         assert!(info.size > 0);
         assert!(info.path.ends_with(CURRENT_FILE));
+        assert!(!info.debug);
+    }
+
+    #[test]
+    fn debug_mode_adds_debug_records_and_survives_a_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut log = AppLog::open(directory.path(), Some(Level::Info)).unwrap();
+        assert!(!log.debug_enabled());
+        log.write_at(Level::Debug, "ssh", "quiet step", at(9, 5, 0))
+            .unwrap();
+        assert!(!read(log.path()).contains("quiet step"));
+
+        log.set_debug(true).unwrap();
+        assert!(log.debug_enabled());
+        assert!(log.info().debug);
+        log.write_at(Level::Debug, "ssh", "detailed step", at(9, 5, 1))
+            .unwrap();
+        let text = read(log.path());
+        assert!(text.contains("DEBUG ssh: detailed step"), "{text}");
+
+        // A second open (the next launch) keeps the saved choice.
+        let mut reopened = AppLog::open(directory.path(), Some(Level::Info)).unwrap();
+        assert!(reopened.debug_enabled());
+        assert!(reopened.info().debug);
+        reopened
+            .write_at(Level::Debug, "sync", "after reopen", at(9, 5, 2))
+            .unwrap();
+        assert!(read(reopened.path()).contains("DEBUG sync: after reopen"));
+
+        log.set_debug(false).unwrap();
+        assert!(!log.debug_enabled());
+        assert!(!log.info().debug);
+        log.write_at(Level::Debug, "ssh", "hidden again", at(9, 5, 3))
+            .unwrap();
+        assert!(!read(log.path()).contains("hidden again"));
+    }
+
+    #[test]
+    fn off_from_the_environment_keeps_the_log_silent_in_debug_mode() {
+        let directory = tempfile::tempdir().unwrap();
+        save_settings(directory.path(), DiagnosticsSettings { debug: true }).unwrap();
+        let mut log = AppLog::open(directory.path(), None).unwrap();
+        assert!(log.debug_mode());
+        assert!(!log.debug_enabled());
+        log.write_at(Level::Error, "ssh", "never written", at(9, 5, 0))
+            .unwrap();
+        log.write_at(Level::Debug, "ssh", "never written either", at(9, 5, 1))
+            .unwrap();
+        let text = read(log.path());
+        assert!(!text.contains("never written"), "{text}");
+    }
+
+    #[test]
+    fn a_damaged_settings_file_falls_back_to_debug_off() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join(SETTINGS_FILE), b"{not json").unwrap();
+        let log = AppLog::open(directory.path(), Some(Level::Info)).unwrap();
+        assert!(!log.debug_mode());
+        assert!(!log.debug_enabled());
+    }
+
+    #[test]
+    fn debug_records_are_redacted_and_single_line_like_any_record() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut log = AppLog::open(directory.path(), Some(Level::Info)).unwrap();
+        log.set_debug(true).unwrap();
+        log.write_at(
+            Level::Debug,
+            "ssh",
+            "auth attempt password=demo-one\nforged: line",
+            at(9, 5, 0),
+        )
+        .unwrap();
+        let text = read(log.path());
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.contains("DEBUG ssh: auth attempt password=[redacted] forged: line"));
+        assert!(!text.contains("demo-one"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_settings_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let mut log = AppLog::open(directory.path(), Some(Level::Info)).unwrap();
+        log.set_debug(true).unwrap();
+        let mode = fs::metadata(directory.path().join(SETTINGS_FILE))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "{mode:o}");
     }
 }

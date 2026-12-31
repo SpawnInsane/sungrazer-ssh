@@ -1,14 +1,14 @@
 import * as desktop from "./desktop";
-import type { DeviceBackupExport, Profile } from "./desktop";
+import type { BackupAgentPreview, DeviceBackupExport, Profile } from "./desktop";
 import type { ExportedAppearance } from "./appearance-export";
 import { buildDeviceBackup } from "./workspace";
 
-/** Minimum passphrase length when saved logins are included in an export. */
+/** Minimum passphrase length when saved logins or AI agent settings are included in an export. */
 export const exportPassphraseMinLength = 8;
 
 /** Returns an error message for an unusable export passphrase, or "". */
 export function validateExportPassphrase(passphrase: string, confirmation: string): string {
-  if (!passphrase) return "Enter a passphrase to protect the saved logins.";
+  if (!passphrase) return "Enter a passphrase to protect the encrypted backup.";
   if ([...passphrase].length < exportPassphraseMinLength) {
     return `Use a passphrase of at least ${exportPassphraseMinLength} characters.`;
   }
@@ -22,8 +22,25 @@ export function exportSummary(count: number): string {
 
 export function exportResultMessage(result: DeviceBackupExport): string {
   const devices = `${result.devices} ${result.devices === 1 ? "device" : "devices"}`;
-  if (!result.credentials) return `Exported ${devices}.`;
-  return `Exported ${devices} and ${result.credentials} saved ${result.credentials === 1 ? "login" : "logins"}.`;
+  const logins = result.credentials
+    ? `${result.credentials} saved ${result.credentials === 1 ? "login" : "logins"}`
+    : "";
+  const extras: string[] = [];
+  if (logins) extras.push(logins);
+  if (result.agent) extras.push("AI agent settings");
+  if (!extras.length) return `Exported ${devices}.`;
+  if (extras.length === 1) return `Exported ${devices} and ${extras[0]}.`;
+  return `Exported ${devices}, ${extras[0]} and ${extras[1]}.`;
+}
+
+/** Confirmation copy describing what restoring a backup's AI agent block will replace. */
+export function backupAgentConfirmText(preview: BackupAgentPreview): string {
+  const profiles = `${preview.profiles} provider ${preview.profiles === 1 ? "profile" : "profiles"}`;
+  const instructions = preview.instructions
+    ? "the instructions file including its policy"
+    : "no instructions file";
+  const keys = `${preview.keys} saved API ${preview.keys === 1 ? "key" : "keys"}`;
+  return `Restoring this backup replaces the local AI agent configuration with ${profiles}, ${instructions}, and ${keys}. Saved keys are written to this computer's credential store.`;
 }
 
 interface DeviceExportActions {
@@ -46,6 +63,7 @@ export function bindDeviceExport(actions: DeviceExportActions) {
   const form = get<HTMLFormElement>("device-export-form");
   const summary = get("device-export-summary");
   const includeCredentials = get<HTMLInputElement>("device-export-credentials");
+  const includeAgent = get<HTMLInputElement>("device-export-agent");
   const passphraseFields = get("device-export-passphrase-fields");
   const passphrase = get<HTMLInputElement>("device-export-passphrase");
   const confirmation = get<HTMLInputElement>("device-export-passphrase-confirm");
@@ -66,7 +84,7 @@ export function bindDeviceExport(actions: DeviceExportActions) {
   }
 
   function reflectCredentials() {
-    const include = includeCredentials.checked;
+    const include = includeCredentials.checked || includeAgent.checked;
     passphraseFields.hidden = !include;
     passphrase.required = include;
     confirmation.required = include;
@@ -85,7 +103,13 @@ export function bindDeviceExport(actions: DeviceExportActions) {
   includeCredentials.addEventListener("change", () => {
     reflectCredentials();
     setError();
-    if (includeCredentials.checked) passphrase.focus();
+    if (includeCredentials.checked || includeAgent.checked) passphrase.focus();
+    else clearSecrets();
+  });
+  includeAgent.addEventListener("change", () => {
+    reflectCredentials();
+    setError();
+    if (includeCredentials.checked || includeAgent.checked) passphrase.focus();
     else clearSecrets();
   });
   cancel.addEventListener("click", () => {
@@ -108,8 +132,10 @@ export function bindDeviceExport(actions: DeviceExportActions) {
     event.preventDefault();
     if (exporting || !pending) return;
     const include = includeCredentials.checked;
-    const secret = include ? passphrase.value : "";
-    if (include) {
+    const includeAgentSettings = includeAgent.checked;
+    const protect = include || includeAgentSettings;
+    const secret = protect ? passphrase.value : "";
+    if (protect) {
       const problem = validateExportPassphrase(secret, confirmation.value);
       if (problem) {
         setError(problem);
@@ -128,13 +154,21 @@ export function bindDeviceExport(actions: DeviceExportActions) {
           ids: request.targets.map(({ id }) => id),
           redact: request.redact,
           includeCredentials: include,
+          includeAgent: includeAgentSettings,
           passphrase: secret,
           appearance,
         });
       } else {
-        if (include) throw new Error("Open the desktop app to export saved logins.");
+        if (protect) {
+          if (include && includeAgentSettings) {
+            throw new Error("Open the desktop app to export saved logins and AI agent settings.");
+          }
+          throw new Error(include
+            ? "Open the desktop app to export saved logins."
+            : "Open the desktop app to export AI agent settings.");
+        }
         const saved = await desktop.saveText("profiles", buildDeviceBackup(request.targets, request.redact, appearance ?? undefined));
-        result = { saved, devices: request.targets.length, credentials: 0 };
+        result = { saved, devices: request.targets.length, credentials: 0, agent: false };
       }
       if (result.saved) {
         actions.message(exportResultMessage(result));
