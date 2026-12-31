@@ -800,6 +800,34 @@ export function newAgentConversation(sessionId: string): Promise<void> {
   return invoke<null>("agent_new_conversation", { sessionId }).then(() => undefined);
 }
 
+export type AgentPlatform = "show-cli" | "display-cli" | "shell";
+export type AgentIdentityMethod = "banner" | "prompt" | "probe" | "override";
+export type AgentIdentityConfidence = "low" | "medium" | "high";
+
+export interface AgentDeviceIdentity {
+  platform: AgentPlatform | null;
+  version: string | null;
+  confidence: AgentIdentityConfidence | null;
+  method: AgentIdentityMethod | null;
+}
+
+function unknownAgentDeviceIdentity(): AgentDeviceIdentity {
+  return { platform: null, version: null, confidence: null, method: null };
+}
+
+export function agentDeviceIdentity(sessionId: string): Promise<AgentDeviceIdentity> {
+  if (!isTauri()) return Promise.resolve(unknownAgentDeviceIdentity());
+  return invoke<AgentDeviceIdentity>("agent_device_identity", { sessionId });
+}
+
+export function setAgentPlatformOverride(
+  sessionId: string,
+  platform: string | null,
+): Promise<AgentDeviceIdentity> {
+  if (!isTauri()) return Promise.resolve(unknownAgentDeviceIdentity());
+  return invoke<AgentDeviceIdentity>("agent_set_platform_override", { sessionId, platform });
+}
+
 export function approveAgentRequest(
   requestId: string,
   decision: ApprovalDecision,

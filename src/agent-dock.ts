@@ -1,4 +1,4 @@
-import type { AgentEvent, AgentPolicySummary, AgentStatus, ApprovalDecision } from "./desktop";
+import type { AgentDeviceIdentity, AgentEvent, AgentPolicySummary, AgentStatus, ApprovalDecision } from "./desktop";
 
 export interface AgentDockAttachment {
   id: string;
@@ -12,6 +12,8 @@ export interface AgentDockDeps {
   newConversation(sessionId: string): Promise<void>;
   approve(requestId: string, decision: ApprovalDecision): Promise<void>;
   status(): Promise<AgentStatus>;
+  deviceIdentity(sessionId: string): Promise<AgentDeviceIdentity>;
+  setPlatformOverride(sessionId: string, platform: string | null): Promise<AgentDeviceIdentity>;
   activeSession(): AgentDockAttachment | null;
 }
 
@@ -57,6 +59,27 @@ export function agentDockChipText(
   if (!attached) return "No session attached";
   if (attachedEnded) return `${attached.name} · session ended`;
   return `Attached to ${attached.name} · ${attached.kind.toUpperCase()}`;
+}
+
+export function agentDockIdentityLabel(identity: AgentDeviceIdentity | null): string {
+  if (!identity || identity.platform === null) return "Platform: unknown";
+  const platformName =
+    identity.platform === "show-cli"
+      ? "Show-style CLI"
+      : identity.platform === "display-cli"
+        ? "Display-style CLI"
+        : "Shell";
+  const methodText =
+    identity.method === "banner"
+      ? "detected by banner"
+      : identity.method === "prompt"
+        ? "guessed from prompt"
+        : identity.method === "probe"
+          ? "confirmed by probe"
+          : identity.method === "override"
+            ? "set manually"
+            : "unknown";
+  return `${platformName}${identity.version ? ` ${identity.version}` : ""} · ${methodText}`;
 }
 
 export function agentDockAutonomyBadge(policy: AgentPolicySummary | null): AgentDockBadge {
@@ -174,6 +197,8 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
   const minimizeButton = get<HTMLButtonElement>("agent-dock-minimize");
   const chip = get("agent-dock-chip");
   const attachButton = get<HTMLButtonElement>("agent-dock-attach");
+  const identityLabel = get("agent-dock-identity");
+  const platformSelect = get<HTMLSelectElement>("agent-dock-platform");
   const notice = get("agent-dock-notice");
   const messages = get("agent-dock-messages");
   const form = get<HTMLFormElement>("agent-dock-form");
@@ -187,6 +212,8 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
   let busy = false;
   let epoch = 0;
   let flashNotice: string | null = null;
+  let identity: AgentDeviceIdentity | null = null;
+  let overridePending = false;
   const toolCards = new Map<string, { card: HTMLElement; state: HTMLElement }>();
   const pendingApprovals = new Map<string, PendingApproval>();
 
@@ -205,6 +232,12 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     chip.textContent = agentDockChipText(attached, attachedEnded);
   }
 
+  function renderIdentity(): void {
+    identityLabel.textContent = agentDockIdentityLabel(identity);
+    platformSelect.value = identity?.platform ?? "";
+    platformSelect.disabled = !attached || attachedEnded || overridePending;
+  }
+
   function renderNotice(): void {
     const text = flashNotice ?? agentDockStatusNotice(status, attached, attachedEnded);
     notice.textContent = text;
@@ -221,6 +254,7 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
   function render(): void {
     renderBadge();
     renderChip();
+    renderIdentity();
     renderNotice();
     renderComposer();
   }
@@ -398,6 +432,7 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
         busy = false;
         renderComposer();
         if (op.cancelled) appendBubble("note", "Stopped.");
+        void refreshIdentity();
         break;
       case "error":
         appendBubble("error", op.message);
@@ -417,6 +452,8 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
       }
       attached = session;
       attachedEnded = false;
+      identity = null;
+      renderIdentity();
       renderChip();
       renderNotice();
       try {
@@ -425,6 +462,7 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
         showNotice(errorMessage(reason));
         return;
       }
+      void refreshIdentity();
     }
 
     if (busy || !attached || attachedEnded) return;
@@ -479,8 +517,11 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     }
     busy = false;
     clearConversation();
+    identity = null;
+    renderIdentity();
     attached = session;
     attachedEnded = false;
+    renderIdentity();
     renderChip();
     renderComposer();
 
@@ -492,13 +533,59 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     }
     showNotice(`Attached to ${session.name}.`);
     renderChip();
+    void refreshIdentity();
     if (!input.disabled) input.focus();
+  }
+
+  async function refreshIdentity(): Promise<void> {
+    if (!attached) {
+      identity = null;
+      renderIdentity();
+      return;
+    }
+    if (attachedEnded) {
+      renderIdentity();
+      return;
+    }
+    const sessionId = attached.id;
+    const requestEpoch = epoch;
+    let next: AgentDeviceIdentity;
+    try {
+      next = await deps.deviceIdentity(sessionId);
+    } catch {
+      renderIdentity();
+      return;
+    }
+    if (!attached || attached.id !== sessionId || epoch !== requestEpoch) return;
+    identity = next;
+    renderIdentity();
+  }
+
+  async function changePlatformOverride(): Promise<void> {
+    if (!attached || attachedEnded || overridePending) return;
+    const sessionId = attached.id;
+    const selected = platformSelect.value;
+    const platform: string | null = selected === "" ? null : selected;
+    overridePending = true;
+    renderIdentity();
+    try {
+      identity = await deps.setPlatformOverride(sessionId, platform);
+    } catch (reason) {
+      overridePending = false;
+      platformSelect.value = identity?.platform ?? "";
+      renderIdentity();
+      showNotice(errorMessage(reason));
+      return;
+    }
+    overridePending = false;
+    renderIdentity();
   }
 
   function open(): void {
     panel.hidden = false;
     toggleButton.setAttribute("aria-pressed", "true");
     const pending = refreshStatus();
+    void refreshIdentity();
     if (!input.disabled) input.focus();
     void pending.then(() => {
       if (!panel.hidden && !input.disabled) input.focus();
@@ -533,6 +620,7 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     }
     flashNotice = null;
     renderChip();
+    renderIdentity();
     renderNotice();
     renderComposer();
   }
@@ -542,6 +630,10 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
 
   attachButton.addEventListener("click", () => {
     void attachToActive();
+  });
+
+  platformSelect.addEventListener("change", () => {
+    void changePlatformOverride();
   });
 
   form.addEventListener("submit", (event) => {

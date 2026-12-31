@@ -3289,6 +3289,8 @@ const agentDock = bindAgentDock({
   newConversation: (sessionId) => desktop.newAgentConversation(sessionId),
   approve: (requestId, decision) => desktop.approveAgentRequest(requestId, decision),
   status: () => desktop.agentStatus(),
+  deviceIdentity: (sessionId) => desktop.agentDeviceIdentity(sessionId),
+  setPlatformOverride: (sessionId, platform) => desktop.setAgentPlatformOverride(sessionId, platform),
   activeSession: () => {
     if (active && active.state === "open" && active.id && active.kind === "ssh") {
       return { id: active.id, name: active.name, kind: active.kind };

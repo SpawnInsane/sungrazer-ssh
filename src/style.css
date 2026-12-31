@@ -1614,6 +1614,7 @@ dialog::backdrop { background: var(--backdrop); }
 .agent-dock-badge.auto { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-border); }
 .agent-dock-attachment {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -1621,6 +1622,43 @@ dialog::backdrop { background: var(--backdrop); }
   border-bottom: 1px solid var(--line-soft);
 }
 .agent-dock-chip { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.agent-dock-identity-row {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.agent-dock-identity {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-dock-platform {
+  flex: 0 1 auto;
+  width: auto;
+  max-width: 100%;
+  min-height: 26px;
+  padding: 2px 24px 2px 8px;
+  appearance: none;
+  line-height: 1.2;
+  color: var(--text);
+  background-color: var(--field);
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 13px) calc(50% + 1px), calc(100% - 8px) calc(50% + 1px);
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  font-size: 12px;
+}
+.agent-dock-platform:disabled { opacity: .62; cursor: default; }
 .agent-dock-notice {
   margin: 0;
   padding: 8px 14px;

@@ -4,6 +4,7 @@ import {
   agentDockAutonomyBadge,
   agentDockChipText,
   agentDockComposerState,
+  agentDockIdentityLabel,
   agentDockReady,
   agentDockStatusNotice,
   agentDockToolStatusLabel,
@@ -13,6 +14,7 @@ import {
   type AgentDockDeps,
 } from "./agent-dock";
 import type {
+  AgentDeviceIdentity,
   AgentEvent,
   AgentPolicySummary,
   AgentProvider,
@@ -67,6 +69,18 @@ function readyStatus(overrides: Partial<AgentStatus> = {}): AgentStatus {
     policy: samplePolicy,
     ...overrides,
   });
+}
+
+function unknownIdentity(): AgentDeviceIdentity {
+  return { platform: null, version: null, confidence: null, method: null };
+}
+
+function showIdentity(): AgentDeviceIdentity {
+  return { platform: "show-cli", version: "17.9", confidence: "high", method: "banner" };
+}
+
+function shellIdentity(): AgentDeviceIdentity {
+  return { platform: "shell", version: null, confidence: "high", method: "override" };
 }
 
 const edgeOne: AgentDockAttachment = { id: "s1", name: "edge-1", kind: "ssh" };
@@ -158,6 +172,32 @@ describe("agent dock pure helpers", () => {
     expect(agentDockToolStatusLabel("queued")).toBe("queued");
   });
 
+  it("labels the device identity from the detected platform, version, and method", () => {
+    const unknown: AgentDeviceIdentity = { platform: null, version: null, confidence: null, method: null };
+    expect(agentDockIdentityLabel(null)).toBe("Platform: unknown");
+    expect(agentDockIdentityLabel(unknown)).toBe("Platform: unknown");
+    expect(
+      agentDockIdentityLabel({
+        platform: "show-cli",
+        version: "17.9",
+        confidence: "high",
+        method: "banner",
+      }),
+    ).toBe("Show-style CLI 17.9 · detected by banner");
+    expect(
+      agentDockIdentityLabel({ platform: "display-cli", version: null, confidence: "medium", method: "probe" }),
+    ).toBe("Display-style CLI · confirmed by probe");
+    expect(
+      agentDockIdentityLabel({ platform: "shell", version: null, confidence: "high", method: "override" }),
+    ).toBe("Shell · set manually");
+    expect(
+      agentDockIdentityLabel({ platform: "show-cli", version: null, confidence: "low", method: "prompt" }),
+    ).toBe("Show-style CLI · guessed from prompt");
+    expect(
+      agentDockIdentityLabel({ platform: "shell", version: null, confidence: "low", method: null }),
+    ).toBe("Shell · unknown");
+  });
+
   it("reduces agent events into display operations", () => {
     expect(reduceAgentDockEvent({ type: "text", text: "hello" })).toEqual({
       kind: "text",
@@ -217,6 +257,8 @@ const dockElementIds = [
   "agent-dock-minimize",
   "agent-dock-chip",
   "agent-dock-attach",
+  "agent-dock-identity",
+  "agent-dock-platform",
   "agent-dock-notice",
   "agent-dock-messages",
   "agent-dock-form",
@@ -326,6 +368,8 @@ function testDeps(overrides: Partial<AgentDockDeps> = {}): AgentDockDeps {
     newConversation: async () => undefined,
     approve: async () => undefined,
     status: async () => readyStatus(),
+    deviceIdentity: async () => unknownIdentity(),
+    setPlatformOverride: async () => unknownIdentity(),
     activeSession: () => edgeOne,
     ...overrides,
   };
@@ -1061,5 +1105,176 @@ describe("agent dock binding", () => {
     expect(elements.get("agent-dock-notice")!.hidden).toBe(false);
     expect(elements.get("agent-dock-send")!.disabled).toBe(true);
     expect(elements.get("agent-dock-input")!.disabled).toBe(true);
+  });
+
+  it("loads the device identity on attach and renders the label and select value", async () => {
+    const elements = installAgentDom();
+    const requested: string[] = [];
+    const handle = bindAgentDock(
+      testDeps({
+        deviceIdentity: async (sessionId) => {
+          requested.push(sessionId);
+          return showIdentity();
+        },
+      }),
+    );
+    await handle.refreshStatus();
+    expect(elements.get("agent-dock-identity")!.textContent).toBe("Platform: unknown");
+    expect(elements.get("agent-dock-platform")!.disabled).toBe(true);
+
+    await elements.get("agent-dock-attach")!.dispatch("click");
+    await flush();
+
+    expect(requested).toEqual(["s1"]);
+    expect(elements.get("agent-dock-identity")!.textContent).toBe(
+      "Show-style CLI 17.9 · detected by banner",
+    );
+    expect(elements.get("agent-dock-platform")!.value).toBe("show-cli");
+    expect(elements.get("agent-dock-platform")!.disabled).toBe(false);
+  });
+
+  it("applies platform overrides and sends null when auto is chosen", async () => {
+    const elements = installAgentDom();
+    const overrides: Array<[string, string | null]> = [];
+    const handle = bindAgentDock(
+      testDeps({
+        deviceIdentity: async () => showIdentity(),
+        setPlatformOverride: async (sessionId, platform) => {
+          overrides.push([sessionId, platform]);
+          if (platform === "shell") return shellIdentity();
+          return unknownIdentity();
+        },
+      }),
+    );
+    await handle.refreshStatus();
+    await elements.get("agent-dock-attach")!.dispatch("click");
+    await flush();
+
+    const select = elements.get("agent-dock-platform")!;
+    select.value = "shell";
+    await select.dispatch("change");
+    await flush();
+
+    expect(overrides).toEqual([["s1", "shell"]]);
+    expect(elements.get("agent-dock-identity")!.textContent).toBe("Shell · set manually");
+    expect(select.value).toBe("shell");
+
+    select.value = "";
+    await select.dispatch("change");
+    await flush();
+
+    expect(overrides).toEqual([
+      ["s1", "shell"],
+      ["s1", null],
+    ]);
+    expect(elements.get("agent-dock-identity")!.textContent).toBe("Platform: unknown");
+    expect(select.value).toBe("");
+  });
+
+  it("shows a notice and restores the select value when an override is rejected", async () => {
+    const ignored: Array<[string, string | null]> = [];
+    const elements = installAgentDom();
+    const handle = bindAgentDock(
+      testDeps({
+        deviceIdentity: async () => showIdentity(),
+        setPlatformOverride: async (sessionId, platform) => {
+          ignored.push([sessionId, platform]);
+          throw "Override rejected.";
+        },
+      }),
+    );
+    await handle.refreshStatus();
+    await elements.get("agent-dock-attach")!.dispatch("click");
+    await flush();
+
+    const select = elements.get("agent-dock-platform")!;
+    expect(select.value).toBe("show-cli");
+    select.value = "shell";
+    await select.dispatch("change");
+    await flush();
+
+    expect(elements.get("agent-dock-notice")!.textContent).toBe("Override rejected.");
+    expect(elements.get("agent-dock-notice")!.hidden).toBe(false);
+    expect(select.value).toBe("show-cli");
+    expect(elements.get("agent-dock-identity")!.textContent).toBe(
+      "Show-style CLI 17.9 · detected by banner",
+    );
+  });
+
+  it("refreshes the identity after turnComplete when a probe found the platform", async () => {
+    const elements = installAgentDom();
+    const harness = chatHarness();
+    let current: AgentDeviceIdentity = unknownIdentity();
+    const handle = bindAgentDock(
+      testDeps({
+        chat: harness.chat,
+        deviceIdentity: async () => current,
+      }),
+    );
+    const turn = await startTurn(elements, harness, handle);
+    await flush();
+    expect(elements.get("agent-dock-identity")!.textContent).toBe("Platform: unknown");
+
+    current = { platform: "display-cli", version: "9.2", confidence: "high", method: "probe" };
+    turn.onEvent({ type: "turnComplete", cancelled: false });
+    await flush();
+
+    expect(elements.get("agent-dock-identity")!.textContent).toBe(
+      "Display-style CLI 9.2 · confirmed by probe",
+    );
+    expect(elements.get("agent-dock-platform")!.value).toBe("display-cli");
+    turn.resolve();
+    await flush();
+  });
+
+  it("resets identity on re-attach and ignores a stale earlier identity response", async () => {
+    const elements = installAgentDom();
+    let active: AgentDockAttachment | null = edgeOne;
+    let resolveFirst: ((value: AgentDeviceIdentity) => void) | null = null;
+    const handle = bindAgentDock(
+      testDeps({
+        activeSession: () => active,
+        deviceIdentity: (sessionId) => {
+          if (sessionId === "s1") {
+            return new Promise<AgentDeviceIdentity>((resolve) => {
+              resolveFirst = resolve;
+            });
+          }
+          return Promise.resolve(shellIdentity());
+        },
+      }),
+    );
+    await handle.refreshStatus();
+    await elements.get("agent-dock-attach")!.dispatch("click");
+    await flush();
+    expect(resolveFirst).not.toBeNull();
+
+    active = edgeTwo;
+    await elements.get("agent-dock-attach")!.dispatch("click");
+    await flush();
+    expect(elements.get("agent-dock-identity")!.textContent).toBe("Shell · set manually");
+    expect(elements.get("agent-dock-platform")!.value).toBe("shell");
+
+    resolveFirst!(showIdentity());
+    await flush();
+    expect(elements.get("agent-dock-identity")!.textContent).toBe("Shell · set manually");
+    expect(elements.get("agent-dock-platform")!.value).toBe("shell");
+  });
+
+  it("keeps the identity label but disables the platform select when the session ends", async () => {
+    const elements = installAgentDom();
+    const handle = bindAgentDock(testDeps({ deviceIdentity: async () => showIdentity() }));
+    await handle.refreshStatus();
+    await elements.get("agent-dock-attach")!.dispatch("click");
+    await flush();
+
+    const select = elements.get("agent-dock-platform")!;
+    expect(select.disabled).toBe(false);
+    handle.sessionEnded("s1");
+
+    expect(elements.get("agent-dock-identity")!.textContent).toBe(
+      "Show-style CLI 17.9 · detected by banner",
+    );
+    expect(select.disabled).toBe(true);
   });
 });
