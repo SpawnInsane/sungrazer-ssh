@@ -1041,6 +1041,21 @@ export interface SftpListing {
   entries: SftpEntry[];
 }
 
+export interface SftpSearchHit {
+  path: string;
+  name: string;
+  kind: string;
+  size: number;
+  modified: number | null;
+  permissions: number | null;
+}
+
+export interface SftpSearchResult {
+  items: SftpSearchHit[];
+  truncated: boolean;
+  cancelled: boolean;
+}
+
 export interface SftpTransferOptions {
   jobId: string;
   resume: boolean;
@@ -1080,6 +1095,21 @@ export function sftpAnswerPrompt(promptId: string, answer: string | null): Promi
 export function sftpList(connectionId: string, path: string): Promise<SftpListing> {
   if (!isTauri()) throw new Error("Open the desktop app to browse remote files.");
   return invoke("sftp_list", { connectionId, path });
+}
+
+export function sftpSearch(
+  connectionId: string,
+  path: string,
+  query: string,
+  searchId: string,
+): Promise<SftpSearchResult> {
+  if (!isTauri()) throw new Error("Open the desktop app to search remote files.");
+  return invoke("sftp_search", { connectionId, path, query, searchId });
+}
+
+export function sftpCancelSearch(searchId: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to search remote files.");
+  return invoke("sftp_cancel_search", { searchId });
 }
 
 export function sftpMkdir(connectionId: string, path: string): Promise<void> {

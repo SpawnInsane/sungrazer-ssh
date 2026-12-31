@@ -1,12 +1,13 @@
 import { listen } from "@tauri-apps/api/event";
 import * as desktop from "./desktop";
 import type {
-  Endpoint, RemoteEditDiff, RemoteEditStatus, SftpAuthPrompt, SftpEntry, SftpTransferProgress, SessionKind,
+  Endpoint, RemoteEditDiff, RemoteEditStatus, SftpAuthPrompt, SftpEntry, SftpSearchHit, SftpTransferProgress,
+  SessionKind,
 } from "./desktop";
 import { icon, type Icon } from "./icons";
 import {
   applyProgress, applyResult, enqueue, formatBytes, localBaseName, localJoin, nextQueued,
-  overwriteJob, remoteJoin, remoteParent, removeJob, retryJob, setJobConnection, sortEntries,
+  overwriteJob, relativePath, remoteJoin, remoteParent, removeJob, retryJob, setJobConnection, sortEntries,
   startJob, transferPercent, validEntryName, type TransferJob,
 } from "./transfer-queue";
 
@@ -50,10 +51,26 @@ interface RemoteEditView {
   error?: string;
 }
 
+/** One rendered list row: a folder entry or a recursive search hit. */
+interface TransferRowTarget {
+  /** Label shown in the name cell (the relative path for search hits). */
+  name: string;
+  /** The entry's own base name, used for prompts and local file names. */
+  entryName: string;
+  /** Tooltip text; the full remote path for search hits. */
+  title: string;
+  /** Full remote path used by navigation and row actions. */
+  path: string;
+  kind: string;
+  size: number;
+  modified: number | null;
+}
+
 const MIN_WIDTH = 300;
 const MAX_WIDTH = 560;
 const WIDTH_KEY = "sungrazer-ssh-transfer-panel-width-v1";
 const DEFAULT_WIDTH = 380;
+const SEARCH_DEBOUNCE_MS = 250;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -116,6 +133,8 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
   const uploadButton = get<HTMLButtonElement>("transfer-upload");
   const pathForm = get<HTMLFormElement>("transfer-path-form");
   const pathInput = get<HTMLInputElement>("transfer-path");
+  const searchInput = get<HTMLInputElement>("transfer-search");
+  const searchInfo = get("transfer-search-info");
   const list = get("transfer-list");
   const queue = get("transfer-queue");
   const editsSection = get("transfer-edits-section");
@@ -158,6 +177,13 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
   let currentDir = "";
   let entries: SftpEntry[] = [];
   let listingBusy = false;
+  let searchQuery = "";
+  let searchHits: SftpSearchHit[] = [];
+  let searchBusy = false;
+  let searchTruncated = false;
+  let searchToken = 0;
+  let activeSearchId: string | null = null;
+  let searchTimer: number | null = null;
   let downloadFolder: string | null = null;
   let jobs: TransferJob[] = [];
   let edits: RemoteEditView[] = [];
@@ -218,6 +244,7 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     entries = [];
     downloadFolder = null;
     listingBusy = false;
+    resetSearch();
     pathInput.value = "";
     if (oldId) {
       try {
@@ -356,11 +383,123 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     void reconcile(false);
   }
 
+  // ---- folder search ----------------------------------------------------
+
+  function searchActive(): boolean {
+    return searchQuery.length > 0;
+  }
+
+  function clearSearchTimer(): void {
+    if (searchTimer !== null) {
+      window.clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+  }
+
+  function cancelActiveSearch(): void {
+    if (!activeSearchId) return;
+    const previous = activeSearchId;
+    activeSearchId = null;
+    void desktop.sftpCancelSearch(previous).catch(() => {});
+  }
+
+  function resetSearch(clearInput = true): void {
+    clearSearchTimer();
+    cancelActiveSearch();
+    searchToken += 1;
+    searchQuery = "";
+    searchHits = [];
+    searchBusy = false;
+    searchTruncated = false;
+    if (clearInput) searchInput.value = "";
+  }
+
+  async function runSearch(rawQuery: string): Promise<void> {
+    const id = connectionId;
+    if (!id) return;
+    const query = rawQuery.trim();
+    clearSearchTimer();
+    if (!query) {
+      resetSearch(false);
+      renderAll();
+      return;
+    }
+    cancelActiveSearch();
+    const searchId = crypto.randomUUID();
+    const token = ++searchToken;
+    const dir = currentDir;
+    activeSearchId = searchId;
+    searchQuery = query;
+    searchHits = [];
+    searchTruncated = false;
+    searchBusy = true;
+    renderControls();
+    renderSearchInfo();
+    renderList();
+    try {
+      const result = await desktop.sftpSearch(id, dir, query, searchId);
+      if (token !== searchToken || connectionId !== id || currentDir !== dir || activeSearchId !== searchId) return;
+      activeSearchId = null;
+      if (result.cancelled) {
+        searchBusy = false;
+        return;
+      }
+      searchHits = result.items;
+      searchTruncated = result.truncated;
+      searchBusy = false;
+    } catch (error) {
+      if (token !== searchToken || connectionId !== id || currentDir !== dir) return;
+      activeSearchId = null;
+      searchHits = [];
+      searchTruncated = false;
+      searchBusy = false;
+      setStatus(errorMessage(error));
+    } finally {
+      if (token === searchToken) {
+        renderControls();
+        renderSearchInfo();
+        renderList();
+      }
+    }
+  }
+
+  function scheduleSearch(): void {
+    const value = searchInput.value.trim();
+    clearSearchTimer();
+    if (!value) {
+      resetSearch(false);
+      renderAll();
+      return;
+    }
+    cancelActiveSearch();
+    searchToken += 1;
+    searchQuery = value;
+    searchHits = [];
+    searchTruncated = false;
+    searchBusy = true;
+    renderControls();
+    renderSearchInfo();
+    renderList();
+    searchTimer = window.setTimeout(() => {
+      searchTimer = null;
+      void runSearch(searchInput.value);
+    }, SEARCH_DEBOUNCE_MS);
+  }
+
+  async function refreshAfterMutation(): Promise<void> {
+    if (searchActive()) {
+      await runSearch(searchQuery);
+      return;
+    }
+    await loadDirectory(currentDir);
+  }
+
   // ---- directory browser ------------------------------------------------
 
   async function loadDirectory(path: string, token?: number): Promise<boolean> {
     const id = connectionId;
     if (!id) return false;
+    resetSearch();
     listingBusy = true;
     renderControls();
     try {
@@ -405,9 +544,9 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     return button;
   }
 
-  async function downloadEntry(entry: SftpEntry): Promise<void> {
+  async function downloadEntry(entry: TransferRowTarget): Promise<void> {
     if (!connectionId) return;
-    if (!validEntryName(entry.name)) {
+    if (!validEntryName(entry.entryName)) {
       setStatus("This file name cannot be saved locally.");
       return;
     }
@@ -424,9 +563,9 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     const job: TransferJob = {
       id: crypto.randomUUID(),
       direction: "download",
-      remotePath: remoteJoin(currentDir, entry.name),
-      localPath: localJoin(downloadFolder, entry.name),
-      name: entry.name,
+      remotePath: entry.path,
+      localPath: localJoin(downloadFolder, entry.entryName),
+      name: entry.entryName,
       size: entry.size,
       transferred: 0,
       state: "queued",
@@ -479,11 +618,11 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     pumpQueue();
   }
 
-  async function startRemoteEdit(entry: SftpEntry): Promise<void> {
+  async function startRemoteEdit(entry: TransferRowTarget): Promise<void> {
     if (!connectionId) return;
     const id = connectionId;
     try {
-      const session = await desktop.sftpStartRemoteEdit(id, remoteJoin(currentDir, entry.name));
+      const session = await desktop.sftpStartRemoteEdit(id, entry.path);
       if (connectionId !== id) {
         void desktop.sftpDiscardRemoteEdit(session.editId).catch(() => {});
         return;
@@ -505,42 +644,42 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     }
   }
 
-  async function renameEntry(entry: SftpEntry): Promise<void> {
+  async function renameEntry(entry: TransferRowTarget): Promise<void> {
     if (!connectionId) return;
-    const next = await promptName("Rename item", entry.name, "Rename");
-    if (next === null || next === entry.name) return;
+    const next = await promptName("Rename item", entry.entryName, "Rename");
+    if (next === null || next === entry.entryName) return;
     if (!validEntryName(next)) {
       setStatus("Enter a name without /, \\, :, or .. and without control characters.");
       return;
     }
     const id = connectionId;
     try {
-      await desktop.sftpRename(id, remoteJoin(currentDir, entry.name), remoteJoin(currentDir, next));
-      setStatus(`Renamed ${entry.name} to ${next}.`);
-      await loadDirectory(currentDir);
+      await desktop.sftpRename(id, entry.path, remoteJoin(remoteParent(entry.path), next));
+      setStatus(`Renamed ${entry.entryName} to ${next}.`);
+      await refreshAfterMutation();
     } catch (error) {
       setStatus(errorMessage(error));
     }
   }
 
-  async function deleteEntry(entry: SftpEntry): Promise<void> {
+  async function deleteEntry(entry: TransferRowTarget): Promise<void> {
     if (!connectionId) return;
     const isFolder = entry.kind === "directory";
     const confirmed = await confirmAction({
       title: isFolder ? "Delete folder?" : "Delete file?",
       message: isFolder
-        ? `Delete the folder “${entry.name}” from the remote server? Only empty folders can be deleted.`
-        : `Delete “${entry.name}” from the remote server?`,
+        ? `Delete the folder “${entry.entryName}” from the remote server? Only empty folders can be deleted.`
+        : `Delete “${entry.entryName}” from the remote server?`,
       confirmLabel: isFolder ? "Delete folder" : "Delete file",
     });
     if (!confirmed) return;
     const id = connectionId;
     try {
-      const path = remoteJoin(currentDir, entry.name);
+      const path = entry.path;
       if (isFolder) await desktop.sftpRmdir(id, path);
       else await desktop.sftpRemove(id, path);
-      setStatus(`Deleted ${entry.name}.`);
-      await loadDirectory(currentDir);
+      setStatus(`Deleted ${entry.entryName}.`);
+      await refreshAfterMutation();
     } catch (error) {
       setStatus(errorMessage(error));
     }
@@ -560,7 +699,7 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
       try {
         await desktop.sftpMkdir(id, remoteJoin(currentDir, name));
         setStatus(`Created folder ${name}.`);
-        await loadDirectory(currentDir);
+        await refreshAfterMutation();
       } catch (error) {
         setStatus(errorMessage(error));
       }
@@ -1096,80 +1235,138 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     refreshButton.disabled = !ready || listingBusy;
     newFolderButton.disabled = !ready;
     uploadButton.disabled = !ready;
+    searchInput.disabled = !ready;
+  }
+
+  function renderSearchInfo(): void {
+    if (!searchActive()) {
+      searchInfo.hidden = true;
+      searchInfo.textContent = "";
+      return;
+    }
+    searchInfo.hidden = false;
+    if (searchBusy) {
+      searchInfo.textContent = "Searching…";
+      return;
+    }
+    if (!searchHits.length) {
+      searchInfo.textContent = "No matches";
+      return;
+    }
+    const count = searchHits.length;
+    const label = count === 1 ? "1 match" : `${count} matches`;
+    searchInfo.textContent = searchTruncated ? `${label} · stopped early — refine the query` : label;
+  }
+
+  function emptyNote(text: string): HTMLParagraphElement {
+    const empty = document.createElement("p");
+    empty.className = "transfer-empty";
+    empty.textContent = text;
+    return empty;
+  }
+
+  function renderRow(row: TransferRowTarget): HTMLElement {
+    const isFolder = row.kind === "directory";
+    const element = document.createElement("div");
+    element.className = "transfer-row";
+    element.setAttribute("role", "listitem");
+
+    const name = document.createElement("button");
+    name.type = "button";
+    name.className = "transfer-row-name";
+    name.title = row.title;
+    const glyph = document.createElement("span");
+    glyph.className = "transfer-row-icon";
+    glyph.innerHTML = isFolder ? icon("folder") : row.kind === "symlink" ? icon("arrow") : "";
+    const label = document.createElement("span");
+    label.className = "transfer-row-label";
+    label.textContent = row.name;
+    name.append(glyph, label);
+    if (isFolder) {
+      name.setAttribute("aria-label", `Open folder ${row.name}`);
+      name.addEventListener("click", () => void loadDirectory(row.path));
+      name.addEventListener("dblclick", () => void loadDirectory(row.path));
+    } else {
+      name.setAttribute("aria-label", row.name);
+    }
+
+    const size = document.createElement("span");
+    size.className = "transfer-row-size";
+    size.textContent = isFolder ? "—" : formatBytes(row.size);
+
+    const modified = document.createElement("span");
+    modified.className = "transfer-row-modified";
+    modified.textContent = formatModified(row.modified);
+    if (row.modified && row.modified > 0) {
+      const date = new Date(row.modified * 1000);
+      if (!Number.isNaN(date.getTime())) modified.title = date.toLocaleString();
+    }
+
+    const actionsCell = document.createElement("span");
+    actionsCell.className = "transfer-row-actions";
+    if (isFolder) {
+      actionsCell.append(
+        actionButton("arrow", `Rename ${row.name}`, () => void renameEntry(row)),
+        actionButton("trash", `Delete ${row.name}`, () => void deleteEntry(row)),
+      );
+    } else {
+      actionsCell.append(
+        actionButton("down", `Download ${row.name}`, () => void downloadEntry(row)),
+        actionButton("edit", `Edit ${row.name}`, () => void startRemoteEdit(row)),
+        actionButton("arrow", `Rename ${row.name}`, () => void renameEntry(row)),
+        actionButton("trash", `Delete ${row.name}`, () => void deleteEntry(row)),
+      );
+    }
+
+    element.append(name, size, modified, actionsCell);
+    return element;
   }
 
   function renderList(): void {
     list.replaceChildren();
     if (!connectionId) return;
-    if (!entries.length) {
-      const empty = document.createElement("p");
-      empty.className = "transfer-empty";
-      empty.textContent = "This folder is empty.";
-      list.append(empty);
+    const searching = searchActive();
+    if (searching) {
+      if (searchBusy) {
+        list.append(emptyNote("Searching…"));
+        return;
+      }
+      if (!searchHits.length) {
+        list.append(emptyNote("No files match this search."));
+        return;
+      }
+    } else if (!entries.length) {
+      list.append(emptyNote("This folder is empty."));
       return;
     }
-    for (const entry of entries) {
-      const isFolder = entry.kind === "directory";
-      const row = document.createElement("div");
-      row.className = "transfer-row";
-      row.setAttribute("role", "listitem");
-
-      const name = document.createElement("button");
-      name.type = "button";
-      name.className = "transfer-row-name";
-      name.title = entry.name;
-      const glyph = document.createElement("span");
-      glyph.className = "transfer-row-icon";
-      glyph.innerHTML = isFolder ? icon("folder") : entry.kind === "symlink" ? icon("arrow") : "";
-      const label = document.createElement("span");
-      label.className = "transfer-row-label";
-      label.textContent = entry.name;
-      name.append(glyph, label);
-      if (isFolder) {
-        name.setAttribute("aria-label", `Open folder ${entry.name}`);
-        name.addEventListener("click", () => void loadDirectory(remoteJoin(currentDir, entry.name)));
-        name.addEventListener("dblclick", () => void loadDirectory(remoteJoin(currentDir, entry.name)));
-      } else {
-        name.setAttribute("aria-label", entry.name);
-        name.title = entry.name;
-      }
-
-      const size = document.createElement("span");
-      size.className = "transfer-row-size";
-      size.textContent = isFolder ? "—" : formatBytes(entry.size);
-
-      const modified = document.createElement("span");
-      modified.className = "transfer-row-modified";
-      modified.textContent = formatModified(entry.modified);
-      if (entry.modified && entry.modified > 0) {
-        const date = new Date(entry.modified * 1000);
-        if (!Number.isNaN(date.getTime())) modified.title = date.toLocaleString();
-      }
-
-      const actionsCell = document.createElement("span");
-      actionsCell.className = "transfer-row-actions";
-      if (isFolder) {
-        actionsCell.append(
-          actionButton("arrow", `Rename ${entry.name}`, () => void renameEntry(entry)),
-          actionButton("trash", `Delete ${entry.name}`, () => void deleteEntry(entry)),
-        );
-      } else {
-        actionsCell.append(
-          actionButton("down", `Download ${entry.name}`, () => void downloadEntry(entry)),
-          actionButton("edit", `Edit ${entry.name}`, () => void startRemoteEdit(entry)),
-          actionButton("arrow", `Rename ${entry.name}`, () => void renameEntry(entry)),
-          actionButton("trash", `Delete ${entry.name}`, () => void deleteEntry(entry)),
-        );
-      }
-
-      row.append(name, size, modified, actionsCell);
-      list.append(row);
+    const rows: TransferRowTarget[] = searching
+      ? searchHits.map((hit) => ({
+        name: relativePath(currentDir, hit.path),
+        entryName: hit.name,
+        title: hit.path,
+        path: hit.path,
+        kind: hit.kind,
+        size: hit.size,
+        modified: hit.modified,
+      }))
+      : entries.map((entry) => ({
+        name: entry.name,
+        entryName: entry.name,
+        title: entry.name,
+        path: remoteJoin(currentDir, entry.name),
+        kind: entry.kind,
+        size: entry.size,
+        modified: entry.modified,
+      }));
+    for (const row of rows) {
+      list.append(renderRow(row));
     }
   }
 
   function renderAll(): void {
     renderSessionLine();
     renderControls();
+    renderSearchInfo();
     renderList();
     renderQueue();
     renderEdits();
@@ -1230,7 +1427,8 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
   });
   refreshButton.addEventListener("click", () => {
     if (!connectionId) return;
-    void loadDirectory(currentDir);
+    if (searchActive()) void runSearch(searchQuery);
+    else void loadDirectory(currentDir);
   });
   newFolderButton.addEventListener("click", newFolder);
   uploadButton.addEventListener("click", () => void uploadFiles());
@@ -1244,6 +1442,23 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     if (event.key === "Escape") {
       pathInput.value = currentDir;
       actions.focusSession();
+    }
+  });
+  searchInput.addEventListener("input", scheduleSearch);
+  searchInput.addEventListener("search", () => {
+    if (!searchInput.value.trim()) {
+      resetSearch(false);
+      renderAll();
+    } else {
+      scheduleSearch();
+    }
+  });
+  searchInput.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      searchInput.value = "";
+      resetSearch(false);
+      renderAll();
     }
   });
 

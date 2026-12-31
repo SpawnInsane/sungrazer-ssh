@@ -9,6 +9,7 @@ import {
   nextQueued,
   overwriteJob,
   reassignConnection,
+  relativePath,
   remoteJoin,
   remoteParent,
   removeJob,
@@ -52,6 +53,24 @@ describe("transfer path helpers", () => {
     expect(remoteParent("/home")).toBe("/");
     expect(remoteParent("/")).toBe("/");
     expect(remoteParent("")).toBe("/");
+  });
+
+  it("renders paths relative to the searched folder", () => {
+    expect(relativePath("/home/operator/configs", "/home/operator/configs/backups/a.cfg"))
+      .toBe("backups/a.cfg");
+    expect(relativePath("/home/operator/configs", "/home/operator/configs/a.cfg")).toBe("a.cfg");
+    expect(relativePath("/", "/etc/hosts")).toBe("etc/hosts");
+    expect(relativePath("/home/operator/configs/", "/home/operator/configs/backups/a.cfg"))
+      .toBe("backups/a.cfg");
+    expect(relativePath("/home/operator/configs", "/home/operator/configs//backups//a.cfg"))
+      .toBe("backups//a.cfg");
+    expect(relativePath("/home/operator/configs", "/home/operator/configs2/a.cfg"))
+      .toBe("/home/operator/configs2/a.cfg");
+    expect(relativePath("/home/operator/configs", "/home/operator/configs"))
+      .toBe("/home/operator/configs");
+    expect(relativePath("/home/operator/configs", "/home/operator/configs/"))
+      .toBe("/home/operator/configs/");
+    expect(relativePath("/home/operator/configs", "/etc/hosts")).toBe("/etc/hosts");
   });
 
   it("reads local base names and joins local folders", () => {

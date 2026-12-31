@@ -12,7 +12,8 @@ describe("File transfer panel markup", () => {
     const required = [
       "open-transfer", "transfer-expand", "transfer-panel", "transfer-close", "transfer-session",
       "transfer-status", "transfer-up", "transfer-refresh", "transfer-new-folder", "transfer-upload",
-      "transfer-path-form", "transfer-path", "transfer-list", "transfer-queue",
+      "transfer-path-form", "transfer-path", "transfer-search", "transfer-search-info",
+      "transfer-list", "transfer-queue",
       "transfer-edits-section", "transfer-edits", "transfer-resizer",
       "transfer-name-dialog", "transfer-name-form", "transfer-name-title", "transfer-name-input",
       "transfer-name-submit", "transfer-name-error",
@@ -32,6 +33,28 @@ describe("File transfer panel markup", () => {
     expect(indexHtml).not.toMatch(/id="transfer-expand"[^>]*\bhidden\b/);
     expect(indexHtml).toContain('<span class="transfer-expand-label">Files</span>');
     expect(indexHtml).toContain("Show File transfer");
+  });
+
+  it("marks up the folder search field and its status line", () => {
+    expect(indexHtml).toContain('<label class="search transfer-search">');
+    expect(indexHtml).toContain('<span data-icon="search"></span>');
+    const input = indexHtml.match(/<input[^>]*id="transfer-search"[^>]*>/)?.[0] ?? "";
+    expect(input).toContain('type="search"');
+    expect(input).toContain('placeholder="Search this folder and subfolders"');
+    expect(input).toContain('aria-label="Search this folder and subfolders"');
+    expect(input).toContain('autocomplete="off"');
+    expect(input).toContain('spellcheck="false"');
+    expect(input).toContain('maxlength="200"');
+    const info = indexHtml.match(/<p[^>]*id="transfer-search-info"[^>]*>/)?.[0] ?? "";
+    expect(info).toContain('role="status"');
+    expect(info).toContain('aria-live="polite"');
+    expect(info).toContain("hidden");
+    const form = indexHtml.indexOf('id="transfer-path-form"');
+    const search = indexHtml.indexOf('id="transfer-search"');
+    const list = indexHtml.indexOf('id="transfer-list"');
+    expect(form).toBeGreaterThan(-1);
+    expect(search).toBeGreaterThan(form);
+    expect(list).toBeGreaterThan(search);
   });
 
   it("offers the Tools menu entry", () => {

@@ -56,6 +56,20 @@ export function remoteParent(path: string): string {
   return trimmed.slice(0, index);
 }
 
+/**
+ * The path of `path` relative to the remote folder `parent`, for display in
+ * search results. Paths outside `parent`, or equal to it, are returned as-is.
+ */
+export function relativePath(parent: string, path: string): string {
+  const trimmedParent = parent.trim();
+  const target = path.trim();
+  if (!trimmedParent) return target;
+  const base = trimmedParent.replace(/\/+$/, "");
+  if (!target.startsWith(`${base}/`)) return target;
+  const remainder = target.slice(base.length + 1).replace(/^\/+/, "");
+  return remainder || target;
+}
+
 /** The final component of a local path using either separator. */
 export function localBaseName(path: string): string {
   const trimmed = path.trim().replace(/[\\/]+$/, "");
