@@ -997,6 +997,25 @@ pub(crate) struct AgentTranscript {
     pub(crate) dropped: bool,
 }
 
+/// Outcome of an agent-supplied command typed into a live SSH session.
+#[allow(dead_code)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AgentCommandOutcome {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) truncated: bool,
+    pub(crate) timed_out: bool,
+    pub(crate) closed: bool,
+}
+
+/// Quiet window after the last output before a session is considered idle.
+const AGENT_IDLE_QUIET: Duration = Duration::from_millis(400);
+/// Longest the agent waits for a busy session to become idle before typing.
+const AGENT_IDLE_WAIT: Duration = Duration::from_secs(5);
+/// Quiet window after the last output before command capture finishes.
+const AGENT_OUTPUT_QUIET: Duration = Duration::from_millis(700);
+/// Polling interval while waiting for idle, output, or cancellation.
+const AGENT_POLL: Duration = Duration::from_millis(25);
+
 enum SessionStop {
     Process(Box<dyn ChildKiller + Send + Sync>),
     Serial(Arc<AtomicBool>),
@@ -1103,6 +1122,110 @@ impl Sessions {
         })
     }
 
+    /// Run an agent-supplied command in a live SSH session and capture the
+    /// output produced after the command was typed.
+    #[allow(dead_code)]
+    pub(crate) async fn agent_run_command(
+        &self,
+        id: Uuid,
+        command: &str,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<AgentCommandOutcome, String> {
+        self.drive_agent_command(id, command, timeout, AGENT_IDLE_WAIT, cancel)
+            .await
+    }
+
+    async fn drive_agent_command(
+        &self,
+        id: Uuid,
+        command: &str,
+        timeout: Duration,
+        idle_wait: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<AgentCommandOutcome, String> {
+        self.agent_attach_check(id)?;
+        let (writer, transcript) = {
+            let sessions = self.0.lock().map_err(|err| err.to_string())?;
+            let session = sessions.get(&id).ok_or("This session has ended.")?;
+            (session.writer.clone(), session.transcript.clone())
+        };
+        let transcript_error =
+            |_err: std::sync::PoisonError<_>| "Could not access the session transcript.".to_owned();
+
+        // Wait until the terminal has been quiet long enough to type into it.
+        let idle_start = Instant::now();
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled.".into());
+            }
+            let idle = {
+                let transcript = transcript.lock().map_err(transcript_error)?;
+                transcript.is_idle(Instant::now(), AGENT_IDLE_QUIET)
+            };
+            if idle {
+                break;
+            }
+            if idle_start.elapsed() >= idle_wait {
+                return Err("The session is busy and did not become idle.".into());
+            }
+            tokio::time::sleep(AGENT_POLL).await;
+        }
+
+        let mark = transcript.lock().map_err(transcript_error)?.written();
+        let mut input = Vec::with_capacity(command.len() + 1);
+        input.extend_from_slice(command.as_bytes());
+        input.push(b'\r');
+        writer
+            .lock()
+            .map_err(|err| err.to_string())?
+            .write_all(&input)
+            .map_err(|err| format!("Could not send terminal input: {err}"))?;
+
+        let deadline = Instant::now() + timeout;
+        let mut timed_out = false;
+        let mut closed = false;
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled.".into());
+            }
+            let present = {
+                let sessions = self.0.lock().map_err(|err| err.to_string())?;
+                sessions.contains_key(&id)
+            };
+            if !present {
+                closed = true;
+                break;
+            }
+            let done = {
+                let transcript = transcript.lock().map_err(transcript_error)?;
+                let slice = transcript.slice_since(mark);
+                slice.end > mark && transcript.is_idle(Instant::now(), AGENT_OUTPUT_QUIET)
+            };
+            if done {
+                break;
+            }
+            if Instant::now() >= deadline {
+                timed_out = true;
+                break;
+            }
+            tokio::time::sleep(AGENT_POLL).await;
+        }
+
+        // Snapshot from the cloned transcript even if the session was removed,
+        // so output observed before close is preserved.
+        let slice = transcript
+            .lock()
+            .map_err(transcript_error)?
+            .slice_since(mark);
+        Ok(AgentCommandOutcome {
+            bytes: slice.bytes,
+            truncated: slice.truncated,
+            timed_out,
+            closed,
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn insert_for_test(
         &self,
@@ -1110,12 +1233,28 @@ impl Sessions {
         kind: SessionKind,
         transcript: SessionTranscript,
     ) {
+        self.insert_for_test_with_writer(
+            id,
+            kind,
+            transcript,
+            Arc::new(Mutex::new(Box::new(std::io::sink()))),
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_for_test_with_writer(
+        &self,
+        id: Uuid,
+        kind: SessionKind,
+        transcript: SessionTranscript,
+        writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    ) {
         self.0.lock().expect("sessions lock").insert(
             id,
             Session {
                 kind,
                 master: None,
-                writer: Arc::new(Mutex::new(Box::new(std::io::sink()))),
+                writer,
                 stop: SessionStop::Serial(Arc::new(AtomicBool::new(false))),
                 log: SessionLog::default(),
                 transcript,
@@ -3451,5 +3590,216 @@ mod transcript_tests {
             sessions.agent_transcript(id).err().as_deref(),
             Some("The AI agent can only attach to an SSH session.")
         );
+    }
+
+    /// Echoes whatever the agent writes into the transcript and then appends a
+    /// canned response, recording every byte it received.
+    struct EchoWriter {
+        transcript: SessionTranscript,
+        received: Arc<Mutex<Vec<u8>>>,
+        response: Vec<u8>,
+    }
+
+    impl Write for EchoWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.received.lock().unwrap().extend_from_slice(buf);
+            if let Ok(mut transcript) = self.transcript.lock() {
+                transcript.push(buf);
+                transcript.push(&self.response);
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Accepts and discards writes without producing any output.
+    struct SilentWriter;
+
+    impl Write for SilentWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn echo_session(response: &[u8]) -> (Sessions, Uuid, SessionTranscript, Arc<Mutex<Vec<u8>>>) {
+        let sessions = Sessions::default();
+        let id = Uuid::new_v4();
+        let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let writer = EchoWriter {
+            transcript: transcript.clone(),
+            received: received.clone(),
+            response: response.to_vec(),
+        };
+        sessions.insert_for_test_with_writer(
+            id,
+            SessionKind::Ssh,
+            transcript.clone(),
+            Arc::new(Mutex::new(Box::new(writer))),
+        );
+        (sessions, id, transcript, received)
+    }
+
+    fn silent_session() -> (Sessions, Uuid, SessionTranscript) {
+        let sessions = Sessions::default();
+        let id = Uuid::new_v4();
+        let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
+        sessions.insert_for_test_with_writer(
+            id,
+            SessionKind::Ssh,
+            transcript.clone(),
+            Arc::new(Mutex::new(Box::new(SilentWriter))),
+        );
+        (sessions, id, transcript)
+    }
+
+    #[test]
+    fn agent_run_command_captures_echo_and_response() {
+        let (sessions, id, _transcript, received) = echo_session(b"\r\nlab-switch# ");
+        let cancel = AtomicBool::new(false);
+        let outcome = tauri::async_runtime::block_on(sessions.drive_agent_command(
+            id,
+            "show version",
+            Duration::from_secs(3),
+            Duration::from_millis(60),
+            &cancel,
+        ))
+        .unwrap();
+        assert!(!outcome.timed_out);
+        assert!(!outcome.closed);
+        assert!(!outcome.truncated);
+        let text = String::from_utf8_lossy(&outcome.bytes);
+        assert!(text.contains("show version"), "got {text:?}");
+        assert!(text.contains("lab-switch# "), "got {text:?}");
+        assert_eq!(&*received.lock().unwrap(), b"show version\r");
+    }
+
+    #[test]
+    fn agent_run_command_flags_truncated_output() {
+        let response = vec![b'y'; TRANSCRIPT_CAPACITY + 1024];
+        let (sessions, id, _transcript, _received) = echo_session(&response);
+        let cancel = AtomicBool::new(false);
+        let outcome = tauri::async_runtime::block_on(sessions.drive_agent_command(
+            id,
+            "show version",
+            Duration::from_secs(3),
+            Duration::from_millis(60),
+            &cancel,
+        ))
+        .unwrap();
+        assert!(outcome.truncated);
+        assert!(outcome.bytes.len() <= TRANSCRIPT_CAPACITY);
+        assert!(!outcome.timed_out);
+        assert!(!outcome.closed);
+    }
+
+    #[test]
+    fn agent_run_command_reports_timeout_with_empty_output() {
+        let (sessions, id, _transcript) = silent_session();
+        let cancel = AtomicBool::new(false);
+        let outcome = tauri::async_runtime::block_on(sessions.drive_agent_command(
+            id,
+            "show version",
+            Duration::from_millis(120),
+            Duration::from_millis(60),
+            &cancel,
+        ))
+        .unwrap();
+        assert!(outcome.timed_out);
+        assert!(outcome.bytes.is_empty());
+        assert!(!outcome.closed);
+        assert!(!outcome.truncated);
+    }
+
+    #[test]
+    fn agent_run_command_rejects_a_busy_session() {
+        let (sessions, id, transcript) = silent_session();
+        transcript.lock().unwrap().push(b".");
+        let feeder = transcript.clone();
+        let feeder_thread = thread::spawn(move || {
+            for _ in 0..4 {
+                thread::sleep(Duration::from_millis(60));
+                feeder.lock().unwrap().push(b".");
+            }
+        });
+        let cancel = AtomicBool::new(false);
+        let result = tauri::async_runtime::block_on(sessions.drive_agent_command(
+            id,
+            "show version",
+            Duration::from_secs(3),
+            Duration::from_millis(150),
+            &cancel,
+        ));
+        feeder_thread.join().unwrap();
+        assert!(
+            result.unwrap_err().contains("busy"),
+            "expected a busy error"
+        );
+    }
+
+    #[test]
+    fn agent_run_command_returns_cancelled_when_already_cancelled() {
+        let (sessions, id, _transcript) = silent_session();
+        let cancel = AtomicBool::new(true);
+        let result = tauri::async_runtime::block_on(sessions.drive_agent_command(
+            id,
+            "show version",
+            Duration::from_secs(3),
+            Duration::from_millis(60),
+            &cancel,
+        ));
+        assert_eq!(result.unwrap_err(), "Cancelled.");
+    }
+
+    #[test]
+    fn agent_run_command_stops_promptly_when_cancelled_while_waiting() {
+        let (sessions, id, _transcript) = silent_session();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let canceller = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(80));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        let result = tauri::async_runtime::block_on(sessions.drive_agent_command(
+            id,
+            "show version",
+            Duration::from_secs(3),
+            Duration::from_millis(60),
+            cancel.as_ref(),
+        ));
+        canceller.join().unwrap();
+        assert_eq!(result.unwrap_err(), "Cancelled.");
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn agent_run_command_reports_closed_session() {
+        let (sessions, id, _transcript) = silent_session();
+        let remover = sessions.clone();
+        let closer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            remover.remove(id);
+        });
+        let cancel = AtomicBool::new(false);
+        let outcome = tauri::async_runtime::block_on(sessions.drive_agent_command(
+            id,
+            "show version",
+            Duration::from_secs(3),
+            Duration::from_millis(60),
+            &cancel,
+        ))
+        .unwrap();
+        closer.join().unwrap();
+        assert!(outcome.closed);
+        assert!(!outcome.timed_out);
+        assert!(outcome.bytes.is_empty());
     }
 }
