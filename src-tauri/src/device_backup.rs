@@ -1341,6 +1341,7 @@ mod tests {
             protocol: crate::agent::ProviderProtocol::CustomEndpoint,
             base_url: "https://llm.example/v1".into(),
             model: "test-model".into(),
+            session_header: None,
         }
     }
 

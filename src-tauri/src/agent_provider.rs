@@ -12,11 +12,16 @@ use crate::agent::{ProviderProfile, ProviderProtocol};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::time::{Duration, Instant};
+use uuid::Uuid;
 
 /// Default endpoint for chat-completions profiles.
 pub(crate) const CHAT_COMPLETIONS_DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 /// Default endpoint for messages profiles.
 pub(crate) const MESSAGES_DEFAULT_BASE_URL: &str = "https://api.anthropic.com/v1";
+/// Default endpoint for OpenRouter chat-completions profiles.
+pub(crate) const OPENROUTER_DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
+/// Default endpoint for OpenCode Go chat-completions profiles.
+pub(crate) const OPENCODE_GO_DEFAULT_BASE_URL: &str = "https://opencode.ai/inference/go/openai/v1";
 
 /// Version header pair required by the messages wire schema. This is the only
 /// place the protocol's header literal appears; nothing else names it.
@@ -431,15 +436,36 @@ fn build_client() -> Result<reqwest::Client, String> {
         .map_err(|_| "Could not prepare the provider request.".to_string())
 }
 
+/// Build the dynamic session header pair for a profile when one is configured.
+/// The header name comes from validated profile settings; the value carries the
+/// stable per-conversation identifier (or the profile id for draft requests).
+fn session_header_pair(
+    profile: &ProviderProfile,
+    value: &str,
+) -> Result<Option<(reqwest::header::HeaderName, reqwest::header::HeaderValue)>, String> {
+    let Some(name) = profile.session_header.as_deref() else {
+        return Ok(None);
+    };
+    let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+        .map_err(|_| "The provider session header could not be sent.".to_string())?;
+    let value = reqwest::header::HeaderValue::from_str(value)
+        .map_err(|_| "The provider session header could not be sent.".to_string())?;
+    Ok(Some((name, value)))
+}
+
 fn apply_headers(
     mut request: reqwest::RequestBuilder,
-    protocol: ProviderProtocol,
+    profile: &ProviderProfile,
     api_key: Option<&str>,
+    session_value: &str,
 ) -> Result<reqwest::RequestBuilder, String> {
-    for (name, value) in request_headers(protocol, api_key) {
+    for (name, value) in request_headers(profile.protocol, api_key) {
         let value = reqwest::header::HeaderValue::from_str(&value)
             .map_err(|_| "The provider API key could not be sent.".to_string())?;
         request = request.header(reqwest::header::HeaderName::from_static(name), value);
+    }
+    if let Some((name, value)) = session_header_pair(profile, session_value)? {
+        request = request.header(name, value);
     }
     Ok(request)
 }
@@ -494,7 +520,7 @@ fn status_message(status: reqwest::StatusCode) -> String {
     }
 }
 
-#[allow(dead_code)] // First caller is the agent tool loop, added in a later phase.
+#[allow(dead_code)] // Retained for callers that do not carry a conversation session.
 pub(crate) async fn complete(
     profile: &ProviderProfile,
     api_key: Option<&str>,
@@ -503,10 +529,28 @@ pub(crate) async fn complete(
     tools: &[ToolSpec],
     max_tokens: u32,
 ) -> Result<AssistantTurn, String> {
+    complete_with_session(profile, api_key, None, system, messages, tools, max_tokens).await
+}
+
+/// One chat completion with an optional conversation session id used as the
+/// stable value of a configured session header.
+pub(crate) async fn complete_with_session(
+    profile: &ProviderProfile,
+    api_key: Option<&str>,
+    session: Option<Uuid>,
+    system: &str,
+    messages: &[ChatMessage],
+    tools: &[ToolSpec],
+    max_tokens: u32,
+) -> Result<AssistantTurn, String> {
+    let session_value = match session {
+        Some(id) => id.to_string(),
+        None => profile.id.to_string(),
+    };
     let body = request_body(profile, system, messages, tools, max_tokens)?;
     let client = build_client()?;
     let request = client.post(endpoint_url(profile, endpoint_path(profile.protocol)));
-    let request = apply_headers(request, profile.protocol, api_key)?.json(&body);
+    let request = apply_headers(request, profile, api_key, &session_value)?.json(&body);
     let response = send_and_read(request).await?;
     parse_turn(profile.protocol, &response)
 }
@@ -516,11 +560,12 @@ pub(crate) async fn test_connection(
     api_key: Option<&str>,
 ) -> Result<ProviderTestOutcome, String> {
     let started = Instant::now();
+    let session_value = profile.id.to_string();
     let messages = [ChatMessage::User("Reply with OK.".into())];
     let body = request_body(profile, "", &messages, &[], 16)?;
     let client = build_client()?;
     let request = client.post(endpoint_url(profile, endpoint_path(profile.protocol)));
-    let request = apply_headers(request, profile.protocol, api_key)?.json(&body);
+    let request = apply_headers(request, profile, api_key, &session_value)?.json(&body);
     let response = send_and_read(request).await?;
     parse_turn(profile.protocol, &response)?;
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -531,9 +576,10 @@ pub(crate) async fn fetch_models(
     profile: &ProviderProfile,
     api_key: Option<&str>,
 ) -> Result<Vec<String>, String> {
+    let session_value = profile.id.to_string();
     let client = build_client()?;
     let request = client.get(endpoint_url(profile, "/models"));
-    let request = apply_headers(request, profile.protocol, api_key)?;
+    let request = apply_headers(request, profile, api_key, &session_value)?;
     let response = send_and_read(request).await?;
     parse_models(&response)
 }
@@ -550,6 +596,7 @@ mod tests {
             protocol,
             base_url: "https://gateway.example/v1".into(),
             model: "model-a".into(),
+            session_header: None,
         }
     }
 
@@ -595,6 +642,47 @@ mod tests {
             Some(MESSAGES_DEFAULT_BASE_URL)
         );
         assert_eq!(default_base_url(ProviderProtocol::CustomEndpoint), None);
+        assert_eq!(OPENROUTER_DEFAULT_BASE_URL, "https://openrouter.ai/api/v1");
+        assert_eq!(
+            OPENCODE_GO_DEFAULT_BASE_URL,
+            "https://opencode.ai/inference/go/openai/v1"
+        );
+    }
+
+    #[test]
+    fn session_header_pair_uses_the_configured_name_and_stable_value() {
+        let mut with_header = profile(ProviderProtocol::ChatCompletions);
+        with_header.session_header = Some("x-opencode-session".into());
+
+        let (name, value) = session_header_pair(&with_header, "session-value")
+            .unwrap()
+            .expect("a configured session header is produced");
+        assert_eq!(name.as_str(), "x-opencode-session");
+        assert_eq!(value.to_str().unwrap(), "session-value");
+
+        let plain = profile(ProviderProtocol::ChatCompletions);
+        assert!(
+            session_header_pair(&plain, "session-value")
+                .unwrap()
+                .is_none()
+        );
+
+        let mut invalid = profile(ProviderProtocol::ChatCompletions);
+        invalid.session_header = Some("bad header name".into());
+        assert_eq!(
+            session_header_pair(&invalid, "session-value").unwrap_err(),
+            "The provider session header could not be sent."
+        );
+
+        let session = Uuid::new_v4();
+        let (_, value) = session_header_pair(&with_header, &session.to_string())
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.to_str().unwrap(), session.to_string());
+        let (_, value) = session_header_pair(&with_header, &with_header.id.to_string())
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.to_str().unwrap(), with_header.id.to_string());
     }
 
     #[test]

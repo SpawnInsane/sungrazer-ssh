@@ -4095,6 +4095,7 @@ mod tests {
             protocol: crate::agent::ProviderProtocol::ChatCompletions,
             base_url: "https://api.example/v1".into(),
             model: "model-x".into(),
+            session_header: None,
         }
     }
 

@@ -66,6 +66,58 @@ pub(crate) struct ProviderProfile {
     pub(crate) protocol: ProviderProtocol,
     pub(crate) base_url: String,
     pub(crate) model: String,
+    #[serde(default)]
+    pub(crate) session_header: Option<String>,
+}
+
+/// Header names Sungrazer sets itself and never lets a session header use.
+const RESERVED_SESSION_HEADERS: &[&str] = &[
+    "authorization",
+    "host",
+    "content-type",
+    "content-length",
+    "accept",
+    "connection",
+    "x-api-key",
+    "anthropic-version",
+    "user-agent",
+];
+
+/// Trim, lowercase and check a session header name. Empty input means none.
+pub(crate) fn normalize_session_header(value: Option<String>) -> Result<Option<String>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    let valid = (1..=64).contains(&lowered.len())
+        && lowered.chars().all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
+        })
+        && lowered
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_ascii_alphanumeric())
+        && lowered
+            .chars()
+            .last()
+            .is_some_and(|character| character.is_ascii_alphanumeric());
+    if !valid {
+        return Err(
+            "Enter a session header name using letters, digits and hyphens, up to 64 characters."
+                .into(),
+        );
+    }
+    if RESERVED_SESSION_HEADERS.contains(&lowered.as_str()) {
+        return Err(
+            "That header name is set by Sungrazer itself; choose another session header name."
+                .into(),
+        );
+    }
+    Ok(Some(lowered))
 }
 
 impl ProviderProfile {
@@ -91,6 +143,7 @@ impl ProviderProfile {
             ));
         }
         self.base_url = validated_base_url(&self.base_url)?;
+        self.session_header = normalize_session_header(self.session_header)?;
         Ok(self)
     }
 }
@@ -978,6 +1031,7 @@ pub(crate) struct ProviderView {
     pub(crate) protocol: ProviderProtocol,
     pub(crate) base_url: String,
     pub(crate) model: String,
+    pub(crate) session_header: Option<String>,
     pub(crate) has_key: bool,
 }
 
@@ -998,6 +1052,8 @@ pub(crate) struct PolicySummary {
 pub(crate) struct ProviderDefaults {
     pub(crate) chat_completions: String,
     pub(crate) messages: String,
+    pub(crate) open_router: String,
+    pub(crate) open_code_go: String,
 }
 
 /// Everything the Settings pane needs to render the AI agent section.
@@ -1054,6 +1110,8 @@ pub(crate) struct ProviderInput {
     pub(crate) protocol: ProviderProtocol,
     pub(crate) base_url: String,
     pub(crate) model: String,
+    #[serde(default)]
+    pub(crate) session_header: Option<String>,
 }
 
 /// Shared AI agent state behind the Tauri commands. Keeping the operations
@@ -1316,6 +1374,7 @@ impl AgentState {
                     protocol: profile.protocol,
                     base_url: profile.base_url,
                     model: profile.model,
+                    session_header: profile.session_header,
                     has_key,
                 }
             })
@@ -1348,6 +1407,8 @@ impl AgentState {
             messages: agent_provider::default_base_url(ProviderProtocol::Messages)
                 .unwrap_or_default()
                 .to_string(),
+            open_router: agent_provider::OPENROUTER_DEFAULT_BASE_URL.to_string(),
+            open_code_go: agent_provider::OPENCODE_GO_DEFAULT_BASE_URL.to_string(),
         };
         let pending_policy = self.store.pending_policy().ok().flatten();
         let pending_policy_changes = self.store.pending_policy_changes().unwrap_or_default();
@@ -1378,6 +1439,7 @@ impl AgentState {
             protocol: input.protocol,
             base_url: input.base_url,
             model: input.model,
+            session_header: input.session_header,
         };
         let saved = self.store.save_provider(profile)?;
         if let Some(key) = key {
@@ -1500,6 +1562,7 @@ impl AgentState {
         protocol: ProviderProtocol,
         base_url: &str,
         model: &str,
+        session_header: Option<String>,
     ) -> Result<ProviderProfile, String> {
         Ok(ProviderProfile {
             id: Uuid::new_v4(),
@@ -1507,6 +1570,7 @@ impl AgentState {
             protocol,
             base_url: validated_base_url(base_url)?,
             model: model.trim().to_owned(),
+            session_header: normalize_session_header(session_header)?,
         })
     }
 
@@ -1533,8 +1597,9 @@ impl AgentState {
         base_url: &str,
         model: &str,
         api_key: Option<String>,
+        session_header: Option<String>,
     ) -> Result<ProviderTestOutcome, String> {
-        let profile = self.draft_profile(protocol, base_url, model)?;
+        let profile = self.draft_profile(protocol, base_url, model, session_header)?;
         if profile.model.is_empty() {
             return Err("Enter a model before testing the connection.".into());
         }
@@ -1557,8 +1622,9 @@ impl AgentState {
         protocol: ProviderProtocol,
         base_url: &str,
         api_key: Option<String>,
+        session_header: Option<String>,
     ) -> Result<Vec<String>, String> {
-        let profile = self.draft_profile(protocol, base_url, "model")?;
+        let profile = self.draft_profile(protocol, base_url, "model", session_header)?;
         let key = self.draft_key(id, api_key)?;
         match agent_provider::fetch_models(&profile, key.as_deref().map(String::as_str)).await {
             Ok(models) => {
@@ -1772,9 +1838,10 @@ pub(crate) async fn agent_test_provider_draft(
     base_url: String,
     model: String,
     api_key: Option<String>,
+    session_header: Option<String>,
 ) -> Result<ProviderTestOutcome, String> {
     state
-        .test_provider_draft(id, protocol, &base_url, &model, api_key)
+        .test_provider_draft(id, protocol, &base_url, &model, api_key, session_header)
         .await
 }
 
@@ -1785,9 +1852,10 @@ pub(crate) async fn agent_fetch_models_draft(
     protocol: ProviderProtocol,
     base_url: String,
     api_key: Option<String>,
+    session_header: Option<String>,
 ) -> Result<Vec<String>, String> {
     state
-        .fetch_models_draft(id, protocol, &base_url, api_key)
+        .fetch_models_draft(id, protocol, &base_url, api_key, session_header)
         .await
 }
 
@@ -1996,6 +2064,7 @@ impl<'s> ApprovalBroker for StateApprover<'s> {
 pub(crate) struct CompletionRequest<'a> {
     pub(crate) profile: &'a ProviderProfile,
     pub(crate) api_key: Option<&'a str>,
+    pub(crate) session: Uuid,
     pub(crate) system: &'a str,
     pub(crate) messages: &'a [ChatMessage],
     pub(crate) tools: &'a [ToolSpec],
@@ -2052,9 +2121,10 @@ impl AgentModel for ProviderModel {
         &'a self,
         request: CompletionRequest<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<AssistantTurn, String>> + Send + 'a>> {
-        Box::pin(agent_provider::complete(
+        Box::pin(agent_provider::complete_with_session(
             request.profile,
             request.api_key,
+            Some(request.session),
             request.system,
             request.messages,
             request.tools,
@@ -2625,6 +2695,7 @@ async fn run_turn(
         let request = CompletionRequest {
             profile: input.profile,
             api_key: input.api_key,
+            session: input.session,
             system: &system,
             messages: &messages,
             tools: &tools,
@@ -2782,6 +2853,7 @@ mod tests {
             protocol: ProviderProtocol::ChatCompletions,
             base_url: "https://gateway.example/v1".to_owned(),
             model: "model-a".to_owned(),
+            session_header: None,
         }
     }
 
@@ -2813,6 +2885,7 @@ mod tests {
                 protocol: ProviderProtocol::Messages,
                 base_url: "  https://gateway.example/v1///  ".into(),
                 model: "  model-a  ".into(),
+                session_header: None,
             })
             .unwrap();
         assert!(!saved.id.is_nil(), "a nil id is assigned a fresh one");
@@ -2954,6 +3027,7 @@ mod tests {
             protocol: ProviderProtocol::ChatCompletions,
             base_url: base_url.into(),
             model: model.into(),
+            session_header: None,
         };
         let base = "https://gateway.example/v1";
         let bad_label = |label: &str| {
@@ -2997,6 +3071,104 @@ mod tests {
             "no rejected profile was stored"
         );
         assert!(!store.directory().join(FILE_NAME).exists());
+    }
+
+    #[test]
+    fn session_headers_are_normalised_and_validated() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        assert_eq!(normalize_session_header(None).unwrap(), None);
+        assert_eq!(normalize_session_header(Some("   ".into())).unwrap(), None);
+        assert_eq!(
+            normalize_session_header(Some("  X-OpenCode-Session  ".into())).unwrap(),
+            Some("x-opencode-session".into())
+        );
+        assert_eq!(
+            normalize_session_header(Some("a-1".into())).unwrap(),
+            Some("a-1".into())
+        );
+        assert_eq!(
+            normalize_session_header(Some("a".into())).unwrap(),
+            Some("a".into())
+        );
+        let longest = "a".repeat(64);
+        assert_eq!(
+            normalize_session_header(Some(longest.clone())).unwrap(),
+            Some(longest.clone())
+        );
+
+        let invalid =
+            "Enter a session header name using letters, digits and hyphens, up to 64 characters.";
+        let too_long = format!("a{}", "b".repeat(64));
+        for bad in [
+            "-leading",
+            "trailing-",
+            "has space",
+            "has_underscore",
+            "has:colon",
+            "bad\nname",
+            too_long.as_str(),
+            "café",
+        ] {
+            assert_eq!(
+                normalize_session_header(Some(bad.into())).unwrap_err(),
+                invalid,
+                "{bad:?}"
+            );
+        }
+
+        let reserved =
+            "That header name is set by Sungrazer itself; choose another session header name.";
+        for name in [
+            "Authorization",
+            "HOST",
+            "content-type",
+            "Content-Length",
+            "accept",
+            "connection",
+            "x-api-key",
+            "anthropic-version",
+            "user-agent",
+        ] {
+            assert_eq!(
+                normalize_session_header(Some(name.into())).unwrap_err(),
+                reserved,
+                "{name}"
+            );
+        }
+
+        let profile = ProviderProfile {
+            session_header: Some("  X-OpenCode-Session ".into()),
+            ..sample(Uuid::new_v4(), "Gateway")
+        };
+        let validated = profile.validated().unwrap();
+        assert_eq!(
+            validated.session_header.as_deref(),
+            Some("x-opencode-session")
+        );
+        let stored = store.save_provider(validated).unwrap();
+        assert_eq!(stored.session_header.as_deref(), Some("x-opencode-session"));
+        let stored = store.providers().unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(
+            stored[0].session_header.as_deref(),
+            Some("x-opencode-session")
+        );
+
+        let bad = ProviderProfile {
+            session_header: Some("Authorization".into()),
+            ..sample(Uuid::new_v4(), "Gateway")
+        };
+        assert_eq!(bad.validated().unwrap_err(), reserved);
+        assert!(
+            store
+                .save_provider(ProviderProfile {
+                    session_header: Some("bad header".into()),
+                    ..sample(Uuid::new_v4(), "Another")
+                })
+                .is_err()
+        );
+        assert_eq!(store.providers().unwrap().len(), 1);
     }
 
     #[test]
@@ -3076,6 +3248,7 @@ mod tests {
                 protocol: ProviderProtocol::ChatCompletions,
                 base_url: (*input).into(),
                 model: "model-a".into(),
+                session_header: None,
             };
             match expected {
                 Some(expected) => {
@@ -3224,6 +3397,7 @@ mod tests {
                 protocol: ProviderProtocol::CustomEndpoint,
                 base_url: "https://gateway.example/v1".into(),
                 model: "model-a".into(),
+                session_header: None,
             })
             .unwrap();
         assert_eq!(saved.id, id, "an explicit id is kept");
@@ -3234,6 +3408,7 @@ mod tests {
                 protocol: ProviderProtocol::Messages,
                 base_url: "https://gateway.example/messages".into(),
                 model: "model-b".into(),
+                session_header: None,
             })
             .unwrap();
         store.set_api_key(id, "test-key-value").unwrap();
@@ -3785,7 +3960,8 @@ mod tests {
     fn backup_apply_round_trips_providers_instructions_and_keys() {
         let _keyring = crate::keyring_test_lock();
         let (source_directory, source) = store();
-        let with_key = sample(Uuid::new_v4(), "With key");
+        let mut with_key = sample(Uuid::new_v4(), "With key");
+        with_key.session_header = Some("x-opencode-session".into());
         let without_key = sample(Uuid::new_v4(), "Without key");
         source.save_provider(with_key.clone()).unwrap();
         source.save_provider(without_key.clone()).unwrap();
@@ -3819,6 +3995,11 @@ mod tests {
         assert_eq!(
             target.providers().unwrap(),
             vec![with_key.clone(), without_key.clone()]
+        );
+        assert_eq!(
+            target.providers().unwrap()[0].session_header.as_deref(),
+            Some("x-opencode-session"),
+            "the session header survives a backup round trip"
         );
         assert_eq!(target.active().unwrap().unwrap().id, with_key.id);
         assert_eq!(
@@ -3982,6 +4163,7 @@ mod state_tests {
             protocol: ProviderProtocol::ChatCompletions,
             base_url: "https://gateway.example/v1".to_owned(),
             model: "model-a".to_owned(),
+            session_header: None,
         }
     }
 
@@ -4006,6 +4188,75 @@ mod state_tests {
         assert!(status.policy_error.is_none());
         assert!(!status.provider_defaults.chat_completions.is_empty());
         assert!(!status.provider_defaults.messages.is_empty());
+        assert_eq!(
+            status.provider_defaults.open_router,
+            "https://openrouter.ai/api/v1"
+        );
+        assert_eq!(
+            status.provider_defaults.open_code_go,
+            "https://opencode.ai/inference/go/openai/v1"
+        );
+    }
+
+    #[test]
+    fn saving_a_provider_preserves_the_session_header() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        let status = state
+            .save_provider(
+                ProviderInput {
+                    label: "OpenCode Go".into(),
+                    base_url: "https://opencode.ai/inference/go/openai/v1".into(),
+                    model: "model-a".into(),
+                    session_header: Some("  X-OpenCode-Session ".into()),
+                    ..input(None, "OpenCode Go")
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(status.providers.len(), 1);
+        assert_eq!(
+            status.providers[0].session_header.as_deref(),
+            Some("x-opencode-session")
+        );
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["providers"][0]["sessionHeader"], "x-opencode-session");
+        assert_eq!(
+            json["providerDefaults"]["openRouter"],
+            "https://openrouter.ai/api/v1"
+        );
+        assert_eq!(
+            json["providerDefaults"]["openCodeGo"],
+            "https://opencode.ai/inference/go/openai/v1"
+        );
+
+        let error = state
+            .save_provider(
+                ProviderInput {
+                    session_header: Some("Authorization".into()),
+                    ..input(None, "Rejected")
+                },
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "That header name is set by Sungrazer itself; choose another session header name."
+        );
+        assert_eq!(state.status().unwrap().providers.len(), 1);
+
+        let id = status.providers[0].id;
+        let cleared = state
+            .save_provider(
+                ProviderInput {
+                    id: Some(id),
+                    session_header: None,
+                    ..input(Some(id), "OpenCode Go")
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(cleared.providers[0].session_header, None);
     }
 
     #[test]
@@ -4072,6 +4323,7 @@ mod state_tests {
                     protocol: ProviderProtocol::Messages,
                     base_url: "https://gateway.example/v2".into(),
                     model: "model-b".into(),
+                    session_header: None,
                 },
                 None,
             )
@@ -4918,6 +5170,7 @@ mod loop_tests {
             protocol: ProviderProtocol::ChatCompletions,
             base_url: "https://gateway.example/v1".into(),
             model: "model-a".into(),
+            session_header: None,
         }
     }
 
@@ -6883,6 +7136,7 @@ mod draft_provider_tests {
             "https://gateway.example/v1",
             "  ",
             None,
+            None,
         ))
         .unwrap_err();
         assert_eq!(error, "Enter a model before testing the connection.");
@@ -6893,6 +7147,7 @@ mod draft_provider_tests {
             "not a url",
             "model-a",
             None,
+            None,
         ))
         .unwrap_err();
         assert!(error.starts_with("Enter a base URL"), "{error}");
@@ -6901,6 +7156,7 @@ mod draft_provider_tests {
             None,
             ProviderProtocol::CustomEndpoint,
             "",
+            None,
             None,
         ))
         .unwrap_err();
@@ -6919,6 +7175,7 @@ mod draft_provider_tests {
                 protocol: ProviderProtocol::Messages,
                 base_url: "https://gateway.example/v1".into(),
                 model: "model-a".into(),
+                session_header: None,
             })
             .unwrap();
         state.store().set_api_key(saved.id, "saved-key").unwrap();
@@ -6950,6 +7207,80 @@ mod draft_provider_tests {
     }
 
     #[test]
+    fn draft_profile_validates_and_normalises_the_session_header() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = fixture();
+
+        let profile = state
+            .draft_profile(
+                ProviderProtocol::ChatCompletions,
+                "https://gateway.example/v1",
+                "model-a",
+                Some("  X-OpenCode-Session ".into()),
+            )
+            .unwrap();
+        assert_eq!(
+            profile.session_header.as_deref(),
+            Some("x-opencode-session")
+        );
+
+        let profile = state
+            .draft_profile(
+                ProviderProtocol::ChatCompletions,
+                "https://gateway.example/v1",
+                "model-a",
+                Some("   ".into()),
+            )
+            .unwrap();
+        assert_eq!(profile.session_header, None);
+
+        let invalid =
+            "Enter a session header name using letters, digits and hyphens, up to 64 characters.";
+        let error = state
+            .draft_profile(
+                ProviderProtocol::ChatCompletions,
+                "https://gateway.example/v1",
+                "model-a",
+                Some("bad header".into()),
+            )
+            .unwrap_err();
+        assert_eq!(error, invalid);
+
+        let reserved =
+            "That header name is set by Sungrazer itself; choose another session header name.";
+        let error = state
+            .draft_profile(
+                ProviderProtocol::ChatCompletions,
+                "https://gateway.example/v1",
+                "model-a",
+                Some("Content-Type".into()),
+            )
+            .unwrap_err();
+        assert_eq!(error, reserved);
+
+        let error = tauri::async_runtime::block_on(state.test_provider_draft(
+            None,
+            ProviderProtocol::ChatCompletions,
+            "https://gateway.example/v1",
+            "model-a",
+            None,
+            Some("Authorization".into()),
+        ))
+        .unwrap_err();
+        assert_eq!(error, reserved);
+
+        let error = tauri::async_runtime::block_on(state.fetch_models_draft(
+            None,
+            ProviderProtocol::ChatCompletions,
+            "https://gateway.example/v1",
+            None,
+            Some("bad header".into()),
+        ))
+        .unwrap_err();
+        assert_eq!(error, invalid);
+    }
+
+    #[test]
     fn draft_calls_reach_the_endpoint_without_saving_a_provider() {
         let _keyring = crate::keyring_test_lock();
         let (_directory, state) = fixture();
@@ -6960,6 +7291,7 @@ mod draft_provider_tests {
             "http://127.0.0.1:9/v1",
             "model-a",
             None,
+            None,
         ))
         .unwrap_err();
         assert_eq!(error, "Could not reach the provider endpoint.");
@@ -6968,6 +7300,7 @@ mod draft_provider_tests {
             None,
             ProviderProtocol::ChatCompletions,
             "http://127.0.0.1:9/v1",
+            None,
             None,
         ))
         .unwrap_err();
