@@ -12,7 +12,7 @@ Sungrazer SSH is a desktop workspace for routers, switches, firewalls, and other
 | Requirement | Notes |
 | --- | --- |
 | OS | Any modern OS supported by SSH. |
-| OpenSSH client | `ssh` and `sftp` must be on your `PATH`. On Windows, enable the **OpenSSH Client** optional feature if `ssh -V` fails. Win32-OpenSSH 9.9 or newer enables post-quantum key exchange. |
+| OpenSSH client | `ssh` and `sftp` must be on your `PATH`. On Windows, enable the **OpenSSH Client** optional feature if `ssh -V` fails. Post-quantum key exchange depends on what the installed OpenSSH client supports; the device editor gives a hint about that local client, not the destination server, and leaves the per-destination key-exchange options available as an override. |
 | Build from source | Node.js 24 with npm, a stable Rust toolchain, and the platform-specific [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). |
 
 ## Install from GitHub Releases
@@ -60,7 +60,7 @@ The window is organized as follows:
 
 - **Device Manager** — the left rail listing saved devices, folders, and terminals.
 - **Workspace header** — shows the selected device, the layout picker, and the **Find**, **Tools**, and gear buttons.
-- **Status bar** — shows the current terminal's negotiated security details (cipher, MAC, key exchange, host key algorithm) and a **PQ Safe** badge for post-quantum key exchange.
+- **Status bar** — shows the current terminal's negotiated security details (cipher, MAC, key exchange, host key algorithm) and a **PQ Key Exchange** badge when a post-quantum hybrid key exchange is negotiated; it reports key exchange only and does not verify the host signature or user authentication.
 - **Tools / Find / gear** — the **gear** opens Settings (terminal settings, shortcuts, connection defaults, Command Dock, keyword highlighting, credential vault, known hosts, import/export, diagnostics, updates). **Tools** holds local shells, serial consoles, the command window, the byte inspector, the input composer, session logs, transcripts, and the scratchpad. **Find** (`Ctrl+F`) opens the terminal search bar.
 - **Save / disconnect** — right-click the tab to save, disconnect, reconnect, or close a session.
 
@@ -74,7 +74,7 @@ The header holds the **gear** (Settings) button, the **Tools** menu, and **Find*
 
 ### Status bar
 
-The status bar names the cipher, MAC or key-exchange hash, key exchange, and host key algorithm in use, turns amber on CBC, 3DES, RC4, MD5, or SHA-1, and labels Telnet, raw TCP, and serial as **Unencrypted**. Hover it to see per-direction encryption, key exchange, and host key algorithm.
+The status bar names the cipher, MAC or key-exchange hash, key exchange, and host key algorithm in use, turns amber on legacy algorithms (CBC, 3DES, RC4, MD5, or SHA-1), and labels Telnet, raw TCP, and serial as **Unencrypted**. Hover it to see per-direction encryption, key exchange, server authentication (the host key algorithm), and a **PQ Key Exchange** line when OpenSSH negotiates a post-quantum hybrid — ML-KEM or SNTRUP. That line covers key exchange only; host signatures are shown separately without verification, and user authentication is marked unverified. Legacy amber warnings are separate from migration guidance: the tooltip adds a NIST deprecation advisory for standalone Ed25519 and P-256 host signatures and P-256 ECDH, but not for hybrids, P-384, P-521, RSA-SHA2, ML-DSA, or ML-KEM (see the [NIST Crypto Transitions project](https://csrc.nist.gov/projects/crypto-transitions)). Unknown algorithms are marked unverified.
 
 ## Keyboard shortcuts
 

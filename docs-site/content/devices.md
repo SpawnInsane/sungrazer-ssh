@@ -120,13 +120,15 @@ Each SSH device can set its key exchange under **SSH options → Key exchange**:
 
 | Option | Behavior |
 | --- | --- |
-| **OpenSSH default** | Leaves the order to the client, which already prefers a post-quantum hybrid. |
-| **Post-quantum preferred** | Puts every post-quantum method the client offers first and keeps classical methods as fallback. |
+| **OpenSSH default** | Leaves the order to the local OpenSSH client. |
+| **Post-quantum preferred** | Puts every post-quantum method the local client offers first and keeps its classical methods as fallback. |
 | **Post-quantum only** | Refuses to connect unless a post-quantum method is negotiated. |
 
-The editor shows what the installed client supports and disables the post-quantum choices when none exist. The Windows inbox client (9.5p2) supports none; install **Win32-OpenSSH 9.9 or newer** to enable this feature.
+The editor shows a hint about what the installed local OpenSSH client offers; the hint is not definitive about the destination server, and every key-exchange option stays available as a per-destination override. For an explicit policy, the app resolves the algorithm list with `ssh -G` for that specific destination on SSH and SFTP connections, honoring the local OpenSSH configuration for that host. The server is never asked for the list.
 
-The status bar turns the badge teal with a soft glow and adds a smaller **PQ Safe** line when the negotiated key exchange is a post-quantum hybrid. Its tooltip marks a host key as post-quantum when the server proves an ML-DSA key. Key agreement and authentication are reported separately: a hybrid key exchange protects recorded traffic from later decryption, while the host key algorithm says how the device proved its identity.
+The status bar turns the badge teal with a soft glow and adds a smaller **PQ Key Exchange** line when OpenSSH negotiates a post-quantum hybrid key exchange. The line names only the negotiated key-exchange family — ML-KEM (for example `mlkem768x25519-sha256`) or SNTRUP (`sntrup761x25519-sha512`) — not the host signature or user authentication. The tooltip reports key exchange and server authentication (the negotiated host key algorithm, including ML-DSA) separately, with advisory text but without verifying the signature, and marks user authentication as unverified.
+
+Amber legacy warnings are separate from classical migration guidance: amber marks legacy cipher, MAC, key-exchange, or host-key algorithms (for example CBC, 3DES, RC4, MD5, SHA-1, group14-sha1, `ssh-rsa`), while the tooltip adds a NIST deprecation advisory for standalone Ed25519 and P-256 host signatures (including certificate and security-key variants) and P-256 ECDH — not hybrid components, P-384, P-521, RSA-SHA2, ML-DSA, or ML-KEM — following the [NIST Crypto Transitions project](https://csrc.nist.gov/projects/crypto-transitions). Other classical algorithms get a generic migration advisory, and unknown algorithms are marked unverified. These advisories are migration guidance, not a compliance claim.
 
 ## Legacy host keys
 

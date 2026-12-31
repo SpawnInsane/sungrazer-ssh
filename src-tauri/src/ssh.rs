@@ -408,9 +408,34 @@ impl Endpoint {
     }
 
     /// The `KexAlgorithms` override this device asks for, resolved against
-    /// the OpenSSH client that will run it. `None` leaves the client's own
-    /// preference order untouched.
+    /// the OpenSSH client's effective settings for this destination and its
+    /// target options. `None` leaves the client's own preference order
+    /// untouched. The generic editor probe is accepted for existing callers
+    /// but never supplies the destination's algorithm list.
     pub(crate) fn resolved_kex(
+        &self,
+        _capabilities: &SshCapabilities,
+    ) -> Result<Option<String>, String> {
+        self.resolved_kex_using(|args| {
+            crate::post_quantum::probe_destination(&executable("ssh"), args)
+        })
+    }
+
+    fn resolved_kex_using(
+        &self,
+        probe: impl FnOnce(&[String]) -> Option<SshCapabilities>,
+    ) -> Result<Option<String>, String> {
+        if self.options.key_exchange == KeyExchangePolicy::Default {
+            return Ok(None);
+        }
+        let validated = self.clone().validated()?;
+        let target = probe(&validated.target_probe_arguments())
+            .ok_or_else(Self::key_exchange_probe_failed)?;
+        validated.resolve_kex_capabilities(&target)
+    }
+
+    /// Resolve a policy against the effective algorithm lists for one target.
+    fn resolve_kex_capabilities(
         &self,
         capabilities: &SshCapabilities,
     ) -> Result<Option<String>, String> {
@@ -427,12 +452,53 @@ impl Endpoint {
         }
     }
 
+    /// Target and target-specific options that influence the client's
+    /// effective `ssh -G` answer, mirroring the session command's arguments.
+    fn target_probe_arguments(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        if !self.options.identity_file.is_empty() {
+            args.push("-i".into());
+            args.push(self.options.identity_file.clone());
+        }
+        if !self.options.certificate_file.is_empty() {
+            args.push("-o".into());
+            args.push(format!(
+                "CertificateFile=\"{}\"",
+                self.options.certificate_file
+            ));
+        }
+        if !self.options.jump_host.is_empty() {
+            args.push("-J".into());
+            args.push(self.options.jump_host.clone());
+        }
+        if let Some(port) = self.port {
+            args.push("-p".into());
+            args.push(port.to_string());
+        }
+        if !self.username.is_empty() {
+            args.push("-o".into());
+            args.push(format!("User={}", self.username));
+        }
+        args.push("--".into());
+        args.push(self.host.clone());
+        args
+    }
+
+    fn key_exchange_probe_failed() -> String {
+        "Could not determine the effective key exchange for this destination. Check that the OpenSSH client runs and accepts the destination's configuration, or set this device's key exchange to the OpenSSH default.".into()
+    }
+
     fn post_quantum_unavailable(capabilities: &SshCapabilities) -> String {
         let client = if capabilities.version.is_empty() {
             "the OpenSSH client".to_owned()
         } else {
             format!("OpenSSH {}", capabilities.version)
         };
+        if client_supports_mlkem(&capabilities.version) {
+            return format!(
+                "{client}'s effective key exchange for this destination has no post-quantum method; the destination's KexAlgorithms configuration disables them. Allow a post-quantum method in ssh_config or set this device's key exchange to the OpenSSH default."
+            );
+        }
         format!(
             "{client} offers no post-quantum key exchange. Install OpenSSH 9.9 or newer for ML-KEM-768, or set this device's key exchange to the OpenSSH default."
         )
@@ -615,6 +681,19 @@ impl CommandMode {
             Self::Session(_) => "ssh",
         }
     }
+}
+
+/// Whether this OpenSSH release includes the ML-KEM hybrid added in 9.9.
+fn client_supports_mlkem(version: &str) -> bool {
+    let mut parts = version
+        .split(|ch: char| !ch.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<u32>().ok());
+    let Some(major) = parts.next() else {
+        return false;
+    };
+    let minor = parts.next().unwrap_or(0);
+    major > 9 || (major == 9 && minor >= 9)
 }
 
 pub(crate) fn valid_username(username: &str) -> bool {
@@ -3556,19 +3635,28 @@ mod tests {
         .validated()
         .unwrap();
         let capabilities = post_quantum_capabilities();
-        assert_eq!(endpoint.resolved_kex(&capabilities).unwrap(), None);
+        assert_eq!(
+            endpoint.resolve_kex_capabilities(&capabilities).unwrap(),
+            None
+        );
 
         let mut preferred = endpoint.clone();
         preferred.options.key_exchange = KeyExchangePolicy::PostQuantum;
         assert_eq!(
-            preferred.resolved_kex(&capabilities).unwrap().as_deref(),
+            preferred
+                .resolve_kex_capabilities(&capabilities)
+                .unwrap()
+                .as_deref(),
             Some("mlkem768x25519-sha256,curve25519-sha256")
         );
 
         let mut required = endpoint.clone();
         required.options.key_exchange = KeyExchangePolicy::PostQuantumOnly;
         assert_eq!(
-            required.resolved_kex(&capabilities).unwrap().as_deref(),
+            required
+                .resolve_kex_capabilities(&capabilities)
+                .unwrap()
+                .as_deref(),
             Some("mlkem768x25519-sha256")
         );
 
@@ -3579,9 +3667,155 @@ mod tests {
             post_quantum_kex: Vec::new(),
             post_quantum_host_keys: Vec::new(),
         };
-        let error = preferred.resolved_kex(&legacy).unwrap_err();
+        let error = preferred.resolve_kex_capabilities(&legacy).unwrap_err();
         assert!(error.contains("OpenSSH 9.5p2"), "{error}");
         assert!(error.contains("OpenSSH 9.9"), "{error}");
+    }
+
+    #[test]
+    fn a_modern_client_disabled_by_target_config_is_not_told_to_upgrade() {
+        let mut endpoint: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+            "host": "router", "username": "operator", "port": null
+        }))
+        .unwrap()
+        .validated()
+        .unwrap();
+        endpoint.options.key_exchange = KeyExchangePolicy::PostQuantumOnly;
+        let disabled = SshCapabilities {
+            version: "10.0p2".into(),
+            kex: vec!["curve25519-sha256".into()],
+            host_key_algorithms: vec!["ssh-ed25519".into()],
+            post_quantum_kex: Vec::new(),
+            post_quantum_host_keys: Vec::new(),
+        };
+        let error = endpoint.resolve_kex_capabilities(&disabled).unwrap_err();
+        assert!(error.contains("OpenSSH 10.0p2"), "{error}");
+        assert!(error.contains("KexAlgorithms"), "{error}");
+        assert!(!error.contains("9.9"), "{error}");
+        assert!(!error.contains("Install OpenSSH"), "{error}");
+    }
+
+    #[test]
+    fn key_exchange_resolution_probes_the_destination_and_its_effective_options() {
+        let endpoint: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+            "host": "router",
+            "username": "operator",
+            "port": 2222,
+            "options": {
+                "identityFile": "/keys/id_ed25519",
+                "certificateFile": "/keys/id_ed25519-cert.pub",
+                "jumpHost": "jump@bastion",
+                "keyExchange": "post-quantum"
+            }
+        }))
+        .unwrap()
+        .validated()
+        .unwrap();
+        let probed: std::cell::RefCell<Option<Vec<String>>> = std::cell::RefCell::new(None);
+        let resolved = endpoint
+            .resolved_kex_using(|args| {
+                *probed.borrow_mut() = Some(args.to_vec());
+                Some(post_quantum_capabilities())
+            })
+            .unwrap();
+        assert_eq!(
+            resolved.as_deref(),
+            Some("mlkem768x25519-sha256,curve25519-sha256")
+        );
+        let args = probed
+            .borrow_mut()
+            .take()
+            .expect("the destination must be probed");
+        assert!(args.windows(2).any(|pair| pair == ["-i", "/keys/id_ed25519"]));
+        assert!(args.windows(2).any(|pair| {
+            pair == [
+                "-o",
+                "CertificateFile=\"/keys/id_ed25519-cert.pub\"",
+            ]
+        }));
+        assert!(args.windows(2).any(|pair| pair == ["-J", "jump@bastion"]));
+        assert!(args.windows(2).any(|pair| pair == ["-p", "2222"]));
+        assert!(args.windows(2).any(|pair| pair == ["-o", "User=operator"]));
+        assert_eq!(
+            &args[args.len() - 2..],
+            ["--".to_string(), "router".to_string()]
+        );
+        assert!(
+            !args.iter().any(|arg| arg == "localhost"),
+            "the destination probe must not target localhost: {args:?}"
+        );
+    }
+
+    #[test]
+    fn key_exchange_resolution_never_falls_back_to_the_global_client_list() {
+        let mut endpoint: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+            "host": "router", "username": "operator", "port": null
+        }))
+        .unwrap();
+        endpoint.options.key_exchange = KeyExchangePolicy::PostQuantum;
+        let target_without_pq = SshCapabilities {
+            version: "10.0p2".into(),
+            kex: vec!["curve25519-sha256".into()],
+            host_key_algorithms: Vec::new(),
+            post_quantum_kex: Vec::new(),
+            post_quantum_host_keys: Vec::new(),
+        };
+        let error = endpoint
+            .resolved_kex_using(|_| Some(target_without_pq))
+            .unwrap_err();
+        assert!(error.contains("OpenSSH 10.0p2"), "{error}");
+        assert!(error.contains("KexAlgorithms"), "{error}");
+        assert!(!error.contains("Install OpenSSH 9.9"), "{error}");
+    }
+
+    #[test]
+    fn key_exchange_resolution_distinguishes_probe_failure_from_disabled_config() {
+        let mut endpoint: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+            "host": "router", "username": "operator", "port": null
+        }))
+        .unwrap();
+        endpoint.options.key_exchange = KeyExchangePolicy::PostQuantumOnly;
+        let error = endpoint.resolved_kex_using(|_| None).unwrap_err();
+        assert!(error.contains("Could not determine"), "{error}");
+        assert!(!error.contains("KexAlgorithms"), "{error}");
+        assert!(!error.contains("9.9"), "{error}");
+        assert!(!error.contains("Install"), "{error}");
+    }
+
+    #[test]
+    fn key_exchange_resolution_validates_before_probing() {
+        let endpoint: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+            "host": "not a host",
+            "username": "operator",
+            "port": null,
+            "options": { "keyExchange": "post-quantum" }
+        }))
+        .unwrap();
+        let probed = std::cell::Cell::new(false);
+        let error = endpoint
+            .resolved_kex_using(|_| {
+                probed.set(true);
+                None
+            })
+            .unwrap_err();
+        assert!(!probed.get(), "invalid destination must not be probed");
+        assert!(error.contains("hostname"), "{error}");
+    }
+
+    #[test]
+    fn default_key_exchange_policy_does_not_probe_the_destination() {
+        let endpoint: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+            "host": "router", "username": "operator", "port": null
+        }))
+        .unwrap()
+        .validated()
+        .unwrap();
+        let resolved = endpoint
+            .resolved_kex_using(|_| {
+                panic!("the default policy must leave the destination probe untouched")
+            })
+            .unwrap();
+        assert_eq!(resolved, None);
     }
 
     #[test]

@@ -28,3 +28,5 @@
 - Keyword `.ini` exports preserve embedded quotes and literal backslashes using quoted fields that can be reimported.
 - Folder keyword assignments are saved at their new paths only after a move or rename succeeds.
 - Saved-login tests generate their dummy passwords at runtime. How the app saves passwords is unchanged.
+- **PQ Key Exchange** identifies ML-KEM or SNTRUP separately from server authentication. The tooltip flags legacy algorithms, explains migration advisories and marks user authentication as unverified by this view.
+- SSH and SFTP now apply explicit key-exchange preferences using the destination’s OpenSSH configuration, even when it differs from the device editor’s local hint.
