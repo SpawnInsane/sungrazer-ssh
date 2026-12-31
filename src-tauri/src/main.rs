@@ -129,6 +129,8 @@ fn main() {
             diagnostics::diagnostic_log,
             diagnostics::reveal_diagnostic_log,
             diagnostics::log_ui_error,
+            diagnostics::log_ui_debug,
+            diagnostics::set_debug_logging,
             updates::check_for_update,
             updates::open_release_page,
             updates::open_issue_page,
