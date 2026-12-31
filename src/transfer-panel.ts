@@ -7,7 +7,8 @@ import type {
 import { icon, type Icon } from "./icons";
 import {
   applyProgress, applyResult, enqueue, formatBytes, localBaseName, localJoin, nextQueued,
-  overwriteJob, relativePath, remoteJoin, remoteParent, removeJob, retryJob, setJobConnection, sortEntries,
+  overwriteJob, rangeSelection, relativePath, remoteJoin, remoteParent, removeJob, retryJob,
+  selectionDownloadTargets, setJobConnection, sortEntries,
   startJob, transferPercent, validEntryName, type TransferJob,
 } from "./transfer-queue";
 
@@ -137,6 +138,10 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
   const pathInput = get<HTMLInputElement>("transfer-path");
   const searchInput = get<HTMLInputElement>("transfer-search");
   const searchInfo = get("transfer-search-info");
+  const selectionBar = get("transfer-selection");
+  const selectionCount = get("transfer-selection-count");
+  const downloadSelectedButton = get<HTMLButtonElement>("transfer-download-selected");
+  const clearSelectionButton = get<HTMLButtonElement>("transfer-clear-selection");
   const list = get("transfer-list");
   const queue = get("transfer-queue");
   const editsSection = get("transfer-edits-section");
@@ -186,6 +191,10 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
   let searchToken = 0;
   let activeSearchId: string | null = null;
   let searchTimer: number | null = null;
+  let selectedPaths = new Set<string>();
+  let selectionAnchor: string | null = null;
+  let renderedRows: TransferRowTarget[] = [];
+  const rowElements = new Map<string, HTMLElement>();
   let downloadFolder: string | null = null;
   let jobs: TransferJob[] = [];
   let edits: RemoteEditView[] = [];
@@ -208,6 +217,66 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
 
   function syncPressed(): void {
     openTransferButton?.setAttribute("aria-pressed", String(isVisible));
+  }
+
+  // ---- file selection ---------------------------------------------------
+
+  function renderSelection(): void {
+    const ready = Boolean(connectionId);
+    const count = selectedPaths.size;
+    const show = ready && count > 0;
+    selectionBar.hidden = !show;
+    selectionCount.textContent = show
+      ? (count === 1 ? "1 file selected" : `${count} files selected`)
+      : "";
+    downloadSelectedButton.textContent = `Download selected (${count})`;
+    downloadSelectedButton.setAttribute("aria-label", `Download ${count} selected files`);
+    downloadSelectedButton.disabled = !ready;
+    for (const [path, element] of rowElements) {
+      const selected = selectedPaths.has(path);
+      element.classList.toggle("transfer-row-selected", selected);
+      if (selected) element.setAttribute("aria-selected", "true");
+      else element.removeAttribute("aria-selected");
+    }
+  }
+
+  function clearSelection(): void {
+    if (selectedPaths.size === 0 && selectionAnchor === null) return;
+    selectedPaths = new Set<string>();
+    selectionAnchor = null;
+    renderSelection();
+  }
+
+  function selectFile(row: TransferRowTarget, event: MouseEvent): void {
+    const path = row.path;
+    if (event.altKey || event.ctrlKey || event.metaKey) {
+      if (selectedPaths.has(path)) {
+        selectedPaths.delete(path);
+        if (selectionAnchor === path) selectionAnchor = null;
+      } else {
+        selectedPaths.add(path);
+        selectionAnchor = path;
+      }
+      renderSelection();
+      return;
+    }
+    if (event.shiftKey) {
+      const filePaths = renderedRows
+        .filter((candidate) => candidate.kind !== "directory")
+        .map((candidate) => candidate.path);
+      if (selectionAnchor !== null && filePaths.includes(selectionAnchor) && filePaths.includes(path)) {
+        selectedPaths = new Set(rangeSelection(filePaths, selectionAnchor, path));
+        renderSelection();
+        return;
+      }
+      selectedPaths = new Set([path]);
+      selectionAnchor = path;
+      renderSelection();
+      return;
+    }
+    selectedPaths = new Set([path]);
+    selectionAnchor = path;
+    renderSelection();
   }
 
   // ---- connection lifecycle ---------------------------------------------
@@ -244,6 +313,9 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     home = "";
     currentDir = "";
     entries = [];
+    rowElements.clear();
+    renderedRows = [];
+    clearSelection();
     downloadFolder = null;
     listingBusy = false;
     resetSearch();
@@ -260,6 +332,7 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
 
   async function connectTo(session: ActiveTransferSession): Promise<void> {
     const token = ++connectToken;
+    clearSelection();
     connectionKey = session.key;
     connectingKey = session.key;
     setStatus("Connecting…");
@@ -413,6 +486,7 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     searchHits = [];
     searchBusy = false;
     searchTruncated = false;
+    clearSelection();
     if (clearInput) searchInput.value = "";
   }
 
@@ -421,6 +495,7 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     if (!id) return;
     const query = rawQuery.trim();
     clearSearchTimer();
+    clearSelection();
     if (!query) {
       resetSearch(false);
       renderAll();
@@ -446,6 +521,7 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
         searchBusy = false;
         return;
       }
+      clearSelection();
       searchHits = result.items;
       searchTruncated = result.truncated;
       searchBusy = false;
@@ -468,6 +544,7 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
   function scheduleSearch(): void {
     const value = searchInput.value.trim();
     clearSearchTimer();
+    clearSelection();
     if (!value) {
       resetSearch(false);
       renderAll();
@@ -501,6 +578,7 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
   async function loadDirectory(path: string, token?: number): Promise<boolean> {
     const id = connectionId;
     if (!id) return false;
+    clearSelection();
     resetSearch();
     listingBusy = true;
     renderControls();
@@ -546,27 +624,32 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     return button;
   }
 
+  async function ensureDownloadFolder(): Promise<string | null> {
+    if (downloadFolder) return downloadFolder;
+    try {
+      const folder = await desktop.sftpPickDownloadFolder();
+      if (!folder) return null;
+      downloadFolder = folder;
+      return folder;
+    } catch (error) {
+      setStatus(errorMessage(error));
+      return null;
+    }
+  }
+
   async function downloadEntry(entry: TransferRowTarget): Promise<void> {
     if (!connectionId) return;
     if (!validEntryName(entry.entryName)) {
       setStatus("This file name cannot be saved locally.");
       return;
     }
-    if (!downloadFolder) {
-      try {
-        const folder = await desktop.sftpPickDownloadFolder();
-        if (!folder) return;
-        downloadFolder = folder;
-      } catch (error) {
-        setStatus(errorMessage(error));
-        return;
-      }
-    }
+    const folder = await ensureDownloadFolder();
+    if (!folder) return;
     const job: TransferJob = {
       id: crypto.randomUUID(),
       direction: "download",
       remotePath: entry.path,
-      localPath: localJoin(downloadFolder, entry.entryName),
+      localPath: localJoin(folder, entry.entryName),
       name: entry.entryName,
       size: entry.size,
       transferred: 0,
@@ -576,6 +659,46 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
       resume: false,
     };
     jobs = enqueue(jobs, job);
+    renderQueue();
+    pumpQueue();
+  }
+
+  async function downloadSelected(): Promise<void> {
+    if (!connectionId) return;
+    const rows = renderedRows.filter((row) => row.kind !== "directory" && selectedPaths.has(row.path));
+    if (!rows.length) return;
+    const eligible = rows.filter((row) => validEntryName(row.entryName));
+    if (!eligible.length) {
+      setStatus("These file names cannot be saved locally.");
+      return;
+    }
+    const folder = await ensureDownloadFolder();
+    if (!folder) return;
+    if (!connectionId) return;
+    const targets = selectionDownloadTargets(eligible.map((row) => ({
+      name: row.entryName,
+      relative: row.name.includes("/") ? row.name : undefined,
+      path: row.path,
+      size: row.size,
+    })), folder);
+    for (const target of targets) {
+      const job: TransferJob = {
+        id: crypto.randomUUID(),
+        direction: "download",
+        remotePath: target.remotePath,
+        localPath: target.localPath,
+        name: target.name,
+        size: target.size,
+        transferred: 0,
+        state: "queued",
+        connectionId,
+        overwrite: false,
+        resume: false,
+      };
+      jobs = enqueue(jobs, job);
+    }
+    setStatus(`Queued ${targets.length} download(s).`);
+    clearSelection();
     renderQueue();
     pumpQueue();
   }
@@ -1238,6 +1361,7 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     newFolderButton.disabled = !ready;
     uploadButton.disabled = !ready;
     searchInput.disabled = !ready;
+    renderSelection();
   }
 
   function renderSearchInfo(): void {
@@ -1272,6 +1396,10 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     const element = document.createElement("div");
     element.className = "transfer-row";
     element.setAttribute("role", "listitem");
+    if (!isFolder && selectedPaths.has(row.path)) {
+      element.classList.add("transfer-row-selected");
+      element.setAttribute("aria-selected", "true");
+    }
 
     const name = document.createElement("button");
     name.type = "button";
@@ -1302,10 +1430,18 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     name.append(glyph, label);
     if (isFolder) {
       name.setAttribute("aria-label", `Open folder ${row.name}`);
-      name.addEventListener("click", () => void loadDirectory(row.path));
-      name.addEventListener("dblclick", () => void loadDirectory(row.path));
+      const openFolder = (event: MouseEvent) => {
+        if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) {
+          event.preventDefault();
+          return;
+        }
+        void loadDirectory(row.path);
+      };
+      name.addEventListener("click", openFolder);
+      name.addEventListener("dblclick", openFolder);
     } else {
       name.setAttribute("aria-label", row.name);
+      name.addEventListener("click", (event) => selectFile(row, event));
     }
 
     const size = document.createElement("span");
@@ -1342,6 +1478,8 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
 
   function renderList(): void {
     list.replaceChildren();
+    rowElements.clear();
+    renderedRows = [];
     if (!connectionId) return;
     const searching = searchActive();
     if (searching) {
@@ -1381,9 +1519,13 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
         size: entry.size,
         modified: entry.modified,
       }));
+    renderedRows = rows;
     for (const row of rows) {
-      list.append(renderRow(row));
+      const element = renderRow(row);
+      rowElements.set(row.path, element);
+      list.append(element);
     }
+    renderSelection();
   }
 
   function renderAll(): void {
@@ -1391,6 +1533,7 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     renderControls();
     renderSearchInfo();
     renderList();
+    renderSelection();
     renderQueue();
     renderEdits();
     syncPressed();
@@ -1455,6 +1598,8 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
   });
   newFolderButton.addEventListener("click", newFolder);
   uploadButton.addEventListener("click", () => void uploadFiles());
+  downloadSelectedButton.addEventListener("click", () => void downloadSelected());
+  clearSelectionButton.addEventListener("click", clearSelection);
   pathForm.addEventListener("submit", (event) => {
     event.preventDefault();
     if (!connectionId) return;

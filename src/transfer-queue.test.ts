@@ -11,9 +11,11 @@ import {
   reassignConnection,
   relativePath,
   remoteJoin,
+  rangeSelection,
   remoteParent,
   removeJob,
   retryJob,
+  selectionDownloadTargets,
   setJobConnection,
   sortEntries,
   startJob,
@@ -82,6 +84,84 @@ describe("transfer path helpers", () => {
     expect(localJoin("C:\\Users\\me\\Downloads\\", "report.pdf")).toBe("C:\\Users\\me\\Downloads\\report.pdf");
     expect(localJoin("/home/me/downloads", "report.pdf")).toBe("/home/me/downloads/report.pdf");
     expect(localJoin("", "report.pdf")).toBe("report.pdf");
+  });
+});
+
+describe("file selection helpers", () => {
+  const paths = ["/a/one.cfg", "/a/two.cfg", "/a/three.cfg", "/a/four.cfg"];
+
+  it("selects an inclusive range in either direction", () => {
+    expect(rangeSelection(paths, "/a/one.cfg", "/a/three.cfg"))
+      .toEqual(["/a/one.cfg", "/a/two.cfg", "/a/three.cfg"]);
+    expect(rangeSelection(paths, "/a/four.cfg", "/a/two.cfg"))
+      .toEqual(["/a/two.cfg", "/a/three.cfg", "/a/four.cfg"]);
+    expect(rangeSelection(paths, "/a/two.cfg", "/a/two.cfg")).toEqual(["/a/two.cfg"]);
+  });
+
+  it("falls back to the target when the anchor is missing", () => {
+    expect(rangeSelection(paths, null, "/a/three.cfg")).toEqual(["/a/three.cfg"]);
+    expect(rangeSelection(paths, "/a/missing.cfg", "/a/three.cfg")).toEqual(["/a/three.cfg"]);
+    expect(rangeSelection([], null, "/a/three.cfg")).toEqual(["/a/three.cfg"]);
+  });
+
+  it("keeps distinct names unchanged and preserves remote paths", () => {
+    expect(selectionDownloadTargets([
+      { name: "alpha.cfg", path: "/a/alpha.cfg", size: 10 },
+      { name: "beta.cfg", path: "/a/beta.cfg", size: 20 },
+    ], "C:\\Downloads")).toEqual([
+      { name: "alpha.cfg", remotePath: "/a/alpha.cfg", localPath: "C:\\Downloads\\alpha.cfg", size: 10 },
+      { name: "beta.cfg", remotePath: "/a/beta.cfg", localPath: "C:\\Downloads\\beta.cfg", size: 20 },
+    ]);
+  });
+
+  it("flattens every colliding item with its relative path", () => {
+    const targets = selectionDownloadTargets([
+      { name: "edge-fw-01.cfg", relative: "backups/2026-11-30/edge-fw-01.cfg", path: "/cfg/backups/2026-11-30/edge-fw-01.cfg", size: 5 },
+      { name: "edge-fw-01.cfg", relative: "current/edge-fw-01.cfg", path: "/cfg/current/edge-fw-01.cfg", size: 6 },
+      { name: "readme.txt", relative: "backups/readme.txt", path: "/cfg/backups/readme.txt", size: 7 },
+    ], "/downloads");
+    expect(targets).toEqual([
+      {
+        name: "backups_2026-11-30_edge-fw-01.cfg",
+        remotePath: "/cfg/backups/2026-11-30/edge-fw-01.cfg",
+        localPath: "/downloads/backups_2026-11-30_edge-fw-01.cfg",
+        size: 5,
+      },
+      {
+        name: "current_edge-fw-01.cfg",
+        remotePath: "/cfg/current/edge-fw-01.cfg",
+        localPath: "/downloads/current_edge-fw-01.cfg",
+        size: 6,
+      },
+      { name: "readme.txt", remotePath: "/cfg/backups/readme.txt", localPath: "/downloads/readme.txt", size: 7 },
+    ]);
+  });
+
+  it("suffixes a three-way collision with identical relatives", () => {
+    const targets = selectionDownloadTargets([
+      { name: "config.cfg", relative: "same/config.cfg", path: "/one/same/config.cfg", size: 1 },
+      { name: "config.cfg", relative: "same/config.cfg", path: "/two/same/config.cfg", size: 2 },
+      { name: "config.cfg", relative: "same/config.cfg", path: "/three/same/config.cfg", size: 3 },
+    ], "/tmp");
+    expect(targets.map((target) => target.name)).toEqual([
+      "same_config.cfg",
+      "same_config-2.cfg",
+      "same_config-3.cfg",
+    ]);
+    expect(targets.map((target) => target.remotePath)).toEqual([
+      "/one/same/config.cfg",
+      "/two/same/config.cfg",
+      "/three/same/config.cfg",
+    ]);
+  });
+
+  it("falls back to a numeric suffix when flattened names still collide", () => {
+    const targets = selectionDownloadTargets([
+      { name: "edge.cfg", relative: "a/edge.cfg", path: "/a/edge.cfg", size: 1 },
+      { name: "a_edge.cfg", path: "/a_edge.cfg", size: 2 },
+      { name: "edge.cfg", relative: "b/edge.cfg", path: "/b/edge.cfg", size: 3 },
+    ], "/tmp");
+    expect(targets.map((target) => target.name)).toEqual(["a_edge.cfg", "a_edge-2.cfg", "b_edge.cfg"]);
   });
 });
 

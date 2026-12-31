@@ -13,6 +13,8 @@ describe("File transfer panel markup", () => {
       "open-transfer", "transfer-expand", "transfer-panel", "transfer-close", "transfer-session",
       "transfer-status", "transfer-up", "transfer-refresh", "transfer-new-folder", "transfer-upload",
       "transfer-path-form", "transfer-path", "transfer-search", "transfer-search-info",
+      "transfer-selection", "transfer-selection-count", "transfer-download-selected",
+      "transfer-clear-selection",
       "transfer-list", "transfer-queue",
       "transfer-edits-section", "transfer-edits", "transfer-resizer",
       "transfer-name-dialog", "transfer-name-form", "transfer-name-title", "transfer-name-input",
@@ -55,6 +57,28 @@ describe("File transfer panel markup", () => {
     expect(form).toBeGreaterThan(-1);
     expect(search).toBeGreaterThan(form);
     expect(list).toBeGreaterThan(search);
+  });
+
+  it("marks up the file selection bar between search info and the list header", () => {
+    expect(indexHtml).toMatch(/id="transfer-selection"[^>]*\bhidden\b/);
+    expect(indexHtml).toContain('<div id="transfer-selection" class="transfer-selection" hidden>');
+    const count = indexHtml.match(/<span[^>]*id="transfer-selection-count"[^>]*>/)?.[0] ?? "";
+    expect(count).toContain('role="status"');
+    expect(count).toContain('aria-live="polite"');
+    const download = indexHtml.match(/<button[^>]*id="transfer-download-selected"[^>]*>([^<]*)</);
+    expect(download?.[0]).toContain('type="button"');
+    expect(download?.[0]).toContain('class="button small primary"');
+    expect(download?.[1]).toBe("Download selected");
+    const clear = indexHtml.match(/<button[^>]*id="transfer-clear-selection"[^>]*>([^<]*)</);
+    expect(clear?.[0]).toContain('type="button"');
+    expect(clear?.[0]).toContain('class="button small secondary"');
+    expect(clear?.[1]).toBe("Clear");
+    const searchInfo = indexHtml.indexOf('id="transfer-search-info"');
+    const selection = indexHtml.indexOf('id="transfer-selection"');
+    const header = indexHtml.indexOf('class="transfer-list-header"');
+    expect(searchInfo).toBeGreaterThan(-1);
+    expect(selection).toBeGreaterThan(searchInfo);
+    expect(header).toBeGreaterThan(selection);
   });
 
   it("offers the Tools menu entry", () => {

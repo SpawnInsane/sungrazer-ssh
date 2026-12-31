@@ -86,6 +86,94 @@ export function localJoin(folder: string, name: string): string {
   return `${base}${separator}${name}`;
 }
 
+/**
+ * The inclusive slice of `filePaths` between `anchor` and `target`, in either
+ * direction. A missing anchor (or one not in the list) selects only `target`.
+ */
+export function rangeSelection(filePaths: readonly string[], anchor: string | null, target: string): string[] {
+  const anchorIndex = anchor === null ? -1 : filePaths.indexOf(anchor);
+  if (anchorIndex < 0) return [target];
+  const targetIndex = filePaths.indexOf(target);
+  if (targetIndex < 0) return [target];
+  const start = Math.min(anchorIndex, targetIndex);
+  const end = Math.max(anchorIndex, targetIndex);
+  return filePaths.slice(start, end + 1);
+}
+
+export interface SelectionDownloadItem {
+  name: string;
+  relative?: string;
+  path: string;
+  size: number;
+}
+
+export interface SelectionDownloadTarget {
+  name: string;
+  remotePath: string;
+  localPath: string;
+  size: number;
+}
+
+function splitNameExtension(name: string): { base: string; extension: string } {
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0 || dot === name.length - 1) return { base: name, extension: "" };
+  return { base: name.slice(0, dot), extension: name.slice(dot) };
+}
+
+/**
+ * Local download targets for a multi-file selection. Items that share a base
+ * name are flattened with their relative folder paths so they stay distinct;
+ * any remaining collision gets a stable numeric suffix before the extension.
+ */
+export function selectionDownloadTargets(
+  items: readonly SelectionDownloadItem[],
+  folder: string,
+): SelectionDownloadTarget[] {
+  const nameCounts = new Map<string, number>();
+  for (const item of items) {
+    nameCounts.set(item.name, (nameCounts.get(item.name) ?? 0) + 1);
+  }
+
+  const candidates = items.map((item) => {
+    const colliding = (nameCounts.get(item.name) ?? 0) > 1;
+    if (colliding && item.relative) {
+      return item.relative.replace(/\//g, "_");
+    }
+    return item.name;
+  });
+
+  const used = new Map<string, number>();
+  const names: string[] = [];
+  for (const candidate of candidates) {
+    const seen = used.get(candidate) ?? 0;
+    if (seen === 0) {
+      used.set(candidate, 1);
+      names.push(candidate);
+      continue;
+    }
+    let ordinal = seen + 1;
+    let { base, extension } = splitNameExtension(candidate);
+    let next = `${base}-${ordinal}${extension}`;
+    while (used.has(next)) {
+      ordinal += 1;
+      next = `${base}-${ordinal}${extension}`;
+    }
+    used.set(candidate, ordinal);
+    used.set(next, 1);
+    names.push(next);
+  }
+
+  return items.map((item, index) => {
+    const name = names[index] ?? item.name;
+    return {
+      name,
+      remotePath: item.path,
+      localPath: localJoin(folder, name),
+      size: item.size,
+    };
+  });
+}
+
 /** True when a name is a single safe file or folder component. */
 export function validEntryName(name: string): boolean {
   if (!name || name !== name.trim()) return false;
