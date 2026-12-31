@@ -389,7 +389,7 @@ the transfer trust boundary.
   it against the update key built into the app, and run only after you confirm;
   a signature mismatch aborts execution.
 
-Read the full [security model](https://docs.sungrazer.dev/security) and [SECURITY.md](SECURITY.md).
+Read the full [security model](https://docs.sungrazer.dev/security) and [SECURITY.md](SECURITY.md). For algorithm details, the optional `SUNGRAZER_SSH_POLICY=require-mlkem` launch policy, the opt-in build-time ML-DSA-65 update bridge, OS support, and migration steps, see [Cryptographic inventory and migration](https://docs.sungrazer.dev/crypto-transition).
 
 ## Sync and backups
 

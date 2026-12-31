@@ -1,8 +1,12 @@
 # Updater signing transition: Minisign/Ed25519 to ML-DSA
 
-**Status:** Design note for review. It proposes a transition only and does not
-change production keys, repository secrets, signing commands, release
-workflows, or the updater configured in the current build.
+**Status: historical design, not the deployed protocol.** The opt-in bridge now
+uses the [signer contract](../.github/scripts/update-manifest-bridge.md) and
+[Rust verifier](../src-tauri/src/update_bridge.rs), not the proposed wire
+format below. See the [operator guide](../docs-site/content/crypto-transition.md)
+for build settings and rollout gates. Production release automation still
+publishes the legacy manifest only. Do not distribute a bridge build until
+both manifests are produced and verified for every supported update channel.
 
 The target is ML-DSA-65 as specified by [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final),
 with an application-owned update statement alongside the existing Tauri

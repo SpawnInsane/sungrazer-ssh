@@ -2,7 +2,7 @@ use crate::{
     askpass::{Askpass, HostKeyConfirmation},
     cipher::{CipherInfo, parse_debug_cipher},
     logging::{LogSettings, LogWriter},
-    post_quantum::SshCapabilities,
+    post_quantum::{SshCapabilities, SshPolicy},
     telnet::TelnetCodec,
     vault::Vault,
 };
@@ -425,13 +425,22 @@ impl Endpoint {
         &self,
         probe: impl FnOnce(&[String]) -> Option<SshCapabilities>,
     ) -> Result<Option<String>, String> {
-        if self.options.key_exchange == KeyExchangePolicy::Default {
+        let policy = SshPolicy::from_env()?;
+        self.resolved_kex_using_with_policy(policy, probe)
+    }
+
+    fn resolved_kex_using_with_policy(
+        &self,
+        policy: SshPolicy,
+        probe: impl FnOnce(&[String]) -> Option<SshCapabilities>,
+    ) -> Result<Option<String>, String> {
+        if policy == SshPolicy::Default && self.options.key_exchange == KeyExchangePolicy::Default {
             return Ok(None);
         }
         let validated = self.clone().validated()?;
         let target = probe(&validated.target_probe_arguments())
             .ok_or_else(Self::key_exchange_probe_failed)?;
-        validated.resolve_kex_capabilities(&target)
+        validated.resolve_kex_capabilities_with_policy(&target, policy)
     }
 
     /// Resolve a policy against the effective algorithm lists for one target.
@@ -439,6 +448,21 @@ impl Endpoint {
         &self,
         capabilities: &SshCapabilities,
     ) -> Result<Option<String>, String> {
+        let policy = SshPolicy::from_env()?;
+        self.resolve_kex_capabilities_with_policy(capabilities, policy)
+    }
+
+    fn resolve_kex_capabilities_with_policy(
+        &self,
+        capabilities: &SshCapabilities,
+        policy: SshPolicy,
+    ) -> Result<Option<String>, String> {
+        if policy == SshPolicy::RequireMlKem {
+            return capabilities
+                .mlkem_hybrid_only()
+                .map(Some)
+                .ok_or_else(|| Self::required_mlkem_unavailable(capabilities));
+        }
         match self.options.key_exchange {
             KeyExchangePolicy::Default => Ok(None),
             KeyExchangePolicy::PostQuantum => capabilities
@@ -501,6 +525,22 @@ impl Endpoint {
         }
         format!(
             "{client} offers no post-quantum key exchange. Install OpenSSH 9.9 or newer for ML-KEM-768, or set this device's key exchange to the OpenSSH default."
+        )
+    }
+
+    fn required_mlkem_unavailable(capabilities: &SshCapabilities) -> String {
+        let client = if capabilities.version.is_empty() {
+            "the OpenSSH client".to_owned()
+        } else {
+            format!("OpenSSH {}", capabilities.version)
+        };
+        if client_supports_mlkem(&capabilities.version) {
+            return format!(
+                "SUNGRAZER_SSH_POLICY=require-mlkem requires an ML-KEM hybrid key exchange for this destination, but {client}'s effective KexAlgorithms configuration offers no registered ML-KEM hybrid. Allow one in ssh_config."
+            );
+        }
+        format!(
+            "SUNGRAZER_SSH_POLICY=require-mlkem requires an ML-KEM hybrid key exchange, but {client} offers none. Install OpenSSH 9.9 or newer with a registered ML-KEM hybrid."
         )
     }
 
@@ -629,6 +669,14 @@ impl Endpoint {
         } else {
             args.push("-o".into());
             args.push("StrictHostKeyChecking=ask".into());
+            if kex.is_some() {
+                // An explicit key-exchange pin must negotiate fresh so an
+                // existing multiplexed master connection cannot bypass it.
+                args.push("-o".into());
+                args.push("ControlMaster=no".into());
+                args.push("-o".into());
+                args.push("ControlPath=none".into());
+            }
         }
         if legacy_host_keys {
             args.push("-o".into());
@@ -3845,6 +3893,238 @@ mod tests {
             .position(|arg| arg == "KexAlgorithms=mlkem768x25519-sha256")
             .expect("the override is on the command line");
         assert_eq!(pinned[position - 1], "-o");
+    }
+
+    fn mixed_post_quantum_capabilities() -> SshCapabilities {
+        SshCapabilities {
+            version: "10.0p2".into(),
+            kex: vec![
+                "sntrup761x25519-sha512".into(),
+                "mlkem1024nistp384-sha384".into(),
+                "curve25519-sha256".into(),
+                "mlkem768x25519-sha256".into(),
+                "mlkem768x25519-sha256@openssh.com".into(),
+                "something-mlkem-ish".into(),
+            ],
+            host_key_algorithms: vec!["ssh-ed25519".into()],
+            post_quantum_kex: vec![
+                "sntrup761x25519-sha512".into(),
+                "mlkem1024nistp384-sha384".into(),
+                "mlkem768x25519-sha256".into(),
+                "mlkem768x25519-sha256@openssh.com".into(),
+            ],
+            post_quantum_host_keys: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn enterprise_policy_requires_exact_mlkem_for_every_device_key_exchange_policy() {
+        let capabilities = mixed_post_quantum_capabilities();
+        for device_policy in [
+            KeyExchangePolicy::Default,
+            KeyExchangePolicy::PostQuantum,
+            KeyExchangePolicy::PostQuantumOnly,
+        ] {
+            let mut endpoint: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+                "host": "router", "username": "operator", "port": null
+            }))
+            .unwrap();
+            endpoint.options.key_exchange = device_policy;
+            assert_eq!(
+                endpoint
+                    .resolve_kex_capabilities_with_policy(
+                        &capabilities,
+                        SshPolicy::RequireMlKem
+                    )
+                    .unwrap()
+                    .as_deref(),
+                Some(
+                    "mlkem1024nistp384-sha384,mlkem768x25519-sha256,mlkem768x25519-sha256@openssh.com"
+                ),
+                "{device_policy:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn enterprise_policy_respects_a_narrower_effective_key_exchange_list() {
+        let endpoint: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+            "host": "router", "username": "operator", "port": null,
+            "options": { "keyExchange": "post-quantum-only" }
+        }))
+        .unwrap();
+        let narrow = SshCapabilities {
+            version: "10.0p2".into(),
+            kex: vec![
+                "sntrup761x25519-sha512".into(),
+                "mlkem1024nistp384-sha384".into(),
+            ],
+            post_quantum_kex: vec![
+                "sntrup761x25519-sha512".into(),
+                "mlkem1024nistp384-sha384".into(),
+            ],
+            ..SshCapabilities::default()
+        };
+        assert_eq!(
+            endpoint
+                .resolve_kex_capabilities_with_policy(&narrow, SshPolicy::RequireMlKem)
+                .unwrap()
+                .as_deref(),
+            Some("mlkem1024nistp384-sha384")
+        );
+    }
+
+    #[test]
+    fn enterprise_policy_fails_closed_without_a_registered_mlkem_hybrid() {
+        let endpoint: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+            "host": "router", "username": "operator", "port": null
+        }))
+        .unwrap();
+        let no_mlkem = SshCapabilities {
+            version: "10.0p2".into(),
+            kex: vec![
+                "sntrup761x25519-sha512".into(),
+                "curve25519-sha256".into(),
+                "mlkem768x25519-sha256-extra".into(),
+            ],
+            post_quantum_kex: vec!["sntrup761x25519-sha512".into()],
+            ..SshCapabilities::default()
+        };
+        let error = endpoint
+            .resolve_kex_capabilities_with_policy(&no_mlkem, SshPolicy::RequireMlKem)
+            .unwrap_err();
+        assert!(error.contains("SUNGRAZER_SSH_POLICY=require-mlkem"), "{error}");
+        assert!(error.contains("ML-KEM"), "{error}");
+        assert!(error.contains("KexAlgorithms"), "{error}");
+        assert!(error.contains("OpenSSH 10.0p2"), "{error}");
+        assert!(!error.contains("9.9"), "{error}");
+
+        let legacy = SshCapabilities {
+            version: "9.5p2".into(),
+            kex: vec!["curve25519-sha256".into()],
+            ..SshCapabilities::default()
+        };
+        let error = endpoint
+            .resolve_kex_capabilities_with_policy(&legacy, SshPolicy::RequireMlKem)
+            .unwrap_err();
+        assert!(error.contains("OpenSSH 9.5p2"), "{error}");
+        assert!(error.contains("OpenSSH 9.9"), "{error}");
+    }
+
+    #[test]
+    fn enterprise_policy_probes_even_default_devices_for_ssh_and_sftp_commands() {
+        let endpoint: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+            "host": "router", "username": "operator", "port": null
+        }))
+        .unwrap()
+        .validated()
+        .unwrap();
+        let probed = std::cell::Cell::new(false);
+        let kex = endpoint
+            .resolved_kex_using_with_policy(SshPolicy::RequireMlKem, |_| {
+                probed.set(true);
+                Some(mixed_post_quantum_capabilities())
+            })
+            .unwrap();
+        assert!(probed.get(), "the default device policy must still probe");
+        let expected =
+            "KexAlgorithms=mlkem1024nistp384-sha384,mlkem768x25519-sha256,mlkem768x25519-sha256@openssh.com";
+        assert_eq!(
+            kex.as_deref(),
+            Some(
+                "mlkem1024nistp384-sha384,mlkem768x25519-sha256,mlkem768x25519-sha256@openssh.com"
+            )
+        );
+
+        let ssh = endpoint
+            .command_with_vault(SessionKind::Ssh, false, false, kex.as_deref())
+            .get_argv()
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        let sftp = endpoint
+            .command_with_vault(SessionKind::Sftp, false, false, kex.as_deref())
+            .get_argv()
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        let transfer = endpoint.transfer_command(false, false, kex.as_deref());
+        let transfer = std::iter::once(transfer.get_program().to_string_lossy().into_owned())
+            .chain(
+                transfer
+                    .get_args()
+                    .map(|arg| arg.to_string_lossy().into_owned()),
+            )
+            .collect::<Vec<_>>();
+        for argv in [&ssh, &sftp, &transfer] {
+            assert!(argv.iter().any(|arg| arg == expected), "{argv:?}");
+            assert!(
+                !argv
+                    .iter()
+                    .any(|arg| arg.contains("sntrup") || arg.contains("curve25519")),
+                "{argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_key_exchange_bypasses_control_master_for_non_vault_ssh_and_sftp() {
+        let endpoint: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+            "host": "router", "username": "operator", "port": null
+        }))
+        .unwrap()
+        .validated()
+        .unwrap();
+        let session = |kind: SessionKind, kex: Option<&str>| {
+            endpoint
+                .command_with_vault(kind, false, false, kex)
+                .get_argv()
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let transfer = |kex: Option<&str>| {
+            let command = endpoint.transfer_command(false, false, kex);
+            std::iter::once(command.get_program().to_string_lossy().into_owned())
+                .chain(
+                    command
+                        .get_args()
+                        .map(|arg| arg.to_string_lossy().into_owned()),
+                )
+                .collect::<Vec<_>>()
+        };
+
+        let explicit = Some("mlkem768x25519-sha256");
+        for argv in [
+            session(SessionKind::Ssh, explicit),
+            session(SessionKind::Sftp, explicit),
+            transfer(explicit),
+        ] {
+            assert!(
+                argv.windows(2)
+                    .any(|pair| pair == ["-o", "ControlMaster=no"]),
+                "{argv:?}"
+            );
+            assert!(
+                argv.windows(2).any(|pair| pair == ["-o", "ControlPath=none"]),
+                "{argv:?}"
+            );
+        }
+
+        for argv in [
+            session(SessionKind::Ssh, None),
+            session(SessionKind::Sftp, None),
+            transfer(None),
+        ] {
+            assert!(
+                !argv.iter().any(|arg| arg == "ControlMaster=no"),
+                "the default non-vault connection must keep its defaults: {argv:?}"
+            );
+            assert!(
+                !argv.iter().any(|arg| arg == "ControlPath=none"),
+                "the default non-vault connection must keep its defaults: {argv:?}"
+            );
+        }
     }
 
     fn session_test_endpoint(credential_id: Option<Uuid>) -> Endpoint {
