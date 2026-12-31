@@ -310,6 +310,8 @@ export interface SshOptions {
   certificateFile: string;
   jumpHost: string;
   keyExchange?: KeyExchangePolicy;
+  /** How a device chooses its host signature (server authentication) algorithms. */
+  hostKeyPolicy?: KeyExchangePolicy;
   keepAlive: number | null;
   socksPort: number | null;
   compression: boolean;

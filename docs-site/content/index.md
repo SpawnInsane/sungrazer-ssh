@@ -5,7 +5,7 @@ order: 0
 section: Overview
 ---
 
-**Sungrazer SSH** is a desktop workspace for routers, switches, firewalls, and other hosts. It keeps a whole network reachable from one window: a device library organised in folders, SSH, SFTP, Telnet, raw TCP and serial consoles, many sessions at once in tabs, columns or rows, broadcast commands, logon automation, and a live security badge that names how each session is protected.
+**Sungrazer SSH** is a desktop workspace for routers, switches, firewalls, and other hosts. It keeps a whole network reachable from one window: a device library organised in folders, SSH, SFTP, Telnet, raw TCP and serial consoles, many sessions at once in tabs, columns or rows, broadcast commands, logon automation, a live security badge that displays OpenSSH debug telemetry, and a passive **Tools → Cryptographic readiness** dashboard of this run's displayed key exchange and server authentication.
 
 It is built with [Tauri 2](https://v2.tauri.app/), a Rust backend, and an [xterm.js](https://xtermjs.org/) terminal front end. SSH and SFTP use the system OpenSSH client; Telnet, raw TCP, and serial are implemented in the backend. The project is free software under the [Mozilla Public License 2.0](https://github.com/SpawnInsane/sungrazer-ssh/blob/main/LICENSE.md). [TRADEMARK.md](https://github.com/SpawnInsane/sungrazer-ssh/blob/main/TRADEMARK.md) for the name and logo.
 
@@ -26,7 +26,7 @@ It is built with [Tauri 2](https://v2.tauri.app/), a Rust backend, and an [xterm
   </a>
   <a class="doc-card" href="security">
     <strong>Security model</strong>
-    <span>Credential vault, export encryption, host keys, post-quantum key exchange, signed updates.</span>
+    <span>Credential vault, export encryption, host keys, ML-DSA host signatures, post-quantum key exchange, Cryptographic readiness dashboard, signed updates.</span>
   </a>
   <a class="doc-card" href="agent">
     <strong>AI agent</strong>
@@ -55,7 +55,7 @@ It is built with [Tauri 2](https://v2.tauri.app/), a Rust backend, and an [xterm
 | Platforms | Windows x64, macOS universal, Linux x64 |
 | Transports | SSH, SFTP, Telnet, raw TCP, serial consoles, local shells |
 | File transfer | Browse remote folders, queue uploads and downloads with progress, resume and retry, and edit remote files with a diff and checksum-verified save-back from the File transfer pane |
-| Encryption | Whatever your OpenSSH client negotiates; post-quantum hybrids (ML-KEM such as `mlkem768x25519-sha256`, or sntrup761 `sntrup761x25519-sha512`) can be preferred or required per device |
+| Encryption | Whatever your OpenSSH client negotiates; post-quantum hybrids (ML-KEM such as `mlkem768x25519-sha256`, or sntrup761 `sntrup761x25519-sha512`) and composite ML-DSA host signatures (`ssh-mldsa44-ed25519`, `ssh-mldsa87-p384`, and certificate forms) can be preferred or required per device |
 | Credentials | Operating system credential store via `SSH_ASKPASS` (Keychain, Credential Manager, Secret Service) |
 | Backups | JSON, redacted by default; optional passphrase-encrypted saved logins and AI agent settings |
 | Sync | End-to-end encrypted devices, saved logins, workspace settings, and optionally AI agent settings via cloud folder, WebDAV, or Sungrazer Sync |

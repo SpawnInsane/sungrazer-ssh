@@ -86,6 +86,44 @@ impl SshCapabilities {
         }
         Some(list.join(","))
     }
+
+    /// Only the destination's effective composite ML-DSA host key algorithms,
+    /// in its own order. Standalone ML-DSA, unknown names, and names outside
+    /// the effective `hostkeyalgorithms` list are excluded.
+    pub fn post_quantum_host_key_only(&self) -> Option<String> {
+        let mut list: Vec<String> = Vec::new();
+        for name in &self.host_key_algorithms {
+            if is_composite_mldsa_host_key(name) {
+                push_unique(&mut list, name);
+            }
+        }
+        if list.is_empty() {
+            None
+        } else {
+            Some(list.join(","))
+        }
+    }
+
+    /// The effective composite ML-DSA host key algorithms first, then every
+    /// host key algorithm from the destination's `ssh -G` list as fallback.
+    /// When the destination offers no composite ML-DSA algorithm, the whole
+    /// effective list is kept as the fallback instead of failing or using a
+    /// cached list for another host.
+    pub fn preferred_host_keys(&self) -> Option<String> {
+        if self.host_key_algorithms.is_empty() {
+            return None;
+        }
+        let mut list: Vec<String> = Vec::new();
+        for name in &self.host_key_algorithms {
+            if is_composite_mldsa_host_key(name) {
+                push_unique(&mut list, name);
+            }
+        }
+        for name in &self.host_key_algorithms {
+            push_unique(&mut list, name);
+        }
+        Some(list.join(","))
+    }
 }
 
 static CAPABILITIES: OnceLock<SshCapabilities> = OnceLock::new();
@@ -391,6 +429,19 @@ pub fn is_post_quantum_host_key(name: &str) -> bool {
     matches!(algorithm_family(name), Some("ML-DSA"))
 }
 
+/// Exact OpenSSH composite ML-DSA host signatures eligible for the strict
+/// host-key policy. Standalone ML-DSA names and other experimental or
+/// unsupported combinations are deliberately excluded.
+pub fn is_composite_mldsa_host_key(name: &str) -> bool {
+    matches!(
+        name,
+        "ssh-mldsa44-ed25519"
+            | "ssh-mldsa44-ed25519-cert-v01@openssh.com"
+            | "ssh-mldsa87-p384"
+            | "ssh-mldsa87-p384-cert-v01@openssh.com"
+    ) && matches!(algorithm_family(name), Some("ML-DSA"))
+}
+
 #[tauri::command]
 pub async fn ssh_capabilities() -> SshCapabilities {
     tauri::async_runtime::spawn_blocking(|| capabilities().clone())
@@ -574,6 +625,125 @@ hostkeyalgorithms ssh-ed25519,rsa-sha2-512
         assert!(!is_post_quantum_host_key("not-ssh-mldsa44"));
         assert!(!is_post_quantum_host_key("ML-DSA"));
         assert!(!is_post_quantum_host_key(""));
+        assert!(is_post_quantum_host_key(
+            "ssh-mldsa44-ed25519-cert-v01@openssh.com"
+        ));
+        assert!(!is_post_quantum_host_key(
+            "ssh-mldsa65-ed25519-cert-v01@openssh.com"
+        ));
+        assert!(!is_post_quantum_host_key(
+            "ssh-mldsa87-ed25519-cert-v01@openssh.com"
+        ));
+        assert!(is_post_quantum_host_key("ssh-mldsa87-p384"));
+        assert!(is_post_quantum_host_key(
+            "ssh-mldsa87-p384-cert-v01@openssh.com"
+        ));
+        assert!(!is_post_quantum_host_key(
+            "ssh-mldsa44-ed25519-cert-v01@openssh.com-extra"
+        ));
+        for unsupported in [
+            "ssh-mldsa44-p384",
+            "ssh-mldsa65-p384",
+            "ssh-mldsa87-p384-extra",
+            "ssh-mldsa87-ed448",
+        ] {
+            assert!(
+                !is_post_quantum_host_key(unsupported),
+                "{unsupported} must stay unknown"
+            );
+        }
+    }
+
+    #[test]
+    fn only_actual_openssh_composite_signatures_qualify_for_strict_host_policy() {
+        for name in [
+            "ssh-mldsa44-ed25519",
+            "ssh-mldsa44-ed25519-cert-v01@openssh.com",
+            "ssh-mldsa87-p384",
+            "ssh-mldsa87-p384-cert-v01@openssh.com",
+        ] {
+            assert!(is_composite_mldsa_host_key(name), "{name}");
+        }
+        for name in [
+            "ssh-mldsa44",
+            "ssh-mldsa44-cert-v01@openssh.com",
+            "ssh-mldsa65",
+            "ssh-mldsa65-ed25519",
+            "ssh-mldsa87",
+            "ssh-mldsa87-ed25519",
+            "ssh-mldsa87-ed25519-cert-v01@openssh.com",
+            "ssh-mldsa44-ed25519@openssh.com",
+            "ssh-mldsa44-p384",
+            "ssh-mldsa65-p384",
+            "ssh-mldsa87-p384@openssh.com",
+            "ssh-mldsa44-ed25519-extra",
+            "ssh-ed25519",
+            "",
+        ] {
+            assert!(
+                !is_composite_mldsa_host_key(name),
+                "{name} must not qualify as a composite host signature"
+            );
+        }
+    }
+
+    #[test]
+    fn host_key_policies_use_only_the_effective_list_and_keep_preferred_fallback() {
+        let capabilities = SshCapabilities {
+            version: "10.6p1".into(),
+            kex: config_list(MODERN, "kexalgorithms"),
+            host_key_algorithms: vec![
+                "ssh-ed25519-cert-v01@openssh.com".into(),
+                "ssh-ed25519".into(),
+                "ssh-mldsa44-ed25519-cert-v01@openssh.com".into(),
+                "ssh-mldsa44-ed25519".into(),
+                "ssh-mldsa65-ed25519".into(),
+                "ssh-mldsa87-p384".into(),
+                "ssh-mldsa87-p384-cert-v01@openssh.com".into(),
+                "ssh-mldsa44-ed25519-extra".into(),
+                "ssh-mldsa44-p384".into(),
+                "rsa-sha2-512".into(),
+            ],
+            post_quantum_kex: vec!["mlkem768x25519-sha256".into()],
+            post_quantum_host_keys: vec![
+                "ssh-mldsa44-ed25519-cert-v01@openssh.com".into(),
+                "ssh-mldsa44-ed25519".into(),
+                "ssh-mldsa87-p384".into(),
+                "ssh-mldsa87-p384-cert-v01@openssh.com".into(),
+                "ssh-mldsa44".into(),
+            ],
+        };
+        assert_eq!(
+            capabilities.post_quantum_host_key_only().as_deref(),
+            Some(
+                "ssh-mldsa44-ed25519-cert-v01@openssh.com,ssh-mldsa44-ed25519,ssh-mldsa87-p384,ssh-mldsa87-p384-cert-v01@openssh.com"
+            )
+        );
+        assert_eq!(
+            capabilities.preferred_host_keys().as_deref(),
+            Some(
+                "ssh-mldsa44-ed25519-cert-v01@openssh.com,ssh-mldsa44-ed25519,ssh-mldsa87-p384,ssh-mldsa87-p384-cert-v01@openssh.com,ssh-ed25519-cert-v01@openssh.com,ssh-ed25519,ssh-mldsa65-ed25519,ssh-mldsa44-ed25519-extra,ssh-mldsa44-p384,rsa-sha2-512"
+            )
+        );
+
+        let classical = SshCapabilities {
+            host_key_algorithms: vec!["ssh-ed25519".into(), "rsa-sha2-512".into()],
+            post_quantum_host_keys: vec!["ssh-mldsa44-ed25519".into()],
+            ..SshCapabilities::default()
+        };
+        assert_eq!(classical.post_quantum_host_key_only(), None);
+        assert_eq!(
+            classical.preferred_host_keys().as_deref(),
+            Some("ssh-ed25519,rsa-sha2-512")
+        );
+
+        let cached_only = SshCapabilities {
+            host_key_algorithms: Vec::new(),
+            post_quantum_host_keys: vec!["ssh-mldsa44-ed25519".into()],
+            ..SshCapabilities::default()
+        };
+        assert_eq!(cached_only.post_quantum_host_key_only(), None);
+        assert_eq!(cached_only.preferred_host_keys(), None);
     }
 
     #[test]
