@@ -216,7 +216,15 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; TAG_LEN] {
     output
 }
 
+/// Domain separation for the MAC input. Credential blocks keep the legacy
+/// `sungrazer-credentials-v1` prefix so backups made before the agent block
+/// was added still authenticate; agent blocks use their own prefix so a block
+/// of one kind can never be replayed as the other.
+const CREDENTIALS_MAC_DOMAIN: &[u8] = b"sungrazer-credentials-v1\0";
+const AGENT_MAC_DOMAIN: &[u8] = b"sungrazer-agent-backup-v1\0";
+
 fn mac_input(
+    domain: &[u8],
     salt: &[u8],
     iv: &[u8],
     export_id: &str,
@@ -224,8 +232,9 @@ fn mac_input(
     ciphertext: &[u8],
 ) -> Vec<u8> {
     let mut input = Vec::with_capacity(
-        salt.len() + iv.len() + export_id.len() + 4 + ciphertext.len(),
+        domain.len() + salt.len() + iv.len() + export_id.len() + 4 + ciphertext.len(),
     );
+    input.extend_from_slice(domain);
     input.extend_from_slice(salt);
     input.extend_from_slice(iv);
     input.extend_from_slice(export_id.as_bytes());
@@ -256,6 +265,7 @@ struct SealedBlock {
 /// covers the salt, IV, export id, count and ciphertext so a block cannot be
 /// modified; the block format and version are checked in the header.
 fn seal_block(
+    domain: &[u8],
     plaintext: &[u8],
     count: u32,
     export_id: Uuid,
@@ -276,7 +286,7 @@ fn seal_block(
     let export_id = export_id.to_string();
     let tag = hmac_sha256(
         mac_key,
-        &mac_input(&salt, &iv, &export_id, count, &ciphertext),
+        &mac_input(domain, &salt, &iv, &export_id, count, &ciphertext),
     );
     Ok(SealedBlock {
         salt,
@@ -308,6 +318,7 @@ struct BlockFields<'a> {
 fn open_block(
     block: BlockFields<'_>,
     label: &str,
+    domain: &[u8],
     expected_format: &str,
     max_count: usize,
     passphrase: &str,
@@ -355,7 +366,7 @@ fn open_block(
     let (key, mac_key) = derived.split_at(32);
     let expected = hmac_sha256(
         mac_key,
-        &mac_input(&salt, &iv, block.export_id, block.count, &data),
+        &mac_input(domain, &salt, &iv, block.export_id, block.count, &data),
     );
     if !constant_time_eq(&expected, &tag) {
         crate::diagnostics::debug(
@@ -407,8 +418,14 @@ pub(crate) fn encrypt_credentials(
         .map_err(|err| format!("Could not protect the saved logins: {err}"))?;
     let count =
         u32::try_from(entries.len()).map_err(|_| "Too many saved logins to export.".to_string())?;
-    let sealed = seal_block(&plaintext, count, export_id, passphrase)
-        .map_err(|_| "Could not protect the saved logins.".to_string())?;
+    let sealed = seal_block(
+        CREDENTIALS_MAC_DOMAIN,
+        &plaintext,
+        count,
+        export_id,
+        passphrase,
+    )
+    .map_err(|_| "Could not protect the saved logins.".to_string())?;
     // Counts and algorithm names only; never the passphrase or plaintext.
     crate::diagnostics::debug(
         "backup",
@@ -453,6 +470,7 @@ pub(crate) fn decrypt_credentials(
             count: encrypted.count,
         },
         "credential",
+        CREDENTIALS_MAC_DOMAIN,
         FORMAT,
         MAX_CREDENTIALS,
         passphrase,
@@ -485,7 +503,10 @@ pub(crate) fn decrypt_credentials(
     }
     crate::diagnostics::debug(
         "backup",
-        format!("credential decrypt: {} login(s) recovered", credentials.len()),
+        format!(
+            "credential decrypt: {} login(s) recovered",
+            credentials.len()
+        ),
     );
     Ok(credentials)
 }
@@ -500,7 +521,7 @@ pub(crate) fn encrypt_agent(
     serde_json::to_writer(&mut *plaintext, data)
         .map_err(|err| format!("Could not protect the AI agent settings: {err}"))?;
     let count = data.providers.len().min(MAX_AGENT_PROFILES) as u32;
-    let sealed = seal_block(&plaintext, count, export_id, passphrase)
+    let sealed = seal_block(AGENT_MAC_DOMAIN, &plaintext, count, export_id, passphrase)
         .map_err(|_| "Could not protect the AI agent settings.".to_string())?;
     Ok(EncryptedAgent {
         format: FORMAT_AGENT.into(),
@@ -538,6 +559,7 @@ pub(crate) fn decrypt_agent(
             count: encrypted.count,
         },
         "agent",
+        AGENT_MAC_DOMAIN,
         FORMAT_AGENT,
         MAX_AGENT_PROFILES,
         passphrase,
@@ -1610,7 +1632,7 @@ mod tests {
 
         // A payload that is not even a JSON document is reported as damaged too.
         let export_id = Uuid::new_v4();
-        let sealed = seal_block(b"not json", 0, export_id, "correct horse")
+        let sealed = seal_block(AGENT_MAC_DOMAIN, b"not json", 0, export_id, "correct horse")
             .unwrap_or_else(|_| panic!("expected the test payload to seal"));
         let garbage = EncryptedAgent {
             format: FORMAT_AGENT.into(),
@@ -1744,6 +1766,7 @@ mod tests {
         let derived = derive_keys("correct horse", &salt);
         let (_, mac_key) = derived.split_at(32);
         let mut input = Vec::new();
+        input.extend_from_slice(b"sungrazer-credentials-v1\0");
         input.extend_from_slice(&salt);
         input.extend_from_slice(&iv);
         input.extend_from_slice(encrypted.export_id.as_bytes());
@@ -1752,6 +1775,106 @@ mod tests {
         assert!(
             constant_time_eq(&hmac_sha256(mac_key, &input), &tag),
             "existing version-2 credentials blocks must keep authenticating"
+        );
+
+        // Agent blocks are domain-separated and must not reuse the credentials prefix.
+        assert_ne!(CREDENTIALS_MAC_DOMAIN, AGENT_MAC_DOMAIN);
+        let data = agent_data(vec![agent_provider("Primary provider")]);
+        let encrypted_agent = encrypt_agent(&data, "correct horse", Uuid::new_v4()).unwrap();
+        let agent_salt = hex_decode(&encrypted_agent.salt).unwrap();
+        let agent_iv = hex_decode(&encrypted_agent.iv).unwrap();
+        let agent_data = hex_decode(&encrypted_agent.data).unwrap();
+        let agent_tag = hex_decode(&encrypted_agent.tag).unwrap();
+        let agent_derived = derive_keys("correct horse", &agent_salt);
+        let (_, agent_mac_key) = agent_derived.split_at(32);
+        let agent_input = mac_input(
+            AGENT_MAC_DOMAIN,
+            &agent_salt,
+            &agent_iv,
+            &encrypted_agent.export_id,
+            encrypted_agent.count,
+            &agent_data,
+        );
+        assert!(constant_time_eq(
+            &hmac_sha256(agent_mac_key, &agent_input),
+            &agent_tag
+        ));
+        let credentials_domain_input = mac_input(
+            CREDENTIALS_MAC_DOMAIN,
+            &agent_salt,
+            &agent_iv,
+            &encrypted_agent.export_id,
+            encrypted_agent.count,
+            &agent_data,
+        );
+        assert!(!constant_time_eq(
+            &hmac_sha256(agent_mac_key, &credentials_domain_input),
+            &agent_tag
+        ));
+    }
+
+    #[test]
+    fn a_legacy_credentials_block_with_the_v1_prefix_still_decrypts() {
+        let passphrase = "correct horse";
+        let salt = [0x11u8; SALT_LEN];
+        let iv = [0x22u8; IV_LEN];
+        let export_id = Uuid::from_bytes([0x33; 16]);
+        let plaintext = br#"[{"key":"backup:login:1","name":"Router","username":"admin","scope":"shared","password":"secret"}]"#;
+        let derived = derive_keys(passphrase, &salt);
+        let (key, mac_key) = derived.split_at(32);
+        let mut padded = Zeroizing::new(vec![0u8; plaintext.len() + 16]);
+        let ciphertext = cbc::Encryptor::<Aes256>::new_from_slices(key, &iv)
+            .unwrap()
+            .encrypt_padded_b2b::<Pkcs7>(plaintext, &mut padded[..])
+            .unwrap()
+            .to_vec();
+        let legacy_tag = hmac_sha256(
+            mac_key,
+            &mac_input(
+                b"sungrazer-credentials-v1\0",
+                &salt,
+                &iv,
+                &export_id.to_string(),
+                1,
+                &ciphertext,
+            ),
+        );
+        let legacy = EncryptedCredentials {
+            format: FORMAT.into(),
+            version: FORMAT_VERSION,
+            kdf: KDF.into(),
+            rounds: BCRYPT_ROUNDS,
+            salt: hex_encode(&salt),
+            iv: hex_encode(&iv),
+            cipher: CIPHER.into(),
+            mac: MAC.into(),
+            data: hex_encode(&ciphertext),
+            tag: hex_encode(&legacy_tag),
+            export_id: export_id.to_string(),
+            count: 1,
+        };
+        let decrypted = decrypt_credentials(&legacy, passphrase).unwrap();
+        assert_eq!(decrypted.len(), 1);
+        assert_eq!(decrypted[0].name, "Router");
+        assert_eq!(decrypted[0].password.as_str(), "secret");
+
+        let mut wrong_domain = legacy.clone();
+        wrong_domain.tag = hex_encode(&hmac_sha256(
+            mac_key,
+            &mac_input(
+                AGENT_MAC_DOMAIN,
+                &salt,
+                &iv,
+                &export_id.to_string(),
+                1,
+                &ciphertext,
+            ),
+        ));
+        assert_eq!(
+            decrypt_credentials(&wrong_domain, passphrase)
+                .err()
+                .expect("the wrong MAC domain must be rejected"),
+            WRONG_PASSPHRASE
         );
     }
 }

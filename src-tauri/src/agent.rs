@@ -43,6 +43,7 @@ pub(crate) const AGENT_SERVICE: &str = "dev.sungrazer.ssh.agent";
 const FILE_NAME: &str = "agent.json";
 const INSTRUCTIONS_FILE_NAME: &str = "agent.md";
 const PENDING_FILE_NAME: &str = "agent.pending.md";
+const KEY_CLEANUP_FILE_NAME: &str = "agent.key-cleanup.json";
 const DOCUMENT_VERSION: u32 = 1;
 const MAX_INSTRUCTIONS_BYTES: usize = 64 * 1024;
 const OVERSIZED_INSTRUCTIONS: &str = "The instructions file is larger than the 64 KiB limit.";
@@ -344,6 +345,12 @@ impl AgentStore {
     /// Validate and atomically replace the instructions file. A rejected
     /// policy leaves the previous file untouched.
     pub(crate) fn write_instructions(&self, text: &str) -> Result<(), String> {
+        let _lock = self.acquire()?;
+        self.write_instructions_locked(text)
+    }
+
+    /// Write instructions while the caller already holds the store lock.
+    fn write_instructions_locked(&self, text: &str) -> Result<(), String> {
         if text.len() > MAX_INSTRUCTIONS_BYTES {
             return Err(OVERSIZED_INSTRUCTIONS.into());
         }
@@ -362,10 +369,11 @@ impl AgentStore {
     /// Create the instructions file from the shipped template; an existing
     /// file is never overwritten.
     pub(crate) fn create_instructions_template(&self) -> Result<(), String> {
+        let _lock = self.acquire()?;
         if self.instructions_path().exists() {
             return Err("The instructions file already exists.".into());
         }
-        self.write_instructions(INSTRUCTIONS_TEMPLATE)
+        self.write_instructions_locked(INSTRUCTIONS_TEMPLATE)
     }
 
     /// Read the pending synced policy file. Missing is `Ok(None)`; an
@@ -483,6 +491,83 @@ impl AgentStore {
         Ok(keys)
     }
 
+    fn key_cleanup_path(&self) -> PathBuf {
+        self.directory.join(KEY_CLEANUP_FILE_NAME)
+    }
+
+    /// Provider ids whose API keys still have to be removed from the
+    /// credential store.
+    fn pending_key_deletions(&self) -> Result<Vec<Uuid>, String> {
+        match fs::read(self.key_cleanup_path()) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|err| {
+                let message = format!("Could not read the pending AI agent key cleanup: {err}");
+                crate::diagnostics::error(LOG_TARGET, &message);
+                message
+            }),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(err) => {
+                let message = format!("Could not read the pending AI agent key cleanup: {err}");
+                crate::diagnostics::error(LOG_TARGET, &message);
+                Err(message)
+            }
+        }
+    }
+
+    fn write_pending_key_deletions(&self, ids: &[Uuid]) -> Result<(), String> {
+        if ids.is_empty() {
+            return remove_file_if_exists(&self.key_cleanup_path());
+        }
+        let text = serde_json::to_string_pretty(ids)
+            .map_err(|err| format!("Could not save the pending AI agent key cleanup: {err}"))?;
+        persist_text(&self.key_cleanup_path(), &text).map_err(|err| {
+            let message = format!("Could not save the pending AI agent key cleanup: {err}");
+            crate::diagnostics::error(LOG_TARGET, &message);
+            message
+        })
+    }
+
+    /// Record the keys of providers dropped by a replacement before the
+    /// replacement settings are written. The record outlives a failed
+    /// credential-store delete so a retry can finish removing the key. Ids
+    /// still present in `providers` are dropped so a stale record left by a
+    /// failed settings write never removes a live provider's key.
+    fn stage_key_deletions(
+        &self,
+        previous: &[ProviderProfile],
+        providers: &[ProviderProfile],
+    ) -> Result<Vec<Uuid>, String> {
+        let mut pending = self.pending_key_deletions()?;
+        for old in previous {
+            if !providers.iter().any(|new| new.id == old.id) && !pending.contains(&old.id) {
+                pending.push(old.id);
+            }
+        }
+        pending.retain(|id| !providers.iter().any(|profile| profile.id == *id));
+        self.write_pending_key_deletions(&pending)?;
+        Ok(pending)
+    }
+
+    /// Delete staged keys, keeping each id in the cleanup record until its
+    /// credential-store entry is gone.
+    fn delete_staged_keys(&self, pending: Vec<Uuid>) -> Result<(), String> {
+        let mut remaining = Vec::new();
+        let mut first_error = None;
+        for id in pending {
+            if let Err(error) = delete_api_key(id) {
+                remaining.push(id);
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+        let cleanup = self.write_pending_key_deletions(&remaining);
+        match (first_error, cleanup) {
+            (Some(error), _) => Err(error),
+            (None, Err(error)) => Err(error),
+            (None, Ok(())) => Ok(()),
+        }
+    }
+
     /// Replace `agent.json` with synced providers and reconcile the keyring.
     pub(crate) fn apply_synced_profiles(
         &self,
@@ -492,18 +577,14 @@ impl AgentStore {
         let validated = validated_synced_profiles(&providers, active)?;
         let _lock = self.acquire()?;
         let previous = self.read()?.providers;
+        let pending = self.stage_key_deletions(&previous, &validated)?;
         let document = AgentDocument {
             version: DOCUMENT_VERSION,
             providers: validated,
             active,
         };
         self.write(&document)?;
-        for old in &previous {
-            if !providers.iter().any(|new| new.id == old.id) {
-                delete_api_key(old.id)?;
-            }
-        }
-        Ok(())
+        self.delete_staged_keys(pending)
     }
 
     /// Remove `agent.json` and every provider API key.
@@ -618,21 +699,18 @@ impl AgentStore {
             .collect::<Result<Vec<_>, _>>()?;
         let _lock = self.acquire()?;
         let previous = self.read()?.providers;
+        let pending = self.stage_key_deletions(&previous, &providers)?;
         self.write(&AgentDocument {
             version: DOCUMENT_VERSION,
             providers: providers.clone(),
             active: data.active,
         })?;
+        self.delete_staged_keys(pending)?;
         match &data.instructions {
             Some(text) => self.persist_instruction_text(&self.instructions_path(), text)?,
             None => remove_file_if_exists(&self.instructions_path())?,
         }
         remove_file_if_exists(&self.pending_policy_path())?;
-        for old in &previous {
-            if !providers.iter().any(|new| new.id == old.id) {
-                delete_api_key(old.id)?;
-            }
-        }
         for profile in &providers {
             match data.keys.get(&profile.id.to_string()) {
                 Some(key) => {
@@ -997,7 +1075,17 @@ fn key_entry(id: Uuid) -> Result<keyring::Entry, String> {
     keyring::Entry::new(AGENT_SERVICE, &id.to_string()).map_err(keyring_error)
 }
 
+#[cfg(test)]
+static FAILED_KEY_DELETIONS: Mutex<Vec<Uuid>> = Mutex::new(Vec::new());
+
 fn delete_api_key(id: Uuid) -> Result<(), String> {
+    #[cfg(test)]
+    if FAILED_KEY_DELETIONS
+        .lock()
+        .is_ok_and(|failed| failed.contains(&id))
+    {
+        return Err("Could not access the operating system's credential store.".into());
+    }
     let entry = key_entry(id)?;
     match entry.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -1709,19 +1797,22 @@ impl AgentState {
 
     /// Start a fresh conversation: stop any running turn and drop the history.
     pub(crate) fn new_conversation(&self, session: Uuid) -> Result<(), String> {
+        // Cancel before clearing history so a turn that finishes in the
+        // meantime sees the flag and does not resurrect the old messages.
+        {
+            let turns = self
+                .turns
+                .lock()
+                .map_err(|_| "Could not access the AI agent conversation.".to_string())?;
+            if let Some(flag) = turns.get(&session) {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
         let mut conversations = self
             .conversations
             .lock()
             .map_err(|_| "Could not access the AI agent conversation.".to_string())?;
         conversations.remove(&session);
-        drop(conversations);
-        let turns = self
-            .turns
-            .lock()
-            .map_err(|_| "Could not access the AI agent conversation.".to_string())?;
-        if let Some(flag) = turns.get(&session) {
-            flag.store(true, Ordering::Relaxed);
-        }
         Ok(())
     }
 
@@ -1749,17 +1840,19 @@ impl AgentState {
     /// Release the turn slot and keep the resulting history unless the turn
     /// was cancelled (a cancelled turn is discarded).
     fn finish_turn(&self, session: Uuid, cancel: &Arc<AtomicBool>, messages: Vec<ChatMessage>) {
-        if !cancel.load(Ordering::Relaxed) {
-            match self.conversations.lock() {
-                Ok(mut conversations) => {
+        match self.conversations.lock() {
+            Ok(mut conversations) => {
+                // Re-check under the lock so a cancellation that landed after
+                // the turn started cannot be overtaken by this insert.
+                if !cancel.load(Ordering::Relaxed) {
                     conversations.insert(session, messages);
                 }
-                Err(_) => {
-                    crate::diagnostics::error(
-                        LOG_TARGET,
-                        "Could not access the AI agent conversation.",
-                    );
-                }
+            }
+            Err(_) => {
+                crate::diagnostics::error(
+                    LOG_TARGET,
+                    "Could not access the AI agent conversation.",
+                );
             }
         }
         match self.turns.lock() {
@@ -3709,6 +3802,65 @@ mod tests {
     }
 
     #[test]
+    fn write_instructions_waits_for_the_store_lock() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        let guard = store.lock.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let store_ref = &store;
+            scope.spawn(move || {
+                let _ = tx.send(store_ref.write_instructions(SIMPLE_POLICY));
+            });
+            assert!(
+                rx.recv_timeout(std::time::Duration::from_millis(150))
+                    .is_err(),
+                "write_instructions must wait for the store lock"
+            );
+            drop(guard);
+            rx.recv_timeout(std::time::Duration::from_secs(5))
+                .expect("write completes once the lock is released")
+                .unwrap();
+        });
+        assert_eq!(
+            store.read_instructions().unwrap().as_deref(),
+            Some(SIMPLE_POLICY)
+        );
+    }
+
+    #[test]
+    fn create_instructions_template_waits_and_keeps_a_file_written_first() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        let guard = store.lock.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let store_ref = &store;
+            scope.spawn(move || {
+                let _ = tx.send(store_ref.create_instructions_template());
+            });
+            assert!(
+                rx.recv_timeout(std::time::Duration::from_millis(150))
+                    .is_err(),
+                "create_instructions_template must wait for the store lock"
+            );
+            // Simulate a sync or UI save landing while the template call is
+            // waiting for the lock.
+            fs::write(store.instructions_path(), SIMPLE_POLICY).unwrap();
+            drop(guard);
+            let error = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("template call completes once the lock is released")
+                .unwrap_err();
+            assert_eq!(error, "The instructions file already exists.");
+        });
+        assert_eq!(
+            fs::read_to_string(store.instructions_path()).unwrap(),
+            SIMPLE_POLICY
+        );
+    }
+
+    #[test]
     fn confirm_pending_policy_replaces_the_active_file_and_removes_pending() {
         let _keyring = crate::keyring_test_lock();
         let (_directory, store) = store();
@@ -3882,6 +4034,106 @@ mod tests {
         assert!(!store.has_api_key(replacement.id).unwrap());
         let _ = store.clear_api_key(old.id);
         let _ = store.clear_api_key(replacement.id);
+    }
+
+    #[test]
+    fn apply_synced_profiles_retries_a_failed_removed_key_deletion() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        let old = sample(Uuid::new_v4(), "Old");
+        store.save_provider(old.clone()).unwrap();
+        store.set_api_key(old.id, "old-key-value").unwrap();
+        let replacement = sample(Uuid::new_v4(), "Replacement");
+
+        FAILED_KEY_DELETIONS.lock().unwrap().push(old.id);
+        let error = store
+            .apply_synced_profiles(vec![replacement.clone()], Some(replacement.id))
+            .unwrap_err();
+        assert!(error.contains("credential store"), "{error}");
+        assert_eq!(store.providers().unwrap(), vec![replacement.clone()]);
+        assert!(
+            store.api_key(old.id).unwrap().is_some(),
+            "the failed delete left the key in place"
+        );
+        assert!(
+            store.key_cleanup_path().exists(),
+            "a retry still knows which key to remove"
+        );
+
+        FAILED_KEY_DELETIONS
+            .lock()
+            .unwrap()
+            .retain(|failed| *failed != old.id);
+        store
+            .apply_synced_profiles(vec![replacement.clone()], Some(replacement.id))
+            .unwrap();
+        assert!(
+            store.api_key(old.id).unwrap().is_none(),
+            "the retry removes the orphaned key"
+        );
+        assert!(!store.key_cleanup_path().exists());
+        let _ = store.clear_api_key(old.id);
+        let _ = store.clear_api_key(replacement.id);
+    }
+
+    #[test]
+    fn apply_backup_data_retries_a_failed_removed_key_deletion() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        let old = sample(Uuid::new_v4(), "Old");
+        store.save_provider(old.clone()).unwrap();
+        store.set_api_key(old.id, "old-key-value").unwrap();
+        let replacement = sample(Uuid::new_v4(), "Replacement");
+        let data = AgentBackupData {
+            version: 1,
+            providers: vec![replacement.clone()],
+            active: Some(replacement.id),
+            instructions: Some(SIMPLE_POLICY.to_string()),
+            keys: BTreeMap::new(),
+        };
+
+        FAILED_KEY_DELETIONS.lock().unwrap().push(old.id);
+        let error = store.apply_backup_data(&data).unwrap_err();
+        assert!(error.contains("credential store"), "{error}");
+        assert_eq!(store.providers().unwrap(), vec![replacement.clone()]);
+        assert!(store.api_key(old.id).unwrap().is_some());
+        assert!(store.key_cleanup_path().exists());
+
+        FAILED_KEY_DELETIONS
+            .lock()
+            .unwrap()
+            .retain(|failed| *failed != old.id);
+        store.apply_backup_data(&data).unwrap();
+        assert!(store.api_key(old.id).unwrap().is_none());
+        assert!(!store.key_cleanup_path().exists());
+        assert_eq!(
+            store.read_instructions().unwrap().as_deref(),
+            Some(SIMPLE_POLICY)
+        );
+        let _ = store.clear_api_key(old.id);
+        let _ = store.clear_api_key(replacement.id);
+    }
+
+    #[test]
+    fn a_stale_cleanup_record_never_removes_a_live_providers_key() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, store) = store();
+        let live = sample(Uuid::new_v4(), "Live");
+        store.save_provider(live.clone()).unwrap();
+        store.set_api_key(live.id, "live-key-value").unwrap();
+        // Simulate a cleanup record left behind by a settings write that
+        // failed before the live provider was removed.
+        store.write_pending_key_deletions(&[live.id]).unwrap();
+
+        store
+            .apply_synced_profiles(vec![live.clone()], Some(live.id))
+            .unwrap();
+        assert_eq!(
+            store.api_key(live.id).unwrap().unwrap().as_str(),
+            "live-key-value"
+        );
+        assert!(!store.key_cleanup_path().exists());
+        let _ = store.clear_api_key(live.id);
     }
 
     #[test]
@@ -4514,6 +4766,48 @@ mod state_tests {
         let session = Uuid::new_v4();
         assert!(state.cancel_turn(session).is_ok());
         assert!(state.new_conversation(session).is_ok());
+    }
+
+    #[test]
+    fn new_conversation_cancels_before_clearing_and_a_stale_finish_is_dropped() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        let session = Uuid::new_v4();
+        let (cancel, history) = state.begin_turn(session).unwrap();
+        assert!(history.is_empty());
+
+        // Hold the conversations lock while new_conversation runs: it must
+        // still set the cancel flag before it waits for the history lock.
+        let conversations = state.conversations.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let state_ref = &state;
+            scope.spawn(move || {
+                let _ = tx.send(state_ref.new_conversation(session));
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while std::time::Instant::now() < deadline && !cancel.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(
+                cancel.load(Ordering::Relaxed),
+                "new_conversation must cancel the turn before clearing history"
+            );
+            drop(conversations);
+            rx.recv_timeout(std::time::Duration::from_secs(5))
+                .expect("new_conversation completes once the lock is released")
+                .unwrap();
+        });
+
+        // A turn that finishes after new_conversation must not resurrect the
+        // old transcript.
+        state.finish_turn(
+            session,
+            &cancel,
+            vec![ChatMessage::User("stale message".into())],
+        );
+        assert!(!state.conversations.lock().unwrap().contains_key(&session));
+        assert!(!state.turns.lock().unwrap().contains_key(&session));
     }
     #[test]
     fn approve_request_rejects_unknown_ids_and_delivers_to_live_waiters() {

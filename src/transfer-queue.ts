@@ -120,6 +120,47 @@ function splitNameExtension(name: string): { base: string; extension: string } {
   return { base: name.slice(0, dot), extension: name.slice(dot) };
 }
 
+const UNSAFE_LOCAL_CHARS = /[\\/:*?"<>|\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu;
+
+function fitLocalNameLength(name: string): string {
+  const chars = [...name];
+  if (chars.length <= MAX_NAME_LENGTH) return name;
+  const { base, extension } = splitNameExtension(name);
+  const extensionChars = [...extension];
+  const budget = MAX_NAME_LENGTH - extensionChars.length;
+  if (extensionChars.length > 0 && budget >= 1) {
+    return `${[...base].slice(0, budget).join("")}${extension}`;
+  }
+  return chars.slice(0, MAX_NAME_LENGTH).join("");
+}
+
+/** Turn a remote relative path into one safe local file-name component. */
+function safeLocalName(raw: string): string {
+  const components = raw.split("/").map((component) => {
+    const cleaned = component.replace(UNSAFE_LOCAL_CHARS, "_").trim();
+    if (!cleaned || cleaned === "." || cleaned === "..") return "_";
+    return cleaned;
+  });
+  const joined = components.join("_").trim();
+  const candidate = !joined || joined === "." || joined === ".."
+    ? "_"
+    : fitLocalNameLength(joined);
+  return validEntryName(candidate) ? candidate : "_";
+}
+
+function localNameWithSuffix(name: string, ordinal: number): string {
+  const { base, extension } = splitNameExtension(name);
+  const suffix = `-${ordinal}`;
+  const extensionChars = [...extension];
+  const suffixLength = [...suffix].length;
+  const fittedExtension = extensionChars.length + suffixLength < MAX_NAME_LENGTH
+    ? extension
+    : "";
+  const budget = MAX_NAME_LENGTH - suffixLength - [...fittedExtension].length;
+  const next = `${[...base].slice(0, Math.max(0, budget)).join("")}${suffix}${fittedExtension}`;
+  return validEntryName(next) ? next : `download-${ordinal}`;
+}
+
 /**
  * Local download targets for a multi-file selection. Items that share a base
  * name are flattened with their relative folder paths so they stay distinct;
@@ -137,26 +178,25 @@ export function selectionDownloadTargets(
   const candidates = items.map((item) => {
     const colliding = (nameCounts.get(item.name) ?? 0) > 1;
     if (colliding && item.relative) {
-      return item.relative.replace(/\//g, "_");
+      return safeLocalName(item.relative);
     }
-    return item.name;
+    return safeLocalName(item.name);
   });
 
   const used = new Map<string, number>();
   const names: string[] = [];
   for (const candidate of candidates) {
     const seen = used.get(candidate) ?? 0;
-    if (seen === 0) {
+    if (seen === 0 && validEntryName(candidate)) {
       used.set(candidate, 1);
       names.push(candidate);
       continue;
     }
-    let ordinal = seen + 1;
-    let { base, extension } = splitNameExtension(candidate);
-    let next = `${base}-${ordinal}${extension}`;
+    let ordinal = Math.max(seen, 0) + 1;
+    let next = localNameWithSuffix(candidate, ordinal);
     while (used.has(next)) {
       ordinal += 1;
-      next = `${base}-${ordinal}${extension}`;
+      next = localNameWithSuffix(candidate, ordinal);
     }
     used.set(candidate, ordinal);
     used.set(next, 1);
@@ -164,7 +204,7 @@ export function selectionDownloadTargets(
   }
 
   return items.map((item, index) => {
-    const name = names[index] ?? item.name;
+    const name = names[index] ?? safeLocalName(item.name);
     return {
       name,
       remotePath: item.path,

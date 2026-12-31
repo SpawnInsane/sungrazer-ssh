@@ -166,6 +166,53 @@ describe("workspace settings sync bridge", () => {
     expect(changed).toEqual(["notes"]);
   });
 
+  it("does not bind a local credential when the synced session targets another host", async () => {
+    const storage = new MemoryStorage();
+    const localSnapshots = [{
+      name: "Core",
+      layout: "tabs",
+      sessions: [{
+        name: "core-sw-01",
+        kind: "ssh",
+        endpoint: { host: "10.0.0.1", username: "admin", port: 22, credentialId: "local-login" },
+      }],
+    }];
+    storage.setItem(keys.snapshots, JSON.stringify(localSnapshots));
+    const remoteSnapshots = [{
+      name: "Core",
+      layout: "tabs",
+      sessions: [{
+        name: "core-sw-01",
+        kind: "ssh",
+        endpoint: { host: "10.0.0.99", username: "admin", port: 22, credentialId: "remote-login" },
+      }, {
+        name: "core-sw-01",
+        kind: "ssh",
+        endpoint: { host: "10.0.0.1", username: "operator", port: 22, credentialId: "remote-login" },
+      }],
+    }];
+    const { sync } = bridge(storage, (command, args) => {
+      if (command === "workspace_sync_bootstrap") {
+        const local = (args as { local: Record<string, string> }).local;
+        return { managed: Object.keys(local), values: local };
+      }
+      if (command === "workspace_sync_update") return undefined;
+      if (command === "workspace_sync_snapshot") {
+        return {
+          managed: ["snapshots"],
+          values: { snapshots: JSON.stringify(remoteSnapshots) },
+        } satisfies WorkspaceSyncSnapshot;
+      }
+      throw new Error(`unexpected command ${command}`);
+    });
+    await sync.hydrate();
+    await sync.pull();
+
+    const applied = JSON.parse(storage.getItem(keys.snapshots)!);
+    expect(applied[0].sessions[0].endpoint.credentialId).toBeUndefined();
+    expect(applied[0].sessions[1].endpoint.credentialId).toBeUndefined();
+  });
+
   it("keeps snapshot credential ids local while syncing the rest of the snapshot", async () => {
     const storage = new MemoryStorage();
     const localSnapshots = [{

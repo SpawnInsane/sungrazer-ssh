@@ -118,7 +118,13 @@ export function bindMcpSettings(deps: McpSettingsDeps) {
     try {
       const status = await deps.regenerateMcpToken();
       applyMcpStatus(status);
-      showMcpStatusText("Token regenerated. Copy the HTTP client configuration again.");
+      const formatted = formatMcpStatus(status);
+      const notice = "Token regenerated. Copy the HTTP client configuration again.";
+      if (formatted.error) {
+        showMcpStatusText(`${formatted.text} ${notice}`, true);
+      } else {
+        showMcpStatusText(notice);
+      }
     } catch (reason) {
       showMcpStatusText(errorMessage(reason), true);
     } finally {

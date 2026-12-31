@@ -486,8 +486,13 @@ impl Endpoint {
 
     /// `ssh -s -- <destination> sftp` for the binary file transfer channel:
     /// stdin/stdout carry SFTP v3 frames, stderr carries OpenSSH messages.
-    /// Manual connections use `BatchMode=yes` so a missing key fails fast
-    /// instead of waiting on a prompt nobody can see.
+    /// Manual connections must never read a prompt from stdin (the SFTP
+    /// protocol stream): `SSH_ASKPASS_REQUIRE=force` routes password,
+    /// passphrase, keyboard-interactive, and host-key prompts through the
+    /// askpass broker that the file transfer layer attaches, and fails closed
+    /// if no broker is present. `BatchMode=yes` is deliberately not used for
+    /// manual connections because it would disable the password,
+    /// keyboard-interactive, and host-key prompts the broker answers.
     pub(crate) fn transfer_command(
         &self,
         using_vault: bool,
@@ -498,7 +503,10 @@ impl Endpoint {
         let args = self.openssh_arguments(mode, using_vault, legacy_host_keys, kex);
         let mut command = std::process::Command::new(executable(mode.program()));
         command.args(args);
-        command.env("SSH_ASKPASS_REQUIRE", "never");
+        command.env(
+            "SSH_ASKPASS_REQUIRE",
+            if using_vault { "never" } else { "force" },
+        );
         command
     }
 
@@ -1992,6 +2000,9 @@ struct DebugStream {
     raw: Vec<u8>,
     cipher: Option<CipherInfo>,
     server_software: Option<String>,
+    /// Survives `take_server_software()` so later chunks are not rescanned for
+    /// a banner after the value has been handed to the session.
+    software_done: bool,
 }
 
 impl DebugStream {
@@ -2002,6 +2013,7 @@ impl DebugStream {
             raw: Vec::new(),
             cipher: None,
             server_software: None,
+            software_done: !verbose,
         }
     }
 
@@ -2013,7 +2025,7 @@ impl DebugStream {
     /// see and, the first time OpenSSH logs it, the negotiated algorithms.
     fn feed(&mut self, bytes: &[u8]) -> (Vec<u8>, Option<CipherInfo>) {
         let want_cipher = self.cipher.is_none();
-        let want_software = self.verbose && self.server_software.is_none();
+        let want_software = self.verbose && !self.software_done;
         let cipher = if want_cipher || want_software {
             self.raw.extend_from_slice(bytes);
             if self.raw.len() > CIPHER_SCAN_LIMIT {
@@ -2033,8 +2045,14 @@ impl DebugStream {
                 && let Some(software) = crate::agent_identity::server_software_from_debug(&text)
             {
                 self.server_software = Some(software);
+                self.software_done = true;
             }
-            if self.cipher.is_some() && self.server_software.is_some() {
+            if self.cipher.is_some() {
+                // OpenSSH logs the remote software version before the key
+                // exchange. Once the cipher is known no banner can still
+                // arrive, so stop scanning and release the raw buffer even
+                // when no banner was stored.
+                self.software_done = true;
                 self.raw = Vec::new();
             }
             found
@@ -2845,17 +2863,34 @@ mod tests {
         .validated()
         .unwrap();
         let collect = |command: std::process::Command| {
+            let envs = command
+                .get_envs()
+                .map(|(key, value)| {
+                    (
+                        key.to_string_lossy().into_owned(),
+                        value.map(|value| value.to_string_lossy().into_owned()),
+                    )
+                })
+                .collect::<HashMap<_, _>>();
             (
                 command.get_program().to_string_lossy().into_owned(),
                 command
                     .get_args()
                     .map(|arg| arg.to_string_lossy().into_owned())
                     .collect::<Vec<_>>(),
+                envs,
             )
         };
-        let (program, args) = collect(endpoint.transfer_command(false, false, None));
+        let (program, args, manual_env) = collect(endpoint.transfer_command(false, false, None));
         assert_eq!(program, executable("ssh"));
         assert!(!args.iter().any(|arg| arg == "BatchMode=yes"));
+        assert_eq!(
+            manual_env
+                .get("SSH_ASKPASS_REQUIRE")
+                .and_then(Option::as_deref),
+            Some("force"),
+            "manual transfers must route prompts through askpass instead of stdin"
+        );
         assert!(args.iter().any(|arg| arg == "-p"));
         assert!(
             !args
@@ -2870,7 +2905,7 @@ mod tests {
         assert_eq!(args[marker + 2], "sftp");
         assert!(args.contains(&"-s".to_string()));
 
-        let (_, vault_args) =
+        let (_, vault_args, vault_env) =
             collect(endpoint.transfer_command(true, true, Some("mlkem768x25519-sha256")));
         for expected in [
             "StrictHostKeyChecking=ask",
@@ -2887,6 +2922,12 @@ mod tests {
             );
         }
         assert!(!vault_args.iter().any(|arg| arg == "BatchMode=yes"));
+        assert_eq!(
+            vault_env
+                .get("SSH_ASKPASS_REQUIRE")
+                .and_then(Option::as_deref),
+            Some("never")
+        );
     }
 
     #[test]
@@ -3331,6 +3372,59 @@ mod tests {
         assert_eq!(
             stream.take_server_software().as_deref(),
             Some("ExampleSSH_1.0")
+        );
+    }
+
+    #[test]
+    fn taking_server_software_stops_rescanning_later_chunks() {
+        let mut stream = DebugStream::new(true);
+        let log = concat!(
+            "debug1: Remote protocol version 2.0, remote software version ExampleSSH_1.0\r\n",
+            "debug1: kex: server->client cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n",
+            "debug1: kex: client->server cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n",
+        );
+        let (visible, cipher) = stream.feed(log.as_bytes());
+        assert!(visible.is_empty());
+        assert!(cipher.is_some());
+        assert_eq!(
+            stream.take_server_software().as_deref(),
+            Some("ExampleSSH_1.0")
+        );
+        assert!(stream.raw.is_empty(), "the cipher scan released its buffer");
+
+        let (visible, cipher) = stream
+            .feed(b"debug1: Remote protocol version 2.0, remote software version LaterSSH_9.9\r\n");
+        assert!(visible.is_empty());
+        assert!(cipher.is_none());
+        assert!(
+            stream.take_server_software().is_none(),
+            "later chunks are not rescanned for a banner"
+        );
+        assert!(stream.raw.is_empty());
+    }
+
+    #[test]
+    fn cipher_capture_releases_the_raw_buffer_without_a_banner() {
+        let mut stream = DebugStream::new(true);
+        let log = concat!(
+            "debug1: kex: server->client cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n",
+            "debug1: kex: client->server cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n",
+        );
+        let (visible, cipher) = stream.feed(log.as_bytes());
+        assert!(visible.is_empty());
+        assert!(cipher.is_some());
+        assert!(stream.take_server_software().is_none());
+        assert!(
+            stream.raw.is_empty(),
+            "no banner was stored, so the raw buffer is released"
+        );
+
+        let (visible, _) = stream
+            .feed(b"debug1: Remote protocol version 2.0, remote software version LaterSSH_9.9\r\n");
+        assert!(visible.is_empty());
+        assert!(
+            stream.take_server_software().is_none(),
+            "output after the key exchange is never parsed as a banner"
         );
     }
 

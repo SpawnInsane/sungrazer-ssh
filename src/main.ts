@@ -3498,7 +3498,12 @@ function applySyncedWorkspaceSettings(changedKeys: SyncedWorkspaceKey[]): void {
   }
   if (changed.has("app-theme") || changed.has("app-accent") || changed.has("ui-appearance")
     || changed.has("custom-schemes") || changed.has("terminal")) {
-    if (changed.has("app-accent") || changed.has("app-theme")) applyAppearance();
+    // Terminal settings and custom schemes feed the app chrome when the app
+    // theme follows the terminal, so reapply appearance for those keys too.
+    if (changed.has("app-accent") || changed.has("app-theme")
+      || changed.has("terminal") || changed.has("custom-schemes")) {
+      applyAppearance();
+    }
     if (changed.has("ui-appearance")) applyUiAppearance();
     updateTerminalSettings();
   }
