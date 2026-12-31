@@ -792,6 +792,40 @@ output returned by `read_terminal`, and command output returned by
 [AI agent guide](https://docs.sungrazer.dev/agent) covers autonomy modes,
 matching rules, and the dock in more detail.
 
+### Device identification
+
+The agent identifies the attached platform and adapts its guidance to it:
+
+- **SSH server banner.** The server software string captured from OpenSSH
+  verbose output is matched locally against a signature table into show-style
+  CLI, display-style CLI, or shell (`detected by banner`, medium confidence).
+- **Login banner or prompt.** If the server string is missing or inconclusive,
+  the last 8 KiB of terminal text is matched the same way (`guessed from
+  prompt`, low confidence).
+- **Version probe.** If the platform is still unknown, the system prompt
+  instructs the agent to run one harmless version probe through the normal
+  `run_command` policy and approval path, trying `show version`, `display
+  version`, `get system status`, `/system resource print`, `uname -s`, and
+  `cat /etc/os-release` in order. A reply that matches a signature is
+  authoritative (`confirmed by probe`, high confidence) and replaces earlier
+  guesses for later calls.
+
+The system prompt then carries the platform label, the version when extracted,
+the method and confidence, and fixed platform guidance: pager off (`terminal
+length 0` for show-style CLI, `screen-length 0 temporary` for display-style
+CLI, or `PAGER=cat` and non-interactive flags in a shell), configuration mode
+(`configure terminal` or `system-view`; none in a shell), and preferred
+read-only commands. Raw banner/MOTD text and the signature evidence never
+enter the model prompt; only the controlled platform label, a sanitized
+version token, the method, and the fixed guidance do.
+
+The dock shows an identity line such as `Show-style CLI 15.2 · detected by
+banner` (or `Platform: unknown`) and a **Platform: auto** select to override
+the platform as show-style CLI, display-style CLI, or shell. The override
+always wins over detection. Identity and override are held in memory per
+session and are never written to disk or synced, and detection never widens
+the agent policy.
+
 ## Legacy host keys
 
 Some older network devices present only an RSA host key signed with SHA-1

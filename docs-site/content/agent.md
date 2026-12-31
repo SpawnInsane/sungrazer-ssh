@@ -133,10 +133,32 @@ When you send a message, the operator messages, the `agent.md` instructions, ter
 
 `agent.md` is operator-authored configuration and is stored unencrypted, like logon automation text. It is not a secret; do not put credentials in it.
 
+## Device identification
+
+The agent identifies the attached platform locally and adapts the guidance in its system prompt to it. Detection tries three sources in order:
+
+1. **SSH server banner** — the server software string captured from OpenSSH verbose output is matched locally against a signature table into one of three controlled platform classes: show-style CLI, display-style CLI, or shell. Reported as `detected by banner`, medium confidence.
+2. **Login banner or prompt** — if the server string is missing or inconclusive, the last 8 KiB of terminal text (the login banner or prompt) is matched the same way. Reported as `guessed from prompt`, low confidence.
+3. **Version probe** — if the platform is still unknown, the system prompt instructs the agent to run one harmless version probe through the normal `run_command` tool, policy, and approval path. It tries these candidates in order: `show version`, `display version`, `get system status`, `/system resource print`, `uname -s`, `cat /etc/os-release`. A reply that matches a signature is authoritative (`confirmed by probe`, high confidence) and replaces earlier banner or prompt guesses for later calls.
+
+Because the probe is an ordinary `run_command`, it is evaluated against `agent.md` policy and delayed by an approval card whenever policy requires approval; it grants the agent no extra capability.
+
+The system prompt receives a device identity line with the platform label, the version when one was extracted, the method, the confidence, and fixed platform guidance:
+
+| Platform | Pager off | Configuration mode | Example read-only commands |
+| --- | --- | --- | --- |
+| Show-style CLI | `terminal length 0` | `configure terminal` | `show version`, `show interfaces`, `show running-config` |
+| Display-style CLI | `screen-length 0 temporary` | `system-view` | `display version`, `display interfaces`, `display current-configuration` |
+| Shell | No pager — use `PAGER=cat` or non-interactive flags | None | `uname -a`, `cat /etc/os-release`, `ip addr` |
+
+Raw banner/MOTD text and the signature evidence that produced the match never enter the model prompt; only the controlled platform label, a sanitized version token, the method, and the fixed guidance do.
+
+The dock shows an identity line such as `Show-style CLI 15.2 · detected by banner` or `Platform: unknown`, and a **Platform: auto** select that overrides the platform as **Show-style CLI**, **Display-style CLI**, or **Shell**. The operator's override always wins over detection. Identity and override are held in memory per session and are never written to disk, logged, exported, or synced. Detection only shapes the guidance text; it never widens what the policy allows.
+
 ## What this version does not do
 
 - The agent cannot execute programs on this computer, write files, edit the device library or settings, or act on a session other than the one it is attached to; `run_command` types only into the attached open SSH session.
-- Only an open SSH session can be attached. Local shell, serial, Telnet, and raw TCP sessions are not offered, and the agent cannot list sessions or identify a device from its output.
+- Only an open SSH session can be attached. Local shell, serial, Telnet, and raw TCP sessions are not offered, and the agent cannot list sessions.
 - Agent settings (`agent.json`, `agent.md`, and API keys) are not yet included in sync or device backups; they stay on this computer. Conversations never travel.
 - Conversations and terminal output reads stay in memory only; there is no saved conversation history.
 

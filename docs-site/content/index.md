@@ -30,7 +30,7 @@ It is built with [Tauri 2](https://v2.tauri.app/), a Rust backend, and an [xterm
   </a>
   <a class="doc-card" href="agent">
     <strong>AI agent</strong>
-    <span>Provider profiles, the agent.md policy and instructions file, autonomy modes, approval cards, and the agent dock.</span>
+    <span>Provider profiles, the agent.md policy and instructions file, device identification, autonomy modes, approval cards, and the agent dock.</span>
   </a>
   <a class="doc-card" href="architecture">
     <strong>Architecture</strong>
