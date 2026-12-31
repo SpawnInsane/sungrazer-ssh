@@ -30,7 +30,11 @@
 Sungrazer SSH keeps a whole network reachable from one window. Save devices
 into folders, connect or open SFTP in a click, run the same command across many
 sessions at once, and keep credentials in the operating system credential store
-instead of in a spreadsheet. SSH and SFTP use the system OpenSSH client. The
+instead of in a spreadsheet. An optional, policy-gated AI agent can watch an
+open session with you and run only the commands your `agent.md` rules allow —
+every wider action pauses on an approval card — and an optional loopback MCP
+server shares the same terminal tools with external AI agent harnesses. SSH and
+SFTP use the system OpenSSH client. The
 backend is Rust with Tauri 2 and the terminal front end is xterm.js.
 
 <p align="center"><img src="docs/media/hero.png" alt="Sungrazer SSH workspace: the device library on the left, a live SSH session to a lab server on the right, the workspace header with the layout picker, Find, Tools and settings buttons, and the PQ Safe security badge in the status bar" width="900"></p>
@@ -121,6 +125,17 @@ platform requirements.
   cloud folder or a free WebDAV server, or the $5/month Sungrazer Sync
   subscription. Everything is encrypted before it leaves your computer. See
   [Sync across computers](#sync-across-computers).
+- **A policy-gated AI agent.** Attach the built-in agent to an open SSH session
+  to read the terminal, identify the platform, and run commands only inside the
+  `agent.md` policy you write — read-only, confirm each change with approval
+  cards (**Run once**, **Allow for this run**, **Deny**), or allow-listed
+  `auto`. Model keys stay in the OS credential store, conversations stay in
+  memory, and sync or backups include agent settings only when you opt in. See
+  [AI agent](#ai-agent).
+- **An MCP server for external agent harnesses.** Optionally expose the same
+  terminal tools to any MCP client on a loopback endpoint with its own bearer
+  token, or bridge a stdio client with `sungrazer-ssh --mcp`; commands follow
+  the same `agent.md` policy and approval cards. See [MCP server](#mcp-server).
 - **Migration from another SSH client.** One import carries over folders,
   transports, jump hosts, identity paths, and the saved logins themselves — each
   password decrypted once and written straight to the vault.

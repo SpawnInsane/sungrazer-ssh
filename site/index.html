@@ -74,7 +74,7 @@
               <li>macOS universal</li>
               <li>Linux x64</li>
             </ul>
-            <p class="hero-meta" data-reveal style="--d: 300ms">Open source under MPL-2.0 · Signed in-place updates · Post-quantum ready</p>
+            <p class="hero-meta" data-reveal style="--d: 300ms">Open source under MPL-2.0 · Signed in-place updates · Post-quantum ready · AI agent &amp; MCP server</p>
           </div>
 
           <div class="hero-visual" data-reveal style="--d: 160ms">
@@ -112,8 +112,8 @@
 
       <div class="ticker" aria-hidden="true">
         <div class="ticker-track">
-          <span>SSH</span><i>◆</i><span>SFTP</span><i>◆</i><span>Telnet</span><i>◆</i><span>Raw TCP</span><i>◆</i><span>Serial consoles</span><i>◆</i><span>ML-KEM-768 hybrid</span><i>◆</i><span>Jump hosts</span><i>◆</i><span>Port forwards</span><i>◆</i><span>10 terminal emulations</span><i>◆</i><span>Expect / send automation</span><i>◆</i><span>Workspace snapshots</span><i>◆</i>
-          <span>SSH</span><i>◆</i><span>SFTP</span><i>◆</i><span>Telnet</span><i>◆</i><span>Raw TCP</span><i>◆</i><span>Serial consoles</span><i>◆</i><span>ML-KEM-768 hybrid</span><i>◆</i><span>Jump hosts</span><i>◆</i><span>Port forwards</span><i>◆</i><span>10 terminal emulations</span><i>◆</i><span>Expect / send automation</span><i>◆</i><span>Workspace snapshots</span><i>◆</i>
+          <span>SSH</span><i>◆</i><span>SFTP</span><i>◆</i><span>Telnet</span><i>◆</i><span>Raw TCP</span><i>◆</i><span>Serial consoles</span><i>◆</i><span>ML-KEM-768 hybrid</span><i>◆</i><span>Jump hosts</span><i>◆</i><span>Port forwards</span><i>◆</i><span>10 terminal emulations</span><i>◆</i><span>Expect / send automation</span><i>◆</i><span>Workspace snapshots</span><i>◆</i><span>AI agent</span><i>◆</i><span>MCP server</span><i>◆</i>
+          <span>SSH</span><i>◆</i><span>SFTP</span><i>◆</i><span>Telnet</span><i>◆</i><span>Raw TCP</span><i>◆</i><span>Serial consoles</span><i>◆</i><span>ML-KEM-768 hybrid</span><i>◆</i><span>Jump hosts</span><i>◆</i><span>Port forwards</span><i>◆</i><span>10 terminal emulations</span><i>◆</i><span>Expect / send automation</span><i>◆</i><span>Workspace snapshots</span><i>◆</i><span>AI agent</span><i>◆</i><span>MCP server</span><i>◆</i>
         </div>
       </div>
 
@@ -165,6 +165,35 @@
               <img src="assets/media/ssh-key-exchange.png" width="442" height="234" loading="lazy" alt="The device editor with SSH options expanded and Key exchange set to Post-quantum preferred">
             </figure>
             <p class="card-foot">Needs OpenSSH 9.9+ on your system — the editor disables the options when the installed client supports none.</p>
+          </article>
+
+          <article class="card card-agent" data-reveal>
+            <div class="card-copy">
+              <p class="card-kicker">AI agent &amp; MCP server</p>
+              <h3>Ask the terminal. Keep the rules in a file.</h3>
+              <p>Attach the built-in agent to any open SSH session and ask about the device or the output on screen. Your <code>agent.md</code> policy decides what it may do — read-only, confirm every change, or allow-listed commands — and anything that needs your say pauses on an approval card first.</p>
+              <ul class="tick-list">
+                <li>Approval cards: Run once, Allow for this run, or Deny</li>
+                <li>Detects the platform from the SSH banner, the prompt, or one policy-checked probe</li>
+                <li>Optional loopback MCP server with its own bearer token lets an external agent harness use the same tools</li>
+                <li>Keys in the OS vault, conversations in memory, sync and backups opt-in</li>
+              </ul>
+            </div>
+            <div class="agent-demo" aria-hidden="true">
+              <div class="ad-head">Agent dock · core-sw-01</div>
+              <div class="ad-chips">
+                <span class="ad-chip">autonomy <b>confirm</b></span>
+                <span class="ad-chip">show-style CLI</span>
+                <span class="ad-chip ad-chip-mcp">MCP · loopback</span>
+              </div>
+              <div class="ad-bubble ad-bubble-user">What changed on the uplink?</div>
+              <div class="ad-bubble">Reading the last 120 lines of terminal output…</div>
+              <div class="ad-approval">
+                <span class="ad-approval-title">Approval required</span>
+                <code>show interfaces status</code>
+                <div class="ad-actions"><span class="ad-run">Run once</span><span>Allow for this run</span><span>Deny</span></div>
+              </div>
+            </div>
           </article>
 
           <article class="card card-vault" data-reveal>
@@ -549,12 +578,13 @@
           <div class="docs-lead">
             <p class="eyebrow"><span class="eyebrow-num">07</span> Documentation</p>
             <h2>Go deeper at <span class="mono-accent">docs.sungrazer.dev</span></h2>
-            <p class="section-note">A full manual and an internals reference — written for people who operate networks and for AI agents that need to understand the app.</p>
+            <p class="section-note">A full manual, an internals reference, and a step-by-step AI agent guide — written for people who operate networks and for AI agents that need to understand the app.</p>
             <a class="btn btn-primary" href="https://docs.sungrazer.dev/">Open the docs <span class="ext" aria-hidden="true">↗</span></a>
           </div>
           <ul class="docs-links">
             <li><a href="https://docs.sungrazer.dev/getting-started"><strong>Getting started</strong><span>Install, requirements, first connection</span></a></li>
             <li><a href="https://docs.sungrazer.dev/security"><strong>Security model</strong><span>Vault, exports, host keys, PQ, updates</span></a></li>
+            <li><a href="https://docs.sungrazer.dev/agent"><strong>AI agent &amp; MCP server</strong><span>Policy, approvals, platform detection, client setup prompts</span></a></li>
             <li><a href="https://docs.sungrazer.dev/architecture"><strong>Architecture</strong><span>Tauri, Rust backend, data layout</span></a></li>
             <li><a href="https://docs.sungrazer.dev/ai-agents"><strong>Guide for AI agents</strong><span>Invariants, commands, machine-readable index</span></a></li>
           </ul>
@@ -590,6 +620,7 @@
           <a href="https://docs.sungrazer.dev/getting-started">Getting started</a>
           <a href="https://docs.sungrazer.dev/sync">Sync across computers</a>
           <a href="https://docs.sungrazer.dev/changelog">Changelog</a>
+          <a href="https://docs.sungrazer.dev/agent">AI agent &amp; MCP server</a>
           <a href="https://docs.sungrazer.dev/architecture">Architecture</a>
           <a href="https://docs.sungrazer.dev/ai-agents">For AI agents</a>
         </nav>
