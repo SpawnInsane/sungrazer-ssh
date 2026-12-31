@@ -40,6 +40,10 @@ It is built with [Tauri 2](https://v2.tauri.app/), a Rust backend, and an [xterm
     <strong>Guide for AI agents</strong>
     <span>Invariants, repository map, safe commands, and machine-readable entry points.</span>
   </a>
+  <a class="doc-card" href="roadmap">
+    <strong>Roadmap</strong>
+    <span>What is in development, planned, under consideration, or being researched.</span>
+  </a>
 </div>
 
 ## Who this is for
@@ -68,5 +72,6 @@ It is built with [Tauri 2](https://v2.tauri.app/), a Rust backend, and an [xterm
 The documentation lives in the repository next to the code, under [`docs-site/content/`](https://github.com/SpawnInsane/sungrazer-ssh/tree/develop/docs-site/content), and is published to `docs.sungrazer.dev`. When the app's behaviour changes, the page describing it changes in the same pull request.
 
 - [Contributing](contributing) explains the branch flow, commit signing, release-note rules, and screenshot requirements.
+- [Roadmap](roadmap) records the directional plan for 1.0, Sync MFA and authorized devices, later 1.x exploration, and 2.0 native Rust frontend research.
 - [Troubleshooting](troubleshooting) collects the failures people actually hit and what to do about them.
 - The source of truth for the app's own user manual remains the project [README](https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/README.md) and [SECURITY.md](https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/SECURITY.md).

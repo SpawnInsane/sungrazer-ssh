@@ -46,6 +46,10 @@ MFA is staged behind two separate server switches, `MFA_ENABLED` and `MFA_ENROLL
 
 Report issues that could expose credentials, bypass host verification, execute commands without authorization, redirect input to the wrong session, write outside an intended path, or compromise release artifacts. Include the attacker-controlled input, required user interaction, and affected assets when describing impact.
 
+## Public roadmap
+
+Only publish reviewed, non-sensitive plans in `roadmap.json`. Pull request checks validate generated pages without project credentials. The optional scheduled check reads tracking data; manual synchronization runs on the default branch and requires explicit confirmation before writing public issues or project statuses. Use a dedicated scoped credential. Never put incident details or unpatched vulnerabilities on the public board.
+
 ## Release automation
 
 - Protect `develop`, `pre-release`, and `main` with branch rulesets that require a pull request and signed commits and block force pushes and deletion. Require the `Branch flow` check so only `develop` can target `pre-release` and only `pre-release` can target `main`; it runs from the default branch (`pull_request_target`) against the base commit and must have no `pull_request` trigger, so the pull request it evaluates cannot rewrite the checker or its policy script. Require the `AI review` check on `pre-release` only. The admin bypass is limited to landing unsigned legacy commits and bootstrapping a required check that must reach `main` first; remove the legacy-commit exception once none remain in history, and do not extend the bypass to other roles.

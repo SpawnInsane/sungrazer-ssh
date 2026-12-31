@@ -7,6 +7,11 @@ name: Deploy website
 # published` trigger still covers a release published by hand. The Pages
 # projects (sungrazer-site, sungrazer-docs) are plain static uploads; no Pages
 # Git integration is involved.
+#
+# The roadmap Markdown and site/roadmap.html are regenerated from roadmap.json
+# before the docs build and deploy, so a root roadmap change is published even
+# without touching site/ directly. Manual dispatch uses Cloudflare secrets and
+# is therefore restricted to the repository's default branch.
 
 on:
   push:
@@ -15,6 +20,8 @@ on:
     paths:
       - "site/**"
       - "docs-site/**"
+      - "roadmap.json"
+      - "scripts/roadmap.mjs"
       - ".github/workflows/deploy-website.yml"
   release:
     types:
@@ -34,14 +41,17 @@ jobs:
     name: Deploy to Cloudflare Pages
     # Redeploy on every stable release so the docs changelog (built from the
     # release feed) and the published docs/site always match the latest stable.
-    if: github.event_name != 'release' || github.event.release.prerelease == false
+    # Privileged manual runs (Cloudflare secrets) are trusted default branch only.
+    if: >-
+      (github.event_name != 'release' || github.event.release.prerelease == false) &&
+      (github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Check out main
+      - name: Check out the default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: main
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
       - name: Set up Node.js
@@ -50,6 +60,11 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: docs-site/package-lock.json
+
+      - name: Regenerate the roadmap Markdown and website page
+        run: |
+          node scripts/roadmap.mjs
+          node site/tools/build-roadmap.mjs
 
       - name: Test the website release stamping
         run: node .github/scripts/stamp-site-release.test.cjs

@@ -12,6 +12,7 @@
 <p align="center">
   <a href="https://sungrazer.dev">Website</a> ·
   <a href="https://docs.sungrazer.dev">Docs</a> ·
+  <a href="ROADMAP.md">Roadmap</a> ·
   <a href="https://github.com/SpawnInsane/sungrazer-ssh/releases">Download</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#command-line">Command line</a>
@@ -51,6 +52,7 @@ Tauri 2 and the terminal front end is xterm.js.
 - [Sync and backups](#sync-and-backups)
 - [Updates](#updates)
 - [Command line](#command-line)
+- [Roadmap](#roadmap)
 - [Security and license](#security-and-license)
 
 ## Quick start
@@ -539,6 +541,13 @@ Filters match a device name, folder, or `folder/name` and support `*` and `?`.
 backups with a message to use the desktop app. Set `SUNGRAZER_SSH_CONFIG_DIR`
 to point the switches at another library. See the
 [command-line reference](https://docs.sungrazer.dev/cli).
+
+## Roadmap
+
+Planned and proposed work is tracked in [ROADMAP.md](ROADMAP.md) and on the
+[documentation roadmap](https://docs.sungrazer.dev/roadmap). The roadmap is a
+directional planning snapshot generated from `roadmap.json`, not a commitment or
+a delivery schedule.
 
 ## Security and license
 
