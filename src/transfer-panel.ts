@@ -1033,6 +1033,12 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
       authInput.focus();
       return;
     }
+    if (value.length > 1023) {
+      authError.textContent = "Use a response of at most 1,023 characters.";
+      authError.hidden = false;
+      authInput.focus();
+      return;
+    }
     finishCurrentPrompt(value);
   });
   authCancel.addEventListener("click", () => finishCurrentPrompt(null));

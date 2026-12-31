@@ -551,10 +551,6 @@ impl Endpoint {
         } else {
             args.push("-o".into());
             args.push("StrictHostKeyChecking=ask".into());
-            if matches!(mode, CommandMode::Transfer) {
-                args.push("-o".into());
-                args.push("BatchMode=yes".into());
-            }
         }
         if legacy_host_keys {
             args.push("-o".into());
@@ -2859,7 +2855,7 @@ mod tests {
         };
         let (program, args) = collect(endpoint.transfer_command(false, false, None));
         assert_eq!(program, executable("ssh"));
-        assert!(args.iter().any(|arg| arg == "BatchMode=yes"));
+        assert!(!args.iter().any(|arg| arg == "BatchMode=yes"));
         assert!(args.iter().any(|arg| arg == "-p"));
         assert!(
             !args

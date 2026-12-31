@@ -25,7 +25,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tauri::{Manager, ipc::Channel};
+use tauri::{Emitter, Manager, ipc::Channel};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -921,6 +921,8 @@ struct TransferState {
     connections: HashMap<Uuid, Arc<Mutex<Connection>>>,
     cancellations: HashMap<Uuid, Arc<AtomicBool>>,
     edits: HashMap<Uuid, RemoteEdit>,
+    /// Askpass prompts waiting for an answer from the File transfer pane.
+    prompts: HashMap<Uuid, mpsc::Sender<Option<String>>>,
 }
 
 #[derive(Clone, Default)]
@@ -967,6 +969,8 @@ impl Transfers {
                     flag.store(true, Ordering::Relaxed);
                 }
                 state.cancellations.clear();
+                // Dropping the senders ends any prompt waiting for an answer.
+                state.prompts.clear();
                 (
                     std::mem::take(&mut state.connections),
                     std::mem::take(&mut state.edits),
@@ -1022,6 +1026,85 @@ fn with_connection<T>(
 pub struct SftpConnection {
     id: String,
     home: String,
+}
+
+/// An OpenSSH authentication prompt waiting for the operator's answer.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SftpAuthPrompt {
+    id: String,
+    host: String,
+    prompt: String,
+    secret: bool,
+}
+
+/// Forward an askpass prompt from a manual transfer connection to the pane.
+/// The answer reaches only the askpass helper's stdout and is never logged.
+fn auth_prompt_provider(app: tauri::AppHandle, host: String) -> askpass::PromptAnswer {
+    Arc::new(move |prompt: &str, hint: u8, timeout: Duration| {
+        let id = Uuid::new_v4();
+        let (sender, receiver) = mpsc::channel();
+        let transfers = app.state::<Transfers>().inner().clone();
+        {
+            let Ok(mut state) = transfers.inner.lock() else {
+                return None;
+            };
+            state.prompts.insert(id, sender);
+        }
+        let request = SftpAuthPrompt {
+            id: id.to_string(),
+            host: host.clone(),
+            prompt: prompt.to_owned(),
+            secret: hint != 2,
+        };
+        let answered = app.emit("sftp-auth-prompt", &request).is_ok();
+        let answer = if answered {
+            receiver.recv_timeout(timeout).ok().flatten()
+        } else {
+            None
+        };
+        if let Ok(mut state) = transfers.inner.lock() {
+            state.prompts.remove(&id);
+        }
+        answer.filter(|text| {
+            !text.is_empty()
+                && text.len() <= 1023
+                && !text
+                    .bytes()
+                    .any(|byte| [0, b'\r', b'\n'].contains(&byte))
+        })
+    })
+}
+
+/// Answer (or cancel) the authentication prompt shown for a manual transfer
+/// connection. A `None` answer cancels the prompt and the pending sign-in.
+#[tauri::command]
+pub fn sftp_answer_prompt(
+    state: tauri::State<'_, Transfers>,
+    prompt_id: String,
+    answer: Option<String>,
+) -> Result<(), String> {
+    let response = match answer {
+        Some(text) if text.is_empty() => return Err("Enter a response or Cancel.".into()),
+        Some(text) if text.len() > 1023 => {
+            return Err("Use a response of at most 1,023 characters.".into())
+        }
+        Some(text) if text.bytes().any(|byte| [0, b'\r', b'\n'].contains(&byte)) => {
+            return Err("The response cannot contain control characters.".into())
+        }
+        other => other,
+    };
+    let id = Uuid::parse_str(prompt_id.trim())
+        .map_err(|_| "The authentication prompt is no longer waiting.".to_owned())?;
+    let sender = state
+        .inner
+        .lock()
+        .map_err(|err| err.to_string())?
+        .prompts
+        .remove(&id)
+        .ok_or("The authentication prompt is no longer waiting.")?;
+    let _ = sender.send(response);
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -1239,10 +1322,15 @@ fn connect_blocking(
         if ssh::needs_ssh_username(SessionKind::Ssh, &endpoint.username) {
             return Err("Enter an SSH username.".into());
         }
-        // Manual connections never answer password prompts; an empty password
-        // can only match nothing, so the broker is used for the first-use host
-        // key confirmation alone.
+        // Manual connections keep an empty vault password (it never matches a
+        // prompt); their password, passphrase, and keyboard-interactive
+        // prompts are forwarded to the operator through the pane.
         Zeroizing::new(String::new())
+    };
+    let prompt_answer: Option<askpass::PromptAnswer> = if use_vault {
+        None
+    } else {
+        Some(auth_prompt_provider(app.clone(), host.clone()))
     };
     let command_endpoint = endpoint.clone();
     let command_confirm = Arc::clone(&confirm);
@@ -1254,6 +1342,7 @@ fn connect_blocking(
             &command_endpoint.host,
             password.clone(),
             Arc::clone(&command_confirm),
+            prompt_answer.clone(),
         )?;
         Ok((command, Some(broker)))
     };
@@ -2966,3 +3055,4 @@ mod tests {
         assert_eq!(hex_encode(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
     }
 }
+

@@ -180,6 +180,7 @@ fn main() {
             ssh::resize_session,
             ssh::close_session,
             sftp::sftp_connect,
+            sftp::sftp_answer_prompt,
             sftp::sftp_list,
             sftp::sftp_mkdir,
             sftp::sftp_rename,
