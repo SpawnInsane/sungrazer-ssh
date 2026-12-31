@@ -151,4 +151,24 @@ describe("createHighlighter", () => {
     rules = [errorRule];
     expect(decode(highlighter.feed(encoder.encode("ERROR\n")))).toContain("38;2;255;0;0mERROR");
   });
+
+  it("reports a clean boundary between complete sequences and characters", () => {
+    const highlighter = createHighlighter(() => []);
+    expect(highlighter.atBoundary()).toBe(true);
+    highlighter.feed(encoder.encode("\u001b[32mhello\r\n"));
+    expect(highlighter.atBoundary()).toBe(true);
+    highlighter.feed(encoder.encode("\u001b[3"));
+    expect(highlighter.atBoundary()).toBe(false);
+    highlighter.feed(encoder.encode("2mdone"));
+    expect(highlighter.atBoundary()).toBe(true);
+    const bytes = encoder.encode("é");
+    highlighter.feed(bytes.subarray(0, 1));
+    expect(highlighter.atBoundary()).toBe(false);
+    highlighter.feed(bytes.subarray(1));
+    expect(highlighter.atBoundary()).toBe(true);
+    highlighter.feed(encoder.encode("\u001b]0;title"));
+    expect(highlighter.atBoundary()).toBe(false);
+    highlighter.feed(encoder.encode("\u0007"));
+    expect(highlighter.atBoundary()).toBe(true);
+  });
 });

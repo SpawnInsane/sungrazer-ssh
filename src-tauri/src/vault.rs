@@ -182,6 +182,10 @@ impl Vault {
             .find(|entry| entry.id == id)
             .ok_or("This saved login is missing. Edit the device or reconnect manually.")?;
         let password = read_password(item.id)?;
+        crate::diagnostics::debug(
+            "vault",
+            format!("resolved saved login {id} from the OS credential store"),
+        );
         Ok((item.username, password))
     }
 
@@ -208,11 +212,31 @@ impl Vault {
                 password,
             });
         }
+        crate::diagnostics::debug(
+            "vault",
+            format!(
+                "export credentials: {} exported, {} referenced",
+                exported.len(),
+                referenced.len()
+            ),
+        );
         Ok(exported)
     }
 
     fn save(&self, id: Option<Uuid>, fields: CredentialFields) -> Result<Vec<Credential>, String> {
         self.upsert(id, fields, None, None)
+            .map(|(entries, _)| entries)
+    }
+
+    /// Name and scope of an existing credential, for a save that updates it in
+    /// place or isolates a shared login for one device.
+    fn saved_entry(&self, id: Uuid) -> Result<Option<(String, CredentialScope)>, String> {
+        let _lock = self.transaction()?;
+        Ok(self
+            .read()?
+            .into_iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| (entry.name, entry.scope)))
     }
 
     /// An explicit scope comes from an import, which decides from the export
@@ -224,7 +248,7 @@ impl Vault {
         fields: CredentialFields,
         scope: Option<CredentialScope>,
         origin: Option<(String, String)>,
-    ) -> Result<Vec<Credential>, String> {
+    ) -> Result<(Vec<Credential>, Uuid), String> {
         let password = fields.password.map(Zeroizing::new);
         let name = fields.name.trim().to_owned();
         let username = fields.username.trim().to_owned();
@@ -293,7 +317,19 @@ impl Vault {
         if stored_password {
             forget_legacy_if_current_readable(item.id);
         }
-        Ok(entries)
+        // Id, scope and counts only; never the password or its length.
+        crate::diagnostics::debug(
+            "vault",
+            format!(
+                "saved login {} ({:?}, scope {:?}, password supplied: {}), {} total",
+                item.id,
+                if id.is_some() { "updated" } else { "new" },
+                item.scope,
+                if stored_password { "yes" } else { "no" },
+                entries.len()
+            ),
+        );
+        Ok((entries, item.id))
     }
 
     fn remove(&self, id: Uuid) -> Result<Vec<Credential>, String> {
@@ -305,6 +341,7 @@ impl Vault {
             .cloned()
             .collect();
         if entries.len() == previous.len() {
+            crate::diagnostics::debug("vault", format!("remove saved login {id}: not present"));
             return Ok(entries);
         }
         let secret = key(id)?;
@@ -316,6 +353,10 @@ impl Vault {
             return Err(error);
         }
         delete_legacy(id);
+        crate::diagnostics::debug(
+            "vault",
+            format!("removed saved login {id}, {} remaining", entries.len()),
+        );
         Ok(entries)
     }
 
@@ -330,6 +371,7 @@ impl Vault {
         if !previous.iter().any(orphaned) {
             return Ok(());
         }
+        let removed = previous.iter().filter(|entry| orphaned(entry)).count();
         let kept: Vec<Credential> = previous
             .iter()
             .filter(|entry| !orphaned(entry))
@@ -346,12 +388,24 @@ impl Vault {
             }
             delete_legacy(entry.id);
         }
+        crate::diagnostics::debug(
+            "vault",
+            format!(
+                "pruned {removed} orphaned session login(s), {} kept",
+                kept.len()
+            ),
+        );
         Ok(())
     }
 
     /// Ids of every login this installation holds, for import validation.
     pub fn credential_ids(&self) -> Result<Vec<Uuid>, String> {
-        Ok(self.read()?.into_iter().map(|entry| entry.id).collect())
+        let ids: Vec<Uuid> = self.read()?.into_iter().map(|entry| entry.id).collect();
+        crate::diagnostics::debug(
+            "vault",
+            format!("credential index holds {} id(s)", ids.len()),
+        );
+        Ok(ids)
     }
 
     /// Insert the login a settings export carried. A repeated import refreshes
@@ -405,9 +459,7 @@ impl Vault {
             return Err(ImportLoginError::Skipped(error));
         }
         let (existing, label) = {
-            let _lock = self
-                .transaction()
-                .map_err(ImportLoginError::Failed)?;
+            let _lock = self.transaction().map_err(ImportLoginError::Failed)?;
             let entries = self.read().map_err(ImportLoginError::Failed)?;
             let trimmed = name.trim();
             match entries.iter().find(|entry| {
@@ -420,7 +472,19 @@ impl Vault {
             }
         };
         let duplicate = existing.is_some();
-        let entries = self
+        crate::diagnostics::debug(
+            "vault",
+            format!(
+                "import saved login: {}, scope {:?}, password supplied: yes",
+                if duplicate {
+                    "duplicate refresh"
+                } else {
+                    "new"
+                },
+                scope
+            ),
+        );
+        let (entries, _) = self
             .upsert(
                 existing,
                 CredentialFields {
@@ -451,7 +515,10 @@ impl Vault {
     /// Every saved login for the sync engine. Passwords are read only when
     /// `include_passwords` is true; a login whose OS entry is gone yields
     /// `None` rather than failing the whole sync.
-    pub(crate) fn sync_snapshot(&self, include_passwords: bool) -> Result<Vec<SyncVaultEntry>, String> {
+    pub(crate) fn sync_snapshot(
+        &self,
+        include_passwords: bool,
+    ) -> Result<Vec<SyncVaultEntry>, String> {
         let _lock = self.transaction()?;
         let entries = self.read()?;
         let mut result = Vec::with_capacity(entries.len());
@@ -469,6 +536,14 @@ impl Vault {
                 password,
             });
         }
+        crate::diagnostics::debug(
+            "vault",
+            format!(
+                "sync snapshot: {} login(s), passwords included: {}",
+                result.len(),
+                if include_passwords { "yes" } else { "no" }
+            ),
+        );
         Ok(result)
     }
 
@@ -576,6 +651,7 @@ impl Vault {
         }
         // The index no longer references these logins, so removing their OS
         // secrets is now safe.
+        let delete_total = delete_set.len();
         let mut delete_error: Option<String> = None;
         for id in delete_set {
             if upsert_ids.contains(&id) || !existing_ids.contains(&id) {
@@ -598,6 +674,16 @@ impl Vault {
         if let Some(error) = delete_error {
             return Err(error);
         }
+        crate::diagnostics::debug(
+            "vault",
+            format!(
+                "sync apply: {} upsert(s), {} delete(s), {} password(s) written, index changed: {}",
+                upserts.len(),
+                delete_total,
+                applied.len(),
+                if changed_index { "yes" } else { "no" }
+            ),
+        );
         Ok(())
     }
 }
@@ -695,6 +781,13 @@ fn read_password(id: Uuid) -> Result<Zeroizing<String>, String> {
             if adopted {
                 let _ = legacy.delete_credential();
             }
+            crate::diagnostics::debug(
+                "vault",
+                format!(
+                    "saved login {id}: read from legacy keyring service, adopted: {}",
+                    if adopted { "yes" } else { "no" }
+                ),
+            );
             Ok(password)
         }
         Err(error) => Err(keyring_error(error)),
@@ -791,15 +884,27 @@ fn logged<T>(context: &str, result: Result<T, String>) -> Result<T, String> {
 
 #[tauri::command]
 pub fn list_credentials(app: tauri::AppHandle) -> Result<Vec<Credential>, String> {
-    logged("Listing saved logins", (|| {
-        let vault = app.state::<Vault>();
-        // Drop session logins whose devices are gone before offering the list.
-        let referenced = app
-            .state::<crate::profiles::Profiles>()
-            .referenced_credentials()?;
-        vault.prune(&referenced)?;
-        vault.read()
-    })())
+    logged(
+        "Listing saved logins",
+        (|| {
+            let vault = app.state::<Vault>();
+            // Drop session logins whose devices are gone before offering the list.
+            let referenced = app
+                .state::<crate::profiles::Profiles>()
+                .referenced_credentials()?;
+            vault.prune(&referenced)?;
+            let entries = vault.read()?;
+            crate::diagnostics::debug(
+                "vault",
+                format!(
+                    "list saved logins: {} entries, {} referenced by devices",
+                    entries.len(),
+                    referenced.len()
+                ),
+            );
+            Ok(entries)
+        })(),
+    )
 }
 
 #[tauri::command]
@@ -813,6 +918,151 @@ pub async fn save_credential(
         tauri::async_runtime::spawn_blocking(move || app.state::<Vault>().save(id, fields))
             .await
             .map_err(|_| "Could not complete the credential update.".to_string())?,
+    )
+}
+
+/// The saved vault login a manual terminal password was stored under, plus the
+/// device library it may have been attached to.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedSessionLogin {
+    pub credential_id: Uuid,
+    pub name: String,
+    pub profiles: Vec<crate::profiles::Profile>,
+}
+
+/// A safe label for a login saved from the terminal sign-in dialog.
+fn sanitize_login_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect();
+    let limited: String = cleaned.trim().chars().take(80).collect();
+    let limited = limited.trim();
+    if limited.is_empty() {
+        "Saved login".to_owned()
+    } else {
+        limited.to_owned()
+    }
+}
+
+fn save_session_login_with(
+    vault: &Vault,
+    profiles: &crate::profiles::Profiles,
+    profile_id: Option<Uuid>,
+    name: Option<String>,
+    username: String,
+    password: String,
+) -> Result<SavedSessionLogin, String> {
+    crate::session_login::validate_answer_text(&password)?;
+    let device = match profile_id {
+        Some(id) => profiles.login_reference(id)?,
+        None => None,
+    };
+    let saved_binding = device
+        .as_ref()
+        .and_then(|(_, credential_id)| *credential_id);
+    let existing = match saved_binding {
+        Some(credential_id) => vault
+            .saved_entry(credential_id)?
+            .map(|(name, scope)| (credential_id, name, scope)),
+        None => None,
+    };
+    let shared = match (existing.is_some(), saved_binding) {
+        (true, Some(credential_id)) => {
+            profiles.credential_reference_count(credential_id)? > 1
+        }
+        _ => false,
+    };
+    let stale_binding = saved_binding.is_some() && existing.is_none();
+    let (update_id, source_name, scope) = match existing {
+        Some((credential_id, existing_name, _)) if !shared => {
+            (Some(credential_id), existing_name, None)
+        }
+        Some((_, existing_name, existing_scope)) => {
+            (None, existing_name, Some(existing_scope))
+        }
+        None => {
+            let fallback = match &device {
+                Some((device_name, _)) => device_name.clone(),
+                None => name.unwrap_or_default(),
+            };
+            (None, fallback, None)
+        }
+    };
+    let login_name = sanitize_login_name(&source_name);
+    let password = Zeroizing::new(password);
+    let (entries, credential_id) = vault.upsert(
+        update_id,
+        CredentialFields {
+            name: login_name.clone(),
+            username,
+            password: Some(password.to_string()),
+        },
+        scope,
+        None,
+    )?;
+    let saved_name = entries
+        .iter()
+        .find(|entry| entry.id == credential_id)
+        .map(|entry| entry.name.clone())
+        .unwrap_or(login_name);
+    // Bind whenever the device has no login, pointed at a deleted login (stale),
+    // or the stored login was replaced. Never leave a dangling binding behind.
+    let updated_profiles = match (device.as_ref(), profile_id) {
+        (Some(_), Some(profile_id)) if saved_binding != Some(credential_id) => {
+            if stale_binding {
+                crate::diagnostics::debug(
+                    "vault",
+                    format!("session login: replacing stale binding on device {profile_id}"),
+                );
+            }
+            profiles.attach_credential(profile_id, credential_id)?
+        }
+        _ => profiles.all_profiles()?,
+    };
+    // Name and id only; never the password or username.
+    crate::diagnostics::debug(
+        "vault",
+        format!("session login saved: {} (id {credential_id})", saved_name),
+    );
+    Ok(SavedSessionLogin {
+        credential_id,
+        name: saved_name,
+        profiles: updated_profiles,
+    })
+}
+
+fn save_session_login_now(
+    app: &tauri::AppHandle,
+    profile_id: Option<Uuid>,
+    name: Option<String>,
+    username: String,
+    password: String,
+) -> Result<SavedSessionLogin, String> {
+    let vault = app.state::<Vault>();
+    let profiles = app.state::<crate::profiles::Profiles>();
+    save_session_login_with(&vault, &profiles, profile_id, name, username, password)
+}
+
+/// Save the password typed at a manual terminal sign-in dialog into the
+/// credential vault, updating the device's existing login when it still exists
+/// and binding the saved login to the device when one was opened.
+#[tauri::command]
+pub async fn save_session_login(
+    app: tauri::AppHandle,
+    profile_id: Option<Uuid>,
+    name: Option<String>,
+    username: String,
+    password: String,
+) -> Result<SavedSessionLogin, String> {
+    logged(
+        "Saving a login",
+        tauri::async_runtime::spawn_blocking(move || {
+            save_session_login_now(&app, profile_id, name, username, password)
+        })
+        .await
+        .map_err(|_| "Could not complete the credential update.".to_string())?,
     )
 }
 
@@ -832,6 +1082,7 @@ mod tests {
 
     #[test]
     fn sync_apply_keeps_login_index_without_passwords() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let id = Uuid::new_v4();
@@ -871,6 +1122,7 @@ mod tests {
 
     #[test]
     fn sync_apply_preserves_import_metadata() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let id = Uuid::new_v4();
@@ -908,6 +1160,7 @@ mod tests {
 
     #[test]
     fn application_metadata_contains_only_login_labels() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let credential = Credential {
@@ -934,6 +1187,7 @@ mod tests {
 
     #[test]
     fn imported_logins_are_idempotent_and_keep_distinct_labels() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let password = Zeroizing::new("first-secret".to_string());
@@ -981,6 +1235,7 @@ mod tests {
 
     #[test]
     fn import_errors_distinguish_skipped_entries_from_store_failures() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let password = Zeroizing::new("secret".to_string());
@@ -1038,6 +1293,7 @@ mod tests {
 
     #[test]
     fn a_foreign_import_never_replaces_an_existing_login() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let saved = vault
@@ -1099,11 +1355,15 @@ mod tests {
             .unwrap();
         assert_eq!(again, imported);
         assert_eq!(vault.read().unwrap().len(), 2);
-        assert_eq!(get_password(&key(local).unwrap()).unwrap().as_str(), "local-secret");
+        assert_eq!(
+            get_password(&key(local).unwrap()).unwrap().as_str(),
+            "local-secret"
+        );
     }
 
     #[test]
     fn manual_edits_stop_later_imports_from_adopting_a_login() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let imported = vault
@@ -1149,6 +1409,7 @@ mod tests {
 
     #[test]
     fn imported_logins_belong_to_their_sessions() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let password = Zeroizing::new("secret".to_string());
@@ -1175,6 +1436,7 @@ mod tests {
 
     #[test]
     fn shared_imports_stay_in_the_vault_and_session_imports_never_do() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let password = Zeroizing::new("secret".to_string());
@@ -1216,6 +1478,7 @@ mod tests {
 
     #[test]
     fn reimporting_moves_a_login_between_scopes() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let password = Zeroizing::new("secret".to_string());
@@ -1275,6 +1538,7 @@ mod tests {
 
     #[test]
     fn imported_logins_without_a_name_still_get_a_label() {
+        let _keyring = crate::keyring_test_lock();
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let id = vault
@@ -1294,6 +1558,7 @@ mod tests {
 
     #[test]
     fn rejects_passwords_the_askpass_pipe_could_truncate() {
+        let _keyring = crate::keyring_test_lock();
         assert!(validate_password(" spaces are preserved ").is_ok());
         assert!(validate_password("").is_err());
         assert!(validate_password("first\nsecond").is_err());
@@ -1303,6 +1568,7 @@ mod tests {
 
     #[test]
     fn adopts_a_password_saved_under_the_previous_service() {
+        let _keyring = crate::keyring_test_lock();
         let id = Uuid::new_v4();
         let legacy = legacy_key(id).unwrap();
         let _ = legacy.delete_credential();
@@ -1316,13 +1582,17 @@ mod tests {
             get_password(&key(id).unwrap()).unwrap().as_str(),
             "legacy-secret"
         );
-        assert!(matches!(legacy.get_password(), Err(keyring::Error::NoEntry)));
+        assert!(matches!(
+            legacy.get_password(),
+            Err(keyring::Error::NoEntry)
+        ));
 
         let _ = key(id).unwrap().delete_credential();
     }
 
     #[test]
     fn keeps_the_previous_copy_when_the_current_entry_is_unreadable() {
+        let _keyring = crate::keyring_test_lock();
         let id = Uuid::new_v4();
         let legacy = legacy_key(id).unwrap();
         let _ = legacy.delete_credential();
@@ -1334,5 +1604,236 @@ mod tests {
 
         assert_eq!(legacy.get_password().unwrap(), "keep-me");
         let _ = legacy.delete_credential();
+    }
+
+    #[test]
+    fn sanitizes_labels_for_logins_saved_from_a_session() {
+        assert_eq!(sanitize_login_name("  Core router  "), "Core router");
+        assert_eq!(sanitize_login_name("Core\nrouter\x07"), "Corerouter");
+        assert_eq!(sanitize_login_name("   "), "Saved login");
+        assert_eq!(sanitize_login_name(""), "Saved login");
+        assert_eq!(sanitize_login_name(&"a".repeat(100)), "a".repeat(80));
+    }
+
+    #[test]
+    fn session_login_save_validates_the_password_before_storing() {
+        let _keyring = crate::keyring_test_lock();
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Vault::new(directory.path().to_path_buf());
+        let profiles = crate::profiles::Profiles::new(directory.path().to_path_buf());
+        for password in [
+            String::new(),
+            "a".repeat(1024),
+            "line\nbreak".to_owned(),
+            "carriage\rreturn".to_owned(),
+            "null\0byte".to_owned(),
+            "escape\u{1b}code".to_owned(),
+        ] {
+            let result = save_session_login_with(
+                &vault,
+                &profiles,
+                None,
+                None,
+                "netops".to_owned(),
+                password,
+            );
+            assert!(result.is_err());
+        }
+        assert!(vault.read().unwrap().is_empty());
+    }
+
+    #[test]
+    fn session_login_save_replaces_a_stale_device_binding() {
+        let _keyring = crate::keyring_test_lock();
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Vault::new(directory.path().to_path_buf());
+        let profiles = crate::profiles::Profiles::new(directory.path().to_path_buf());
+        let profile_id = Uuid::new_v4();
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "id": profile_id,
+            "name": "Core",
+            "group": "Lab",
+            "host": "10.0.0.1",
+            "username": "netops"
+        }))
+        .unwrap();
+        profiles
+            .apply_sync(vec![(profile_id, payload)], vec![])
+            .unwrap();
+        let stale_login = Uuid::new_v4();
+        profiles.attach_credential(profile_id, stale_login).unwrap();
+        assert_eq!(
+            profiles.login_reference(profile_id).unwrap().unwrap().1,
+            Some(stale_login)
+        );
+
+        let saved = save_session_login_with(
+            &vault,
+            &profiles,
+            Some(profile_id),
+            None,
+            "netops".to_owned(),
+            format!("synthetic-{}", Uuid::new_v4().simple()),
+        )
+        .unwrap();
+
+        assert_ne!(saved.credential_id, stale_login);
+        assert_eq!(
+            profiles.login_reference(profile_id).unwrap().unwrap().1,
+            Some(saved.credential_id)
+        );
+        let entries = vault.read().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, saved.credential_id);
+        assert_eq!(entries[0].name, "Core");
+    }
+
+    #[test]
+    fn session_login_save_isolates_a_shared_credential_from_other_profiles() {
+        let _keyring = crate::keyring_test_lock();
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Vault::new(directory.path().to_path_buf());
+        let profiles = crate::profiles::Profiles::new(directory.path().to_path_buf());
+        let first_id = Uuid::new_v4();
+        let second_id = Uuid::new_v4();
+        for (id, name) in [(first_id, "Core"), (second_id, "Edge")] {
+            let payload = serde_json::to_vec(&serde_json::json!({
+                "id": id,
+                "name": name,
+                "group": "Lab",
+                "host": "10.0.0.1",
+                "username": "netops"
+            }))
+            .unwrap();
+            profiles.apply_sync(vec![(id, payload)], vec![]).unwrap();
+        }
+        let shared_secret = format!("synthetic-{}", Uuid::new_v4().simple());
+        let isolated_secret = format!("synthetic-{}", Uuid::new_v4().simple());
+        let shared_id = vault
+            .save(
+                None,
+                CredentialFields {
+                    name: "Shared login".into(),
+                    username: "netops".into(),
+                    password: Some(shared_secret.clone()),
+                },
+            )
+            .unwrap()[0]
+            .id;
+        profiles.attach_credential(first_id, shared_id).unwrap();
+        profiles.attach_credential(second_id, shared_id).unwrap();
+
+        let saved = save_session_login_with(
+            &vault,
+            &profiles,
+            Some(first_id),
+            None,
+            "netops".to_owned(),
+            isolated_secret.clone(),
+        )
+        .unwrap();
+
+        assert_ne!(saved.credential_id, shared_id);
+        assert_eq!(
+            profiles.login_reference(first_id).unwrap().unwrap().1,
+            Some(saved.credential_id)
+        );
+        assert_eq!(
+            profiles.login_reference(second_id).unwrap().unwrap().1,
+            Some(shared_id),
+            "the other profile keeps its original saved login"
+        );
+        assert_eq!(
+            get_password(&key(shared_id).unwrap()).unwrap().as_str(),
+            shared_secret,
+            "the shared credential's password must not be overwritten"
+        );
+        assert_eq!(
+            get_password(&key(saved.credential_id).unwrap())
+                .unwrap()
+                .as_str(),
+            isolated_secret
+        );
+        assert_eq!(vault.read().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn session_login_save_updates_a_login_owned_by_only_one_profile_in_place() {
+        let _keyring = crate::keyring_test_lock();
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Vault::new(directory.path().to_path_buf());
+        let profiles = crate::profiles::Profiles::new(directory.path().to_path_buf());
+        let profile_id = Uuid::new_v4();
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "id": profile_id,
+            "name": "Core",
+            "group": "Lab",
+            "host": "10.0.0.1",
+            "username": "netops"
+        }))
+        .unwrap();
+        profiles
+            .apply_sync(vec![(profile_id, payload)], vec![])
+            .unwrap();
+        let old_secret = format!("synthetic-{}", Uuid::new_v4().simple());
+        let new_secret = format!("synthetic-{}", Uuid::new_v4().simple());
+        let original_id = vault
+            .save(
+                None,
+                CredentialFields {
+                    name: "Core".into(),
+                    username: "netops".into(),
+                    password: Some(old_secret),
+                },
+            )
+            .unwrap()[0]
+            .id;
+        profiles.attach_credential(profile_id, original_id).unwrap();
+
+        let saved = save_session_login_with(
+            &vault,
+            &profiles,
+            Some(profile_id),
+            None,
+            "netops".to_owned(),
+            new_secret.clone(),
+        )
+        .unwrap();
+
+        assert_eq!(saved.credential_id, original_id);
+        assert_eq!(
+            profiles.login_reference(profile_id).unwrap().unwrap().1,
+            Some(original_id)
+        );
+        assert_eq!(vault.read().unwrap().len(), 1);
+        assert_eq!(
+            get_password(&key(original_id).unwrap()).unwrap().as_str(),
+            new_secret
+        );
+    }
+
+    #[test]
+    fn session_login_save_with_an_unknown_device_does_not_bind_a_login() {
+        let _keyring = crate::keyring_test_lock();
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Vault::new(directory.path().to_path_buf());
+        let profiles = crate::profiles::Profiles::new(directory.path().to_path_buf());
+        let unknown = Uuid::new_v4();
+
+        let saved = save_session_login_with(
+            &vault,
+            &profiles,
+            Some(unknown),
+            None,
+            "netops".to_owned(),
+            format!("synthetic-{}", Uuid::new_v4().simple()),
+        )
+        .unwrap();
+
+        assert!(saved.profiles.is_empty());
+        assert!(profiles.login_reference(unknown).unwrap().is_none());
+        let entries = vault.read().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, saved.credential_id);
     }
 }

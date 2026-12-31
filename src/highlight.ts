@@ -24,6 +24,8 @@ export interface KeywordSet {
   name: string;
   enabled: boolean;
   rules: KeywordRule[];
+  /** Optional literal vendor/OS identifiers used to auto-select this set. */
+  detectionTerms?: string[];
 }
 
 /** The profile format rejects keywords longer than 0x801 characters. */
@@ -349,6 +351,11 @@ function incompleteTail(bytes: number[]): number {
 
 export interface Highlighter {
   feed(chunk: Uint8Array): Uint8Array;
+  /**
+   * True when no escape sequence or partial character is pending at the end of
+   * the stream: a VT sequence written now would start in a clean parser state.
+   */
+  atBoundary(): boolean;
 }
 
 /**
@@ -373,6 +380,7 @@ export function createHighlighter(rules: () => KeywordRule[]): Highlighter {
   }
 
   return {
+    atBoundary: () => state === "data" && text.length === 0,
     feed(chunk: Uint8Array): Uint8Array {
       const output: number[] = [];
       for (const byte of chunk) {

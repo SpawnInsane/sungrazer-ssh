@@ -168,11 +168,29 @@ export interface EncryptedBackupCredentials {
   count: number;
 }
 
+/** The encrypted AI agent block a version-3 device backup carries. */
+export interface EncryptedBackupAgent {
+  format: string;
+  version: number;
+  kdf: string;
+  rounds: number;
+  salt: string;
+  iv: string;
+  cipher: string;
+  mac: string;
+  data: string;
+  tag: string;
+  exportId: string;
+  /** Number of agent records in the encrypted payload. */
+  count: number;
+}
+
 export interface DeviceExportRequest {
   /** Device ids to export, or null for the whole library. */
   ids: string[] | null;
   redact: boolean;
   includeCredentials: boolean;
+  includeAgent: boolean;
   passphrase: string;
   /** Appearance settings carried in the backup, or null. */
   appearance?: ExportedAppearance | null;
@@ -182,6 +200,7 @@ export interface DeviceBackupExport {
   saved: boolean;
   devices: number;
   credentials: number;
+  agent: boolean;
 }
 
 export function exportDeviceBackup(request: DeviceExportRequest): Promise<DeviceBackupExport> {
@@ -190,6 +209,7 @@ export function exportDeviceBackup(request: DeviceExportRequest): Promise<Device
     ids: request.ids,
     redact: request.redact,
     includeCredentials: request.includeCredentials,
+    includeAgent: request.includeAgent,
     passphrase: request.passphrase,
     appearance: request.appearance ?? null,
   });
@@ -217,6 +237,39 @@ export async function importBackupCredentials(
   if (!isTauri()) throw new Error("Open the desktop app to import saved logins.");
   try {
     return await invoke("import_backup_credentials", { passphrase, credentials });
+  } catch (error) {
+    if (error === "wrong-passphrase") throw new BackupPassphraseError();
+    throw error;
+  }
+}
+
+/** What a backup's encrypted AI agent block holds, before restoring it. */
+export interface BackupAgentPreview {
+  profiles: number;
+  instructions: boolean;
+  keys: number;
+}
+
+export async function previewBackupAgent(
+  passphrase: string,
+  agent: EncryptedBackupAgent,
+): Promise<BackupAgentPreview> {
+  if (!isTauri()) throw new Error("Open the desktop app to restore AI agent settings.");
+  try {
+    return await invoke("preview_backup_agent", { passphrase, agent });
+  } catch (error) {
+    if (error === "wrong-passphrase") throw new BackupPassphraseError();
+    throw error;
+  }
+}
+
+export async function importBackupAgent(
+  passphrase: string,
+  agent: EncryptedBackupAgent,
+): Promise<BackupAgentPreview> {
+  if (!isTauri()) throw new Error("Open the desktop app to restore AI agent settings.");
+  try {
+    return await invoke("import_backup_agent", { passphrase, agent });
   } catch (error) {
     if (error === "wrong-passphrase") throw new BackupPassphraseError();
     throw error;
@@ -301,7 +354,12 @@ export interface SerialOptions {
   flow: string;
 }
 export type SessionEvent = { type: "output"; data: string }
-  | { type: "cipher"; cipher: SessionCipher }
+  | {
+    type: "cipher";
+    cipher: SessionCipher;
+    /** Sanitized remote SSH software banner, when the server sent one. */
+    software?: string;
+  }
   | { type: "exit"; status: string }
   | { type: "logError"; message: string };
 
@@ -440,6 +498,12 @@ export async function sshCapabilities(): Promise<SshCapabilities | null> {
   return invoke("ssh_capabilities");
 }
 
+/** The host's Windows build number, or null on other platforms. */
+export function windowsBuildNumber(): Promise<number | null> {
+  if (!isTauri()) return Promise.resolve(null);
+  return invoke("windows_build_number");
+}
+
 export async function validateEndpoint(endpoint: Endpoint): Promise<Endpoint> {
   if (isTauri()) return invoke("validate_endpoint", { endpoint });
   if (endpoint.username.startsWith("-") || !/^[a-z0-9_.@-]*$/i.test(endpoint.username)) {
@@ -454,6 +518,7 @@ export async function startSession(
   serial: SerialOptions | null,
   useVault: boolean,
   profileId: string | null,
+  loginMemory: string | null,
   size: TerminalSize,
   onEvent: (event: SessionEvent) => void,
 ): Promise<string> {
@@ -463,7 +528,7 @@ export async function startSession(
   if (kind === "telnet" || kind === "raw") {
     return invoke("start_network_session", { options: { endpoint, kind }, ...size, output });
   }
-  return invoke("start_session", { endpoint, kind, useVault, profileId, ...size, output });
+  return invoke("start_session", { endpoint, kind, useVault, profileId, loginMemory, ...size, output });
 }
 
 export function listSerialPorts(): Promise<string[]> {
@@ -501,18 +566,25 @@ export interface DiagnosticLogInfo {
   directory: string;
   exists: boolean;
   size: number;
+  debug: boolean;
 }
 
 /** Where the application writes its diagnostic log. */
 export function diagnosticLog(): Promise<DiagnosticLogInfo> {
   if (isTauri()) return invoke("diagnostic_log");
-  return Promise.resolve({ path: "", directory: "", exists: false, size: 0 });
+  return Promise.resolve({ path: "", directory: "", exists: false, size: 0, debug: false });
 }
 
 /** Show the diagnostic log in the system file manager. */
 export function revealDiagnosticLog(): Promise<void> {
   if (!isTauri()) throw new Error("Open the desktop app to see the diagnostic log.");
   return invoke("reveal_diagnostic_log");
+}
+
+/** Turn DEBUG-level diagnostic records on or off. */
+export function setDebugLogging(enabled: boolean): Promise<DiagnosticLogInfo> {
+  if (!isTauri()) throw new Error("Open the desktop app to change debug logging.");
+  return invoke("set_debug_logging", { enabled });
 }
 
 /** Record a front-end failure in the application log. */
@@ -522,6 +594,16 @@ export async function logUiError(context: string, message: string): Promise<void
     await invoke("log_ui_error", { context, message });
   } catch {
     // Logging must never break the error path it was called from.
+  }
+}
+
+/** Record a front-end debug detail in the application log. */
+export async function logUiDebug(context: string, message: string): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke("log_ui_debug", { context, message });
+  } catch {
+    // Debug logging must never break the path it was called from.
   }
 }
 
@@ -586,6 +668,7 @@ export interface SyncStatus {
   username: string | null;
   deviceName: string;
   includeCredentials: boolean;
+  includeAgent: boolean;
   lastSyncAt: string | null;
   lastResult: string | null;
 }
@@ -601,6 +684,7 @@ export interface SyncSetup {
   passphrase: string;
   useRecoveryCode: boolean;
   includeCredentials: boolean;
+  includeAgent: boolean;
   deviceName?: string | null;
 }
 
@@ -640,6 +724,318 @@ export function pickSyncFolder(): Promise<string | null> {
   return invoke<string | null>("sync_pick_folder");
 }
 
+export type AgentProviderProtocol = 'chat-completions' | 'messages' | 'custom-endpoint';
+
+export interface AgentProvider {
+  id: string;
+  label: string;
+  protocol: AgentProviderProtocol;
+  baseUrl: string;
+  model: string;
+  sessionHeader: string | null;
+  hasKey: boolean;
+}
+
+export interface AgentProviderInput {
+  id: string | null;
+  label: string;
+  protocol: AgentProviderProtocol;
+  baseUrl: string;
+  model: string;
+  sessionHeader: string | null;
+}
+
+/** Unsaved provider values for listing models without saving. */
+export interface AgentProviderModelsDraft {
+  id: string | null;
+  protocol: AgentProviderProtocol;
+  baseUrl: string;
+  sessionHeader: string | null;
+  apiKey: string | null;
+}
+
+/** Unsaved provider values for testing the connection without saving. */
+export interface AgentProviderTestDraft extends AgentProviderModelsDraft {
+  model: string;
+}
+
+export interface AgentPolicySummary {
+  autonomy: string;
+  tools: string[];
+  allow: string[];
+  ask: string[];
+  deny: string[];
+}
+
+export interface AgentProviderDefaults {
+  chatCompletions: string;
+  messages: string;
+  openRouter: string;
+  openCodeGo: string;
+}
+
+export interface AgentStatus {
+  providers: AgentProvider[];
+  active: string | null;
+  instructionsPath: string;
+  instructionsExists: boolean;
+  policy: AgentPolicySummary | null;
+  policyError: string | null;
+  providerDefaults: AgentProviderDefaults;
+  /** A synced policy waiting for operator review, or null. */
+  pendingPolicy?: string | null;
+  /** One line per change in the pending policy. */
+  pendingPolicyChanges?: string[];
+}
+
+export interface AgentInstructions {
+  path: string;
+  exists: boolean;
+  text: string;
+}
+
+export interface AgentTestResult {
+  latencyMs: number;
+}
+
+export function agentStatus(): Promise<AgentStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to configure the AI agent.");
+  return invoke("agent_status");
+}
+
+export function saveAgentProvider(profile: AgentProviderInput, key: string | null): Promise<AgentStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to save an AI agent provider.");
+  return invoke("agent_save_provider", { profile, key });
+}
+
+export function deleteAgentProvider(id: string): Promise<AgentStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to remove an AI agent provider.");
+  return invoke("agent_delete_provider", { id });
+}
+
+export function setActiveAgentProvider(id: string): Promise<AgentStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to choose the active AI agent provider.");
+  return invoke("agent_set_active_provider", { id });
+}
+
+export function clearAgentKey(id: string): Promise<AgentStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to clear an AI agent API key.");
+  return invoke("agent_clear_key", { id });
+}
+
+export function testAgentProvider(id: string): Promise<AgentTestResult> {
+  if (!isTauri()) throw new Error("Open the desktop app to test an AI agent provider.");
+  return invoke("agent_test_provider", { id });
+}
+
+export function fetchAgentModels(id: string): Promise<string[]> {
+  if (!isTauri()) throw new Error("Open the desktop app to fetch AI agent models.");
+  return invoke("agent_fetch_models", { id });
+}
+
+export function testAgentProviderDraft(draft: AgentProviderTestDraft): Promise<AgentTestResult> {
+  if (!isTauri()) throw new Error("Open the desktop app to test an AI agent provider.");
+  return invoke("agent_test_provider_draft", {
+    id: draft.id,
+    protocol: draft.protocol,
+    baseUrl: draft.baseUrl,
+    model: draft.model,
+    sessionHeader: draft.sessionHeader,
+    apiKey: draft.apiKey,
+  });
+}
+
+export function fetchAgentModelsDraft(draft: AgentProviderModelsDraft): Promise<string[]> {
+  if (!isTauri()) throw new Error("Open the desktop app to fetch AI agent models.");
+  return invoke("agent_fetch_models_draft", {
+    id: draft.id,
+    protocol: draft.protocol,
+    baseUrl: draft.baseUrl,
+    sessionHeader: draft.sessionHeader,
+    apiKey: draft.apiKey,
+  });
+}
+
+export function openExternalUrl(url: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to open links.");
+  return invoke("open_external_url", { url }).then(() => undefined);
+}
+
+export function readAgentInstructions(): Promise<AgentInstructions> {
+  if (!isTauri()) throw new Error("Open the desktop app to read the agent instructions.");
+  return invoke("agent_read_instructions");
+}
+
+export function writeAgentInstructions(text: string): Promise<AgentStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to save the agent instructions.");
+  return invoke("agent_write_instructions", { text });
+}
+
+export function createAgentInstructionsTemplate(): Promise<AgentStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to create the agent instructions template.");
+  return invoke("agent_create_instructions_template");
+}
+
+export function openAgentInstructions(): Promise<null> {
+  if (!isTauri()) throw new Error("Open the desktop app to open the agent instructions file.");
+  return invoke("agent_open_instructions");
+}
+
+export function agentConfirmPendingPolicy(): Promise<AgentStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to confirm the AI agent policy.");
+  return invoke("agent_confirm_pending_policy");
+}
+
+export function agentDiscardPendingPolicy(): Promise<AgentStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to discard the AI agent policy.");
+  return invoke("agent_discard_pending_policy");
+}
+
+export type ApprovalDecision = "runOnce" | "allowForRun" | "deny";
+
+export type AgentEvent =
+  | { type: "text"; text: string }
+  | { type: "toolStart"; id: string; tool: string; summary: string }
+  | {
+      type: "approvalRequest";
+      id: string;
+      callId: string;
+      command: string;
+      sessionId: string;
+      sessionName: string;
+    }
+  | { type: "toolEnd"; id: string; status: string; output: string | null }
+  | { type: "turnComplete"; cancelled: boolean }
+  | { type: "error"; message: string };
+
+export interface AgentThreadSession {
+  id: string;
+  name: string;
+}
+
+export interface AgentThreadView {
+  threadId: string;
+  sessions: AgentThreadSession[];
+}
+
+export function agentChat(
+  threadId: string,
+  message: string,
+  onEvent: (event: AgentEvent) => void,
+): Promise<void> {
+  if (!isTauri()) return Promise.reject(new Error("Open the desktop app to use the AI agent."));
+  const channel = new Channel<AgentEvent>(onEvent);
+  return invoke<null>("agent_chat", { threadId, message, channel }).then(() => undefined);
+}
+
+export function cancelAgentChat(threadId: string): Promise<void> {
+  if (!isTauri()) return Promise.reject(new Error("Open the desktop app to use the AI agent."));
+  return invoke<null>("agent_cancel", { threadId }).then(() => undefined);
+}
+
+export function newAgentConversation(threadId: string): Promise<void> {
+  if (!isTauri()) return Promise.reject(new Error("Open the desktop app to use the AI agent."));
+  return invoke<null>("agent_new_conversation", { threadId }).then(() => undefined);
+}
+
+export function attachAgentSessions(sessions: AgentThreadSession[]): Promise<AgentThreadView> {
+  if (!isTauri()) return Promise.reject(new Error("Open the desktop app to use the AI agent."));
+  return invoke<AgentThreadView>("agent_attach_sessions", { sessions });
+}
+
+export function agentThreadForSession(sessionId: string): Promise<AgentThreadView | null> {
+  if (!isTauri()) return Promise.resolve(null);
+  return invoke<AgentThreadView | null>("agent_thread_for_session", { sessionId });
+}
+
+export function agentSessionEnded(sessionId: string): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  return invoke<null>("agent_session_ended", { sessionId }).then(() => undefined);
+}
+
+export type AgentPlatform = "show-cli" | "display-cli" | "shell";
+export type AgentIdentityMethod = "banner" | "prompt" | "probe" | "override";
+export type AgentIdentityConfidence = "low" | "medium" | "high";
+
+export interface AgentDeviceIdentity {
+  platform: AgentPlatform | null;
+  version: string | null;
+  confidence: AgentIdentityConfidence | null;
+  method: AgentIdentityMethod | null;
+}
+
+function unknownAgentDeviceIdentity(): AgentDeviceIdentity {
+  return { platform: null, version: null, confidence: null, method: null };
+}
+
+export function agentDeviceIdentity(sessionId: string): Promise<AgentDeviceIdentity> {
+  if (!isTauri()) return Promise.resolve(unknownAgentDeviceIdentity());
+  return invoke<AgentDeviceIdentity>("agent_device_identity", { sessionId });
+}
+
+export function setAgentPlatformOverride(
+  sessionId: string,
+  platform: string | null,
+): Promise<AgentDeviceIdentity> {
+  if (!isTauri()) return Promise.resolve(unknownAgentDeviceIdentity());
+  return invoke<AgentDeviceIdentity>("agent_set_platform_override", { sessionId, platform });
+}
+
+export function approveAgentRequest(
+  requestId: string,
+  decision: ApprovalDecision,
+): Promise<void> {
+  if (!isTauri()) return Promise.reject(new Error("Open the desktop app to use the AI agent."));
+  return invoke<null>("agent_approve", { requestId, decision }).then(() => undefined);
+}
+
+export interface McpStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  url: string | null;
+  error: string | null;
+}
+
+export interface McpPendingApproval {
+  id: string;
+  session: string;
+  sessionName: string;
+  command: string;
+}
+
+export type McpConfigKind = "http" | "stdio";
+
+function mcpFallbackStatus(): McpStatus {
+  return { enabled: false, running: false, port: 47125, url: null, error: null };
+}
+
+export function mcpStatus(): Promise<McpStatus> {
+  return isTauri() ? invoke("mcp_status") : Promise.resolve(mcpFallbackStatus());
+}
+
+export function mcpUpdateConfig(enabled: boolean, port: number): Promise<McpStatus> {
+  return isTauri() ? invoke("mcp_update_config", { enabled, port }) : Promise.resolve(mcpFallbackStatus());
+}
+
+export function mcpCopyConfig(kind: McpConfigKind): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  return invoke<null>("mcp_copy_config", { kind }).then(() => undefined);
+}
+
+export function mcpRegenerateToken(): Promise<McpStatus> {
+  return isTauri() ? invoke("mcp_regenerate_token") : Promise.resolve(mcpFallbackStatus());
+}
+
+export function mcpPendingApprovals(): Promise<McpPendingApproval[]> {
+  return isTauri() ? invoke("mcp_pending_approvals") : Promise.resolve([]);
+}
+
+export function mcpApprove(requestId: string, decision: ApprovalDecision): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  return invoke<null>("mcp_approve", { requestId, decision }).then(() => undefined);
+}
+
 /** Which fields of a saved login a Credentials function sends. */
 export type SavedCredentialFields = "username" | "password" | "username-and-password";
 
@@ -653,4 +1049,267 @@ export function sendSavedCredential(sessionId: string, credentialId: string, fie
 export function launchLocal(path: string, args: string[] = []): Promise<void> {
   if (!isTauri()) return Promise.reject(new Error("Open the desktop app to launch local applications."));
   return invoke("launch_local", { path, args });
+}
+
+export interface SftpConnection {
+  id: string;
+  home: string;
+}
+
+export interface SftpAuthPrompt {
+  id: string;
+  host: string;
+  prompt: string;
+  /** True for a hidden password-style response; false for a visible prompt such as an OTP. */
+  secret: boolean;
+}
+
+export interface SessionAuthPrompt {
+  id: string;
+  host: string;
+  username: string;
+  prompt: string;
+  secret: boolean;
+  rememberable: boolean;
+  savable: boolean;
+  profileId: string | null;
+}
+
+export interface SavedSessionLogin {
+  credentialId: string;
+  name: string;
+  profiles: Profile[];
+}
+
+export function answerSessionPrompt(promptId: string, answer: string | null, remember: boolean): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  return invoke("answer_session_prompt", { promptId, answer, remember });
+}
+
+export function forgetLoginMemory(memoryId: string): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  return invoke("forget_login_memory", { memoryId });
+}
+
+export async function saveSessionLogin(fields: {
+  profileId: string | null;
+  name: string;
+  username: string;
+  password: string;
+}): Promise<SavedSessionLogin> {
+  if (!isTauri()) throw new Error("Open the desktop app to save a login.");
+  return invoke("save_session_login", fields);
+}
+
+export type SftpEntryKind = "file" | "directory" | "symlink" | "other";
+
+export interface SftpEntry {
+  name: string;
+  kind: SftpEntryKind;
+  size: number;
+  modified: number | null;
+  permissions: number | null;
+}
+
+export interface SftpListing {
+  path: string;
+  entries: SftpEntry[];
+}
+
+export interface SftpSearchHit {
+  path: string;
+  name: string;
+  kind: string;
+  size: number;
+  modified: number | null;
+  permissions: number | null;
+}
+
+export interface SftpSearchResult {
+  items: SftpSearchHit[];
+  truncated: boolean;
+  cancelled: boolean;
+}
+
+export interface SftpTransferOptions {
+  jobId: string;
+  resume: boolean;
+  overwrite: boolean;
+  /** Parallel download connections (Settings → File transfer, 1–8). */
+  workers?: number;
+}
+
+export interface SftpTransferProgress {
+  event: "progress" | "done";
+  transferred: number;
+  total: number;
+}
+
+export interface SftpTransferResult {
+  status: "done" | "cancelled" | "exists";
+  path: string;
+  size: number;
+  sha256: string;
+  resumedFrom: number;
+  transferred: number;
+  total: number;
+}
+
+export function sftpConnect(
+  endpoint: Endpoint | null,
+  useVault: boolean,
+  profileId: string | null,
+): Promise<SftpConnection> {
+  if (!isTauri()) throw new Error("Open the desktop app to use file transfer.");
+  return invoke("sftp_connect", { endpoint, useVault, profileId });
+}
+
+export function sftpAnswerPrompt(promptId: string, answer: string | null): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to answer authentication prompts.");
+  return invoke("sftp_answer_prompt", { promptId, answer });
+}
+
+export function sftpList(connectionId: string, path: string): Promise<SftpListing> {
+  if (!isTauri()) throw new Error("Open the desktop app to browse remote files.");
+  return invoke("sftp_list", { connectionId, path });
+}
+
+export function sftpSearch(
+  connectionId: string,
+  path: string,
+  query: string,
+  searchId: string,
+): Promise<SftpSearchResult> {
+  if (!isTauri()) throw new Error("Open the desktop app to search remote files.");
+  return invoke("sftp_search", { connectionId, path, query, searchId });
+}
+
+export function sftpCancelSearch(searchId: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to search remote files.");
+  return invoke("sftp_cancel_search", { searchId });
+}
+
+export function sftpMkdir(connectionId: string, path: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to create remote folders.");
+  return invoke("sftp_mkdir", { connectionId, path });
+}
+
+export function sftpRename(connectionId: string, from: string, to: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to rename remote files.");
+  return invoke("sftp_rename", { connectionId, from, to });
+}
+
+export function sftpRemove(connectionId: string, path: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to delete remote files.");
+  return invoke("sftp_remove", { connectionId, path });
+}
+
+export function sftpRmdir(connectionId: string, path: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to delete remote folders.");
+  return invoke("sftp_rmdir", { connectionId, path });
+}
+
+export function sftpClose(connectionId: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to close the file transfer connection.");
+  return invoke("sftp_close", { connectionId });
+}
+
+export function sftpDownload(
+  connectionId: string,
+  remotePath: string,
+  localPath: string,
+  options: SftpTransferOptions,
+  onProgress: (progress: SftpTransferProgress) => void,
+): Promise<SftpTransferResult> {
+  if (!isTauri()) throw new Error("Open the desktop app to download files.");
+  const progress = new Channel<SftpTransferProgress>();
+  progress.onmessage = onProgress;
+  return invoke("sftp_download", { connectionId, remotePath, localPath, options, progress });
+}
+
+export function sftpUpload(
+  connectionId: string,
+  localPath: string,
+  remotePath: string,
+  options: SftpTransferOptions,
+  onProgress: (progress: SftpTransferProgress) => void,
+): Promise<SftpTransferResult> {
+  if (!isTauri()) throw new Error("Open the desktop app to upload files.");
+  const progress = new Channel<SftpTransferProgress>();
+  progress.onmessage = onProgress;
+  return invoke("sftp_upload", { connectionId, localPath, remotePath, options, progress });
+}
+
+export function sftpCancelTransfer(jobId: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to cancel transfers.");
+  return invoke("sftp_cancel_transfer", { jobId });
+}
+
+export function sftpPickUploadFiles(): Promise<string[]> {
+  if (!isTauri()) throw new Error("Open the desktop app to choose files to upload.");
+  return invoke("sftp_pick_upload_files");
+}
+
+export function sftpPickDownloadFolder(): Promise<string | null> {
+  if (!isTauri()) throw new Error("Open the desktop app to choose a download folder.");
+  return invoke("sftp_pick_download_folder");
+}
+
+export function sftpOpenLocalFile(path: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to open remote files.");
+  return invoke("sftp_open_local_file", { path });
+}
+
+export interface RemoteEditSession {
+  editId: string;
+  remotePath: string;
+  localPath: string;
+  fileName: string;
+  size: number;
+  sha256: string;
+}
+
+export interface RemoteEditStatus {
+  localChanged: boolean;
+  remoteChanged: boolean;
+  localSize: number;
+  localSha256: string;
+  remoteSize: number | null;
+  remoteSha256: string | null;
+}
+
+export interface RemoteEditDiff {
+  binary: boolean;
+  lines: string[];
+}
+
+export interface RemoteEditSaveResult {
+  status: "saved" | "conflict";
+  sha256: string;
+  size: number;
+}
+
+export function sftpStartRemoteEdit(connectionId: string, remotePath: string): Promise<RemoteEditSession> {
+  if (!isTauri()) throw new Error("Open the desktop app to edit remote files.");
+  return invoke("sftp_start_remote_edit", { connectionId, remotePath });
+}
+
+export function sftpRemoteEditStatus(editId: string): Promise<RemoteEditStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to check remote edits.");
+  return invoke("sftp_remote_edit_status", { editId });
+}
+
+export function sftpRemoteEditDiff(editId: string): Promise<RemoteEditDiff> {
+  if (!isTauri()) throw new Error("Open the desktop app to compare remote edits.");
+  return invoke("sftp_remote_edit_diff", { editId });
+}
+
+export function sftpSaveRemoteEdit(editId: string, force: boolean): Promise<RemoteEditSaveResult> {
+  if (!isTauri()) throw new Error("Open the desktop app to save remote edits.");
+  return invoke("sftp_save_remote_edit", { editId, force });
+}
+
+export function sftpDiscardRemoteEdit(editId: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to discard remote edits.");
+  return invoke("sftp_discard_remote_edit", { editId });
 }

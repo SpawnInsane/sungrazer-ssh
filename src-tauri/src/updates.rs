@@ -6,6 +6,8 @@
 //! release page so the installer keeps its usual platform signature story.
 
 use std::cmp::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -159,6 +161,10 @@ fn select_error(status: u16) -> String {
 }
 
 async fn fetch_releases() -> Result<Vec<Release>, String> {
+    crate::diagnostics::debug(
+        "updates",
+        format!("update check request: GET {RELEASES_URL} (timeout 15s)"),
+    );
     let client = reqwest::Client::builder()
         .user_agent(format!("Sungrazer-SSH/{}", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(15))
@@ -171,13 +177,22 @@ async fn fetch_releases() -> Result<Vec<Release>, String> {
         .await
         .map_err(|_| "Could not reach GitHub to check for updates.".to_string())?;
     let status = response.status();
+    crate::diagnostics::debug(
+        "updates",
+        format!("update check response: HTTP {}", status.as_u16()),
+    );
     if !status.is_success() {
         return Err(select_error(status.as_u16()));
     }
-    response
+    let releases = response
         .json::<Vec<Release>>()
         .await
-        .map_err(|_| "GitHub sent an update response this app cannot read.".to_string())
+        .map_err(|_| "GitHub sent an update response this app cannot read.".to_string())?;
+    crate::diagnostics::debug(
+        "updates",
+        format!("update check fetched {} releases", releases.len()),
+    );
+    Ok(releases)
 }
 
 /// Report the newest published release that is newer than `current`.
@@ -188,6 +203,30 @@ pub async fn check_for_update(current: String, include_prereleases: bool) -> Res
         err
     })?;
     let selected = select_update(&releases, &current, include_prereleases);
+    if crate::diagnostics::debug_enabled() {
+        // Tag and publish times only: release bodies and notes can be large
+        // and are never logged.
+        let newest = releases
+            .first()
+            .map(|release| {
+                format!(
+                    "{} published {}",
+                    release.tag_name,
+                    release.published_at.as_deref().unwrap_or("unknown")
+                )
+            })
+            .unwrap_or_else(|| "none".to_string());
+        crate::diagnostics::debug(
+            "updates",
+            format!(
+                "update check selection: running {current}, include prereleases: {include_prereleases}, selected: {}, first listed: {newest}",
+                selected
+                    .as_ref()
+                    .map(|release| release.tag_name.as_str())
+                    .unwrap_or("none")
+            ),
+        );
+    }
     match &selected {
         Some(release) => crate::diagnostics::info_message(
             "updates",
@@ -281,10 +320,22 @@ pub async fn install_update(
         let tag = newest_release_tag(&releases)
             .ok_or_else(|| "GitHub has no published release to install.".to_string())?
             .to_string();
+        crate::diagnostics::debug(
+            "updates",
+            format!("install update: newest published tag {tag}"),
+        );
         manifest_endpoint(Some(&tag))?
     } else {
         manifest_endpoint(None)?
     };
+    crate::diagnostics::debug(
+        "updates",
+        format!(
+            "install update: manifest {} (include prereleases: {include_prereleases}, running {})",
+            endpoint.as_str(),
+            env!("CARGO_PKG_VERSION")
+        ),
+    );
 
     let updater = app
         .updater_builder()
@@ -302,27 +353,60 @@ pub async fn install_update(
     };
 
     let version = update.version.clone();
+    crate::diagnostics::debug(
+        "updates",
+        format!(
+            "install update: current {} -> target {version}",
+            env!("CARGO_PKG_VERSION")
+        ),
+    );
     crate::diagnostics::info_message("updates", format!("Installing update {version}"));
     let _ = progress.send(InstallProgress::Started { version: version.clone() });
     let download_progress = progress.clone();
     let install_progress = progress.clone();
     let installed = version.clone();
+    // Byte totals for the debug trail; chunk callbacks are not logged one by one.
+    let downloaded_bytes = Arc::new(AtomicU64::new(0));
+    let total_logged = Arc::new(AtomicBool::new(false));
+    let chunk_bytes = Arc::clone(&downloaded_bytes);
+    let chunk_total_logged = Arc::clone(&total_logged);
+    let finish_bytes = Arc::clone(&downloaded_bytes);
     update
         .download_and_install(
             move |chunk, total| {
+                chunk_bytes.fetch_add(chunk as u64, AtomicOrdering::Relaxed);
+                if let Some(total) = total {
+                    if !chunk_total_logged.swap(true, AtomicOrdering::Relaxed) {
+                        crate::diagnostics::debug(
+                            "updates",
+                            format!("update download size: {total} bytes"),
+                        );
+                    }
+                }
                 let _ = download_progress.send(InstallProgress::Downloading {
                     chunk: chunk as u64,
                     total,
                 });
             },
             move || {
+                crate::diagnostics::debug(
+                    "updates",
+                    format!(
+                        "update download finished for {installed}: {} bytes; verifying and launching installer",
+                        finish_bytes.load(AtomicOrdering::Relaxed)
+                    ),
+                );
                 let _ = install_progress.send(InstallProgress::Installing {
                     version: installed.clone(),
                 });
             },
         )
         .await
-        .map_err(|error| format!("Could not install the update: {error}"))?;
+        .map_err(|error| {
+            crate::diagnostics::debug("updates", format!("update install failed: {error}"));
+            format!("Could not install the update: {error}")
+        })?;
+    crate::diagnostics::debug("updates", format!("update installer launched for {version}"));
     Ok(version)
 }
 

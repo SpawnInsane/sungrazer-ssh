@@ -1,4 +1,4 @@
-import type { EncryptedBackupCredentials, ProfileFields, SshOptions } from "./desktop";
+import type { EncryptedBackupAgent, EncryptedBackupCredentials, ProfileFields, SshOptions } from "./desktop";
 import type { ExportedAppearance } from "./appearance-export";
 
 /**
@@ -217,8 +217,10 @@ export interface DeviceImport {
   logins: SettingsLogin[];
   /** One entry per device: the login key it uses, or null. */
   bindings: (string | null)[];
-  /** Encrypted saved logins a version-2 device backup carries. */
+  /** Encrypted saved logins a version-2 or version-3 device backup carries. */
   backupCredentials?: EncryptedBackupCredentials | null;
+  /** Encrypted AI agent settings a version-3 device backup carries. */
+  backupAgent?: EncryptedBackupAgent | null;
   /** Appearance settings a Sungrazer SSH device backup carries, pre-validated. */
   appearance?: ExportedAppearance;
 }

@@ -109,6 +109,11 @@ changes are reviewed against the same rules as the
   never trigger local execution or reach a session the operator did not select.
 - Verify downloaded installers against the updater public key before running
   them, and keep the updater private key out of the repository and frontend.
+- Keep AI agent policy checks and provider API-key handling in the Rust
+  backend, never in the web view. Provider keys belong in the operating
+  system credential store under the agent service and must never be written
+  to the device library, `agent.json`, logs, exports, or error messages. Treat
+  model replies and remote terminal output as untrusted data.
 
 ## License
 

@@ -50,6 +50,15 @@ pub async fn set_window_appearance(
     window
         .set_background_color(Some(colour))
         .map_err(|err| err.to_string())?;
+    // Mode and presence only; the background colour value is not logged.
+    crate::diagnostics::debug(
+        "window",
+        format!(
+            "window appearance applied: theme {theme:?}, background supplied: {}, translucent: {}",
+            !background.trim().is_empty(),
+            translucent
+        ),
+    );
     Ok(())
 }
 

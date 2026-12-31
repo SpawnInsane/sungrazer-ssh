@@ -101,6 +101,15 @@ pub async fn send_saved_credential(
     let (username, password) = resolved?;
     let username = Zeroizing::new(username);
     let payload = checked_credential_payload(&username, &password, fields)?;
+    // Action kind, ids and payload size only: never the sent credential values.
+    crate::diagnostics::debug(
+        "commands",
+        format!(
+            "send saved credential: session {}, credential {credential_id}, fields {fields:?}, {} byte(s)",
+            &id.simple().to_string()[..8],
+            payload.len()
+        ),
+    );
     let sessions = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         ssh::write_session_bytes(&sessions, id, payload.as_slice())
@@ -178,7 +187,17 @@ fn spawn_local(path: &Path, args: &[String]) -> Result<(), String> {
     }
     command
         .spawn()
-        .map(|_child| ())
+        .map(|_child| {
+            // Path and argument count only; arguments may embed secrets.
+            crate::diagnostics::debug(
+                "commands",
+                format!(
+                    "launch application: {} with {} argument(s)",
+                    path.display(),
+                    args.len()
+                ),
+            );
+        })
         .map_err(|err| format!("Could not launch {}: {err}", launch_display_name(path)))
 }
 
