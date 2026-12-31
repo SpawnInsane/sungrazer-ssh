@@ -271,5 +271,6 @@ The server exposes four tools over the open SSH sessions and offers no others.
 - Only an open SSH session can be attached to the in-app agent. Local shell, serial, Telnet, and raw TCP sessions are not offered, and the in-app agent cannot list sessions; the MCP server's `list_sessions` tool can list open SSH sessions for an external harness.
 - Agent settings (`agent.json`, `agent.md`, and API keys) travel only when you opt in to the separate, default-off checkboxes in Sync settings or Export devices; otherwise they stay on this computer. Conversations never travel.
 - Conversations and terminal output reads stay in memory only; there is no saved conversation history.
+- A turn can make up to 24 model calls (tool rounds); reaching the cap stops the turn with a notice, keeps the conversation history, and sending `continue` resumes from where it stopped.
 
 See the [Security model](security.md) for how keys and policy checks are handled, [Sessions & Tabs](sessions.md) for the workspace and Command Dock, [Sync across computers](sync.md) for what sync carries and the AI agent checkbox, and [Device library](devices.md) for the export dialog and restore confirmation.
