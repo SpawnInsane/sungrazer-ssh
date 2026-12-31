@@ -978,15 +978,23 @@ pub(crate) fn transcript_tail(bytes: &[u8], max_lines: usize, max_bytes: usize) 
 }
 
 struct Session {
+    kind: SessionKind,
     master: Option<Box<dyn MasterPty + Send>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     stop: SessionStop,
     log: SessionLog,
-    #[allow(dead_code)]
     transcript: SessionTranscript,
     host: String,
     telnet: Option<Arc<Mutex<TelnetCodec>>>,
     _askpass: Option<Askpass>,
+}
+
+/// Retained transcript bytes for an AI agent read.
+#[allow(dead_code)]
+pub(crate) struct AgentTranscript {
+    pub(crate) bytes: Vec<u8>,
+    /// True when older bytes from the start of the session were already dropped.
+    pub(crate) dropped: bool,
 }
 
 enum SessionStop {
@@ -1063,6 +1071,59 @@ impl Sessions {
             .ok()
             .and_then(|mut sessions| sessions.remove(&id));
         drop(session);
+    }
+
+    /// The agent may only attach to a live SSH session.
+    #[allow(dead_code)]
+    pub(crate) fn agent_attach_check(&self, id: Uuid) -> Result<(), String> {
+        let sessions = self.0.lock().map_err(|err| err.to_string())?;
+        let session = sessions.get(&id).ok_or("This session has ended.")?;
+        if session.kind != SessionKind::Ssh {
+            return Err("The AI agent can only attach to an SSH session.".into());
+        }
+        Ok(())
+    }
+
+    /// Snapshot of the retained transcript for an SSH session.
+    #[allow(dead_code)]
+    pub(crate) fn agent_transcript(&self, id: Uuid) -> Result<AgentTranscript, String> {
+        let transcript = {
+            let sessions = self.0.lock().map_err(|err| err.to_string())?;
+            let session = sessions.get(&id).ok_or("This session has ended.")?;
+            if session.kind != SessionKind::Ssh {
+                return Err("The AI agent can only attach to an SSH session.".into());
+            }
+            session.transcript.clone()
+        };
+        let transcript = transcript.lock().map_err(|err| err.to_string())?;
+        let slice = transcript.slice_since(0);
+        Ok(AgentTranscript {
+            bytes: slice.bytes,
+            dropped: slice.truncated,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_for_test(
+        &self,
+        id: Uuid,
+        kind: SessionKind,
+        transcript: SessionTranscript,
+    ) {
+        self.0.lock().expect("sessions lock").insert(
+            id,
+            Session {
+                kind,
+                master: None,
+                writer: Arc::new(Mutex::new(Box::new(std::io::sink()))),
+                stop: SessionStop::Serial(Arc::new(AtomicBool::new(false))),
+                log: SessionLog::default(),
+                transcript,
+                host: "test".to_owned(),
+                telnet: None,
+                _askpass: None,
+            },
+        );
     }
 }
 
@@ -1142,6 +1203,7 @@ pub async fn start_session(
                 &app.state::<Sessions>(),
                 |_legacy| Ok((local_shell(), None::<Askpass>)),
                 "local shell".to_owned(),
+                SessionKind::Local,
                 size,
                 output,
                 false,
@@ -1279,6 +1341,7 @@ pub async fn start_session(
                         &app.state::<Sessions>(),
                         build,
                         host,
+                        kind,
                         size,
                         output,
                         true,
@@ -1297,6 +1360,7 @@ pub async fn start_session(
                         &app.state::<Sessions>(),
                         build,
                         host,
+                        kind,
                         size,
                         output,
                         true,
@@ -1518,6 +1582,7 @@ fn start_process(
     state: &Sessions,
     build: impl Fn(bool) -> Result<(CommandBuilder, Option<Askpass>), String>,
     host: String,
+    kind: SessionKind,
     size: PtySize,
     output: Channel<SessionEvent>,
     verbose: bool,
@@ -1590,6 +1655,7 @@ fn start_process(
         sessions.insert(
             id,
             Session {
+                kind,
                 master: Some(master),
                 writer: writer.clone(),
                 stop: SessionStop::Process(killer),
@@ -1912,6 +1978,8 @@ pub fn start_serial_session(
     sessions.insert(
         id,
         Session {
+            // Serial sessions are not SSH, so the AI agent cannot attach.
+            kind: SessionKind::Local,
             master: None,
             writer: Arc::new(Mutex::new(Box::new(writer))),
             stop: SessionStop::Serial(cancelled.clone()),
@@ -2082,6 +2150,7 @@ pub fn start_network_session(
     sessions.insert(
         id,
         Session {
+            kind: options.kind,
             master: None,
             writer: writer.clone(),
             stop: SessionStop::Network(stream),
@@ -3316,5 +3385,71 @@ mod transcript_tests {
         let byte_capped = transcript_tail(bytes, 5, 5);
         assert_eq!(byte_capped.text, "line2");
         assert!(byte_capped.truncated);
+    }
+
+    #[test]
+    fn agent_attach_check_allows_only_live_ssh_sessions() {
+        let sessions = Sessions::default();
+        let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
+
+        assert_eq!(
+            sessions.agent_attach_check(Uuid::new_v4()),
+            Err("This session has ended.".to_owned())
+        );
+
+        let ssh = Uuid::new_v4();
+        sessions.insert_for_test(ssh, SessionKind::Ssh, transcript.clone());
+        assert_eq!(sessions.agent_attach_check(ssh), Ok(()));
+
+        for kind in [
+            SessionKind::Sftp,
+            SessionKind::Local,
+            SessionKind::Telnet,
+            SessionKind::Raw,
+        ] {
+            let id = Uuid::new_v4();
+            sessions.insert_for_test(id, kind, transcript.clone());
+            assert_eq!(
+                sessions.agent_attach_check(id),
+                Err("The AI agent can only attach to an SSH session.".to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn agent_transcript_returns_retained_snapshot_with_drop_flag() {
+        let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
+        let sessions = Sessions::default();
+        let id = Uuid::new_v4();
+        sessions.insert_for_test(id, SessionKind::Ssh, transcript.clone());
+
+        transcript.lock().unwrap().push_at(b"hello", Instant::now());
+        let snapshot = sessions.agent_transcript(id).unwrap();
+        assert_eq!(snapshot.bytes, b"hello".to_vec());
+        assert!(!snapshot.dropped);
+
+        let big = vec![b'x'; TRANSCRIPT_CAPACITY + 10];
+        transcript.lock().unwrap().push_at(&big, Instant::now());
+        let snapshot = sessions.agent_transcript(id).unwrap();
+        assert!(snapshot.dropped);
+        assert_eq!(snapshot.bytes.len(), TRANSCRIPT_CAPACITY);
+        assert_eq!(snapshot.bytes.last(), Some(&b'x'));
+    }
+
+    #[test]
+    fn agent_transcript_rejects_missing_and_non_ssh_sessions() {
+        let sessions = Sessions::default();
+        let transcript: SessionTranscript = Arc::new(Mutex::new(Transcript::new()));
+        assert_eq!(
+            sessions.agent_transcript(Uuid::new_v4()).err().as_deref(),
+            Some("This session has ended.")
+        );
+
+        let id = Uuid::new_v4();
+        sessions.insert_for_test(id, SessionKind::Sftp, transcript.clone());
+        assert_eq!(
+            sessions.agent_transcript(id).err().as_deref(),
+            Some("The AI agent can only attach to an SSH session.")
+        );
     }
 }
