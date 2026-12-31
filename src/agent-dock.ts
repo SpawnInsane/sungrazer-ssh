@@ -3,6 +3,7 @@ import type {
   AgentEvent,
   AgentPolicySummary,
   AgentStatus,
+  AgentThreadView,
   ApprovalDecision,
   McpPendingApproval,
 } from "./desktop";
@@ -15,14 +16,18 @@ export interface AgentDockAttachment {
 }
 
 export interface AgentDockDeps {
-  chat(sessionId: string, message: string, onEvent: (event: AgentEvent) => void): Promise<void>;
-  cancel(sessionId: string): Promise<void>;
-  newConversation(sessionId: string): Promise<void>;
+  chat(threadId: string, message: string, onEvent: (event: AgentEvent) => void): Promise<void>;
+  cancel(threadId: string): Promise<void>;
+  newConversation(threadId: string): Promise<void>;
   approve(requestId: string, decision: ApprovalDecision): Promise<void>;
   status(): Promise<AgentStatus>;
   deviceIdentity(sessionId: string): Promise<AgentDeviceIdentity>;
   setPlatformOverride(sessionId: string, platform: string | null): Promise<AgentDeviceIdentity>;
+  attachSessions(sessions: AgentDockAttachment[]): Promise<AgentThreadView>;
+  threadForSession(sessionId: string): Promise<AgentThreadView | null>;
+  sessionEnded(sessionId: string): Promise<void>;
   activeSession(): AgentDockAttachment | null;
+  openSessions(): AgentDockAttachment[];
   mcpPendingApprovals(): Promise<McpPendingApproval[]>;
   approveMcp(requestId: string, decision: ApprovalDecision): Promise<void>;
   openExternalUrl(url: string): Promise<void>;
@@ -33,6 +38,7 @@ export interface AgentDockHandle {
   close(): void;
   toggle(): void;
   refreshStatus(): Promise<void>;
+  tabChanged(): void;
   sessionEnded(sessionId: string): void;
   mcpApprovalRequested(info: McpPendingApproval): void;
   mcpApprovalResolved(id: string): void;
@@ -53,14 +59,28 @@ export interface AgentDockComposerState {
 export type AgentDockEventOp =
   | { kind: "text"; text: string }
   | { kind: "toolStart"; id: string; tool: string; summary: string; statusLabel: string }
-  | { kind: "approvalRequest"; id: string; callId: string; command: string }
+  | {
+      kind: "approvalRequest";
+      id: string;
+      callId: string;
+      command: string;
+      sessionId: string;
+      sessionName: string;
+    }
   | { kind: "toolEnd"; id: string; status: string; statusLabel: string; output: string | null }
   | { kind: "turnComplete"; cancelled: boolean }
   | { kind: "error"; message: string };
 
+interface ToolCard {
+  card: HTMLElement;
+  state: HTMLElement;
+}
+
 interface PendingApproval {
   requestId: string;
   callId: string;
+  sessionId: string;
+  sessionName: string;
   card: HTMLElement;
   buttons: HTMLButtonElement[];
 }
@@ -72,13 +92,31 @@ interface PendingMcpApproval {
   state: HTMLElement;
 }
 
-export function agentDockChipText(
-  attached: AgentDockAttachment | null,
-  attachedEnded: boolean,
-): string {
-  if (!attached) return "No session attached";
-  if (attachedEnded) return `${attached.name} · session ended`;
-  return `Attached to ${attached.name} · ${attached.kind.toUpperCase()}`;
+interface ThreadUi {
+  threadId: string;
+  sessions: AgentDockAttachment[];
+  nodes: HTMLElement[];
+  toolCards: Map<string, ToolCard>;
+  pendingApprovals: Map<string, PendingApproval>;
+  identities: Map<string, AgentDeviceIdentity>;
+  identityPending: Set<string>;
+  overridePending: Set<string>;
+  busy: boolean;
+  epoch: number;
+}
+
+const SESSION_ENDED_NOTICE =
+  "The attached session ended. Attach to an active SSH tab to continue.";
+
+export function agentDockChipText(sessions: AgentDockAttachment[]): string {
+  if (sessions.length === 0) return "No session attached";
+  if (sessions.length === 1) {
+    const attached = sessions[0];
+    return `Attached to ${attached.name} · ${attached.kind.toUpperCase()}`;
+  }
+  const names = sessions.slice(0, 3).map((session) => session.name).join(", ");
+  const extra = sessions.length > 3 ? `, +${sessions.length - 3} more` : "";
+  return `Attached to ${sessions.length} sessions: ${names}${extra}`;
 }
 
 export function agentDockIdentityLabel(identity: AgentDeviceIdentity | null): string {
@@ -121,19 +159,12 @@ export function agentDockReady(status: AgentStatus | null): boolean {
   );
 }
 
-export function agentDockStatusNotice(
-  status: AgentStatus | null,
-  attached: AgentDockAttachment | null,
-  attachedEnded: boolean,
-): string {
+export function agentDockStatusNotice(status: AgentStatus | null): string {
   if (!status) return "";
   if (status.policyError) return status.policyError;
   if (!status.policy) return "Create the agent instructions file in Settings → AI Agent.";
   if (status.providers.length === 0 || status.active === null) {
     return "Add and activate a model provider in Settings → AI Agent.";
-  }
-  if (attached && attachedEnded) {
-    return "The attached session ended. Attach to an active SSH tab to continue.";
   }
   return "";
 }
@@ -141,9 +172,8 @@ export function agentDockStatusNotice(
 export function agentDockComposerState(
   ready: boolean,
   busy: boolean,
-  attachedEnded: boolean,
 ): AgentDockComposerState {
-  const blocked = !ready || attachedEnded;
+  const blocked = !ready;
   return {
     sendDisabled: blocked || busy,
     stopHidden: !busy,
@@ -186,6 +216,8 @@ export function reduceAgentDockEvent(event: AgentEvent): AgentDockEventOp {
         id: event.id,
         callId: event.callId,
         command: event.command,
+        sessionId: event.sessionId,
+        sessionName: event.sessionName,
       };
     case "toolEnd":
       return {
@@ -200,6 +232,13 @@ export function reduceAgentDockEvent(event: AgentEvent): AgentDockEventOp {
     case "error":
       return { kind: "error", message: event.message };
   }
+}
+
+function attachmentFromThreadSession(
+  session: { id: string; name: string },
+  kind: string,
+): AgentDockAttachment {
+  return { id: session.id, name: session.name, kind };
 }
 
 export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
@@ -217,8 +256,15 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
   const minimizeButton = get<HTMLButtonElement>("agent-dock-minimize");
   const chip = get("agent-dock-chip");
   const attachButton = get<HTMLButtonElement>("agent-dock-attach");
+  const attachAllButton = get<HTMLButtonElement>("agent-dock-attach-all");
+  const newConversationButton = get<HTMLButtonElement>("agent-dock-new");
+  const sessionsPicker = get<HTMLDetailsElement>("agent-dock-sessions-picker");
+  const sessionOptions = get("agent-dock-session-options");
+  const attachSelectedButton = get<HTMLButtonElement>("agent-dock-attach-selected");
+  const identityRow = get("agent-dock-identity-row");
   const identityLabel = get("agent-dock-identity");
   const platformSelect = get<HTMLSelectElement>("agent-dock-platform");
+  const extraIdentities = get("agent-dock-extra-identities");
   const notice = get("agent-dock-notice");
   const messages = get("agent-dock-messages");
   const form = get<HTMLFormElement>("agent-dock-form");
@@ -227,19 +273,19 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
   const stopButton = get<HTMLButtonElement>("agent-dock-stop");
 
   let status: AgentStatus | null = null;
-  let attached: AgentDockAttachment | null = null;
-  let attachedEnded = false;
-  let busy = false;
-  let epoch = 0;
   let flashNotice: string | null = null;
-  let identity: AgentDeviceIdentity | null = null;
-  let overridePending = false;
-  const toolCards = new Map<string, { card: HTMLElement; state: HTMLElement }>();
-  const pendingApprovals = new Map<string, PendingApproval>();
+  let activeThreadId: string | null = null;
+  let syncToken = 0;
+  const threads = new Map<string, ThreadUi>();
   const pendingMcpApprovals = new Map<string, PendingMcpApproval>();
+  const pickerSelected = new Set<string>();
 
   function errorMessage(reason: unknown): string {
     return reason instanceof Error ? reason.message : String(reason);
+  }
+
+  function currentThread(): ThreadUi | null {
+    return activeThreadId ? threads.get(activeThreadId) ?? null : null;
   }
 
   function renderBadge(): void {
@@ -250,23 +296,89 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
   }
 
   function renderChip(): void {
-    chip.textContent = agentDockChipText(attached, attachedEnded);
+    const thread = currentThread();
+    chip.textContent = agentDockChipText(thread ? thread.sessions : []);
+  }
+
+  function populatePlatformOptions(select: HTMLSelectElement): void {
+    const options: Array<[string, string]> = [
+      ["", "Platform: auto"],
+      ["show-cli", "Show-style CLI"],
+      ["display-cli", "Display-style CLI"],
+      ["shell", "Shell"],
+    ];
+    for (const [value, label] of options) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      select.append(option);
+    }
+  }
+
+  function renderExtraIdentities(thread: ThreadUi | null): void {
+    if (!thread || thread.sessions.length <= 1) {
+      extraIdentities.hidden = true;
+      extraIdentities.replaceChildren();
+      return;
+    }
+    extraIdentities.hidden = false;
+    const rows: HTMLElement[] = [];
+    for (const session of thread.sessions.slice(1)) {
+      const row = document.createElement("div");
+      row.className = "agent-dock-identity-row agent-dock-extra-identity";
+
+      const label = document.createElement("span");
+      label.className = "agent-dock-identity";
+      label.textContent = `${session.name} · ${agentDockIdentityLabel(
+        thread.identities.get(session.id) ?? null,
+      )}`;
+
+      const select = document.createElement("select");
+      select.className = "agent-dock-platform";
+      select.setAttribute("aria-label", `Platform override for ${session.name}`);
+      populatePlatformOptions(select);
+      const identity = thread.identities.get(session.id) ?? null;
+      select.value = identity?.platform ?? "";
+      select.disabled =
+        thread.identityPending.has(session.id) || thread.overridePending.has(session.id);
+      select.addEventListener("change", () => {
+        void changePlatformOverrideFor(thread, session.id, select.value);
+      });
+
+      row.append(label, select);
+      rows.push(row);
+    }
+    extraIdentities.replaceChildren(...rows);
   }
 
   function renderIdentity(): void {
-    identityLabel.textContent = agentDockIdentityLabel(identity);
-    platformSelect.value = identity?.platform ?? "";
-    platformSelect.disabled = !attached || attachedEnded || overridePending;
+    const thread = currentThread();
+    const primary = thread?.sessions[0] ?? null;
+    const hasSessions = Boolean(thread && primary);
+    identityRow.hidden = !hasSessions;
+    if (!thread || !primary) {
+      identityLabel.textContent = agentDockIdentityLabel(null);
+      platformSelect.value = "";
+      platformSelect.disabled = true;
+    } else {
+      const identity = thread.identities.get(primary.id) ?? null;
+      identityLabel.textContent = agentDockIdentityLabel(identity);
+      platformSelect.value = identity?.platform ?? "";
+      platformSelect.disabled =
+        thread.identityPending.has(primary.id) || thread.overridePending.has(primary.id);
+    }
+    renderExtraIdentities(thread);
   }
 
   function renderNotice(): void {
-    const text = flashNotice ?? agentDockStatusNotice(status, attached, attachedEnded);
+    const text = flashNotice ?? agentDockStatusNotice(status);
     notice.textContent = text;
     notice.hidden = text === "";
   }
 
   function renderComposer(): void {
-    const state = agentDockComposerState(agentDockReady(status), busy, attachedEnded);
+    const thread = currentThread();
+    const state = agentDockComposerState(agentDockReady(status), Boolean(thread?.busy));
     sendButton.disabled = state.sendDisabled;
     input.disabled = state.inputDisabled;
     stopButton.hidden = state.stopHidden;
@@ -289,42 +401,59 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     messages.scrollTop = messages.scrollHeight;
   }
 
-  function wireExternalLinks(container: HTMLElement): void {
-    if (typeof container.querySelectorAll !== "function") return;
-    const links = container.querySelectorAll<HTMLAnchorElement>("a[data-agent-link]");
-    for (const link of Array.from(links)) {
-      link.addEventListener("click", (event) => {
-        event.preventDefault();
-        const href = link.getAttribute("href") ?? "";
-        if (!href) return;
-        void deps.openExternalUrl(href).catch((reason) => showNotice(errorMessage(reason)));
-      });
+  function mcpCards(): HTMLElement[] {
+    return [...pendingMcpApprovals.values()].map((pending) => pending.card);
+  }
+
+  function renderActiveThread(): void {
+    const thread = currentThread();
+    messages.replaceChildren(...(thread ? [...thread.nodes] : []), ...mcpCards());
+    if (thread) scrollToBottom();
+  }
+
+  function addNode(thread: ThreadUi, node: HTMLElement): void {
+    thread.nodes.push(node);
+    if (activeThreadId === thread.threadId) {
+      messages.append(node);
+      scrollToBottom();
     }
   }
 
-  function appendBubble(kind: "user" | "assistant" | "error" | "note", text: string): void {
+  function removeNode(thread: ThreadUi, node: HTMLElement): void {
+    const index = thread.nodes.indexOf(node);
+    if (index >= 0) thread.nodes.splice(index, 1);
+    node.remove();
+  }
+
+  function appendBubble(
+    thread: ThreadUi,
+    kind: "user" | "assistant" | "error" | "note",
+    text: string,
+  ): void {
     const bubble = document.createElement("div");
     bubble.className = kind === "note" ? "agent-note" : `agent-message ${kind}`;
     if (kind === "assistant") {
       bubble.innerHTML = renderMarkdownHtml(text);
-      wireExternalLinks(bubble);
     } else {
       bubble.textContent = text;
     }
-    messages.append(bubble);
-    scrollToBottom();
+    addNode(thread, bubble);
   }
 
-  function clearConversation(): void {
-    pendingApprovals.clear();
-    toolCards.clear();
-    // MCP approvals belong to external clients, not the conversation turn, so
-    // their cards survive a clear and are re-attached after the log empties.
-    const mcpCards = [...pendingMcpApprovals.values()].map((pending) => pending.card);
-    messages.replaceChildren(...mcpCards);
+  function clearThreadConversation(thread: ThreadUi): void {
+    thread.pendingApprovals.clear();
+    thread.toolCards.clear();
+    thread.nodes = [];
+    if (activeThreadId === thread.threadId) renderActiveThread();
   }
 
-  function appendToolCard(id: string, tool: string, summary: string, statusLabel: string): void {
+  function appendToolCard(
+    thread: ThreadUi,
+    id: string,
+    tool: string,
+    summary: string,
+    statusLabel: string,
+  ): void {
     const card = document.createElement("div");
     card.className = "agent-tool-card";
     card.dataset.toolId = id;
@@ -346,13 +475,17 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
 
     header.append(name, summaryCode, state);
     card.append(header);
-    messages.append(card);
-    toolCards.set(id, { card, state });
-    scrollToBottom();
+    thread.toolCards.set(id, { card, state });
+    addNode(thread, card);
   }
 
-  function finishToolCard(id: string, statusLabel: string, output: string | null): void {
-    const entry = toolCards.get(id);
+  function finishToolCard(
+    thread: ThreadUi,
+    id: string,
+    statusLabel: string,
+    output: string | null,
+  ): void {
+    const entry = thread.toolCards.get(id);
     if (!entry) return;
     entry.state.textContent = statusLabel;
     if (output) {
@@ -365,50 +498,60 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
       details.append(summary, pre);
       entry.card.append(details);
     }
-    scrollToBottom();
+    if (activeThreadId === thread.threadId) scrollToBottom();
   }
 
-  function removePendingApproval(requestId: string): void {
-    const pending = pendingApprovals.get(requestId);
+  function removePendingApproval(thread: ThreadUi, requestId: string): void {
+    const pending = thread.pendingApprovals.get(requestId);
     if (!pending) return;
-    pendingApprovals.delete(requestId);
-    pending.card.remove();
+    thread.pendingApprovals.delete(requestId);
+    removeNode(thread, pending.card);
   }
 
-  function removePendingApprovalsForCall(callId: string): void {
-    for (const [requestId, pending] of [...pendingApprovals]) {
-      if (pending.callId === callId) removePendingApproval(requestId);
+  function removePendingApprovalsForCall(thread: ThreadUi, callId: string): void {
+    for (const [requestId, pending] of [...thread.pendingApprovals]) {
+      if (pending.callId === callId) removePendingApproval(thread, requestId);
     }
   }
 
-  function clearPendingApprovals(): void {
-    for (const requestId of [...pendingApprovals.keys()]) removePendingApproval(requestId);
+  function clearPendingApprovals(thread: ThreadUi): void {
+    for (const requestId of [...thread.pendingApprovals.keys()]) {
+      removePendingApproval(thread, requestId);
+    }
   }
 
   async function decideApproval(
+    thread: ThreadUi,
     pending: PendingApproval,
     decision: ApprovalDecision,
   ): Promise<void> {
-    if (pendingApprovals.get(pending.requestId) !== pending) return;
+    if (thread.pendingApprovals.get(pending.requestId) !== pending) return;
     if (pending.buttons.every((button) => button.disabled)) return;
     for (const button of pending.buttons) button.disabled = true;
     try {
       await deps.approve(pending.requestId, decision);
     } catch (reason) {
-      if (pendingApprovals.get(pending.requestId) !== pending) return;
-      if (!attachedEnded) {
+      if (thread.pendingApprovals.get(pending.requestId) !== pending) return;
+      if (thread.sessions.some((session) => session.id === pending.sessionId)) {
         for (const button of pending.buttons) button.disabled = false;
       }
       showNotice(errorMessage(reason));
       return;
     }
-    if (pendingApprovals.get(pending.requestId) !== pending) return;
-    const tool = toolCards.get(pending.callId);
+    if (thread.pendingApprovals.get(pending.requestId) !== pending) return;
+    const tool = thread.toolCards.get(pending.callId);
     if (tool) tool.state.textContent = decision === "deny" ? "Denied" : "Approved…";
-    scrollToBottom();
+    if (activeThreadId === thread.threadId) scrollToBottom();
   }
 
-  function appendApprovalCard(id: string, callId: string, command: string): void {
+  function appendApprovalCard(
+    thread: ThreadUi,
+    id: string,
+    callId: string,
+    command: string,
+    sessionId: string,
+    sessionName: string,
+  ): void {
     const card = document.createElement("div");
     card.className = "agent-approval-card";
     card.dataset.approvalId = id;
@@ -421,21 +564,33 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     commandElement.className = "agent-approval-command";
     commandElement.textContent = command;
 
+    const resolvedName =
+      sessionName ||
+      thread.sessions.find((session) => session.id === sessionId)?.name ||
+      "unknown";
+
     const device = document.createElement("div");
     device.className = "agent-approval-device";
-    device.textContent = `Session: ${attached?.name ?? "unknown"}`;
+    device.textContent = `Session: ${resolvedName}`;
 
     const actions = document.createElement("div");
     actions.className = "agent-approval-actions";
 
-    const pending: PendingApproval = { requestId: id, callId, card, buttons: [] };
+    const pending: PendingApproval = {
+      requestId: id,
+      callId,
+      sessionId,
+      sessionName: resolvedName,
+      card,
+      buttons: [],
+    };
     const addButton = (label: string, className: string, decision: ApprovalDecision): void => {
       const button = document.createElement("button");
       button.type = "button";
       button.className = `button small ${className}`;
       button.textContent = label;
       button.addEventListener("click", () => {
-        void decideApproval(pending, decision);
+        void decideApproval(thread, pending, decision);
       });
       pending.buttons.push(button as HTMLButtonElement);
       actions.append(button);
@@ -445,9 +600,8 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     addButton("Deny", "danger", "deny");
 
     card.append(title, commandElement, device, actions);
-    pendingApprovals.set(id, pending);
-    messages.append(card);
-    scrollToBottom();
+    thread.pendingApprovals.set(id, pending);
+    addNode(thread, card);
   }
 
   function removeMcpApproval(id: string): void {
@@ -538,177 +692,378 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     }
   }
 
-  function handleEvent(event: AgentEvent): void {
+  function handleEvent(thread: ThreadUi, event: AgentEvent): void {
     const op = reduceAgentDockEvent(event);
     switch (op.kind) {
       case "text":
-        appendBubble("assistant", op.text);
+        appendBubble(thread, "assistant", op.text);
         break;
       case "toolStart":
-        appendToolCard(op.id, op.tool, op.summary, op.statusLabel);
+        appendToolCard(thread, op.id, op.tool, op.summary, op.statusLabel);
         break;
       case "approvalRequest": {
-        const tool = toolCards.get(op.callId);
+        const tool = thread.toolCards.get(op.callId);
         if (tool) tool.state.textContent = agentDockToolStatusLabel("awaiting approval");
-        appendApprovalCard(op.id, op.callId, op.command);
+        appendApprovalCard(
+          thread,
+          op.id,
+          op.callId,
+          op.command,
+          op.sessionId,
+          op.sessionName,
+        );
         break;
       }
       case "toolEnd":
-        removePendingApprovalsForCall(op.id);
-        finishToolCard(op.id, op.statusLabel, op.output);
+        removePendingApprovalsForCall(thread, op.id);
+        finishToolCard(thread, op.id, op.statusLabel, op.output);
         break;
       case "turnComplete":
-        clearPendingApprovals();
-        busy = false;
-        renderComposer();
-        if (op.cancelled) appendBubble("note", "Stopped.");
-        void refreshIdentity();
+        clearPendingApprovals(thread);
+        thread.busy = false;
+        if (activeThreadId === thread.threadId) renderComposer();
+        if (op.cancelled) appendBubble(thread, "note", "Stopped.");
+        void refreshThreadIdentities(thread);
         break;
       case "error":
-        appendBubble("error", op.message);
+        appendBubble(thread, "error", op.message);
         break;
     }
   }
 
-  async function send(): Promise<void> {
-    const message = input.value.trim();
-    if (!message || busy || !agentDockReady(status) || attachedEnded) return;
-
-    if (!attached) {
-      const session = deps.activeSession();
-      if (!session) {
-        showNotice("Open an SSH session in the active tab to attach the agent.");
-        return;
-      }
-      attached = session;
-      attachedEnded = false;
-      identity = null;
-      renderIdentity();
-      renderChip();
-      renderNotice();
-      try {
-        await deps.newConversation(session.id);
-      } catch (reason) {
-        showNotice(errorMessage(reason));
-        return;
-      }
-      void refreshIdentity();
+  function upsertThread(
+    view: AgentThreadView,
+    knownKinds: Map<string, string> = new Map(),
+  ): ThreadUi {
+    const existing = threads.get(view.threadId);
+    const sessions = view.sessions.map((session) => {
+      const kind =
+        existing?.sessions.find((candidate) => candidate.id === session.id)?.kind ??
+        knownKinds.get(session.id) ??
+        "ssh";
+      return attachmentFromThreadSession(session, kind);
+    });
+    if (!existing) {
+      const thread: ThreadUi = {
+        threadId: view.threadId,
+        sessions,
+        nodes: [],
+        toolCards: new Map(),
+        pendingApprovals: new Map(),
+        identities: new Map(),
+        identityPending: new Set(),
+        overridePending: new Set(),
+        busy: false,
+        epoch: 0,
+      };
+      threads.set(thread.threadId, thread);
+      return thread;
     }
-
-    if (busy || !attached || attachedEnded) return;
-
-    flashNotice = null;
-    renderNotice();
-    appendBubble("user", message);
-    input.value = "";
-    busy = true;
-    renderComposer();
-
-    const sessionId = attached.id;
-    const turnEpoch = epoch;
-    let turnEnded = false;
-    const onEvent = (event: AgentEvent) => {
-      if (turnEpoch !== epoch) return;
-      if (event.type === "turnComplete") turnEnded = true;
-      handleEvent(event);
-    };
-
-    try {
-      await deps.chat(sessionId, message, onEvent);
-    } catch (reason) {
-      if (turnEpoch === epoch) showNotice(errorMessage(reason));
-    } finally {
-      if (turnEpoch === epoch && !turnEnded) {
-        busy = false;
-        renderComposer();
-      }
+    const ids = new Set(sessions.map((session) => session.id));
+    for (const key of [...existing.identities.keys()]) {
+      if (!ids.has(key)) existing.identities.delete(key);
     }
+    for (const key of [...existing.identityPending]) {
+      if (!ids.has(key)) existing.identityPending.delete(key);
+    }
+    for (const key of [...existing.overridePending]) {
+      if (!ids.has(key)) existing.overridePending.delete(key);
+    }
+    existing.sessions = sessions.length > 0 ? sessions : existing.sessions;
+    return existing;
   }
 
-  async function attachToActive(): Promise<void> {
+  function activateThread(threadId: string): void {
+    const thread = threads.get(threadId);
+    if (!thread) return;
+    flashNotice = null;
+    activeThreadId = threadId;
+    renderActiveThread();
+    render();
+    void refreshThreadIdentities(thread);
+  }
+
+  function renderPicker(): void {
+    const open = deps.openSessions();
+    const openIds = new Set(open.map((session) => session.id));
+    for (const id of [...pickerSelected]) {
+      if (!openIds.has(id)) pickerSelected.delete(id);
+    }
+    if (open.length === 0) {
+      const empty = document.createElement("span");
+      empty.className = "agent-dock-picker-empty";
+      empty.textContent = "No open SSH sessions.";
+      sessionOptions.replaceChildren(empty);
+      return;
+    }
+    const rows: HTMLElement[] = [];
+    for (const session of open) {
+      const label = document.createElement("label");
+      label.className = "agent-dock-session-option";
+
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.value = session.id;
+      checkbox.checked = pickerSelected.has(session.id);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) pickerSelected.add(session.id);
+        else pickerSelected.delete(session.id);
+      });
+
+      const name = document.createElement("span");
+      name.className = "agent-dock-session-name";
+      name.textContent = session.name;
+
+      label.append(checkbox, name);
+      rows.push(label);
+    }
+    sessionOptions.replaceChildren(...rows);
+  }
+
+  async function syncActiveTab(): Promise<void> {
+    const token = ++syncToken;
+    const session = deps.activeSession();
+    if (!session) {
+      const changed = activeThreadId !== null;
+      activeThreadId = null;
+      if (changed) renderActiveThread();
+      render();
+      return;
+    }
+    let view: AgentThreadView | null;
+    try {
+      view = await deps.threadForSession(session.id);
+    } catch {
+      return;
+    }
+    if (token !== syncToken) return;
+    if (!view) {
+      const changed = activeThreadId !== null;
+      activeThreadId = null;
+      if (changed) renderActiveThread();
+      render();
+      return;
+    }
+    const thread = upsertThread(view, new Map([[session.id, session.kind]]));
+    if (activeThreadId === thread.threadId) {
+      render();
+      void refreshThreadIdentities(thread);
+    } else {
+      activateThread(thread.threadId);
+    }
+    if (!panel.hidden && !input.disabled) input.focus();
+  }
+
+  async function attachFlow(attachments: AgentDockAttachment[]): Promise<void> {
+    if (attachments.length === 0) return;
+    const current = currentThread();
+    if (current?.busy) {
+      try {
+        await deps.cancel(current.threadId);
+      } catch {
+        // A cancelled turn that already ended is fine to ignore here.
+      }
+    }
+    let view: AgentThreadView;
+    try {
+      view = await deps.attachSessions(attachments);
+    } catch (reason) {
+      showNotice(errorMessage(reason));
+      return;
+    }
+    const known = new Map(attachments.map((session) => [session.id, session.kind]));
+    const thread = upsertThread(view, known);
+    activateThread(thread.threadId);
+    if (thread.sessions.length === 1) {
+      showNotice(`Attached to ${thread.sessions[0].name}.`);
+    } else {
+      showNotice(
+        `Attached to ${thread.sessions.length} sessions: ${thread.sessions
+          .map((session) => session.name)
+          .join(", ")}.`,
+      );
+    }
+    if (!input.disabled) input.focus();
+  }
+
+  async function attachToActiveTab(): Promise<void> {
     const session = deps.activeSession();
     if (!session) {
       showNotice("Open an SSH session in the active tab to attach the agent.");
       return;
     }
-    if (attached && attached.id === session.id && !attachedEnded) {
+    const thread = currentThread();
+    if (thread && thread.sessions.some((attached) => attached.id === session.id)) {
       showNotice("Already attached to this session.");
       return;
     }
+    await attachFlow([session]);
+  }
 
-    epoch += 1;
-    if (busy && attached) {
-      const previousId = attached.id;
-      try {
-        await deps.cancel(previousId);
-      } catch {
-        // A cancelled turn that already ended is fine to ignore here.
-      }
+  async function attachAllActiveSessions(): Promise<void> {
+    const all = deps.openSessions();
+    if (all.length === 0) {
+      showNotice("No active SSH sessions to attach.");
+      return;
     }
-    busy = false;
-    clearConversation();
-    identity = null;
-    renderIdentity();
-    attached = session;
-    attachedEnded = false;
-    renderIdentity();
-    renderChip();
-    renderComposer();
+    await attachFlow(all);
+  }
+
+  async function attachSelectedSessions(): Promise<void> {
+    const ids: string[] = [];
+    for (const row of Array.from(sessionOptions.children)) {
+      const checkbox = row.children[0] as HTMLInputElement | undefined;
+      if (checkbox && checkbox.checked && checkbox.value) ids.push(checkbox.value);
+    }
+    if (ids.length === 0) {
+      showNotice("Select at least one session.");
+      return;
+    }
+    const chosen = deps.openSessions().filter((session) => ids.includes(session.id));
+    if (chosen.length === 0) {
+      showNotice("Select at least one session.");
+      return;
+    }
+    await attachFlow(chosen);
+  }
+
+  async function send(): Promise<void> {
+    const message = input.value.trim();
+    if (!message || !agentDockReady(status)) return;
+    let thread = currentThread();
+    if (thread?.busy) return;
+
+    if (!thread) {
+      const session = deps.activeSession();
+      if (!session) {
+        showNotice("Open an SSH session in the active tab to attach the agent.");
+        return;
+      }
+      let view: AgentThreadView;
+      try {
+        view = await deps.attachSessions([session]);
+      } catch (reason) {
+        showNotice(errorMessage(reason));
+        return;
+      }
+      thread = upsertThread(view, new Map([[session.id, session.kind]]));
+      activateThread(thread.threadId);
+    }
+
+    if (thread.busy) return;
+    flashNotice = null;
+    renderNotice();
+    appendBubble(thread, "user", message);
+    input.value = "";
+    thread.busy = true;
+    if (activeThreadId === thread.threadId) renderComposer();
+
+    const threadId = thread.threadId;
+    const turnEpoch = thread.epoch;
+    let turnEnded = false;
+    const onEvent = (event: AgentEvent) => {
+      if (threads.get(threadId) !== thread) return;
+      if (thread.epoch !== turnEpoch) return;
+      if (event.type === "turnComplete") turnEnded = true;
+      handleEvent(thread, event);
+    };
 
     try {
-      await deps.newConversation(session.id);
+      await deps.chat(threadId, message, onEvent);
+    } catch (reason) {
+      if (threads.get(threadId) === thread && thread.epoch === turnEpoch) {
+        showNotice(errorMessage(reason));
+      }
+    } finally {
+      if (threads.get(threadId) === thread && thread.epoch === turnEpoch && !turnEnded) {
+        thread.busy = false;
+        if (activeThreadId === thread.threadId) renderComposer();
+      }
+    }
+  }
+
+  async function newConversation(): Promise<void> {
+    const thread = currentThread();
+    if (!thread) return;
+    if (thread.busy) {
+      try {
+        await deps.cancel(thread.threadId);
+      } catch {
+        // Ignore a turn that already finished.
+      }
+    }
+    try {
+      await deps.newConversation(thread.threadId);
     } catch (reason) {
       showNotice(errorMessage(reason));
       return;
     }
-    showNotice(`Attached to ${session.name}.`);
-    renderChip();
-    void refreshIdentity();
+    if (threads.get(thread.threadId) !== thread) return;
+    thread.epoch += 1;
+    thread.busy = false;
+    clearThreadConversation(thread);
+    if (activeThreadId === thread.threadId) {
+      renderActiveThread();
+      renderComposer();
+    }
+    showNotice("New conversation.");
     if (!input.disabled) input.focus();
   }
 
-  async function refreshIdentity(): Promise<void> {
-    if (!attached) {
-      identity = null;
-      renderIdentity();
-      return;
-    }
-    if (attachedEnded) {
-      renderIdentity();
-      return;
-    }
-    const sessionId = attached.id;
-    const requestEpoch = epoch;
+  async function refreshIdentityFor(thread: ThreadUi, sessionId: string): Promise<void> {
+    if (!thread.sessions.some((session) => session.id === sessionId)) return;
+    thread.identityPending.add(sessionId);
+    if (activeThreadId === thread.threadId) renderIdentity();
     let next: AgentDeviceIdentity;
     try {
       next = await deps.deviceIdentity(sessionId);
     } catch {
-      renderIdentity();
+      if (threads.get(thread.threadId) === thread) {
+        thread.identityPending.delete(sessionId);
+        if (activeThreadId === thread.threadId) renderIdentity();
+      }
       return;
     }
-    if (!attached || attached.id !== sessionId || epoch !== requestEpoch) return;
-    identity = next;
-    renderIdentity();
+    if (threads.get(thread.threadId) !== thread) return;
+    if (!thread.sessions.some((session) => session.id === sessionId)) {
+      thread.identityPending.delete(sessionId);
+      return;
+    }
+    thread.identities.set(sessionId, next);
+    thread.identityPending.delete(sessionId);
+    if (activeThreadId === thread.threadId) renderIdentity();
   }
 
-  async function changePlatformOverride(): Promise<void> {
-    if (!attached || attachedEnded || overridePending) return;
-    const sessionId = attached.id;
-    const selected = platformSelect.value;
-    const platform: string | null = selected === "" ? null : selected;
-    overridePending = true;
-    renderIdentity();
-    try {
-      identity = await deps.setPlatformOverride(sessionId, platform);
-    } catch (reason) {
-      overridePending = false;
-      platformSelect.value = identity?.platform ?? "";
-      renderIdentity();
-      showNotice(errorMessage(reason));
-      return;
+  function refreshThreadIdentities(thread: ThreadUi): void {
+    for (const session of [...thread.sessions]) {
+      void refreshIdentityFor(thread, session.id);
     }
-    overridePending = false;
-    renderIdentity();
+  }
+
+  async function changePlatformOverrideFor(
+    thread: ThreadUi,
+    sessionId: string,
+    selected: string,
+  ): Promise<void> {
+    if (threads.get(thread.threadId) !== thread) return;
+    if (!thread.sessions.some((session) => session.id === sessionId)) return;
+    if (thread.overridePending.has(sessionId)) return;
+    const platform: string | null = selected === "" ? null : selected;
+    thread.overridePending.add(sessionId);
+    if (activeThreadId === thread.threadId) renderIdentity();
+    try {
+      const identity = await deps.setPlatformOverride(sessionId, platform);
+      if (threads.get(thread.threadId) !== thread) return;
+      if (!thread.sessions.some((session) => session.id === sessionId)) return;
+      thread.overridePending.delete(sessionId);
+      thread.identities.set(sessionId, identity);
+      if (activeThreadId === thread.threadId) renderIdentity();
+    } catch (reason) {
+      if (threads.get(thread.threadId) !== thread) return;
+      thread.overridePending.delete(sessionId);
+      if (activeThreadId === thread.threadId) renderIdentity();
+      showNotice(errorMessage(reason));
+    }
   }
 
   function open(): void {
@@ -716,7 +1071,8 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     toggleButton.setAttribute("aria-pressed", "true");
     const pending = refreshStatus();
     void refreshMcpPending();
-    void refreshIdentity();
+    renderPicker();
+    void syncActiveTab();
     if (!input.disabled) input.focus();
     void pending.then(() => {
       if (!panel.hidden && !input.disabled) input.focus();
@@ -743,28 +1099,120 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     render();
   }
 
+  function tabChanged(): void {
+    void syncActiveTab();
+  }
+
   function sessionEnded(sessionId: string): void {
-    if (!attached || attached.id !== sessionId) return;
-    attachedEnded = true;
-    for (const pending of pendingApprovals.values()) {
-      for (const button of pending.buttons) button.disabled = true;
+    try {
+      void deps.sessionEnded(sessionId).catch(() => undefined);
+    } catch {
+      // Backend notification is best-effort.
     }
-    flashNotice = null;
-    renderChip();
-    renderIdentity();
-    renderNotice();
-    renderComposer();
+    for (const thread of [...threads.values()]) {
+      const ended = thread.sessions.find((session) => session.id === sessionId);
+      if (!ended) continue;
+      thread.sessions = thread.sessions.filter((session) => session.id !== sessionId);
+      thread.identities.delete(sessionId);
+      thread.identityPending.delete(sessionId);
+      thread.overridePending.delete(sessionId);
+      for (const pending of thread.pendingApprovals.values()) {
+        if (pending.sessionId !== sessionId) continue;
+        for (const button of pending.buttons) button.disabled = true;
+      }
+      if (thread.sessions.length === 0) {
+        thread.epoch += 1;
+        thread.busy = false;
+        threads.delete(thread.threadId);
+        if (activeThreadId === thread.threadId) {
+          activeThreadId = null;
+          renderActiveThread();
+          render();
+          showNotice(SESSION_ENDED_NOTICE);
+        }
+        continue;
+      }
+      if (activeThreadId === thread.threadId) {
+        renderChip();
+        renderIdentity();
+        renderComposer();
+        showNotice(
+          `${ended.name} ended. Still attached to ${thread.sessions
+            .map((session) => session.name)
+            .join(", ")}.`,
+        );
+        void refreshThreadIdentities(thread);
+      }
+    }
+  }
+
+  function resolveAgentLink(target: unknown): HTMLAnchorElement | null {
+    if (!target || typeof target !== "object") return null;
+    const element = target as {
+      closest?: (selector: string) => Element | null;
+      getAttribute?: (name: string) => string | null;
+      dataset?: Record<string, string>;
+      parentElement?: unknown;
+      parent?: unknown;
+    };
+    if (typeof element.closest === "function") {
+      const closest = element.closest("a[data-agent-link]");
+      if (closest) return closest as HTMLAnchorElement;
+    }
+    let current: unknown = element;
+    while (current && typeof current === "object") {
+      const node = current as typeof element;
+      if (
+        typeof node.getAttribute === "function" &&
+        node.getAttribute("href") !== null &&
+        (node.dataset?.agentLink !== undefined ||
+          node.getAttribute("data-agent-link") !== null)
+      ) {
+        return node as unknown as HTMLAnchorElement;
+      }
+      current = node.parentElement ?? node.parent;
+    }
+    return null;
   }
 
   toggleButton.addEventListener("click", () => toggle());
   minimizeButton.addEventListener("click", () => close());
 
   attachButton.addEventListener("click", () => {
-    void attachToActive();
+    void attachToActiveTab();
+  });
+
+  attachAllButton.addEventListener("click", () => {
+    void attachAllActiveSessions();
+  });
+
+  newConversationButton.addEventListener("click", () => {
+    void newConversation();
+  });
+
+  attachSelectedButton.addEventListener("click", () => {
+    void attachSelectedSessions();
+  });
+
+  sessionsPicker.addEventListener("toggle", () => {
+    renderPicker();
   });
 
   platformSelect.addEventListener("change", () => {
-    void changePlatformOverride();
+    const thread = currentThread();
+    const primary = thread?.sessions[0];
+    if (!thread || !primary) return;
+    void changePlatformOverrideFor(thread, primary.id, platformSelect.value);
+  });
+
+  messages.addEventListener("click", (event) => {
+    const evt = event as { target?: unknown; preventDefault?: () => void };
+    const link = resolveAgentLink(evt.target);
+    if (!link) return;
+    const href = link.getAttribute("href") ?? "";
+    if (!href) return;
+    evt.preventDefault?.();
+    void deps.openExternalUrl(href).catch((reason) => showNotice(errorMessage(reason)));
   });
 
   form.addEventListener("submit", (event) => {
@@ -786,9 +1234,10 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
   });
 
   stopButton.addEventListener("click", async () => {
-    if (!busy || !attached) return;
+    const thread = currentThread();
+    if (!thread || !thread.busy) return;
     try {
-      await deps.cancel(attached.id);
+      await deps.cancel(thread.threadId);
     } catch (reason) {
       showNotice(errorMessage(reason));
     }
@@ -802,8 +1251,18 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     removeMcpApproval(id);
   }
 
+  renderPicker();
   render();
   toggleButton.setAttribute("aria-pressed", panel.hidden ? "false" : "true");
 
-  return { open, close, toggle, refreshStatus, sessionEnded, mcpApprovalRequested, mcpApprovalResolved };
+  return {
+    open,
+    close,
+    toggle,
+    refreshStatus,
+    tabChanged,
+    sessionEnded,
+    mcpApprovalRequested,
+    mcpApprovalResolved,
+  };
 }

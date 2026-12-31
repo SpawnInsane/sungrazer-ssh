@@ -25,6 +25,7 @@ use std::{
 };
 use tauri::{Manager, ipc::Channel};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
 pub struct Endpoint {
@@ -1450,6 +1451,7 @@ pub async fn start_session(
     kind: SessionKind,
     use_vault: bool,
     profile_id: Option<Uuid>,
+    login_memory: Option<Uuid>,
     cols: u16,
     rows: u16,
     output: Channel<SessionEvent>,
@@ -1562,6 +1564,7 @@ pub async fn start_session(
                             &endpoint.host,
                             password.clone(),
                             Arc::clone(&confirm),
+                            None,
                         )?;
                         Ok((command, Some(broker)))
                     };
@@ -1578,11 +1581,33 @@ pub async fn start_session(
                     if needs_ssh_username(kind, &endpoint.username) {
                         return Err("Enter an SSH username.".into());
                     }
+                    let memory = login_memory.unwrap_or_else(Uuid::new_v4);
+                    let prompts = app
+                        .state::<crate::session_login::LoginPrompts>()
+                        .inner()
+                        .clone();
+                    let confirm = host_key_confirmation(app.clone(), endpoint.host.clone(), "ssh");
+                    let provider = crate::session_login::terminal_prompt_answer(
+                        app.clone(),
+                        prompts,
+                        memory,
+                        endpoint.host.clone(),
+                        endpoint.username.clone(),
+                        profile_id,
+                        !endpoint.has_jump_host(),
+                    );
                     let build = move |legacy: bool| {
-                        Ok((
-                            endpoint.command_with_vault(kind, false, legacy, kex.as_deref()),
-                            None::<Askpass>,
-                        ))
+                        let mut command =
+                            endpoint.command_with_vault(kind, false, legacy, kex.as_deref());
+                        let broker = crate::askpass::attach(
+                            &mut command,
+                            &endpoint.username,
+                            &endpoint.host,
+                            Zeroizing::new(String::new()),
+                            Arc::clone(&confirm),
+                            Some(Arc::clone(&provider)),
+                        )?;
+                        Ok((command, Some(broker)))
                     };
                     start_process(
                         &app.state::<Sessions>(),

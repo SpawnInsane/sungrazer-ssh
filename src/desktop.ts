@@ -513,6 +513,7 @@ export async function startSession(
   serial: SerialOptions | null,
   useVault: boolean,
   profileId: string | null,
+  loginMemory: string | null,
   size: TerminalSize,
   onEvent: (event: SessionEvent) => void,
 ): Promise<string> {
@@ -522,7 +523,7 @@ export async function startSession(
   if (kind === "telnet" || kind === "raw") {
     return invoke("start_network_session", { options: { endpoint, kind }, ...size, output });
   }
-  return invoke("start_session", { endpoint, kind, useVault, profileId, ...size, output });
+  return invoke("start_session", { endpoint, kind, useVault, profileId, loginMemory, ...size, output });
 }
 
 export function listSerialPorts(): Promise<string[]> {
@@ -890,29 +891,61 @@ export type ApprovalDecision = "runOnce" | "allowForRun" | "deny";
 export type AgentEvent =
   | { type: "text"; text: string }
   | { type: "toolStart"; id: string; tool: string; summary: string }
-  | { type: "approvalRequest"; id: string; callId: string; command: string }
+  | {
+      type: "approvalRequest";
+      id: string;
+      callId: string;
+      command: string;
+      sessionId: string;
+      sessionName: string;
+    }
   | { type: "toolEnd"; id: string; status: string; output: string | null }
   | { type: "turnComplete"; cancelled: boolean }
   | { type: "error"; message: string };
 
+export interface AgentThreadSession {
+  id: string;
+  name: string;
+}
+
+export interface AgentThreadView {
+  threadId: string;
+  sessions: AgentThreadSession[];
+}
+
 export function agentChat(
-  sessionId: string,
+  threadId: string,
   message: string,
   onEvent: (event: AgentEvent) => void,
 ): Promise<void> {
   if (!isTauri()) return Promise.reject(new Error("Open the desktop app to use the AI agent."));
   const channel = new Channel<AgentEvent>(onEvent);
-  return invoke<null>("agent_chat", { sessionId, message, channel }).then(() => undefined);
+  return invoke<null>("agent_chat", { threadId, message, channel }).then(() => undefined);
 }
 
-export function cancelAgentChat(sessionId: string): Promise<void> {
+export function cancelAgentChat(threadId: string): Promise<void> {
   if (!isTauri()) return Promise.reject(new Error("Open the desktop app to use the AI agent."));
-  return invoke<null>("agent_cancel", { sessionId }).then(() => undefined);
+  return invoke<null>("agent_cancel", { threadId }).then(() => undefined);
 }
 
-export function newAgentConversation(sessionId: string): Promise<void> {
+export function newAgentConversation(threadId: string): Promise<void> {
   if (!isTauri()) return Promise.reject(new Error("Open the desktop app to use the AI agent."));
-  return invoke<null>("agent_new_conversation", { sessionId }).then(() => undefined);
+  return invoke<null>("agent_new_conversation", { threadId }).then(() => undefined);
+}
+
+export function attachAgentSessions(sessions: AgentThreadSession[]): Promise<AgentThreadView> {
+  if (!isTauri()) return Promise.reject(new Error("Open the desktop app to use the AI agent."));
+  return invoke<AgentThreadView>("agent_attach_sessions", { sessions });
+}
+
+export function agentThreadForSession(sessionId: string): Promise<AgentThreadView | null> {
+  if (!isTauri()) return Promise.resolve(null);
+  return invoke<AgentThreadView | null>("agent_thread_for_session", { sessionId });
+}
+
+export function agentSessionEnded(sessionId: string): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  return invoke<null>("agent_session_ended", { sessionId }).then(() => undefined);
 }
 
 export type AgentPlatform = "show-cli" | "display-cli" | "shell";
@@ -1024,6 +1057,43 @@ export interface SftpAuthPrompt {
   prompt: string;
   /** True for a hidden password-style response; false for a visible prompt such as an OTP. */
   secret: boolean;
+}
+
+export interface SessionAuthPrompt {
+  id: string;
+  host: string;
+  username: string;
+  prompt: string;
+  secret: boolean;
+  rememberable: boolean;
+  savable: boolean;
+  profileId: string | null;
+}
+
+export interface SavedSessionLogin {
+  credentialId: string;
+  name: string;
+  profiles: Profile[];
+}
+
+export function answerSessionPrompt(promptId: string, answer: string | null, remember: boolean): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  return invoke("answer_session_prompt", { promptId, answer, remember });
+}
+
+export function forgetLoginMemory(memoryId: string): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  return invoke("forget_login_memory", { memoryId });
+}
+
+export async function saveSessionLogin(fields: {
+  profileId: string | null;
+  name: string;
+  username: string;
+  password: string;
+}): Promise<SavedSessionLogin> {
+  if (!isTauri()) throw new Error("Open the desktop app to save a login.");
+  return invoke("save_session_login", fields);
 }
 
 export type SftpEntryKind = "file" | "directory" | "symlink" | "other";

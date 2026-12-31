@@ -143,8 +143,17 @@
             </header>
             <div class="agent-dock-attachment">
               <span class="agent-dock-chip" id="agent-dock-chip">No session attached</span>
-              <button type="button" class="button small secondary" id="agent-dock-attach">Attach to active tab</button>
-              <div class="agent-dock-identity-row">
+              <div class="agent-dock-attachment-actions">
+                <button type="button" class="button small secondary" id="agent-dock-attach">Attach to active tab</button>
+                <button type="button" class="button small secondary" id="agent-dock-attach-all">Attach to all open</button>
+                <button type="button" class="button small secondary" id="agent-dock-new">New conversation</button>
+              </div>
+              <details class="agent-dock-sessions-picker" id="agent-dock-sessions-picker">
+                <summary>Choose sessions…</summary>
+                <div class="agent-dock-session-options" id="agent-dock-session-options"></div>
+                <button type="button" class="button small secondary" id="agent-dock-attach-selected">Attach selected</button>
+              </details>
+              <div class="agent-dock-identity-row" id="agent-dock-identity-row">
                 <span class="agent-dock-identity" id="agent-dock-identity">Platform: unknown</span>
                 <select class="agent-dock-platform" id="agent-dock-platform" aria-label="Platform override" disabled>
                   <option value="">Platform: auto</option>
@@ -153,6 +162,7 @@
                   <option value="shell">Shell</option>
                 </select>
               </div>
+              <div class="agent-dock-extra-identities" id="agent-dock-extra-identities" hidden></div>
             </div>
             <p class="agent-dock-notice" id="agent-dock-notice" role="status" hidden></p>
             <div class="agent-dock-messages" id="agent-dock-messages" role="log" aria-label="Agent conversation"></div>
@@ -454,6 +464,23 @@
         <footer class="dialog-footer"><div class="dialog-actions">
           <button type="button" class="button secondary" data-dismiss="username-prompt">Cancel</button>
           <button type="submit" class="button primary">Connect</button>
+        </div></footer>
+      </form>
+    </dialog>
+    <dialog id="session-login-dialog" class="session-login-dialog" aria-labelledby="session-login-title">
+      <form id="session-login-form">
+        <header class="dialog-header"><h2 id="session-login-title">Sign in</h2></header>
+        <div class="dialog-fields">
+          <pre id="session-login-prompt"></pre>
+          <label><span id="session-login-input-label">Password</span><input id="session-login-input" type="password" maxlength="1023" autocomplete="off" spellcheck="false" aria-label="Password"></label>
+          <label class="checkbox-line" id="session-login-remember-field" hidden><input type="checkbox" id="session-login-remember"> Remember for this session</label>
+          <label class="checkbox-line" id="session-login-save-field" hidden><input type="checkbox" id="session-login-save"> Save to Saved logins</label>
+          <p class="hint" id="session-login-hint"></p>
+          <p class="form-error" id="session-login-error" role="alert" hidden></p>
+        </div>
+        <footer class="dialog-footer"><div class="dialog-actions">
+          <button type="button" class="button secondary" id="session-login-cancel">Cancel</button>
+          <button type="submit" class="button primary" id="session-login-submit">Sign in</button>
         </div></footer>
       </form>
     </dialog>

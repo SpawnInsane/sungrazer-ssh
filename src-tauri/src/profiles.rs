@@ -217,6 +217,53 @@ impl Profiles {
             .ok_or_else(|| "The saved device could not be found.".into())
     }
 
+    /// A device's name and its current saved-login binding, or `None` when the
+    /// device no longer exists.
+    pub(crate) fn login_reference(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<(String, Option<Uuid>)>, String> {
+        let _lock = self
+            .lock
+            .lock()
+            .map_err(|_| "Could not load the saved device.")?;
+        Ok(self.read()?.into_iter().find(|profile| profile.id == id).map(
+            |profile| {
+                (
+                    profile.fields.name.clone(),
+                    profile.fields.endpoint.credential_id,
+                )
+            },
+        ))
+    }
+
+    /// Bind a device to a saved login and return the updated library.
+    pub(crate) fn attach_credential(
+        &self,
+        id: Uuid,
+        credential_id: Uuid,
+    ) -> Result<Vec<Profile>, String> {
+        let _lock = self.lock.lock().map_err(|err| err.to_string())?;
+        let mut profiles = self.read()?;
+        let profile = profiles
+            .iter_mut()
+            .find(|profile| profile.id == id)
+            .ok_or("This saved device could not be found.")?;
+        profile.fields.endpoint.credential_id = Some(credential_id);
+        self.write(&profiles)?;
+        crate::diagnostics::debug(
+            "profiles",
+            format!("device {id}: saved login {credential_id} attached"),
+        );
+        Ok(profiles)
+    }
+
+    /// Every stored device, read under the library lock.
+    pub(crate) fn all_profiles(&self) -> Result<Vec<Profile>, String> {
+        let _lock = self.lock.lock().map_err(|err| err.to_string())?;
+        self.read()
+    }
+
     /// Credential ids any saved device still points at.
     pub fn referenced_credentials(&self) -> Result<HashSet<Uuid>, String> {
         Ok(Self::references(&self.read()?))
