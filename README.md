@@ -578,7 +578,7 @@ The status bar shows how the session you are viewing is protected.
 
 ## File transfer
 
-<p align="center"><img src="docs/media/file-transfer.png" alt="The File transfer pane: a recursive folder search showing matching files in the current folder and a subfolder, the transfer queue with a completed download and a running upload, and a remote-edit entry with local changes ready to save back" width="380"></p>
+<p align="center"><img src="docs/media/file-transfer.png" alt="The File transfer pane: a recursive folder search with two selected results (one in a subfolder) and a selection bar offering Download selected (2), the transfer queue with a completed download and a running upload, and a remote-edit entry with local changes ready to save back" width="380"></p>
 
 - Open **Tools → File transfer**, or the **Files** rail on the right edge, to
   open the File transfer pane for the active SSH or SFTP session. The pane
@@ -606,7 +606,20 @@ The status bar shows how the session you are viewing is protected.
   **Remove** actions. A cancelled or interrupted transfer keeps its partial
   data and continues where it stopped when retried; an existing destination
   offers **Overwrite** instead of being replaced silently. Finished transfers
-  show the file's SHA-256 checksum.
+  show the file's SHA-256 checksum. Downloads of 1 MB and larger are split into
+  up to four segments read in parallel over separate connections so they finish
+  faster: each segment is kept beside the destination while it runs, a
+  cancelled segmented download resumes piece by piece, and when the extra
+  connections cannot sign in the download falls back to one connection.
+- **Select several files** for batch download: click a file to select it,
+  **Shift-click** another to select the range between them, and **Alt-click**
+  (or **Ctrl/Cmd-click**) to add or remove single files. Folder rows and
+  modifier clicks behave like a file manager; search results can be selected
+  the same way. The selection bar shows the count with **Download selected**
+  and **Clear**. Files with the same name from different subfolders keep their
+  folder path in the saved name (for example
+  `backups_2026-11-30_edge-fw-01.cfg`). Navigating, searching, or refreshing
+  clears the selection.
 - **Edit** downloads a remote file to a private temporary folder and opens it
   in your default application. The pane watches the local copy and the remote
   file: **Diff** shows a line diff, **Save back** uploads the local copy to the

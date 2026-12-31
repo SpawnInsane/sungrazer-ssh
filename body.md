@@ -14,3 +14,5 @@
 - File transfer now signs in manual SSH and SFTP sessions: password, key-passphrase, and keyboard-interactive/MFA prompts appear in an in-app dialog instead of failing with Permission denied.
 - The File transfer sign-in prompt now reaches the desktop window, and workspace sync progress events are delivered again: the main window is granted Tauri event listening only.
 - The File transfer pane can search the folder on screen and its subfolders by name: matches show their relative path, keep the download, edit, rename, and delete actions, and say when a large tree stops early at the search limits.
+- File transfer downloads of 1 MB and larger are split into up to four parallel segments across separate connections for faster transfers, resuming segment files after cancellation and falling back to a single connection when the extra sign-ins are not possible.
+- File transfer supports multi-select: click a file, Shift-click to select a range, Alt-click (or Ctrl/Cmd-click) to add or remove files, then Download selected queues them all; same-named files from different subfolders keep their folder path in the saved name.
