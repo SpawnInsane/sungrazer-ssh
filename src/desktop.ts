@@ -1060,6 +1060,8 @@ export interface SftpTransferOptions {
   jobId: string;
   resume: boolean;
   overwrite: boolean;
+  /** Parallel download connections (Settings → File transfer, 1–8). */
+  workers?: number;
 }
 
 export interface SftpTransferProgress {

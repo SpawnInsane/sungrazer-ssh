@@ -4167,6 +4167,7 @@ transferPanel = bindTransferPanel({
     if (active && !active.removed && active.state === "open") active.terminal.focus();
   },
   hideCommandDock: () => commandDockBase.hide(),
+  sftpDownloadWorkers: () => sftpDownloadWorkers(),
 });
 element<HTMLButtonElement>("transfer-expand").addEventListener("click", () => transferPanel?.open());
 element<HTMLButtonElement>("open-transfer").addEventListener("click", () => transferPanel?.toggle());

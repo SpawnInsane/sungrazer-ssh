@@ -60,11 +60,14 @@ const CHUNK: usize = 64 * 1024;
 const MAX_PACKET: usize = 16 * 1024 * 1024;
 const STDERR_LIMIT: usize = 32 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
-// Segmented download tuning: large files split across a few worker
-// connections so parallel SFTP reads finish sooner.
+// Segmented download tuning: large files split across worker connections so
+// parallel SFTP reads finish sooner. The operator chooses 1–8 workers in
+// Settings → File transfer; 1 turns segmentation off.
 const SEGMENT_MIN_BYTES: u64 = 1024 * 1024;
 const SEGMENT_UNIT_BYTES: u64 = 512 * 1024;
-const SEGMENT_MAX_COUNT: usize = 4;
+const DOWNLOAD_WORKERS_MIN: usize = 1;
+const DOWNLOAD_WORKERS_MAX: usize = 8;
+const DOWNLOAD_WORKERS_DEFAULT: usize = 4;
 const MAX_DIFF_LINES: usize = 2000;
 const DIFF_CONTEXT: usize = 3;
 const MAX_EDIT_NAME: usize = 120;
@@ -1236,6 +1239,10 @@ pub struct SftpTransferOptions {
     resume: bool,
     #[serde(default)]
     overwrite: bool,
+    /// Parallel download connections (Settings → File transfer, 1–8). Absent
+    /// or out of range falls back to the default / nearest bound.
+    #[serde(default)]
+    workers: Option<u8>,
 }
 
 #[derive(Clone, Serialize)]
@@ -2082,11 +2089,19 @@ fn remote_size(connection: &Mutex<Connection>, remote_path: &str) -> Result<u64,
 // Segmented downloads
 // ---------------------------------------------------------------------------
 
-fn segment_count(total: u64) -> usize {
-    if total < SEGMENT_MIN_BYTES {
+/// Clamp the operator's download-worker setting to the supported 1–8 range.
+fn download_worker_limit(requested: Option<u8>) -> usize {
+    requested
+        .map(|value| (value as usize).clamp(DOWNLOAD_WORKERS_MIN, DOWNLOAD_WORKERS_MAX))
+        .unwrap_or(DOWNLOAD_WORKERS_DEFAULT)
+}
+
+fn segment_count(total: u64, max_workers: usize) -> usize {
+    let workers = max_workers.clamp(DOWNLOAD_WORKERS_MIN, DOWNLOAD_WORKERS_MAX);
+    if total < SEGMENT_MIN_BYTES || workers <= 1 {
         1
     } else {
-        (total / SEGMENT_UNIT_BYTES).min(SEGMENT_MAX_COUNT as u64) as usize
+        (total / SEGMENT_UNIT_BYTES).min(workers as u64) as usize
     }
 }
 
@@ -2288,17 +2303,41 @@ fn segmented_download(
     progress: &Channel<SftpTransferProgress>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<SegmentedOutcome, String> {
-    let count = segment_count(total);
+    let count = segment_count(total, download_worker_limit(options.workers));
     let ranges = segment_ranges(total, count);
+    // Open the worker connections together so a high-latency link pays roughly
+    // one handshake instead of one per worker.
+    let opened: Vec<Result<Arc<Mutex<Connection>>, String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..count)
+            .map(|_| {
+                let worker_app = app.clone();
+                scope.spawn(move || open_worker_connection(transfers, &worker_app, connection_id))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| Err("The download worker could not be started.".into()))
+            })
+            .collect()
+    });
     let mut workers: Vec<Arc<Mutex<Connection>>> = Vec::with_capacity(count);
-    for _ in 0..count {
-        match open_worker_connection(transfers, app, connection_id) {
+    let mut failure: Option<String> = None;
+    for result in opened {
+        match result {
             Ok(worker) => workers.push(worker),
             Err(err) => {
-                shutdown_workers(&workers);
-                return Ok(SegmentedOutcome::Fallback(err));
+                if failure.is_none() {
+                    failure = Some(err);
+                }
             }
         }
+    }
+    if let Some(err) = failure {
+        shutdown_workers(&workers);
+        return Ok(SegmentedOutcome::Fallback(err));
     }
 
     let prepared = (|| -> Result<(Vec<SegmentPiece>, u64), String> {
@@ -2571,7 +2610,7 @@ fn download_blocking(
     }
 
     let total = remote_size(&connection, remote_path)?;
-    let count = segment_count(total);
+    let count = segment_count(total, download_worker_limit(options.workers));
     if count > 1 && !has_legacy_partial(local_path) {
         match segmented_download(
             transfers,
@@ -4087,14 +4126,45 @@ mod tests {
 
     #[test]
     fn segment_count_scales_with_large_files_only() {
-        assert_eq!(segment_count(0), 1);
-        assert_eq!(segment_count(512), 1);
-        assert_eq!(segment_count(SEGMENT_MIN_BYTES - 1), 1);
-        assert_eq!(segment_count(SEGMENT_MIN_BYTES), 2);
-        assert_eq!(segment_count(SEGMENT_MIN_BYTES + SEGMENT_UNIT_BYTES), 3);
-        assert_eq!(segment_count(2 * SEGMENT_MIN_BYTES), 4);
-        assert_eq!(segment_count(3 * SEGMENT_MIN_BYTES), 4);
-        assert_eq!(segment_count(u64::MAX), 4);
+        assert_eq!(segment_count(0, 4), 1);
+        assert_eq!(segment_count(512, 4), 1);
+        assert_eq!(segment_count(SEGMENT_MIN_BYTES - 1, 4), 1);
+        assert_eq!(segment_count(SEGMENT_MIN_BYTES, 4), 2);
+        assert_eq!(segment_count(SEGMENT_MIN_BYTES + SEGMENT_UNIT_BYTES, 4), 3);
+        assert_eq!(segment_count(2 * SEGMENT_MIN_BYTES, 4), 4);
+        assert_eq!(segment_count(3 * SEGMENT_MIN_BYTES, 4), 4);
+        assert_eq!(segment_count(u64::MAX, 4), 4);
+    }
+
+    #[test]
+    fn download_worker_limit_clamps_and_defaults() {
+        assert_eq!(download_worker_limit(None), DOWNLOAD_WORKERS_DEFAULT);
+        assert_eq!(download_worker_limit(Some(0)), 1);
+        assert_eq!(download_worker_limit(Some(1)), 1);
+        assert_eq!(download_worker_limit(Some(4)), 4);
+        assert_eq!(download_worker_limit(Some(8)), 8);
+        assert_eq!(download_worker_limit(Some(9)), 8);
+        assert_eq!(download_worker_limit(Some(255)), 8);
+    }
+
+    #[test]
+    fn segment_count_respects_requested_workers() {
+        let two_mib = 2 * SEGMENT_MIN_BYTES;
+        let four_mib = 4 * SEGMENT_MIN_BYTES;
+        let sixty_four_mib = 64 * SEGMENT_MIN_BYTES;
+        assert_eq!(segment_count(two_mib, 1), 1);
+        assert_eq!(segment_count(four_mib, 1), 1);
+        assert_eq!(segment_count(four_mib, 2), 2);
+        assert_eq!(segment_count(four_mib, 3), 3);
+        assert_eq!(segment_count(two_mib, 4), 4);
+        assert_eq!(segment_count(four_mib, 4), 4);
+        assert_eq!(segment_count(SEGMENT_MIN_BYTES, 8), 2);
+        assert_eq!(segment_count(two_mib, 8), 4);
+        assert_eq!(segment_count(four_mib, 8), 8);
+        assert_eq!(segment_count(64 * SEGMENT_MIN_BYTES, 8), 8);
+        assert_eq!(segment_count(64 * SEGMENT_MIN_BYTES, 4), 4);
+        assert_eq!(segment_count(sixty_four_mib, 16), 8);
+        assert_eq!(segment_count(four_mib, 0), 1);
     }
 
     #[test]

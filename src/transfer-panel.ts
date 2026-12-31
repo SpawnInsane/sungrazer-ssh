@@ -30,6 +30,8 @@ export interface TransferPanelActions {
   focusSession(): void;
   /** Ask the Command Dock to close so only one right-hand panel is open. */
   hideCommandDock?(): void;
+  /** Parallel download connections from Settings → File transfer (1–8). */
+  sftpDownloadWorkers?(): number;
 }
 
 export interface TransferPanelHandle {
@@ -847,12 +849,13 @@ export function bindTransferPanel(actions: TransferPanelActions): TransferPanelH
     setStatus(`${job.direction === "upload" ? "Uploading" : "Downloading"} ${job.name}…`);
     renderQueue();
     const options = { jobId: job.id, resume: job.resume, overwrite: job.overwrite };
+    const downloadWorkers = Math.min(8, Math.max(1, Math.round(actions.sftpDownloadWorkers?.() ?? 4)));
     const onProgress = (progress: SftpTransferProgress) => {
       jobs = applyProgress(jobs, job.id, progress);
       renderQueue();
     };
     const run = job.direction === "download"
-      ? desktop.sftpDownload(id, job.remotePath, job.localPath, options, onProgress)
+      ? desktop.sftpDownload(id, job.remotePath, job.localPath, { ...options, workers: downloadWorkers }, onProgress)
       : desktop.sftpUpload(id, job.localPath, job.remotePath, options, onProgress);
     void run.then((result) => {
       jobs = applyResult(jobs, job.id, result);
