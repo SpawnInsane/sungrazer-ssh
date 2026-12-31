@@ -1012,3 +1012,229 @@ export function launchLocal(path: string, args: string[] = []): Promise<void> {
   if (!isTauri()) return Promise.reject(new Error("Open the desktop app to launch local applications."));
   return invoke("launch_local", { path, args });
 }
+
+export interface SftpConnection {
+  id: string;
+  home: string;
+}
+
+export interface SftpAuthPrompt {
+  id: string;
+  host: string;
+  prompt: string;
+  /** True for a hidden password-style response; false for a visible prompt such as an OTP. */
+  secret: boolean;
+}
+
+export type SftpEntryKind = "file" | "directory" | "symlink" | "other";
+
+export interface SftpEntry {
+  name: string;
+  kind: SftpEntryKind;
+  size: number;
+  modified: number | null;
+  permissions: number | null;
+}
+
+export interface SftpListing {
+  path: string;
+  entries: SftpEntry[];
+}
+
+export interface SftpSearchHit {
+  path: string;
+  name: string;
+  kind: string;
+  size: number;
+  modified: number | null;
+  permissions: number | null;
+}
+
+export interface SftpSearchResult {
+  items: SftpSearchHit[];
+  truncated: boolean;
+  cancelled: boolean;
+}
+
+export interface SftpTransferOptions {
+  jobId: string;
+  resume: boolean;
+  overwrite: boolean;
+  /** Parallel download connections (Settings → File transfer, 1–8). */
+  workers?: number;
+}
+
+export interface SftpTransferProgress {
+  event: "progress" | "done";
+  transferred: number;
+  total: number;
+}
+
+export interface SftpTransferResult {
+  status: "done" | "cancelled" | "exists";
+  path: string;
+  size: number;
+  sha256: string;
+  resumedFrom: number;
+  transferred: number;
+  total: number;
+}
+
+export function sftpConnect(
+  endpoint: Endpoint | null,
+  useVault: boolean,
+  profileId: string | null,
+): Promise<SftpConnection> {
+  if (!isTauri()) throw new Error("Open the desktop app to use file transfer.");
+  return invoke("sftp_connect", { endpoint, useVault, profileId });
+}
+
+export function sftpAnswerPrompt(promptId: string, answer: string | null): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to answer authentication prompts.");
+  return invoke("sftp_answer_prompt", { promptId, answer });
+}
+
+export function sftpList(connectionId: string, path: string): Promise<SftpListing> {
+  if (!isTauri()) throw new Error("Open the desktop app to browse remote files.");
+  return invoke("sftp_list", { connectionId, path });
+}
+
+export function sftpSearch(
+  connectionId: string,
+  path: string,
+  query: string,
+  searchId: string,
+): Promise<SftpSearchResult> {
+  if (!isTauri()) throw new Error("Open the desktop app to search remote files.");
+  return invoke("sftp_search", { connectionId, path, query, searchId });
+}
+
+export function sftpCancelSearch(searchId: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to search remote files.");
+  return invoke("sftp_cancel_search", { searchId });
+}
+
+export function sftpMkdir(connectionId: string, path: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to create remote folders.");
+  return invoke("sftp_mkdir", { connectionId, path });
+}
+
+export function sftpRename(connectionId: string, from: string, to: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to rename remote files.");
+  return invoke("sftp_rename", { connectionId, from, to });
+}
+
+export function sftpRemove(connectionId: string, path: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to delete remote files.");
+  return invoke("sftp_remove", { connectionId, path });
+}
+
+export function sftpRmdir(connectionId: string, path: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to delete remote folders.");
+  return invoke("sftp_rmdir", { connectionId, path });
+}
+
+export function sftpClose(connectionId: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to close the file transfer connection.");
+  return invoke("sftp_close", { connectionId });
+}
+
+export function sftpDownload(
+  connectionId: string,
+  remotePath: string,
+  localPath: string,
+  options: SftpTransferOptions,
+  onProgress: (progress: SftpTransferProgress) => void,
+): Promise<SftpTransferResult> {
+  if (!isTauri()) throw new Error("Open the desktop app to download files.");
+  const progress = new Channel<SftpTransferProgress>();
+  progress.onmessage = onProgress;
+  return invoke("sftp_download", { connectionId, remotePath, localPath, options, progress });
+}
+
+export function sftpUpload(
+  connectionId: string,
+  localPath: string,
+  remotePath: string,
+  options: SftpTransferOptions,
+  onProgress: (progress: SftpTransferProgress) => void,
+): Promise<SftpTransferResult> {
+  if (!isTauri()) throw new Error("Open the desktop app to upload files.");
+  const progress = new Channel<SftpTransferProgress>();
+  progress.onmessage = onProgress;
+  return invoke("sftp_upload", { connectionId, localPath, remotePath, options, progress });
+}
+
+export function sftpCancelTransfer(jobId: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to cancel transfers.");
+  return invoke("sftp_cancel_transfer", { jobId });
+}
+
+export function sftpPickUploadFiles(): Promise<string[]> {
+  if (!isTauri()) throw new Error("Open the desktop app to choose files to upload.");
+  return invoke("sftp_pick_upload_files");
+}
+
+export function sftpPickDownloadFolder(): Promise<string | null> {
+  if (!isTauri()) throw new Error("Open the desktop app to choose a download folder.");
+  return invoke("sftp_pick_download_folder");
+}
+
+export function sftpOpenLocalFile(path: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to open remote files.");
+  return invoke("sftp_open_local_file", { path });
+}
+
+export interface RemoteEditSession {
+  editId: string;
+  remotePath: string;
+  localPath: string;
+  fileName: string;
+  size: number;
+  sha256: string;
+}
+
+export interface RemoteEditStatus {
+  localChanged: boolean;
+  remoteChanged: boolean;
+  localSize: number;
+  localSha256: string;
+  remoteSize: number | null;
+  remoteSha256: string | null;
+}
+
+export interface RemoteEditDiff {
+  binary: boolean;
+  lines: string[];
+}
+
+export interface RemoteEditSaveResult {
+  status: "saved" | "conflict";
+  sha256: string;
+  size: number;
+}
+
+export function sftpStartRemoteEdit(connectionId: string, remotePath: string): Promise<RemoteEditSession> {
+  if (!isTauri()) throw new Error("Open the desktop app to edit remote files.");
+  return invoke("sftp_start_remote_edit", { connectionId, remotePath });
+}
+
+export function sftpRemoteEditStatus(editId: string): Promise<RemoteEditStatus> {
+  if (!isTauri()) throw new Error("Open the desktop app to check remote edits.");
+  return invoke("sftp_remote_edit_status", { editId });
+}
+
+export function sftpRemoteEditDiff(editId: string): Promise<RemoteEditDiff> {
+  if (!isTauri()) throw new Error("Open the desktop app to compare remote edits.");
+  return invoke("sftp_remote_edit_diff", { editId });
+}
+
+export function sftpSaveRemoteEdit(editId: string, force: boolean): Promise<RemoteEditSaveResult> {
+  if (!isTauri()) throw new Error("Open the desktop app to save remote edits.");
+  return invoke("sftp_save_remote_edit", { editId, force });
+}
+
+export function sftpDiscardRemoteEdit(editId: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to discard remote edits.");
+  return invoke("sftp_discard_remote_edit", { editId });
+}

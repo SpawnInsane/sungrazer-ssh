@@ -174,6 +174,17 @@ export const settingsSections: SettingsSection[] = [
     ],
   },
   {
+    id: "sftp",
+    label: "File transfer",
+    group: "App preferences",
+    icon: "transfer",
+    hint: "Parallel download connections for the File transfer pane.",
+    terms: ["sftp", "file transfer", "download", "downloads", "workers", "connections", "streams", "segments", "parallel", "speed"],
+    items: [
+      { anchor: "sftp-download-workers", label: "Parallel download connections", terms: ["sftp", "download", "workers", "connections", "streams", "segments", "parallel", "speed"] },
+    ],
+  },
+  {
     id: "commands",
     label: "Command Dock",
     group: "Libraries",

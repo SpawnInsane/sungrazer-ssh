@@ -19,7 +19,8 @@ import {
   TELNET_FUNCTIONS, VT_FUNCTIONS, TELNET_SEQUENCES, VT_SEQUENCES,
   splitCommandArguments, type CredentialFieldChoice,
 } from "./command-functions";
-import { bindCommandDock } from "./command-dock";
+import { bindCommandDock, type CommandDockHandle } from "./command-dock";
+import { bindTransferPanel, type TransferPanelHandle } from "./transfer-panel";
 import { bindContextMenu, bindContextMenuControls, openContextMenu, type ContextAction } from "./context-menu";
 import { selectTabsToClose, type TabCloseScope } from "./tab-close";
 import { isReconnectOnEnter } from "./reconnect-input";
@@ -39,6 +40,7 @@ import { buildIssueUrl, detectPlatform, type FeedbackKind } from "./feedback";
 import { bindKnownHosts } from "./known-hosts";
 import { bindSettingsWindow } from "./settings-window";
 import { describeDiagnosticStatus } from "./diagnostics";
+import { clampSftpDownloadWorkers } from "./sftp-settings";
 import { clampPasteDelay, countPasteLines, hasLineBreak, needsPasteConfirmation, shouldPacePaste, splitPasteLines } from "./paste";
 import { defaultLogSettings } from "./desktop";
 import type { LogSettings } from "./desktop";
@@ -160,7 +162,7 @@ async function loadSshCapabilities(): Promise<SshCapabilities | null> {
 }
 let libraryError = "";
 let layout: Layout = "tabs";
-let settings = readStored<TerminalSettings>(keys.settings, { theme: "dark", fontSize: 14, scrollback: 5000, confirmMultilinePaste: true });
+let settings = readStored<TerminalSettings>(keys.settings, { theme: "dark", fontSize: 14, scrollback: 5000, confirmMultilinePaste: true, sftpDownloadWorkers: 4 });
 const storedAppTheme = readStored<string>(keys.appTheme, "");
 let appThemeId: ThemeSelection = storedAppTheme
   ? parseThemeSelection(storedAppTheme)
@@ -222,6 +224,37 @@ const sessions: Session[] = [];
 const selectedSessions = new Set<Session>();
 let active: Session | null = null;
 let deviceRestoreReady = false;
+let transferPanel: TransferPanelHandle | null = null;
+const sessionKeys = new WeakMap<Session, number>();
+let nextSessionKey = 1;
+
+function sessionKey(session: Session): string {
+  let key = sessionKeys.get(session);
+  if (key === undefined) {
+    key = nextSessionKey;
+    nextSessionKey += 1;
+    sessionKeys.set(session, key);
+  }
+  return `${session.kind}:${key}`;
+}
+
+function activeSessionDescriptor(): {
+  key: string; label: string; kind: SessionKind; state: string; endpoint: Endpoint | null;
+  profileId: string | null; usingVault: boolean; id: string | null;
+} | null {
+  const session = active;
+  if (!session || session.removed) return null;
+  return {
+    key: sessionKey(session),
+    label: session.name,
+    kind: session.kind,
+    state: session.state,
+    endpoint: session.endpoint,
+    profileId: session.profileId,
+    usingVault: session.usingVault,
+    id: session.id,
+  };
+}
 
 interface ReopenDevice {
   id: string;
@@ -796,6 +829,7 @@ function renderSessions() {
   renderSessionStatus();
   if (manager.open) renderSessionManager();
   rememberOpenDevices();
+  transferPanel?.onSessionChange();
 }
 
 function rememberOpenDevices() {
@@ -838,6 +872,7 @@ function selectSession(session: Session, focus = true) {
     active?.find.clearDecorations();
     active = session;
     renderSessions();
+    transferPanel?.onSessionChange();
     if (!findBar.hidden) findInTerminal();
   }
   fitTerminals(focus);
@@ -1220,6 +1255,7 @@ function endSession(session: Session, detail: string) {
   session.terminal.writeln(`\r\n[Sungrazer SSH] ${detail}`);
   renderSessions();
   if (endedId) agentDock.sessionEnded(endedId);
+  transferPanel?.onSessionChange();
 }
 
 async function disconnect(session: Session) {
@@ -2747,6 +2783,7 @@ const bgFileInput = element<HTMLInputElement>("terminal-bg-file");
 const bgStatus = element("terminal-bg-status");
 const reopenDevices = element<HTMLInputElement>("reopen-devices");
 const confirmPaste = element<HTMLInputElement>("confirm-multiline-paste");
+const sftpWorkersInput = element<HTMLInputElement>("sftp-download-workers");
 
 const fontFamilies = element<HTMLDataListElement>("terminal-font-families");
 for (const family of FONT_FAMILY_SUGGESTIONS) {
@@ -2758,6 +2795,10 @@ for (const family of FONT_FAMILY_SUGGESTIONS) {
 function clampSetting(value: number, fallback: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function sftpDownloadWorkers(): number {
+  return clampSftpDownloadWorkers(settings.sftpDownloadWorkers);
 }
 
 function saveAppearance(): void {
@@ -2842,6 +2883,7 @@ function refreshTerminalSettings(): void {
   cursorBlinkInput.checked = settings.cursorBlink ?? DEFAULT_TERMINAL_APPEARANCE.cursorBlink;
   reopenDevices.checked = Boolean(settings.reopenDevices);
   confirmPaste.checked = confirmMultilinePaste();
+  sftpWorkersInput.value = String(sftpDownloadWorkers());
   contrastFloorSelect.value = String(contrastFloor(settings.minimumContrastRatio));
   brightBoldToggle.checked = settings.brightBold ?? DEFAULT_BRIGHT_BOLD;
   bundledFontToggle.checked = settings.bundledFont !== false;
@@ -2884,6 +2926,7 @@ function applyTerminalSettings(): void {
     backgroundDim: clampBackgroundDim(bgDimInput.value),
     backgroundFit: parseBackgroundFit(bgFitSelect.value),
     backgroundImage: parseBackgroundImage(settings.backgroundImage),
+    sftpDownloadWorkers: clampSftpDownloadWorkers(sftpWorkersInput.valueAsNumber, sftpDownloadWorkers()),
   };
   bgOpacityInput.value = String(settings.backgroundOpacity);
   bgBlurInput.value = String(settings.backgroundBlur);
@@ -2915,6 +2958,7 @@ for (const input of [
   contrastFloorSelect, brightBoldToggle, bundledFontToggle, ligaturesToggle, unicode11Toggle, webglToggle,
   bgOpacityInput, bgBlurInput, bgDimInput, bgFitSelect,
   reopenDevices, confirmPaste,
+  sftpWorkersInput,
 ]) {
   input.addEventListener("change", applyTerminalSettings);
 }
@@ -3447,7 +3491,7 @@ function applySyncedWorkspaceSettings(changedKeys: SyncedWorkspaceKey[]): void {
   }
   if (changed.has("terminal")) {
     settings = readStored<TerminalSettings>(keys.settings, {
-      theme: "dark", fontSize: 14, scrollback: 5000, confirmMultilinePaste: true,
+      theme: "dark", fontSize: 14, scrollback: 5000, confirmMultilinePaste: true, sftpDownloadWorkers: 4,
     });
     applyTerminalPadding();
     refreshTerminalSettings();
@@ -4073,7 +4117,7 @@ const commandWindow = bindCommandWindow({
   count: (scope) => scopeSessions(scope).length,
 });
 const buttonBar = bindButtonBar({ send: sendToScope });
-const commandDock = bindCommandDock({
+const commandDockBase = bindCommandDock({
   execute: executeCommand,
   review: (command) => {
     const session = active;
@@ -4087,6 +4131,46 @@ const commandDock = bindCommandDock({
     if (active && !active.removed && active.state === "open") active.terminal.focus();
   },
 });
+function hideTransferForDock(): boolean {
+  if (!transferPanel?.isOpen) return true;
+  transferPanel.hide();
+  return !transferPanel.isOpen;
+}
+const commandDock: CommandDockHandle = {
+  open(options) {
+    if (!hideTransferForDock()) return;
+    commandDockBase.open(options);
+  },
+  hide: () => commandDockBase.hide(),
+  minimize: () => commandDockBase.minimize(),
+  unminimize() {
+    if (!hideTransferForDock()) return;
+    commandDockBase.unminimize();
+  },
+  toggle() {
+    if (commandDockBase.isOpen) {
+      commandDockBase.hide();
+      return;
+    }
+    if (!hideTransferForDock()) return;
+    commandDockBase.open();
+  },
+  focusFilter: () => commandDockBase.focusFilter(),
+  reload: () => commandDockBase.reload(),
+  get isOpen() {
+    return commandDockBase.isOpen;
+  },
+};
+transferPanel = bindTransferPanel({
+  activeSession: activeSessionDescriptor,
+  focusSession: () => {
+    if (active && !active.removed && active.state === "open") active.terminal.focus();
+  },
+  hideCommandDock: () => commandDockBase.hide(),
+  sftpDownloadWorkers: () => sftpDownloadWorkers(),
+});
+element<HTMLButtonElement>("transfer-expand").addEventListener("click", () => transferPanel?.open());
+element<HTMLButtonElement>("open-transfer").addEventListener("click", () => transferPanel?.toggle());
 bindContextMenuControls();
 const sidebarLayout = bindSidebarLayout();
 const keywordEditor = bindKeywordEditor();

@@ -1,0 +1,9 @@
+{
+  "identifier": "default",
+  "description": "Main window permissions for the desktop workspace: event listeners for progress and authentication prompts.",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

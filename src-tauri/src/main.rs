@@ -26,6 +26,7 @@ mod platform;
 mod post_quantum;
 mod profiles;
 mod settings_export;
+mod sftp;
 mod ssh;
 mod sync;
 mod sync_crypto;
@@ -68,6 +69,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(ssh::Sessions::default())
+        .manage(sftp::Transfers::default())
         .setup(|app| {
             let directory = app.path().app_data_dir()?;
             // Diagnostics come first so a failure in the steps below is on
@@ -107,6 +109,7 @@ fn main() {
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, WindowEvent::Destroyed) {
                 window.state::<ssh::Sessions>().close_all();
+                window.state::<sftp::Transfers>().close_all();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -176,6 +179,27 @@ fn main() {
             ssh::write_session,
             ssh::resize_session,
             ssh::close_session,
+            sftp::sftp_connect,
+            sftp::sftp_answer_prompt,
+            sftp::sftp_list,
+            sftp::sftp_search,
+            sftp::sftp_cancel_search,
+            sftp::sftp_mkdir,
+            sftp::sftp_rename,
+            sftp::sftp_remove,
+            sftp::sftp_rmdir,
+            sftp::sftp_close,
+            sftp::sftp_download,
+            sftp::sftp_upload,
+            sftp::sftp_cancel_transfer,
+            sftp::sftp_pick_upload_files,
+            sftp::sftp_pick_download_folder,
+            sftp::sftp_open_local_file,
+            sftp::sftp_start_remote_edit,
+            sftp::sftp_remote_edit_status,
+            sftp::sftp_remote_edit_diff,
+            sftp::sftp_save_remote_edit,
+            sftp::sftp_discard_remote_edit,
             ssh::set_session_logging,
             command_actions::send_saved_credential,
             command_actions::launch_local,

@@ -444,70 +444,19 @@ impl Endpoint {
         legacy_host_keys: bool,
         kex: Option<&str>,
     ) -> CommandBuilder {
-        let (program, port_flag) = match kind {
-            SessionKind::Ssh => (executable("ssh"), "-p"),
-            SessionKind::Sftp => (executable("sftp"), "-P"),
-            SessionKind::Local | SessionKind::Telnet | SessionKind::Raw => {
-                unreachable!("this session kind does not use OpenSSH")
-            }
-        };
+        if matches!(
+            kind,
+            SessionKind::Local | SessionKind::Telnet | SessionKind::Raw
+        ) {
+            unreachable!("this session kind does not use OpenSSH")
+        }
+        let mode = CommandMode::Session(kind);
+        let args = self.openssh_arguments(mode, using_vault, legacy_host_keys, kex);
+        let program = executable(mode.program());
         let mut command = CommandBuilder::new(program.clone());
-        if matches!(kind, SessionKind::Ssh) {
-            command.arg("-tt");
+        for arg in args {
+            command.arg(arg);
         }
-        // Verbose mode is what makes OpenSSH log the negotiated key exchange.
-        // The session hides those debug lines from the terminal and reads
-        // the cipher out of them.
-        command.arg("-v");
-        if using_vault {
-            command.args([
-                "-o",
-                "StrictHostKeyChecking=ask",
-                "-o",
-                "PasswordAuthentication=yes",
-                "-o",
-                "KbdInteractiveAuthentication=no",
-                "-o",
-                "PubkeyAuthentication=no",
-                "-o",
-                "PreferredAuthentications=password",
-                "-o",
-                "NumberOfPasswordPrompts=1",
-                "-o",
-                "BatchMode=no",
-                "-o",
-                "ControlMaster=no",
-                "-o",
-                "ControlPath=none",
-                "-o",
-                "PermitLocalCommand=no",
-                "-o",
-                "ProxyCommand=none",
-                "-o",
-                "ProxyJump=none",
-            ]);
-        } else {
-            command.args(["-o", "StrictHostKeyChecking=ask"]);
-        }
-        if legacy_host_keys {
-            command.args(["-o", "HostKeyAlgorithms=+ssh-rsa"]);
-        }
-        command.args(["-o", "ConnectTimeout=15"]);
-        if let Some(kex) = kex {
-            command.args(["-o", &format!("KexAlgorithms={kex}")]);
-        }
-        self.options.apply(&mut command, kind);
-        if let Some(port) = self.port {
-            command.args([port_flag, &port.to_string()]);
-        }
-        if !self.username.is_empty() {
-            command.args(["-o", &format!("User={}", self.username)]);
-        }
-        let destination = match kind {
-            SessionKind::Sftp if self.host.contains(':') => format!("[{}]", self.host),
-            _ => self.host.clone(),
-        };
-        command.args(["--", &destination]);
         if matches!(kind, SessionKind::Ssh) {
             command.env(
                 "TERM",
@@ -534,6 +483,126 @@ impl Endpoint {
         }
         command
     }
+
+    /// `ssh -s -- <destination> sftp` for the binary file transfer channel:
+    /// stdin/stdout carry SFTP v3 frames, stderr carries OpenSSH messages.
+    /// Manual connections use `BatchMode=yes` so a missing key fails fast
+    /// instead of waiting on a prompt nobody can see.
+    pub(crate) fn transfer_command(
+        &self,
+        using_vault: bool,
+        legacy_host_keys: bool,
+        kex: Option<&str>,
+    ) -> std::process::Command {
+        let mode = CommandMode::Transfer;
+        let args = self.openssh_arguments(mode, using_vault, legacy_host_keys, kex);
+        let mut command = std::process::Command::new(executable(mode.program()));
+        command.args(args);
+        command.env("SSH_ASKPASS_REQUIRE", "never");
+        command
+    }
+
+    pub(crate) fn has_jump_host(&self) -> bool {
+        !self.options.jump_host.is_empty()
+    }
+
+    fn openssh_arguments(
+        &self,
+        mode: CommandMode,
+        using_vault: bool,
+        legacy_host_keys: bool,
+        kex: Option<&str>,
+    ) -> Vec<String> {
+        let mut args: Vec<String> = Vec::new();
+        let kind = match mode {
+            CommandMode::Session(kind) => {
+                if matches!(kind, SessionKind::Ssh) {
+                    args.push("-tt".into());
+                }
+                // Verbose mode is what makes OpenSSH log the negotiated key
+                // exchange. The session hides those debug lines from the
+                // terminal and reads the cipher out of them.
+                args.push("-v".into());
+                Some(kind)
+            }
+            CommandMode::Transfer => {
+                args.push("-s".into());
+                None
+            }
+        };
+        if using_vault {
+            for option in [
+                "StrictHostKeyChecking=ask",
+                "PasswordAuthentication=yes",
+                "KbdInteractiveAuthentication=no",
+                "PubkeyAuthentication=no",
+                "PreferredAuthentications=password",
+                "NumberOfPasswordPrompts=1",
+                "BatchMode=no",
+                "ControlMaster=no",
+                "ControlPath=none",
+                "PermitLocalCommand=no",
+                "ProxyCommand=none",
+                "ProxyJump=none",
+            ] {
+                args.push("-o".into());
+                args.push(option.into());
+            }
+        } else {
+            args.push("-o".into());
+            args.push("StrictHostKeyChecking=ask".into());
+        }
+        if legacy_host_keys {
+            args.push("-o".into());
+            args.push("HostKeyAlgorithms=+ssh-rsa".into());
+        }
+        args.push("-o".into());
+        args.push("ConnectTimeout=15".into());
+        if let Some(kex) = kex {
+            args.push("-o".into());
+            args.push(format!("KexAlgorithms={kex}"));
+        }
+        self.options.apply(&mut args, mode);
+        let port_flag = if matches!(kind, Some(SessionKind::Sftp)) {
+            "-P"
+        } else {
+            "-p"
+        };
+        if let Some(port) = self.port {
+            args.push(port_flag.into());
+            args.push(port.to_string());
+        }
+        if !self.username.is_empty() {
+            args.push("-o".into());
+            args.push(format!("User={}", self.username));
+        }
+        let destination = match kind {
+            Some(SessionKind::Sftp) if self.host.contains(':') => format!("[{}]", self.host),
+            _ => self.host.clone(),
+        };
+        args.push("--".into());
+        args.push(destination);
+        if matches!(mode, CommandMode::Transfer) {
+            args.push("sftp".into());
+        }
+        args
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommandMode {
+    Session(SessionKind),
+    Transfer,
+}
+
+impl CommandMode {
+    fn program(self) -> &'static str {
+        match self {
+            Self::Transfer => "ssh",
+            Self::Session(SessionKind::Sftp) => "sftp",
+            Self::Session(_) => "ssh",
+        }
+    }
 }
 
 pub(crate) fn valid_username(username: &str) -> bool {
@@ -546,7 +615,7 @@ pub(crate) fn valid_username(username: &str) -> bool {
 
 /// OpenSSH silently falls back to the local account name when no user is given,
 /// so an SSH/SFTP connection with a blank username must ask instead of connecting.
-fn needs_ssh_username(kind: SessionKind, username: &str) -> bool {
+pub(crate) fn needs_ssh_username(kind: SessionKind, username: &str) -> bool {
     matches!(kind, SessionKind::Ssh | SessionKind::Sftp) && username.trim().is_empty()
 }
 
@@ -638,39 +707,40 @@ impl SshOptions {
         Ok(())
     }
 
-    fn apply(&self, command: &mut CommandBuilder, kind: SessionKind) {
+    fn apply(&self, args: &mut Vec<String>, mode: CommandMode) {
+        let push = |args: &mut Vec<String>, values: &[&str]| {
+            for value in values {
+                args.push((*value).to_owned());
+            }
+        };
         if !self.identity_file.is_empty() {
-            command.args(["-i", &self.identity_file]);
+            push(args, &["-i", &self.identity_file]);
         }
         if !self.certificate_file.is_empty() {
-            command.args([
-                "-o",
-                &format!("CertificateFile=\"{}\"", self.certificate_file),
-            ]);
+            args.push("-o".into());
+            args.push(format!("CertificateFile=\"{}\"", self.certificate_file));
         }
         if !self.jump_host.is_empty() {
-            command.args(["-J", &self.jump_host]);
+            push(args, &["-J", &self.jump_host]);
         }
         if let Some(seconds) = self.keep_alive {
-            command.args([
-                "-o",
-                &format!("ServerAliveInterval={seconds}"),
-                "-o",
-                "ServerAliveCountMax=3",
-            ]);
+            args.push("-o".into());
+            args.push(format!("ServerAliveInterval={seconds}"));
+            push(args, &["-o", "ServerAliveCountMax=3"]);
         }
         if self.compression {
-            command.arg("-C");
+            args.push("-C".into());
         }
         if self.forward_agent {
-            command.arg("-A");
+            args.push("-A".into());
         }
-        if matches!(kind, SessionKind::Ssh) {
+        if matches!(mode, CommandMode::Session(SessionKind::Ssh)) {
             if self.forward_x11 {
-                command.arg("-X");
+                args.push("-X".into());
             }
             if let Some(port) = self.socks_port {
-                command.args(["-D", &format!("127.0.0.1:{port}")]);
+                args.push("-D".into());
+                args.push(format!("127.0.0.1:{port}"));
             }
             for forward in self.tcp_forward.iter().chain(self.forwards.iter()) {
                 let flag = match forward.direction {
@@ -682,17 +752,15 @@ impl SshOptions {
                 } else {
                     forward.target_host.clone()
                 };
-                command.args([
-                    flag,
-                    &format!(
-                        "127.0.0.1:{}:{target}:{}",
-                        forward.listen_port, forward.target_port
-                    ),
-                ]);
+                args.push(flag.into());
+                args.push(format!(
+                    "127.0.0.1:{}:{target}:{}",
+                    forward.listen_port, forward.target_port
+                ));
             }
             if self.socks_port.is_some() || self.tcp_forward.is_some() || !self.forwards.is_empty()
             {
-                command.args(["-o", "ExitOnForwardFailure=yes"]);
+                push(args, &["-o", "ExitOnForwardFailure=yes"]);
             }
         }
     }
@@ -1347,7 +1415,7 @@ pub fn validate_endpoint(endpoint: Endpoint) -> Result<Endpoint, String> {
 /// Pick the endpoint a session starts from. A vault session uses the saved
 /// profile when one is selected, otherwise it may run one-time against the
 /// supplied endpoint as long as that endpoint names a saved login.
-fn session_endpoint(
+pub(crate) fn session_endpoint(
     use_vault: bool,
     profile_id: Option<Uuid>,
     endpoint: Option<Endpoint>,
@@ -1477,37 +1545,7 @@ pub async fn start_session(
                             "Enter an SSH username in the device or the saved login.".into()
                         );
                     }
-                    let dialog_app = app.clone();
-                    let dialog_host = endpoint.host.clone();
-                    let confirm: HostKeyConfirmation =
-                        Arc::new(move |prompt, timeout| {
-                            use tauri_plugin_dialog::{
-                                DialogExt, MessageDialogButtons, MessageDialogKind,
-                            };
-
-                            let (respond, response) = std::sync::mpsc::channel();
-                            dialog_app
-                                .dialog()
-                                .message(format!("Verify the fingerprint against a trusted source before accepting.\n\n{}", prompt.trim_end()))
-                                .title(format!("Verify SSH host key for {dialog_host}"))
-                                .kind(MessageDialogKind::Warning)
-                                .buttons(MessageDialogButtons::OkCancelCustom(
-                                    "Trust host key".into(),
-                                    "Cancel".into(),
-                                ))
-                                .show(move |accepted| {
-                                    let _ = respond.send(accepted);
-                                });
-                            let accepted = response.recv_timeout(timeout).unwrap_or(false);
-                            crate::diagnostics::info_message(
-                                "ssh",
-                                format!(
-                                    "Host key prompt for {dialog_host}: {}",
-                                    if accepted { "accepted" } else { "declined" }
-                                ),
-                            );
-                            accepted
-                        });
+                    let confirm = host_key_confirmation(app.clone(), endpoint.host.clone(), "ssh");
                     let build = move |legacy: bool| {
                         let mut command = endpoint.command_with_vault(kind, true, legacy, kex.as_deref());
                         let broker = crate::askpass::attach(
@@ -1581,7 +1619,7 @@ enum Trial {
 /// The message OpenSSH prints when it rejects every host key the server offers
 /// because they are all legacy (ssh-rsa/SHA-1 or ssh-dss, which current OpenSSH
 /// builds can no longer use even when told to).
-const LEGACY_HOST_KEY_MARKER: &str = "no matching host key type found";
+pub(crate) const LEGACY_HOST_KEY_MARKER: &str = "no matching host key type found";
 const LEGACY_PROBE_LIMIT: usize = 16 * 1024;
 const LEGACY_PROBE_DEADLINE: Duration = Duration::from_secs(2);
 const LEGACY_PROBE_IDLE: Duration = Duration::from_millis(400);
@@ -2536,6 +2574,44 @@ pub fn set_session_logging(
     Ok(Some(path))
 }
 
+/// The in-app confirmation shown when OpenSSH asks to trust a new host key.
+/// Shared by terminal sessions and the file transfer channel so both use the
+/// same wording and diagnostics.
+pub(crate) fn host_key_confirmation(
+    app: tauri::AppHandle,
+    host: String,
+    target: &'static str,
+) -> HostKeyConfirmation {
+    Arc::new(move |prompt, timeout| {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+        let (respond, response) = std::sync::mpsc::channel();
+        app.dialog()
+            .message(format!(
+                "Verify the fingerprint against a trusted source before accepting.\n\n{}",
+                prompt.trim_end()
+            ))
+            .title(format!("Verify SSH host key for {host}"))
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Trust host key".into(),
+                "Cancel".into(),
+            ))
+            .show(move |accepted| {
+                let _ = respond.send(accepted);
+            });
+        let accepted = response.recv_timeout(timeout).unwrap_or(false);
+        crate::diagnostics::info_message(
+            target,
+            format!(
+                "Host key prompt for {host}: {}",
+                if accepted { "accepted" } else { "declined" }
+            ),
+        );
+        accepted
+    })
+}
+
 #[tauri::command]
 pub async fn write_session(
     state: tauri::State<'_, Sessions>,
@@ -2758,6 +2834,59 @@ mod tests {
             assert!(!valid_serial_port("/dev/serial/by-id/../ttyUSB0"));
         }
         assert!(!valid_serial_port("general.txt"));
+    }
+
+    #[test]
+    fn transfer_command_uses_the_sftp_subsystem_over_ssh() {
+        let endpoint: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+            "host": "router", "username": "operator", "port": 2222
+        }))
+        .unwrap()
+        .validated()
+        .unwrap();
+        let collect = |command: std::process::Command| {
+            (
+                command.get_program().to_string_lossy().into_owned(),
+                command
+                    .get_args()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let (program, args) = collect(endpoint.transfer_command(false, false, None));
+        assert_eq!(program, executable("ssh"));
+        assert!(!args.iter().any(|arg| arg == "BatchMode=yes"));
+        assert!(args.iter().any(|arg| arg == "-p"));
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg == "-tt" || arg == "-v" || arg == "-sftp")
+        );
+        let marker = args.iter().position(|arg| arg == "--").unwrap();
+        let port = args.iter().position(|arg| arg == "-p").unwrap();
+        assert_eq!(args[port + 1], "2222");
+        assert_eq!(args[marker - 1], "User=operator");
+        assert_eq!(args[marker + 1], "router");
+        assert_eq!(args[marker + 2], "sftp");
+        assert!(args.contains(&"-s".to_string()));
+
+        let (_, vault_args) =
+            collect(endpoint.transfer_command(true, true, Some("mlkem768x25519-sha256")));
+        for expected in [
+            "StrictHostKeyChecking=ask",
+            "PasswordAuthentication=yes",
+            "PubkeyAuthentication=no",
+            "BatchMode=no",
+            "ProxyJump=none",
+            "HostKeyAlgorithms=+ssh-rsa",
+            "KexAlgorithms=mlkem768x25519-sha256",
+        ] {
+            assert!(
+                vault_args.iter().any(|arg| arg == expected),
+                "missing {expected}"
+            );
+        }
+        assert!(!vault_args.iter().any(|arg| arg == "BatchMode=yes"));
     }
 
     #[test]

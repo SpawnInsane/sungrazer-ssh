@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 const PORT: &str = "SUNGRAZER_ASKPASS_PORT";
 const TOKEN: &str = "SUNGRAZER_ASKPASS_TOKEN";
 const PROMPT: &str = "SUNGRAZER_ASKPASS_PROMPT";
+const ANY_PROMPT: &str = "SUNGRAZER_ASKPASS_ANY_PROMPT";
 const TOKEN_SIZE: usize = 64;
 const EXPIRES: Duration = Duration::from_secs(35);
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -24,11 +25,45 @@ const MAX_PROMPT_SIZE: usize = 8192;
 /// Confirms a first-use host key. Shared so a legacy host-key retry can reuse it.
 pub type HostKeyConfirmation = Arc<dyn Fn(&str, Duration) -> bool + Send + Sync>;
 
+/// Answers an askpass prompt that the stored vault password does not cover.
+/// Used by manual file transfer connections so OpenSSH can ask the operator
+/// for a password, key passphrase, or keyboard-interactive response. The hint
+/// is OpenSSH's `SSH_ASKPASS_PROMPT`: 0 normal (hidden), 1 confirm, 2 echo.
+pub type PromptAnswer = Arc<dyn Fn(&str, u8, Duration) -> Option<String> + Send + Sync>;
+
 pub struct Askpass(Arc<AtomicBool>);
 
 impl Drop for Askpass {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The pieces of the environment an OpenSSH child needs to reach the askpass
+/// broker. Implemented for the portable-pty builder (terminal sessions) and
+/// the standard library command (the piped file transfer channel).
+trait Environment {
+    fn set_env(&mut self, key: &str, value: &str);
+    fn remove_env(&mut self, key: &str);
+}
+
+impl Environment for CommandBuilder {
+    fn set_env(&mut self, key: &str, value: &str) {
+        self.env(key, value);
+    }
+
+    fn remove_env(&mut self, key: &str) {
+        self.env_remove(key);
+    }
+}
+
+impl Environment for std::process::Command {
+    fn set_env(&mut self, key: &str, value: &str) {
+        self.env(key, value);
+    }
+
+    fn remove_env(&mut self, key: &str) {
+        self.env_remove(key);
     }
 }
 
@@ -39,6 +74,46 @@ pub fn attach(
     password: Zeroizing<String>,
     confirm_host_key: HostKeyConfirmation,
 ) -> Result<Askpass, String> {
+    attach_to(
+        command,
+        prompt_user,
+        prompt_host,
+        password,
+        confirm_host_key,
+        None,
+    )
+}
+
+/// Attach the same askpass broker to a piped `ssh` child process. A `None`
+/// answer keeps the strict vault rules (only the expected password prompt and
+/// first-use host keys are answered); `Some` lets a manual connection forward
+/// its other prompts to the operator.
+pub fn attach_process(
+    command: &mut std::process::Command,
+    prompt_user: &str,
+    prompt_host: &str,
+    password: Zeroizing<String>,
+    confirm_host_key: HostKeyConfirmation,
+    prompt_answer: Option<PromptAnswer>,
+) -> Result<Askpass, String> {
+    attach_to(
+        command,
+        prompt_user,
+        prompt_host,
+        password,
+        confirm_host_key,
+        prompt_answer,
+    )
+}
+
+fn attach_to<C: Environment>(
+    command: &mut C,
+    prompt_user: &str,
+    prompt_host: &str,
+    password: Zeroizing<String>,
+    confirm_host_key: HostKeyConfirmation,
+    prompt_answer: Option<PromptAnswer>,
+) -> Result<Askpass, String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .map_err(|_| "Could not open a local authentication channel.")?;
     listener
@@ -48,19 +123,26 @@ pub fn attach(
         .local_addr()
         .map_err(|_| "Could not open a local authentication channel.")?
         .port();
-    let executable =
-        std::env::current_exe().map_err(|_| "Could not locate the Sungrazer SSH password helper.")?;
+    let executable = std::env::current_exe()
+        .map_err(|_| "Could not locate the Sungrazer SSH password helper.")?
+        .to_string_lossy()
+        .into_owned();
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    command.env("SSH_ASKPASS", executable);
-    command.env("SSH_ASKPASS_REQUIRE", "force");
-    command.env_remove("SSH_ASKPASS_PROMPT");
-    command.env(PORT, port.to_string());
-    command.env(TOKEN, &token);
+    command.set_env("SSH_ASKPASS", &executable);
+    command.set_env("SSH_ASKPASS_REQUIRE", "force");
+    command.remove_env("SSH_ASKPASS_PROMPT");
+    command.set_env(PORT, &port.to_string());
+    command.set_env(TOKEN, &token);
     let expected = format!(
         "{prompt_user}@{}'s password:",
         prompt_host.to_ascii_lowercase()
     );
-    command.env(PROMPT, &expected);
+    command.set_env(PROMPT, &expected);
+    if prompt_answer.is_some() {
+        command.set_env(ANY_PROMPT, "1");
+    } else {
+        command.remove_env(ANY_PROMPT);
+    }
 
     crate::diagnostics::debug(
         "askpass",
@@ -81,12 +163,14 @@ pub fn attach(
                 &expected,
                 &state,
                 confirm_host_key,
+                prompt_answer,
             );
         })
         .map_err(|_| "Could not start the local password helper.")?;
     Ok(Askpass(cancelled))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn serve(
     listener: TcpListener,
     token: Zeroizing<String>,
@@ -94,6 +178,7 @@ fn serve(
     expected: &str,
     cancelled: &AtomicBool,
     confirm_host_key: HostKeyConfirmation,
+    prompt_answer: Option<PromptAnswer>,
 ) {
     let mut confirmed = false;
     let mut deadline = Instant::now() + EXPIRES;
@@ -102,13 +187,13 @@ fn serve(
             Ok((mut stream, _)) => {
                 let _ = stream.set_read_timeout(Some(CLIENT_TIMEOUT));
                 let _ = stream.set_write_timeout(Some(CLIENT_TIMEOUT));
-                let Ok(prompt) = read_prompt(&mut stream, token.as_bytes()) else {
+                let Ok((prompt, hint)) = read_prompt(&mut stream, token.as_bytes()) else {
                     continue;
                 };
                 if cancelled.load(Ordering::Relaxed) {
                     break;
                 }
-                if matches_prompt(&prompt, expected, false) {
+                if !password.is_empty() && matches_prompt(&prompt, expected, hint != 0) {
                     crate::diagnostics::debug(
                         "askpass",
                         "answered the saved-login password prompt",
@@ -143,6 +228,26 @@ fn serve(
                         break;
                     }
                     deadline = Instant::now() + EXPIRES;
+                    continue;
+                }
+                if let Some(answer) = &prompt_answer {
+                    if hint == 1 {
+                        // Confirmation prompts are only answered by the host-key
+                        // dialog above; never send an arbitrary confirmation.
+                        continue;
+                    }
+                    let Some(response) = answer(&prompt, hint, CONFIRM_TIMEOUT) else {
+                        break;
+                    };
+                    if cancelled.load(Ordering::Relaxed)
+                        || response.is_empty()
+                        || response.len() > 1023
+                        || response.bytes().any(|byte| [0, b'\r', b'\n'].contains(&byte))
+                        || stream.write_all(response.as_bytes()).is_err()
+                    {
+                        break;
+                    }
+                    deadline = Instant::now() + EXPIRES;
                 }
             }
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
@@ -153,7 +258,7 @@ fn serve(
     }
 }
 
-fn read_prompt(stream: &mut TcpStream, token: &[u8]) -> Result<String, ()> {
+fn read_prompt(stream: &mut TcpStream, token: &[u8]) -> Result<(String, u8), ()> {
     let mut presented = Zeroizing::new([0u8; TOKEN_SIZE]);
     stream.read_exact(&mut *presented).map_err(|_| ())?;
     if !matches_token(&presented, token) {
@@ -167,7 +272,13 @@ fn read_prompt(stream: &mut TcpStream, token: &[u8]) -> Result<String, ()> {
     }
     let mut prompt = vec![0; size];
     stream.read_exact(&mut prompt).map_err(|_| ())?;
-    String::from_utf8(prompt).map_err(|_| ())
+    let mut hint = [0u8; 1];
+    stream.read_exact(&mut hint).map_err(|_| ())?;
+    if hint[0] > 2 {
+        return Err(());
+    }
+    let prompt = String::from_utf8(prompt).map_err(|_| ())?;
+    Ok((prompt, hint[0]))
 }
 
 fn matches_token(presented: &[u8; TOKEN_SIZE], expected: &[u8]) -> bool {
@@ -201,13 +312,23 @@ pub fn run_helper() -> Result<(), ()> {
     let prompt = std::env::args().nth(1).ok_or(())?;
     let expected = std::env::var(PROMPT).map_err(|_| ())?;
     let hint = std::env::var_os("SSH_ASKPASS_PROMPT");
+    let any_prompt = std::env::var_os(ANY_PROMPT).is_some();
     let confirmation = is_host_key_prompt(&prompt)
         && (hint.is_none() || hint.as_deref() == Some(std::ffi::OsStr::new("confirm")));
+    let forwarded = any_prompt
+        && !prompt.is_empty()
+        && !prompt.chars().any(|c| c == '\0')
+        && !is_host_key_prompt(&prompt);
     if prompt.len() > MAX_PROMPT_SIZE
-        || (!confirmation && !matches_prompt(&prompt, &expected, hint.is_some()))
+        || (!confirmation && !forwarded && !matches_prompt(&prompt, &expected, hint.is_some()))
     {
         return Err(());
     }
+    let hint_code: u8 = match hint.as_deref() {
+        Some(value) if value == std::ffi::OsStr::new("confirm") => 1,
+        Some(value) if value == std::ffi::OsStr::new("echo") => 2,
+        _ => 0,
+    };
     let token = Zeroizing::new(std::env::var(TOKEN).map_err(|_| ())?);
     if token.len() != TOKEN_SIZE || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(());
@@ -219,7 +340,7 @@ pub fn run_helper() -> Result<(), ()> {
     let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into();
     let mut stream = TcpStream::connect_timeout(&address, CLIENT_TIMEOUT).map_err(|_| ())?;
     stream
-        .set_read_timeout(Some(if confirmation {
+        .set_read_timeout(Some(if confirmation || forwarded {
             CONFIRM_TIMEOUT + CLIENT_TIMEOUT
         } else {
             CLIENT_TIMEOUT
@@ -233,6 +354,7 @@ pub fn run_helper() -> Result<(), ()> {
         .write_all(&(prompt.len() as u16).to_be_bytes())
         .map_err(|_| ())?;
     stream.write_all(prompt.as_bytes()).map_err(|_| ())?;
+    stream.write_all(&[hint_code]).map_err(|_| ())?;
     let mut password = Zeroizing::new(Vec::new());
     stream
         .take(1024)
@@ -255,6 +377,20 @@ mod tests {
     use super::*;
 
     const HOST_KEY_PROMPT: &str = "The authenticity of host 'core.example (192.0.2.10)' can't be established.\nED25519 key fingerprint is: SHA256:example\nThis key is not known by any other names.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ";
+
+    fn request(address: std::net::SocketAddr, token: &str, prompt: &str, hint: u8) -> String {
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream.set_read_timeout(Some(CLIENT_TIMEOUT)).unwrap();
+        stream.write_all(token.as_bytes()).unwrap();
+        stream
+            .write_all(&(prompt.len() as u16).to_be_bytes())
+            .unwrap();
+        stream.write_all(prompt.as_bytes()).unwrap();
+        stream.write_all(&[hint]).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    }
 
     #[test]
     fn first_use_confirmation_does_not_match_changed_keys_or_passwords() {
@@ -292,26 +428,73 @@ mod tests {
                             assert_eq!(prompt, HOST_KEY_PROMPT);
                             accepted
                         }),
+                        None,
                     );
                 });
-                let request = |prompt: &str| {
-                    let mut stream = TcpStream::connect(address).unwrap();
-                    stream.set_read_timeout(Some(CLIENT_TIMEOUT)).unwrap();
-                    stream.write_all(token.as_bytes()).unwrap();
-                    stream
-                        .write_all(&(prompt.len() as u16).to_be_bytes())
-                        .unwrap();
-                    stream.write_all(prompt.as_bytes()).unwrap();
-                    let mut response = String::new();
-                    stream.read_to_string(&mut response).unwrap();
-                    response
-                };
-                assert_eq!(request(HOST_KEY_PROMPT), if accepted { "yes" } else { "" });
+                assert_eq!(
+                    request(address, &token, HOST_KEY_PROMPT, 0),
+                    if accepted { "yes" } else { "" }
+                );
                 if accepted {
-                    assert_eq!(request(expected), "test password");
+                    assert_eq!(
+                        request(address, &token, expected, 0),
+                        "test password"
+                    );
                 }
             });
         }
+    }
+
+    #[test]
+    fn broker_forwards_manual_prompts_to_the_operator() {
+        let expected = "operator@core.example's password:";
+        let token = "b".repeat(TOKEN_SIZE);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let answer: PromptAnswer = Arc::new(|prompt: &str, hint: u8, _: Duration| {
+                    if prompt == "Enter passphrase for key '/k':" && hint == 0 {
+                        Some("key passphrase".to_owned())
+                    } else if prompt == "Verification code:" && hint == 2 {
+                        Some("123456".to_owned())
+                    } else if prompt == "operator@core.example's password:" && hint == 0 {
+                        Some("typed password".to_owned())
+                    } else {
+                        None
+                    }
+                });
+                serve(
+                    listener,
+                    Zeroizing::new(token.clone()),
+                    Zeroizing::new(String::new()),
+                    expected,
+                    &AtomicBool::new(false),
+                    Arc::new(|_: &str, _: Duration| false),
+                    Some(answer),
+                );
+            });
+            assert_eq!(
+                request(
+                    address,
+                    &token,
+                    "Enter passphrase for key '/k':",
+                    0
+                ),
+                "key passphrase"
+            );
+            assert_eq!(
+                request(address, &token, "Verification code:", 2),
+                "123456"
+            );
+            assert_eq!(
+                request(address, &token, expected, 0),
+                "typed password"
+            );
+            // An unanswered prompt closes the exchange without writing a value.
+            assert_eq!(request(address, &token, "Unknown prompt:", 0), "");
+        });
     }
 
     #[test]

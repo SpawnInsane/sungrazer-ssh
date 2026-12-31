@@ -37,7 +37,7 @@ server shares the same terminal tools with external AI agent harnesses. SSH and
 SFTP use the system OpenSSH client. The
 backend is Rust with Tauri 2 and the terminal front end is xterm.js.
 
-<p align="center"><img src="docs/media/hero.png" alt="Sungrazer SSH workspace: the device library on the left, a live SSH session to a lab server on the right, the workspace header with the layout picker, Find, Tools and settings buttons, and the PQ Safe security badge in the status bar" width="900"></p>
+<p align="center"><img src="docs/media/hero.png" alt="Sungrazer SSH workspace: the device library on the left, a live SSH session to a lab server on the right, the workspace header with the layout picker, Active sessions, AI agent, Find, Tools and settings buttons, the Commands and Files rail on the right edge, and the PQ Safe security badge in the status bar" width="900"></p>
 
 ## Contents
 
@@ -51,6 +51,7 @@ backend is Rust with Tauri 2 and the terminal front end is xterm.js.
 - [Sessions and workspaces](#sessions-and-workspaces)
 - [Terminal security badge](#terminal-security-badge)
 - [Command Dock and button bar](#command-dock-and-button-bar)
+- [File transfer](#file-transfer)
 - [Logging and transcripts](#logging-and-transcripts)
 - [Keyword highlighting and known hosts](#keyword-highlighting-and-known-hosts)
 - [Automate logon and logging](#automate-logon-and-logging)
@@ -145,6 +146,11 @@ platform requirements.
 - **Many sessions at once.** Tabs, columns, or rows, workspace snapshots that
   restore a whole layout, and a command window or button bar that broadcasts to
   the active, visible, or every open session.
+- **Visual file transfer.** A **File transfer** pane beside the terminal
+  browses any SSH or SFTP session's remote folders, queues uploads and
+  downloads with progress, cancel, resume, and retry, and edits remote files
+  locally with a diff and checksum-verified save-back. See
+  [File transfer](#file-transfer).
 - **Logon automation and logging.** Expect/send steps with per-step timeouts,
   initial commands, timestamped logs with midnight rollover, and transcripts
   printed to a private file that is cleaned up afterwards.
@@ -160,15 +166,16 @@ platform requirements.
 
 The workspace header carries a **gear** button, a **Tools** menu, and a **Find**
 button. The gear opens a Settings window with a scrollable list of sections and a
-search field pinned at the top of that list; the sections are Terminal,
-Keyboard shortcuts, Connection defaults, Command Dock, Keyword highlighting,
-Credential vault, Known hosts, Sync, AI Agent, MCP Server, Import and export, Diagnostics, and Updates. Open it with the gear button or
+search field pinned at the top of that list; the sections are Appearance, Colour schemes, Terminal,
+Keyboard shortcuts, Connection defaults, AI Agent, MCP Server, File transfer, Command Dock, Keyword highlighting,
+Credential vault, Known hosts, Sync, Import and export, Diagnostics, and Updates. Open it with the gear button or
 **Ctrl+,**; terminal settings apply immediately. **Tools** holds the actions that
 work on the current workspace: local shells, serial consoles, the command
-window, the byte inspector, the input composer, session logs, transcripts, and
-the scratchpad. **Find**, or **Ctrl+F**, opens the terminal search bar.
+window, the File transfer pane, the byte inspector, the input composer, session
+logs, transcripts, and the scratchpad. **Find**, or **Ctrl+F**, opens the
+terminal search bar.
 
-<p align="center"><img src="docs/media/settings-window.png" alt="The gear button opens the Settings window: a left rail lists settings sections, with a search field pinned at the top" width="900"></p>
+<p align="center"><img src="docs/media/settings-window.png" alt="The gear button opens the Settings window: a left rail lists settings sections with File transfer selected, a search field pinned at the top, and the File transfer pane showing the Download connections control set to 4" width="900"></p>
 
 ## Keyboard shortcuts
 
@@ -481,10 +488,10 @@ in the terminal.
 - The **Command window** sends typed text or a saved command to the active
   session, the visible sessions, or every open session, and keeps a local
   history of what was sent.
-- **Tools** opens local shells, serial consoles, the byte inspector, and the
-  scratchpad, and starts session logs. **Find**, beside it, searches terminal
-  output. The serial console needs operating-system access to the selected
-  port.
+- **Tools** opens local shells, serial consoles, the byte inspector, the File
+  transfer pane, and the scratchpad, and starts session logs. **Find**, beside
+  it, searches terminal output. The serial console needs operating-system
+  access to the selected port.
 
 ## Terminal security badge
 
@@ -568,6 +575,70 @@ The status bar shows how the session you are viewing is protected.
 - **Button bar** holds reusable buttons that send text to a chosen scope. Add,
   edit, or remove buttons from the button bar editor; Button Bar Function
   commands can show, hide, or toggle the bar.
+
+## File transfer
+
+<p align="center"><img src="docs/media/file-transfer.png" alt="The File transfer pane: a recursive folder search with two selected results (one in a subfolder) and a selection bar offering Download selected (2), the transfer queue with a completed download and a running upload, and a remote-edit entry with local changes ready to save back" width="380"></p>
+
+- Open **Tools → File transfer**, or the **Files** rail on the right edge, to
+  open the File transfer pane for the active SSH or SFTP session. The pane
+  follows the active session: selecting another SSH or SFTP session reconnects
+  it, and a session that is not SSH or SFTP, or has ended, shows a prompt to
+  select one.
+- The pane opens in the remote account's home folder. Type a path and press
+  **Enter** to go there, use **Up** or **Refresh**, or create a folder with
+  **New folder**. Each row shows the name, size, and modification time, with
+  **Rename** and **Delete** actions; folders sort before files and open when
+  selected. Renaming and deleting ask for confirmation, and a folder can only
+  be deleted when it is empty.
+- **Search** the folder on screen and its subfolders: type in the search box
+  and matching file and folder names appear with their path relative to the
+  current folder. A folder result opens that folder; file rows keep
+  **Download**, **Edit**, **Rename**, and **Delete** on their full path, and a
+  rename or delete refreshes the search. Clearing the search box, pressing
+  **Esc**, or navigating returns to the folder listing. A large tree stops
+  after 200 matches, 500 folders, 20,000 entries, 10 levels, or 8 seconds and
+  says when it stopped early; symlinks are listed but never followed.
+- **Upload** picks one or more local files and queues them into the folder on
+  screen. **Download** asks for a local destination folder the first time and
+  remembers it for the session. The **Queue** runs one transfer at a time with
+  a progress bar, transferred and total sizes, and **Cancel**, **Retry**, and
+  **Remove** actions. A cancelled or interrupted transfer keeps its partial
+  data and continues where it stopped when retried; an existing destination
+  offers **Overwrite** instead of being replaced silently. Finished transfers
+  show the file's SHA-256 checksum. Downloads of 1 MB and larger are split into
+  up to the **Download connections** set in **Settings → File transfer**
+  (default 4, range 1–8; 1 turns segmented downloads off) parallel segments
+  read over separate connections, opened together so high-latency links do not
+  pay one handshake per worker: each segment is kept beside the destination
+  while it runs, a cancelled segmented download resumes piece by piece, and
+  when the extra connections cannot sign in the download falls back to one
+  connection. More connections help most on slow or high-latency links; on a
+  fast local network four workers already saturate a limited server, and the
+  setting applies to downloads started after the change.
+- **Select several files** for batch download: click a file to select it,
+  **Shift-click** another to select the range between them, and **Alt-click**
+  (or **Ctrl/Cmd-click**) to add or remove single files. Folder rows and
+  modifier clicks behave like a file manager; search results can be selected
+  the same way. The selection bar shows the count with **Download selected**
+  and **Clear**. Files with the same name from different subfolders keep their
+  folder path in the saved name (for example
+  `backups_2026-11-30_edge-fw-01.cfg`). Navigating, searching, or refreshing
+  clears the selection.
+- **Edit** downloads a remote file to a private temporary folder and opens it
+  in your default application. The pane watches the local copy and the remote
+  file: **Diff** shows a line diff, **Save back** uploads the local copy to the
+  same remote path, and **Discard** deletes the temporary copy. When the remote
+  file changed since it was opened, saving asks for confirmation before
+  overwriting it. Save or discard changes before closing the pane or switching
+  sessions.
+- Transfers use a separate `ssh` SFTP channel with the same system OpenSSH
+  client, host-key checks, and legacy host-key retry as sessions. A saved login
+  uses the credential vault for direct password authentication; a manual
+  connection uses its key, agent, or certificate and asks for a password, key
+  passphrase, or verification code in an in-app dialog when OpenSSH requests
+  one. The connection signs in separately from the terminal session. Jump hosts
+  work on manual connections. See [Credentials](#credentials).
 
 ## Logging and transcripts
 

@@ -49,6 +49,8 @@ export interface TerminalSettings {
   backgroundFit?: string;
   /** Raster background image as a data URL. */
   backgroundImage?: string;
+  /** Parallel download connections for the File transfer pane, 1–8. Absent means 4. */
+  sftpDownloadWorkers?: number;
 }
 
 export interface SessionDescriptor {
