@@ -1,6 +1,6 @@
 ---
 title: Device library
-description: How to manage saved SSH devices — folders, adding/connecting, searching, importing/exporting CSV/JSON/XML, credentials, defaults, and key exchange.
+description: How to manage saved SSH devices — folders, adding/connecting, searching, importing/exporting CSV/JSON/XML, credentials, defaults, key exchange, and server host-signature policy.
 order: 20
 section: Guide
 ---
@@ -126,9 +126,25 @@ Each SSH device can set its key exchange under **SSH options → Key exchange**:
 
 The editor shows a hint about what the installed local OpenSSH client offers; the hint is not definitive about the destination server, and every key-exchange option stays available as a per-destination override. For an explicit policy, the app resolves the algorithm list with `ssh -G` for that specific destination on SSH and SFTP connections, honoring the local OpenSSH configuration for that host. The server is never asked for the list.
 
-The status bar turns the badge teal with a soft glow and adds a smaller **PQ Key Exchange** line when OpenSSH negotiates a post-quantum hybrid key exchange. The line names only the negotiated key-exchange family — ML-KEM (for example `mlkem768x25519-sha256`) or SNTRUP (`sntrup761x25519-sha512`) — not the host signature or user authentication. The tooltip reports key exchange and server authentication (the negotiated host key algorithm, including ML-DSA) separately, with advisory text but without verifying the signature, and marks user authentication as unverified.
+The status bar turns the badge teal with a soft glow and adds a smaller **PQ Key Exchange** line when OpenSSH's `debug1:` telemetry reports a post-quantum hybrid key exchange. That telemetry is read through the session PTY and is display-only, not trustworthy attestation — remote output can imitate those lines. The line names only the displayed key-exchange family — ML-KEM (for example `mlkem768x25519-sha256`) or SNTRUP (`sntrup761x25519-sha512`) — not the host signature or user authentication. The tooltip reports key exchange and server authentication (the displayed host key algorithm, including ML-DSA) separately, with advisory text but without verifying the signature, and marks user authentication as unverified.
 
 Amber legacy warnings are separate from classical migration guidance: amber marks legacy cipher, MAC, key-exchange, or host-key algorithms (for example CBC, 3DES, RC4, MD5, SHA-1, group14-sha1, `ssh-rsa`), while the tooltip adds a NIST deprecation advisory for standalone Ed25519 and P-256 host signatures (including certificate and security-key variants) and P-256 ECDH — not hybrid components, P-384, P-521, RSA-SHA2, ML-DSA, or ML-KEM — following the [NIST Crypto Transitions project](https://csrc.nist.gov/projects/crypto-transitions). Other classical algorithms get a generic migration advisory, and unknown algorithms are marked unverified. These advisories are migration guidance, not a compliance claim.
+
+## Server authentication (host signatures)
+
+Each SSH device can also choose which server host-key algorithms OpenSSH negotiates under **SSH options → Server authentication** (`options.hostKeyPolicy`, stored as `default`, `post-quantum`, or `post-quantum-only`):
+
+| Option | Behavior |
+| --- | --- |
+| **OpenSSH default** (`default`) | Leaves host-key algorithm selection to the local OpenSSH client. |
+| **Post-quantum preferred** (`post-quantum`) | Places the destination's effective supported composite ML-DSA host signatures first, then keeps the destination's full effective host-key list as fallback, even when no supported composite is available. |
+| **Post-quantum only** (`post-quantum-only`) | Passes only those supported composite ML-DSA algorithms and refuses to connect when the destination's effective configuration offers none. |
+
+The qualifying composite signatures are exactly `ssh-mldsa44-ed25519`, `ssh-mldsa44-ed25519-cert-v01@openssh.com`, `ssh-mldsa87-p384`, and `ssh-mldsa87-p384-cert-v01@openssh.com`; standalone ML-DSA names and other combinations are excluded. For an explicit policy the app resolves `HostKeyAlgorithms` with `ssh -G` for that destination (host, port, user, identity, certificate, and connection options), so destination-specific OpenSSH configuration is respected; the list comes from the local client, never the server. **Post-quantum only** fails closed when the effective list has no qualifying composite; **Post-quantum preferred** keeps the resolved effective list as its fallback.
+
+The policy covers SSH and SFTP sessions and File transfer connections for the final destination, not explicit jump hosts or user login. It does not change host-key trust: first-use confirmation, changed-host-key rejection, and `known_hosts` behavior are unchanged, and OpenSSH still verifies the key. The app chooses the algorithms; it does not itself verify a signature or add, pin, or trust a host key.
+
+The **Tools → Cryptographic readiness** dashboard lists this run's last displayed OpenSSH telemetry (key exchange, server-authentication algorithm, and local OpenSSH client) per saved SSH/SFTP device, including **Unseen** devices. That telemetry comes from `debug1:` lines read through the session PTY and is for display only, not trustworthy attestation: remote output can imitate those lines. See [Cryptographic readiness dashboard](crypto-transition.md#cryptographic-readiness-dashboard).
 
 ## Legacy host keys
 

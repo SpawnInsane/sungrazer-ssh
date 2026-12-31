@@ -93,8 +93,9 @@ sections for Appearance, Colour schemes, Terminal, Keyboard shortcuts,
 Connection defaults, AI Agent, MCP Server, File transfer, Command Dock, Keyword
 highlighting, Credential vault, Known hosts, Sync, Import and export,
 Diagnostics, and Updates. **Tools** holds local shells, serial consoles, the
-File transfer pane, byte inspector, input composer, logs, transcripts, and the
-scratchpad; **Find** (`Ctrl+F`) searches terminal output. The right-edge rail
+File transfer pane, the Cryptographic readiness dashboard, byte inspector,
+input composer, logs, transcripts, and the scratchpad; **Find** (`Ctrl+F`)
+searches terminal output. The right-edge rail
 switches between the **Commands** and **Files** panels.
 
 <p align="center"><img src="docs/media/settings-window.png" alt="The gear button opens the Settings window: a left rail lists settings sections with File transfer selected, a search field pinned at the top, and the File transfer pane showing the Download connections control set to 4" width="900"></p>
@@ -326,7 +327,12 @@ the transfer trust boundary.
 
 - **Transport and the security badge.** SSH and SFTP delegate to the system
   OpenSSH client; Telnet, raw TCP, and serial consoles are built in and labelled
-  **Unencrypted**. For SSH and SFTP the badge names the SHA algorithm in use
+  **Unencrypted**. The badge and the Cryptographic readiness dashboard read
+  OpenSSH `debug1:` telemetry emitted through the session PTY. That is local
+  debug output for display only, not trustworthy attestation: remote output can
+  imitate those lines, so treat the displayed algorithms as best-effort
+  indicators rather than proof of what was negotiated. For SSH and SFTP the
+  badge displays the SHA from OpenSSH debug telemetry
   (the per-packet MAC digest such as `SHA2-256-ETM`, otherwise the key exchange
   hash such as `SHA2-256`). Hover it for the encryption in each direction, key
   exchange, and host key algorithm. It turns amber for legacy algorithms (CBC,
@@ -350,7 +356,8 @@ the transfer trust boundary.
   view for that host are respected; the server is never asked for the list.
   ML-KEM (`mlkem768x25519-sha256`) and SNTRUP
   (`sntrup761x25519-sha512`) are distinct post-quantum hybrids, and the badge
-  reports whichever one OpenSSH negotiates. Legacy warnings (amber for CBC,
+  displays whichever one appears in OpenSSH's debug output (display-only
+  telemetry, not trustworthy attestation). Legacy warnings (amber for CBC,
   3DES, RC4, MD5, SHA-1) are separate from migration guidance for classical
   key exchange and authentication. The tooltip adds a NIST deprecation
   advisory for standalone Ed25519 and P-256 host signatures (including
@@ -359,6 +366,48 @@ the transfer trust boundary.
   ML-KEM; see the
   [NIST Crypto Transitions project](https://csrc.nist.gov/projects/crypto-transitions).
   These advisories are migration guidance, not a compliance claim.
+- **Server authentication (host signatures).** Each SSH device also chooses a
+  server-authentication policy (`options.hostKeyPolicy`): **OpenSSH default**
+  (`default`), **Post-quantum preferred** (`post-quantum`), or
+  **Post-quantum only** (`post-quantum-only`). The explicit policies recognize
+  exactly these composite ML-DSA host signatures:
+  `ssh-mldsa44-ed25519`, `ssh-mldsa44-ed25519-cert-v01@openssh.com`,
+  `ssh-mldsa87-p384`, and `ssh-mldsa87-p384-cert-v01@openssh.com`; standalone
+  ML-DSA names such as `ssh-mldsa44` and `ssh-mldsa65` do not qualify. The list
+  is resolved with `ssh -G` from the destination's effective OpenSSH
+  configuration, so host-specific `Host`/`Match` rules and the local client's
+  view are respected. **Post-quantum preferred** puts any supported composite
+  signatures first and then keeps the destination's full effective host-key
+  list as fallback, even when no composite signature is available.
+  **Post-quantum only** passes only those supported composite signature
+  methods and fails closed when the destination's effective list offers none.
+  They apply to SSH and SFTP sessions and File transfer connections for the
+  final destination, not to jump hosts or user login. They choose which
+  host-key algorithms may be negotiated; they do not add, trust, or change
+  host keys, bypass the first-use dialog, relax `known_hosts`, or verify a
+  signature outside OpenSSH. See the
+  [security model](https://docs.sungrazer.dev/security#server-authentication-host-signatures).
+- **Cryptographic readiness dashboard.** **Tools → Cryptographic readiness**
+  opens a passive, in-memory view of this run's last observations for saved SSH
+  and SFTP devices: the local OpenSSH client and its post-quantum offers, the
+  displayed key exchange, the server-authentication algorithm, observation and
+  rekey counts, and user authentication marked unverified. Saved devices with no
+  observation from this run are listed as **Unseen** (unobserved) instead of
+  being guessed from configuration, and active SSH/SFTP sessions are shown
+  separately. The dashboard opens no connections and runs no extra probes; it
+  uses only the debug telemetry the app already read from OpenSSH during SSH/SFTP sessions, keeps the latest observation
+  in memory until the app exits, and never writes it to disk, logs, backups,
+  or sync. That telemetry is for display only and is not trustworthy
+  attestation: remote output can imitate OpenSSH debug lines, and the app does
+  not independently verify the negotiated algorithms. Rekey observations are
+  best-effort, explicit jump hosts are listed as unverified and not
+  independently observed, and the filtered view exports as CSV or JSON.
+  Exports carry device names, groups, protocols, findings, statuses, jump-hop
+  statuses, counts, and timestamps only; they omit host addresses, usernames,
+  jump-host names, descriptions, credentials, identity paths, and session
+  labels. It reports algorithms and migration advisories, not a signature
+  verification or compliance report.
+
 - **Credentials.** Saved logins live in the operating system credential store:
   Keychain on macOS, Credential Manager on Windows, an unlocked Secret Service
   on Linux. A saved password works only for direct SSH or SFTP with an OpenSSH
@@ -389,7 +438,9 @@ the transfer trust boundary.
   it against the update key built into the app, and run only after you confirm;
   a signature mismatch aborts execution.
 
-Read the full [security model](https://docs.sungrazer.dev/security) and [SECURITY.md](SECURITY.md). For algorithm details, the optional `SUNGRAZER_SSH_POLICY=require-mlkem` launch policy, the opt-in build-time ML-DSA-65 update bridge, OS support, and migration steps, see [Cryptographic inventory and migration](https://docs.sungrazer.dev/crypto-transition).
+<p align="center"><img src="docs/media/crypto-readiness.png" alt="The Cryptographic readiness dialog showing the local OpenSSH client summary, readiness counts, saved SSH and SFTP devices including unseen rows, and active session observations" width="880"></p>
+
+Read the full [security model](https://docs.sungrazer.dev/security) and [SECURITY.md](SECURITY.md). For algorithm details, the per-device ML-DSA host-signature policy, the passive Cryptographic readiness dashboard, the optional `SUNGRAZER_SSH_POLICY=require-mlkem` launch policy, the opt-in build-time ML-DSA-65 update bridge, OS support, and migration steps, see [Cryptographic inventory and migration](https://docs.sungrazer.dev/crypto-transition).
 
 ## Sync and backups
 

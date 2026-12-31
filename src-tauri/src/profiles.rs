@@ -1767,4 +1767,79 @@ mod tests {
         fs::write(&path, "not json").unwrap();
         assert!(store.import_backup(&path).is_err());
     }
+
+    #[test]
+    fn profile_round_trip_preserves_host_key_policy_across_library_sync_and_export() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let id = Uuid::new_v4();
+        let profile: Profile = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "name": "Core switch",
+            "group": "Lab",
+            "host": "core.example",
+            "username": "admin",
+            "port": 2222,
+            "options": {
+                "identityFile": "/keys/id_ed25519",
+                "keyExchange": "post-quantum",
+                "hostKeyPolicy": "post-quantum-only",
+                "compression": true
+            }
+        }))
+        .unwrap();
+        store.write(&[profile]).unwrap();
+
+        let reopened = Profiles::new(directory.path().to_owned())
+            .read()
+            .unwrap();
+        let saved: serde_json::Value = serde_json::to_value(&reopened[0]).unwrap();
+        assert_eq!(saved["options"]["hostKeyPolicy"], "post-quantum-only");
+        assert_eq!(saved["options"]["keyExchange"], "post-quantum");
+
+        // Sync carries the policy in its canonical payload and applies it.
+        let snapshot = store.sync_snapshot().unwrap();
+        let outgoing: serde_json::Value = serde_json::from_slice(&snapshot[0].1).unwrap();
+        assert_eq!(outgoing["options"]["hostKeyPolicy"], "post-quantum-only");
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = Profiles::new(other_dir.path().to_owned());
+        other.apply_sync(snapshot, vec![]).unwrap();
+        let synced: serde_json::Value = serde_json::to_value(&other.read().unwrap()[0]).unwrap();
+        assert_eq!(synced["options"]["hostKeyPolicy"], "post-quantum-only");
+
+        // Backups keep the policy, including when redacted.
+        let exported = store.export_devices(None, false).unwrap();
+        assert_eq!(
+            exported[0].fields["options"]["hostKeyPolicy"],
+            "post-quantum-only"
+        );
+        let redacted = store.export_devices(None, true).unwrap();
+        assert_eq!(
+            redacted[0].fields["options"]["hostKeyPolicy"],
+            "post-quantum-only"
+        );
+
+        // A device without the option defaults it to "default".
+        let legacy: Profile = serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(),
+            "name": "Legacy",
+            "group": "",
+            "host": "legacy.example",
+            "username": "admin",
+            "port": null
+        }))
+        .unwrap();
+        let legacy_value = serde_json::to_value(&legacy).unwrap();
+        assert_eq!(legacy_value["options"]["hostKeyPolicy"], "default");
+
+        let invalid = serde_json::from_value::<ProfileFields>(serde_json::json!({
+            "name": "Bad",
+            "group": "",
+            "host": "bad.example",
+            "username": "admin",
+            "port": null,
+            "options": { "hostKeyPolicy": "quantum" }
+        }));
+        assert!(invalid.is_err(), "unknown host key policies must be rejected");
+    }
 }

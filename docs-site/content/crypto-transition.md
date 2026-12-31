@@ -1,6 +1,6 @@
 ---
 title: Cryptographic inventory and migration
-description: Public operator inventory of cryptography and signing in Sungrazer SSH, including optional ML-KEM launch policy and ML-DSA-65 update bridge settings, OS support, and migration guidance.
+description: Public operator inventory of cryptography and signing in Sungrazer SSH, including optional ML-KEM launch policy, per-device ML-DSA host-signature policy, the passive Cryptographic readiness dashboard, ML-DSA-65 update bridge settings, OS support, and migration guidance.
 order: 45
 section: Guide
 ---
@@ -9,18 +9,19 @@ This page is the operator-facing inventory of the cryptography Sungrazer SSH use
 
 ## Scope and non-claims
 
-- **SSH and SFTP are delegated to the system OpenSSH client.** Sungrazer SSH does not implement SSH ciphers, key exchange, host signatures, or user authentication. It picks command-line options and reads the negotiated algorithms back from OpenSSH's own debug output.
+- **SSH and SFTP are delegated to the system OpenSSH client.** Sungrazer SSH does not implement SSH ciphers, key exchange, host signatures, or user authentication. It picks command-line options and displays OpenSSH `debug1:` telemetry from the session PTY. That telemetry is for display only, not trustworthy attestation: remote output can imitate `debug1:` lines.
 - **Telnet, raw TCP, and serial are unencrypted.** The app labels those sessions **Unencrypted** and provides no transport encryption for them.
 - **No compliance guarantees.** Sungrazer SSH is not FIPS 140-3 validated, not a NIST-certified module, and does not claim compliance with any particular regulation, framework, or transition deadline. References to NIST's [Crypto Transitions project](https://csrc.nist.gov/projects/crypto-transitions), FIPS 204, ML-KEM, ML-DSA, or deprecation advisories are technical guidance only. No calendar deadline is implied; migration gates are shipped versions, tests, and an explicit support decision.
 - **Post-quantum key exchange protects the session key only.** A hybrid key exchange does not make the server's host key or the operator's user authentication post-quantum. The status badge and tooltip report key exchange, host-key algorithm, and user authentication separately; user authentication is always marked unverified by that view.
+- **Readiness observations are passive.** The **Tools → Cryptographic readiness** dashboard opens no connections and runs no probes. It displays this run's last OpenSSH `debug1:` telemetry (display-only, not trustworthy attestation), lists saved SSH/SFTP devices not yet observed as **Unseen**, marks user authentication unverified, treats rekeys as best-effort, and does not independently observe or verify explicit jump hops. Its CSV and JSON exports carry only the filtered rows shown, with private fields omitted; they are not a compliance report.
 
 ## Cryptographic inventory
 
 | Area | What is used | Where it lives |
 | --- | --- | --- |
 | SSH/SFTP key exchange | System OpenSSH. Per-device **OpenSSH default**, **Post-quantum preferred**, or **Post-quantum only**. ML-KEM and SNTRUP are distinct hybrid families. | `src-tauri/src/post_quantum.rs`, `src-tauri/src/ssh.rs`, `src-tauri/src/sftp.rs`, `crypto-registry.json` |
-| SSH/SFTP host keys | System OpenSSH. ML-DSA host keys are recognized in the registry and reported by the badge; the badge does not verify the signature. Legacy-only servers may get one `ssh-rsa` (SHA-1) retry; `ssh-dss` is refused. | `src-tauri/src/post_quantum.rs`, `src-tauri/src/ssh.rs`, `crypto-registry.json` |
-| SSH/SFTP ciphers and MACs | System OpenSSH. The badge reports the negotiated cipher and per-packet MAC or key-exchange hash, and flags CBC, 3DES, RC4, MD5, and SHA-1 as legacy. | `src-tauri/src/cipher.rs`, `src-tauri/src/session-cipher.ts` |
+| SSH/SFTP host keys | System OpenSSH. Per-device server authentication (`options.hostKeyPolicy`): **OpenSSH default**, **Post-quantum preferred**, or **Post-quantum only**, with the explicit policies recognizing only the qualifying composite ML-DSA host signatures. The badge and dashboard display the host-key algorithm from `debug1:` telemetry but do not verify its signature or treat the display as attestation. Legacy-only servers may get one `ssh-rsa` (SHA-1) retry; `ssh-dss` is refused. | `src-tauri/src/post_quantum.rs`, `src-tauri/src/ssh.rs`, `src-tauri/src/sftp.rs`, `crypto-registry.json` |
+| SSH/SFTP ciphers and MACs | System OpenSSH. The badge displays the cipher and per-packet MAC or key-exchange hash from `debug1:` telemetry and flags CBC, 3DES, RC4, MD5, and SHA-1 as legacy. | `src-tauri/src/cipher.rs`, `src-tauri/src/session-cipher.ts` |
 | Update signing (default) | Tauri updater with one compiled-in minisign Ed25519 public key; signed `latest.json`; installer signature checked before execution. | `src-tauri/tauri.conf.json`, `src-tauri/src/updates.rs`, `tauri-plugin-updater` 2.14.1 |
 | Update signing (optional bridge) | Compile-time ML-DSA-65 public key enabling dual verification: existing Tauri minisign check plus a separate ML-DSA-65 signature in a sibling `latest-v2.json`. Off unless the build sets the key. Not rolled out to production releases. | `src-tauri/src/updates.rs`, `src-tauri/src/update_bridge.rs` |
 | Saved credentials | Operating-system credential store: macOS Keychain, Windows Credential Manager, Linux Secret Service. The app does not encrypt these itself. | `src-tauri/src/vault.rs` |
@@ -35,7 +36,7 @@ This page is the operator-facing inventory of the cryptography Sungrazer SSH use
 
 - **ML-KEM hybrids:** `mlkem768x25519-sha256`, `mlkem768x25519-sha256@openssh.com`, `mlkem768nistp256-sha256`, `mlkem1024nistp384-sha384`.
 - **SNTRUP hybrids:** `sntrup761x25519-sha512`, `sntrup761x25519-sha512@openssh.com`.
-- **ML-DSA host keys:** `ssh-mldsa44-ed25519`, `ssh-mldsa44`, `ssh-mldsa44-cert-v01@openssh.com`, `ssh-mldsa65-ed25519`, `ssh-mldsa65`, `ssh-mldsa65-cert-v01@openssh.com`, `ssh-mldsa87-ed25519`, `ssh-mldsa87`, `ssh-mldsa87-cert-v01@openssh.com`.
+- **ML-DSA host keys:** `ssh-mldsa44-ed25519`, `ssh-mldsa44-ed25519-cert-v01@openssh.com`, `ssh-mldsa44`, `ssh-mldsa44-cert-v01@openssh.com`, `ssh-mldsa65-ed25519`, `ssh-mldsa65-ed25519-cert-v01@openssh.com`, `ssh-mldsa65`, `ssh-mldsa65-cert-v01@openssh.com`, `ssh-mldsa87-ed25519`, `ssh-mldsa87-ed25519-cert-v01@openssh.com`, `ssh-mldsa87-p384`, `ssh-mldsa87-p384-cert-v01@openssh.com`, `ssh-mldsa87`, `ssh-mldsa87-cert-v01@openssh.com`.
 - **Classical:** `curve25519-sha256`, ECDH NIST curves, finite-field Diffie-Hellman group 14–18 and group exchange, Ed25519, ECDSA, RSA-SHA2, AES-CTR/GCM, ChaCha20-Poly1305, and HMAC-SHA2/UMAC families.
 - **Legacy:** SHA-1 key exchange and signatures, `ssh-rsa`, `ssh-dss`, CBC ciphers, 3DES, RC4, MD5/SHA-1 MACs, and `none`.
 
@@ -52,6 +53,30 @@ Each SSH device chooses its key exchange under **SSH options → Key exchange**:
 | **Post-quantum only** | Passes only the post-quantum methods and refuses to connect if none is negotiated. |
 
 For an explicit policy the app probes the exact destination with `ssh -G` (host, port, user, and connection options) and passes the resolved `KexAlgorithms` list to the system client. The list comes from the local client's effective view for that destination, never from the server. A destination whose local `ssh_config` disables post-quantum methods is refused rather than silently downgraded.
+
+### Per-device server authentication (host signatures)
+
+Each SSH device chooses how server host-key algorithms are selected under **SSH options → Server authentication** (`options.hostKeyPolicy`, stored as `default`, `post-quantum`, or `post-quantum-only`):
+
+| Policy | Behavior |
+| --- | --- |
+| **OpenSSH default** (`default`) | Leaves host-key algorithm selection to the local client. |
+| **Post-quantum preferred** (`post-quantum`) | Places the destination's effective supported composite ML-DSA host signatures first, then keeps the destination's full effective host-key list as fallback — even when no supported composite signature is available. |
+| **Post-quantum only** (`post-quantum-only`) | Passes only those supported composite ML-DSA host signatures and refuses to connect if the destination's effective configuration offers none. |
+
+The qualifying composite server host signatures are exactly `ssh-mldsa44-ed25519`, `ssh-mldsa44-ed25519-cert-v01@openssh.com`, `ssh-mldsa87-p384`, and `ssh-mldsa87-p384-cert-v01@openssh.com`. Standalone ML-DSA names such as `ssh-mldsa44`, `ssh-mldsa65`, and `ssh-mldsa87`, and other combinations such as `ssh-mldsa65-ed25519` or `ssh-mldsa87-ed25519`, do not qualify for this policy.
+
+For an explicit policy the app probes the exact destination with `ssh -G` (host, port, user, identity, certificate, and connection options), and passes the resolved `HostKeyAlgorithms` list to the system client. The list comes from the local client's effective view for that destination, never from the server. **Post-quantum only** fails closed when the destination's effective list has no qualifying composite; **Post-quantum preferred** keeps the resolved effective list as its fallback.
+
+The policy applies to SSH and SFTP sessions and File transfer connections for the final destination. It does not cover explicit jump hosts or user login, and it does not change host-key trust: the first-use confirmation dialog, changed-host-key rejection, and `~/.ssh/known_hosts` behavior stay unchanged, and OpenSSH still verifies the negotiated key. The policy chooses which host-signature algorithms may be negotiated; it does not itself verify a signature, add, pin, or trust a host key, and it is not a compliance control.
+
+### Cryptographic readiness dashboard
+
+**Tools → Cryptographic readiness** is a passive, in-memory dashboard of this run's last observations. It summarizes the local OpenSSH client (version, post-quantum key-exchange and ML-DSA host-key support, and algorithm counts; it opens no network connection) and lists saved SSH and SFTP devices with the displayed key exchange, the server-authentication host-key algorithm, user authentication always marked unverified, active-session counts, observation and rekey counts, last-observed time, and each explicit jump hop marked unverified and not independently observed. Saved SSH or SFTP devices with no observation from this run appear as **Unseen** rather than inferred from configured policy; active SSH and SFTP sessions, including one-off sessions, are listed separately.
+
+The dashboard opens no connections and runs no extra probes. It reads only the OpenSSH `debug1:` telemetry the app already received through session PTYs during SSH/SFTP sessions in this run, and keeps the latest observation per device in memory until the app exits; nothing is written to logs, backups, sync, or any other file. That telemetry is local debug output for display only, not trustworthy attestation: remote output can imitate `debug1:` lines, so the displayed algorithms are best-effort indicators, not proof of what was negotiated. Rekey observations are best-effort. Export CSV and Export JSON write the filtered view you are looking at (which can include unseen devices) to a file the operator chooses. Exports carry device names, groups, protocols, findings, statuses, jump-hop statuses, counts, and timestamps; they omit host addresses, usernames, jump-host names, descriptions, credentials, identity paths, and session labels. CSV cells that could act as spreadsheet formulas are escaped.
+
+The dashboard displays algorithms and migration advisories from display-only OpenSSH `debug1:` telemetry. It does not verify signatures, user authentication, or host trust, and it is not an audit, certification, or compliance report.
 
 ### Process-wide ML-KEM policy: `SUNGRAZER_SSH_POLICY=require-mlkem`
 
@@ -119,9 +144,9 @@ Sync defaults to off. Document versions 1–3 remain readable with AI-agent sett
 
    On Windows, verify the **OpenSSH Client** optional feature is installed if `ssh -V` fails. On macOS and Linux, check the system client rather than assuming the OS ships a recent OpenSSH.
 
-2. List devices by key-exchange policy under **SSH options → Key exchange**. Remember that the installed local OpenSSH client, the destination's `ssh_config` (`Host`/`Match` rules), and the server's own offered algorithms all affect a connection.
+2. List devices by key-exchange policy under **SSH options → Key exchange** and by server-authentication policy under **SSH options → Server authentication** (`options.hostKeyPolicy`). Remember that the installed local OpenSSH client, the destination's `ssh_config` (`Host`/`Match` rules), and the server's own offered algorithms all affect a connection.
 3. Confirm that backup and sync passphrases are recorded in your password manager; the app cannot recover lost passphrases or recovery codes.
-4. Do not treat the status badge as a signature verifier. It reports negotiated algorithms and flags legacy families; it does not verify the server's host signature or user authentication.
+4. Do not treat the status badge or the Cryptographic readiness dashboard as a signature verifier. They display debug telemetry algorithms and flag legacy families; they do not verify the server's host signature or user authentication, and the dashboard lists saved SSH/SFTP devices it has not observed this run as **Unseen**.
 
 ### 2. Migrate SSH/SFTP key exchange
 
@@ -129,10 +154,18 @@ Sync defaults to off. Document versions 1–3 remain readable with AI-agent sett
 2. **Enable ML-KEM or another post-quantum hybrid on the destination server** where supported, and confirm that local `ssh_config` for that host does not remove the method from `KexAlgorithms`.
 3. **Start per device:** use **Post-quantum preferred** for a staged migration, then **Post-quantum only** where the destination is confirmed to support a post-quantum hybrid. Test the connection and check the **PQ Key Exchange** badge.
 4. **Adopt the process-wide policy for stricter fleets when appropriate.** Launch the app with `SUNGRAZER_SSH_POLICY=require-mlkem` where every final SSH/SFTP destination must negotiate a registry ML-KEM hybrid. Expect connections to fail closed where the client or destination config lacks one. This policy excludes SNTRUP-only environments; use the per-device **Post-quantum preferred/only** policy there instead.
-5. **Wait to tighten after coverage is verified.** ML-KEM key exchange is independent of server host keys and user authentication. Plan host-key and user-key migration separately; ML-DSA host keys may appear in the badge when negotiated, but the app does not require or verify them.
+5. **Wait to tighten after coverage is verified.** ML-KEM key exchange is independent of server host keys and user authentication. Plan host-key migration separately through the per-device server-authentication policy in step 3; ML-DSA host keys may also appear in the badge and dashboard when negotiated, but neither verifies the signature.
 6. **Keep the rollback path explicit.** If a destination cannot negotiate the required policy, correct its server or `ssh_config` configuration, or launch that fleet without the process-wide policy and use a per-device fallback. The app does not silently downgrade a **Post-quantum only** or `require-mlkem` connection.
 
-### 3. Migrate update signing only through the bridge
+### 3. Migrate server host signatures
+
+1. **Keep host trust separate from algorithm choice.** The server-authentication policy changes which host-key algorithms OpenSSH may negotiate; it does not add, pin, or trust a key, bypass the first-use dialog, or relax `known_hosts`. Keep confirming fingerprints from a trusted source and keep changed-host-key rejection.
+2. **Confirm what the destination offers.** Check the effective `HostKeyAlgorithms` list for the exact destination with `ssh -G <destination> | grep -i '^hostkeyalgorithms '` and confirm it includes a qualifying composite signature: `ssh-mldsa44-ed25519`, `ssh-mldsa44-ed25519-cert-v01@openssh.com`, `ssh-mldsa87-p384`, or `ssh-mldsa87-p384-cert-v01@openssh.com`. Standalone ML-DSA names do not qualify for **Post-quantum only**. The local client and the destination's `ssh_config` both affect the result.
+3. **Stage with Post-quantum preferred, then Post-quantum only where verified.** Post-quantum preferred puts any qualifying composites first and keeps the destination's full effective host-key list as fallback, even when none is available. Post-quantum only passes only those qualifying composites and fails closed when the effective configuration offers none. Use the badge and the Cryptographic readiness dashboard as display-only telemetry, not as proof of negotiation.
+4. **Treat the policy as final-destination only.** It covers SSH/SFTP sessions and File transfer connections, not explicit jump hosts or user login. User authentication, jump-host host keys, and Telnet/raw/serial are separate migration items.
+5. **Do not expect a compliance result.** Requiring ML-DSA host signatures does not make the connection FIPS-, NIST-, or otherwise compliant, and the dashboard does not verify the signature or produce an audit report. Keep rollback explicit by returning the device to Post-quantum preferred or OpenSSH default when a destination cannot offer the required algorithms.
+
+### 4. Migrate update signing only through the bridge
 
 1. **Keep the legacy path intact.** Existing installations trust only the compiled minisign Ed25519 key and read `latest.json`. Do not swap that key or publish ML-DSA-only updates to those installations; they would fail to verify and could no longer update automatically.
 2. **Prepare a bridge build with a throwaway test key first.** Build with `SUNGRAZER_UPDATE_MLDSA65_PUBLIC_KEY` set to the base64 raw public key, publish a test `latest-v2.json` beside an unchanged `latest.json`, and exercise both positive and negative cases: valid dual signature; missing or bad ML-DSA; missing or bad minisign; altered artifact digest; wrong version, platform, or URL; prerelease and stable channels; and a missing v2 manifest. The bridge is designed to reject all of these before running an installer.
@@ -141,7 +174,7 @@ Sync defaults to off. Document versions 1–3 remain readable with AI-agent sett
 5. **Retire legacy only after an explicit support decision.** Stopping `latest.json` publication means unbridged installations stop receiving automatic updates; keep a final legacy-signed release and a manual installer path available and announce the support boundary. Retiring the old key does not cryptographically upgrade those clients.
 6. **Understand rollback limits.** Before retirement, a faulty v2 release can be replaced by a corrected dual-signed v2 release while old clients remain on the legacy manifest. After retirement, recovery needs a maintained native client or a manual installer. A v2-configured client never falls back to `latest.json`, and the stock Tauri installer still requires the minisign signature; a PQ-only client would require the later native install-path work described in `docs/updater-signing-transition.md`.
 
-### 4. Backups and sync
+### 5. Backups and sync
 
 - Existing version-1 plain backups remain importable for devices; versions 2 and 3 remain readable with their passphrases. No format migration is required merely to upgrade the app.
 - New backups that include saved logins or AI-agent settings should use a strong operator-chosen passphrase; passphrases of 8 characters or more are accepted, and the encrypted payload is only as strong as that passphrase.
@@ -167,8 +200,8 @@ The bridge interoperability workflow runs on Ubuntu, Windows, and macOS with Nod
 - **Old installations cannot verify an ML-DSA signature.** Asking them to consume an ML-DSA-only manifest would merely stop their updates. The bridge exists so old clients can update through the legacy manifest while new clients add the second signature.
 - **A build compiled with `SUNGRAZER_UPDATE_MLDSA65_PUBLIC_KEY` requires a valid `latest-v2.json` in addition to the normal Tauri flow.** If a release has no valid v2 manifest, that build fails closed and does not install; keep publishing valid v2 entries wherever such builds are expected to update.
 - **Retirement is an end-of-support action, not a cryptographic upgrade.** Without adoption telemetry, maintainers cannot prove every installation reached the bridge. Stopping legacy signature publication leaves unbridged versions behind; communicate the boundary and retain a manual installation path before doing so.
-- **The per-device key-exchange policy travels with device backups,** but the process-wide `SUNGRAZER_SSH_POLICY` variable does not, and the update public key is compiled into each binary rather than stored in configuration. Treat each as a separate rollout control.
+- **The per-device key-exchange and server-authentication policies travel with device backups,** but the process-wide `SUNGRAZER_SSH_POLICY` variable does not, and the update public key is compiled into each binary rather than stored in configuration. Treat each as a separate rollout control.
 
 ## No compliance guarantees
 
-Sungrazer SSH makes no representation that any configuration, algorithm choice, hybrid key exchange, ML-DSA signature, or OS combination satisfies FIPS 140-3, FIPS 204 conformance requirements, NIST SP 800-131A, CNSA 2.0, PCI DSS, HIPAA, SOC 2, or any other standard or regulation. Algorithm support depends on the installed OpenSSH client, the destination server, and the build flags; the app does not verify host signatures or user authentication and does not provide a compliance report. Evaluate fitness for your own environment directly against the primary standards and your accreditation requirements.
+Sungrazer SSH makes no representation that any configuration, algorithm choice, hybrid key exchange, ML-DSA signature, host-signature policy, or OS combination satisfies FIPS 140-3, FIPS 204 conformance requirements, NIST SP 800-131A, CNSA 2.0, PCI DSS, HIPAA, SOC 2, or any other standard or regulation. Algorithm support depends on the installed OpenSSH client, the destination server, and the build flags; the app does not verify host signatures or user authentication, and neither the Cryptographic readiness dashboard nor its CSV/JSON exports are a compliance report or audit. Evaluate fitness for your own environment directly against the primary standards and your accreditation requirements.

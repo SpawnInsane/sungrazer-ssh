@@ -105,6 +105,7 @@
                 <button type="button" id="serial-console">Serial console</button>
                 <button type="button" id="command-window" aria-pressed="false">Command window</button>
                 <button type="button" id="open-transfer" aria-pressed="false">File transfer</button>
+                <button type="button" id="open-crypto-readiness">Cryptographic readiness</button>
                 <button type="button" id="terminal-hex">Inspect received bytes</button>
                 <button type="button" id="compose-terminal">Compose input</button>
                 <button type="button" id="session-logging">Start session log</button>
@@ -519,6 +520,13 @@
         <p class="form-error" id="workspace-error" role="alert" hidden></p>
       </div>
     </dialog>
+    <dialog id="crypto-readiness-dialog" class="crypto-readiness-dialog" aria-labelledby="crypto-readiness-title">
+      <header class="dialog-header">
+        <h2 id="crypto-readiness-title">Cryptographic readiness</h2>
+        <button type="button" class="icon-button" data-dismiss="crypto-readiness-dialog" aria-label="Close cryptographic readiness" data-icon="close"></button>
+      </header>
+      <div id="crypto-readiness-root"></div>
+    </dialog>
     <dialog id="settings-window" class="settings-window" aria-labelledby="settings-window-title">
       <div class="settings-shell">
         <header class="settings-window-header">
@@ -729,6 +737,14 @@
                         </select>
                       </label>
                       <p class="hint" id="key-exchange-hint" role="status">Checking the OpenSSH client for post-quantum key exchange…</p>
+                      <label>Server authentication
+                        <select name="hostKeyPolicy" id="host-key-policy">
+                          <option value="default">OpenSSH default</option>
+                          <option value="post-quantum">Post-quantum preferred</option>
+                          <option value="post-quantum-only">Post-quantum only</option>
+                        </select>
+                      </label>
+                      <p class="hint" id="host-key-policy-hint" role="status">Server authentication chooses the host signature algorithms OpenSSH offers to the server: post-quantum preferred prefers ML-DSA composite host signatures, and post-quantum only requires one. This authenticates the server to you; it does not change how you log in (user authentication).</p>
                       <div class="field-row">
                         <label>Keepalive (seconds)<input name="keepAlive" type="number" min="1" max="3600"></label>
                         <label>Local SOCKS port<input name="socksPort" type="number" min="1" max="65535"></label>

@@ -428,7 +428,7 @@
   const BADGE_STATES = {
     pq: {
       label: "(AEAD) SHA2-256",
-      desc: "Teal glow and a PQ Key Exchange line when OpenSSH negotiates a post-quantum hybrid such as mlkem768x25519-sha256 or sntrup761x25519-sha512. It reports key exchange only — the host signature is not verified and user authentication is marked unverified.",
+      desc: "Teal glow and a PQ Key Exchange line when OpenSSH debug telemetry displays a post-quantum hybrid such as mlkem768x25519-sha256 or sntrup761x25519-sha512. That telemetry is display-only, not trustworthy attestation — remote output can imitate the lines. It reports key exchange only — the host signature is not verified and user authentication is marked unverified.",
       kex: [
         ["Key exchange", "mlkem768x25519-sha256"],
         ["Cipher", "chacha20-poly1305"],

@@ -1,6 +1,6 @@
 use crate::{
     askpass::{Askpass, HostKeyConfirmation},
-    cipher::{CipherInfo, parse_debug_cipher},
+    cipher::{CipherInfo, CipherTracker},
     logging::{LogSettings, LogWriter},
     post_quantum::{SshCapabilities, SshPolicy},
     telnet::TelnetCodec,
@@ -284,6 +284,8 @@ struct SshOptions {
     jump_host: String,
     /// How the session picks its key exchange methods.
     key_exchange: KeyExchangePolicy,
+    /// How the session picks its host key algorithms.
+    host_key_policy: HostKeyPolicy,
     keep_alive: Option<u16>,
     compression: bool,
     forward_agent: bool,
@@ -323,6 +325,21 @@ pub enum KeyExchangePolicy {
     PostQuantum,
     /// Refuse to connect unless the device and client agree on a
     /// post-quantum hybrid.
+    PostQuantumOnly,
+}
+
+/// How a device chooses host key algorithms when a session starts.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum HostKeyPolicy {
+    /// Leave the choice to the OpenSSH client's own preference order.
+    #[default]
+    Default,
+    /// Ask for an ML-DSA host key first, keeping the destination's effective
+    /// host key algorithms as fallback.
+    PostQuantum,
+    /// Refuse to connect unless the destination's effective list offers an
+    /// exact registered ML-DSA host key algorithm.
     PostQuantumOnly,
 }
 
@@ -404,7 +421,7 @@ impl Endpoint {
     }
 
     fn command(&self, kind: SessionKind) -> CommandBuilder {
-        self.command_with_vault(kind, false, false, None)
+        self.command_with_vault(kind, false, false, None, None)
     }
 
     /// The `KexAlgorithms` override this device asks for, resolved against
@@ -476,6 +493,50 @@ impl Endpoint {
         }
     }
 
+    /// The `HostKeyAlgorithms` override this device asks for, resolved against
+    /// the OpenSSH client's effective settings for this destination and its
+    /// target options. `None` leaves the client's own preference order
+    /// untouched.
+    pub(crate) fn resolved_host_keys(
+        &self,
+        _capabilities: &SshCapabilities,
+    ) -> Result<Option<String>, String> {
+        self.resolved_host_keys_using(|args| {
+            crate::post_quantum::probe_destination(&executable("ssh"), args)
+        })
+    }
+
+    fn resolved_host_keys_using(
+        &self,
+        probe: impl FnOnce(&[String]) -> Option<SshCapabilities>,
+    ) -> Result<Option<String>, String> {
+        if self.options.host_key_policy == HostKeyPolicy::Default {
+            return Ok(None);
+        }
+        let validated = self.clone().validated()?;
+        let target =
+            probe(&validated.target_probe_arguments()).ok_or_else(Self::host_key_probe_failed)?;
+        validated.resolve_host_key_capabilities(&target)
+    }
+
+    /// Resolve the host key policy against the effective lists for one target.
+    fn resolve_host_key_capabilities(
+        &self,
+        capabilities: &SshCapabilities,
+    ) -> Result<Option<String>, String> {
+        match self.options.host_key_policy {
+            HostKeyPolicy::Default => Ok(None),
+            HostKeyPolicy::PostQuantum => capabilities
+                .preferred_host_keys()
+                .map(Some)
+                .ok_or_else(|| Self::post_quantum_host_key_unavailable(capabilities)),
+            HostKeyPolicy::PostQuantumOnly => capabilities
+                .post_quantum_host_key_only()
+                .map(Some)
+                .ok_or_else(|| Self::post_quantum_host_key_unavailable(capabilities)),
+        }
+    }
+
     /// Target and target-specific options that influence the client's
     /// effective `ssh -G` answer, mirroring the session command's arguments.
     fn target_probe_arguments(&self) -> Vec<String> {
@@ -510,6 +571,26 @@ impl Endpoint {
 
     fn key_exchange_probe_failed() -> String {
         "Could not determine the effective key exchange for this destination. Check that the OpenSSH client runs and accepts the destination's configuration, or set this device's key exchange to the OpenSSH default.".into()
+    }
+
+    fn host_key_probe_failed() -> String {
+        "Could not determine the effective host key algorithms for this destination. Check that the OpenSSH client runs and accepts the destination's configuration, or set this device's host key policy to the OpenSSH default.".into()
+    }
+
+    fn post_quantum_host_key_unavailable(capabilities: &SshCapabilities) -> String {
+        let client = if capabilities.version.is_empty() {
+            "the OpenSSH client".to_owned()
+        } else {
+            format!("OpenSSH {}", capabilities.version)
+        };
+        if client_supports_mldsa(&capabilities.version) {
+            return format!(
+                "{client}'s effective host key algorithms for this destination have no ML-DSA algorithm; the destination's HostKeyAlgorithms configuration disables them. Allow an ML-DSA host key algorithm in ssh_config or set this device's host key policy to the OpenSSH default."
+            );
+        }
+        format!(
+            "{client} offers no ML-DSA host key algorithms. Install OpenSSH 10.0 or newer for ML-DSA host keys, or set this device's host key policy to the OpenSSH default."
+        )
     }
 
     fn post_quantum_unavailable(capabilities: &SshCapabilities) -> String {
@@ -550,6 +631,7 @@ impl Endpoint {
         using_vault: bool,
         legacy_host_keys: bool,
         kex: Option<&str>,
+        host_keys: Option<&str>,
     ) -> CommandBuilder {
         if matches!(
             kind,
@@ -558,7 +640,7 @@ impl Endpoint {
             unreachable!("this session kind does not use OpenSSH")
         }
         let mode = CommandMode::Session(kind);
-        let args = self.openssh_arguments(mode, using_vault, legacy_host_keys, kex);
+        let args = self.openssh_arguments(mode, using_vault, legacy_host_keys, kex, host_keys);
         let program = executable(mode.program());
         let mut command = CommandBuilder::new(program.clone());
         for arg in args {
@@ -605,9 +687,10 @@ impl Endpoint {
         using_vault: bool,
         legacy_host_keys: bool,
         kex: Option<&str>,
+        host_keys: Option<&str>,
     ) -> std::process::Command {
         let mode = CommandMode::Transfer;
-        let args = self.openssh_arguments(mode, using_vault, legacy_host_keys, kex);
+        let args = self.openssh_arguments(mode, using_vault, legacy_host_keys, kex, host_keys);
         let mut command = std::process::Command::new(executable(mode.program()));
         command.args(args);
         command.env(
@@ -627,6 +710,7 @@ impl Endpoint {
         using_vault: bool,
         legacy_host_keys: bool,
         kex: Option<&str>,
+        host_keys: Option<&str>,
     ) -> Vec<String> {
         let mut args: Vec<String> = Vec::new();
         let kind = match mode {
@@ -669,8 +753,8 @@ impl Endpoint {
         } else {
             args.push("-o".into());
             args.push("StrictHostKeyChecking=ask".into());
-            if kex.is_some() {
-                // An explicit key-exchange pin must negotiate fresh so an
+            if kex.is_some() || host_keys.is_some() {
+                // An explicit algorithm pin must negotiate fresh so an
                 // existing multiplexed master connection cannot bypass it.
                 args.push("-o".into());
                 args.push("ControlMaster=no".into());
@@ -678,7 +762,7 @@ impl Endpoint {
                 args.push("ControlPath=none".into());
             }
         }
-        if legacy_host_keys {
+        if legacy_host_keys && host_keys.is_none() {
             args.push("-o".into());
             args.push("HostKeyAlgorithms=+ssh-rsa".into());
         }
@@ -687,6 +771,10 @@ impl Endpoint {
         if let Some(kex) = kex {
             args.push("-o".into());
             args.push(format!("KexAlgorithms={kex}"));
+        }
+        if let Some(host_keys) = host_keys {
+            args.push("-o".into());
+            args.push(format!("HostKeyAlgorithms={host_keys}"));
         }
         self.options.apply(&mut args, mode);
         let port_flag = if matches!(kind, Some(SessionKind::Sftp)) {
@@ -742,6 +830,18 @@ fn client_supports_mlkem(version: &str) -> bool {
     };
     let minor = parts.next().unwrap_or(0);
     major > 9 || (major == 9 && minor >= 9)
+}
+
+/// Whether this OpenSSH release includes ML-DSA host keys.
+fn client_supports_mldsa(version: &str) -> bool {
+    let mut parts = version
+        .split(|ch: char| !ch.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<u32>().ok());
+    let Some(major) = parts.next() else {
+        return false;
+    };
+    major >= 10
 }
 
 pub(crate) fn valid_username(username: &str) -> bool {
@@ -1627,6 +1727,8 @@ pub async fn start_session(
                     ),
                 );
                 let kex = endpoint.resolved_kex(crate::post_quantum::capabilities())?;
+                let host_keys =
+                    endpoint.resolved_host_keys(crate::post_quantum::capabilities())?;
                 if crate::diagnostics::debug_enabled() {
                     let auth = if use_vault {
                         "saved login"
@@ -1649,7 +1751,7 @@ pub async fn start_session(
                     crate::diagnostics::debug(
                         "ssh",
                         format!(
-                            "session options for {}@{}:{}: kind {}, auth {}, username {}, logon automation {} ({} step(s), initial command {}), jump host {}, key exchange policy {:?} (override {}), host-key policy client default with legacy ssh-rsa retry, terminal {term} {cols}x{rows}",
+                            "session options for {}@{}:{}: kind {}, auth {}, username {}, logon automation {} ({} step(s), initial command {}), jump host {}, key exchange policy {:?} (override {}), host-key policy {:?} (override {}), terminal {term} {cols}x{rows}",
                             if endpoint.username.is_empty() { "-" } else { &endpoint.username },
                             endpoint.host,
                             endpoint.port.unwrap_or(22),
@@ -1662,6 +1764,8 @@ pub async fn start_session(
                             !endpoint.options.jump_host.is_empty(),
                             endpoint.options.key_exchange,
                             if kex.is_some() { "set" } else { "none" },
+                            endpoint.options.host_key_policy,
+                            if host_keys.is_some() { "set" } else { "none" },
                         ),
                     );
                 }
@@ -1690,7 +1794,13 @@ pub async fn start_session(
                     }
                     let confirm = host_key_confirmation(app.clone(), endpoint.host.clone(), "ssh");
                     let build = move |legacy: bool| {
-                        let mut command = endpoint.command_with_vault(kind, true, legacy, kex.as_deref());
+                        let mut command = endpoint.command_with_vault(
+                            kind,
+                            true,
+                            legacy,
+                            kex.as_deref(),
+                            host_keys.as_deref(),
+                        );
                         let broker = crate::askpass::attach(
                             &mut command,
                             &endpoint.username,
@@ -1731,7 +1841,13 @@ pub async fn start_session(
                     );
                     let build = move |legacy: bool| {
                         let mut command =
-                            endpoint.command_with_vault(kind, false, legacy, kex.as_deref());
+                            endpoint.command_with_vault(
+                                kind,
+                                false,
+                                legacy,
+                                kex.as_deref(),
+                                host_keys.as_deref(),
+                            );
                         let broker = crate::askpass::attach(
                             &mut command,
                             &endpoint.username,
@@ -1981,6 +2097,10 @@ fn start_process(
     }
 
     let (command, askpass) = build(false)?;
+    let legacy_retry = !command
+        .get_argv()
+        .iter()
+        .any(|arg| arg.to_string_lossy().starts_with("HostKeyAlgorithms="));
     let mut spawned = match spawn_pty(command, size, askpass) {
         Ok(spawned) => spawned,
         Err(err) => {
@@ -1995,6 +2115,14 @@ fn start_process(
     let buffered = match classify_host_key_trial(&spawned.output) {
         Trial::Proceed(prefix) => prefix,
         Trial::Legacy => {
+            if !legacy_retry {
+                let _ = spawned.child.kill();
+                let _ = spawned.child.wait();
+                return Err(
+                    "The server offers only legacy host keys, which this device's host key policy does not allow."
+                        .into(),
+                );
+            }
             crate::diagnostics::info_message(
                 "ssh",
                 format!("{host}: server offers only legacy host keys; retrying once with ssh-rsa"),
@@ -2071,14 +2199,14 @@ fn start_process(
         .spawn(move || {
             let mut stream = DebugStream::new(verbose);
             let mut forward = |bytes: &[u8]| {
-                let (visible, cipher) = stream.feed(bytes);
+                let (visible, ciphers) = stream.feed_events(bytes);
                 if let Some(software) = stream.peek_server_software()
                     && let Ok(mut banner) = pump_banner.lock()
                     && banner.is_none()
                 {
                     *banner = Some(software.to_owned());
                 }
-                if let Some(cipher) = cipher {
+                for cipher in ciphers {
                     crate::diagnostics::info_message(
                         "ssh",
                         format!(
@@ -2158,8 +2286,10 @@ const CIPHER_SCAN_LIMIT: usize = 64 * 1024;
 struct DebugStream {
     verbose: bool,
     pending: Vec<u8>,
+    /// Kept empty: parsing is incremental so no unbounded scan buffer is held.
     raw: Vec<u8>,
-    cipher: Option<CipherInfo>,
+    tracker: CipherTracker,
+    queued_ciphers: Vec<CipherInfo>,
     server_software: Option<String>,
     /// Survives `take_server_software()` so later chunks are not rescanned for
     /// a banner after the value has been handed to the session.
@@ -2172,7 +2302,8 @@ impl DebugStream {
             verbose,
             pending: Vec::new(),
             raw: Vec::new(),
-            cipher: None,
+            tracker: CipherTracker::new(),
+            queued_ciphers: Vec::new(),
             server_software: None,
             software_done: !verbose,
         }
@@ -2187,58 +2318,34 @@ impl DebugStream {
     }
 
     /// Feed one chunk of terminal output. Returns the bytes the operator should
-    /// see and, the first time OpenSSH logs it, the negotiated algorithms.
-    fn feed(&mut self, bytes: &[u8]) -> (Vec<u8>, Option<CipherInfo>) {
-        let want_cipher = self.cipher.is_none();
-        let want_software = self.verbose && !self.software_done;
-        let cipher = if want_cipher || want_software {
-            self.raw.extend_from_slice(bytes);
-            if self.raw.len() > CIPHER_SCAN_LIMIT {
-                let cut = self.raw.len() - CIPHER_SCAN_LIMIT;
-                self.raw.drain(..cut);
-            }
-            let text = String::from_utf8_lossy(&self.raw);
-            let mut found = None;
-            if want_cipher {
-                let parsed = parse_debug_cipher(&text);
-                if parsed.is_some() {
-                    self.cipher = parsed.clone();
-                    found = parsed;
-                }
-            }
-            if want_software
-                && let Some(software) = crate::agent_identity::server_software_from_debug(&text)
-            {
-                self.server_software = Some(software);
-                self.software_done = true;
-            }
-            if self.cipher.is_some() {
-                // OpenSSH logs the remote software version before the key
-                // exchange. Once the cipher is known no banner can still
-                // arrive, so stop scanning and release the raw buffer even
-                // when no banner was stored.
-                self.software_done = true;
-                self.raw = Vec::new();
-            }
-            found
-        } else {
-            None
-        };
-        (self.visible(bytes), cipher)
-    }
-
-    /// Drop verbose debug lines while leaving prompts, banners, and errors
-    /// alone. A prompt carries no newline, so any pending text that can no
-    /// longer become a debug line is passed through at once.
-    fn visible(&mut self, bytes: &[u8]) -> Vec<u8> {
+    /// see and the completed key exchanges in this chunk (one per negotiation,
+    /// including identical rekeys).
+    fn feed_events(&mut self, bytes: &[u8]) -> (Vec<u8>, Vec<CipherInfo>) {
         if !self.verbose {
-            return bytes.to_vec();
+            if !self.raw.is_empty() {
+                self.raw.clear();
+            }
+            return (bytes.to_vec(), Vec::new());
         }
         let mut out = Vec::with_capacity(bytes.len());
+        let mut ciphers = Vec::new();
         for &byte in bytes {
             self.pending.push(byte);
             if byte == b'\n' {
-                if !self.pending.starts_with(DEBUG_PREFIX) {
+                if self.pending.starts_with(DEBUG_PREFIX) {
+                    let text = String::from_utf8_lossy(&self.pending);
+                    if !self.software_done
+                        && let Some(software) =
+                            crate::agent_identity::server_software_from_debug(&text)
+                    {
+                        self.server_software = Some(software);
+                        self.software_done = true;
+                    }
+                    if let Some(cipher) = self.tracker.observe_line(&text) {
+                        self.software_done = true;
+                        ciphers.push(cipher);
+                    }
+                } else {
                     out.extend_from_slice(&self.pending);
                 }
                 self.pending.clear();
@@ -2246,9 +2353,30 @@ impl DebugStream {
                 && !self.pending.starts_with(DEBUG_PREFIX)
             {
                 out.append(&mut self.pending);
+            } else if self.pending.len() > CIPHER_SCAN_LIMIT {
+                // A line that starts like verbose output but never ends still
+                // has to be bounded; release it to the terminal once it is too
+                // long to be one of OpenSSH's own debug lines.
+                out.append(&mut self.pending);
             }
         }
-        out
+        if !self.raw.is_empty() {
+            self.raw.clear();
+        }
+        (out, ciphers)
+    }
+
+    /// Compatibility wrapper for one-event callers. Additional ciphers from
+    /// the same chunk are returned by subsequent `feed` calls.
+    fn feed(&mut self, bytes: &[u8]) -> (Vec<u8>, Option<CipherInfo>) {
+        let (visible, ciphers) = self.feed_events(bytes);
+        self.queued_ciphers.extend(ciphers);
+        let cipher = if self.queued_ciphers.is_empty() {
+            None
+        } else {
+            Some(self.queued_ciphers.remove(0))
+        };
+        (visible, cipher)
     }
 }
 
@@ -3046,7 +3174,8 @@ mod tests {
                 envs,
             )
         };
-        let (program, args, manual_env) = collect(endpoint.transfer_command(false, false, None));
+        let (program, args, manual_env) =
+            collect(endpoint.transfer_command(false, false, None, None));
         assert_eq!(program, executable("ssh"));
         assert!(!args.iter().any(|arg| arg == "BatchMode=yes"));
         assert_eq!(
@@ -3071,7 +3200,12 @@ mod tests {
         assert!(args.contains(&"-s".to_string()));
 
         let (_, vault_args, vault_env) =
-            collect(endpoint.transfer_command(true, true, Some("mlkem768x25519-sha256")));
+            collect(endpoint.transfer_command(
+                true,
+                true,
+                Some("mlkem768x25519-sha256"),
+                None,
+            ));
         for expected in [
             "StrictHostKeyChecking=ask",
             "PasswordAuthentication=yes",
@@ -3371,7 +3505,7 @@ mod tests {
         .unwrap();
         let offers_legacy = |legacy: bool| {
             endpoint
-                .command_with_vault(SessionKind::Ssh, false, legacy, None)
+                .command_with_vault(SessionKind::Ssh, false, legacy, None, None)
                 .get_argv()
                 .iter()
                 .any(|arg| arg.to_string_lossy().contains("HostKeyAlgorithms=+ssh-rsa"))
@@ -3395,7 +3529,7 @@ mod tests {
         .validated()
         .unwrap();
         let argv = endpoint
-            .command_with_vault(SessionKind::Ssh, false, false, None)
+            .command_with_vault(SessionKind::Ssh, false, false, None, None)
             .get_argv()
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -3642,6 +3776,108 @@ mod tests {
     }
 
     #[test]
+    fn repeated_identical_rekeys_each_emit_a_cipher() {
+        let mut stream = DebugStream::new(true);
+        let log = concat!(
+            "debug1: kex: algorithm: mlkem768x25519-sha256\r\n",
+            "debug1: kex: host key algorithm: ssh-ed25519\r\n",
+            "debug1: kex: server->client cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n",
+            "debug1: kex: client->server cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n",
+        );
+        let (visible, first) = stream.feed(log.as_bytes());
+        assert!(visible.is_empty());
+        assert!(first.is_some());
+        let (visible, second) = stream.feed(log.as_bytes());
+        assert!(visible.is_empty());
+        let second = second.expect("an identical completed rekey emits a fresh cipher");
+        assert_eq!(second.client_to_server, "aes256-ctr");
+        assert_eq!(second.kex, "mlkem768x25519-sha256");
+    }
+
+    #[test]
+    fn a_partial_rekey_waits_and_does_not_emit_mixed_algorithms() {
+        let mut stream = DebugStream::new(true);
+        let old = concat!(
+            "debug1: kex: algorithm: curve25519-sha256\r\n",
+            "debug1: kex: host key algorithm: ssh-ed25519\r\n",
+            "debug1: kex: server->client cipher: aes128-ctr MAC: hmac-sha2-256 compression: none\r\n",
+            "debug1: kex: client->server cipher: aes128-ctr MAC: hmac-sha2-256 compression: none\r\n",
+        );
+        let (visible, first) = stream.feed(old.as_bytes());
+        assert!(visible.is_empty());
+        assert_eq!(first.unwrap().client_to_server, "aes128-ctr");
+
+        let partial = concat!(
+            "debug1: kex: algorithm: mlkem768x25519-sha256\r\n",
+            "debug1: kex: host key algorithm: ssh-ed25519\r\n",
+            "debug1: kex: server->client cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n",
+        );
+        let (visible, cipher) = stream.feed(partial.as_bytes());
+        assert!(visible.is_empty());
+        assert!(cipher.is_none(), "one direction is not a completed negotiation");
+
+        let rest = "debug1: kex: client->server cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n";
+        let (visible, cipher) = stream.feed(rest.as_bytes());
+        assert!(visible.is_empty());
+        let cipher = cipher.expect("the completed rekey emits its own cipher");
+        assert_eq!(cipher.client_to_server, "aes256-ctr");
+        assert_eq!(cipher.server_to_client, "aes256-ctr");
+        assert_eq!(cipher.kex, "mlkem768x25519-sha256");
+    }
+
+    #[test]
+    fn rekey_debug_lines_split_across_chunks_stay_hidden() {
+        let mut stream = DebugStream::new(true);
+        let line = "debug1: kex: server->client cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n";
+        let (visible, cipher) = stream.feed(&line.as_bytes()[..20]);
+        assert!(visible.is_empty());
+        assert!(cipher.is_none());
+        let (visible, cipher) = stream.feed(&line.as_bytes()[20..]);
+        assert!(visible.is_empty());
+        assert!(cipher.is_none(), "the second direction has not arrived");
+        let line = "debug1: kex: client->server cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n";
+        let (visible, cipher) = stream.feed(line.as_bytes());
+        assert!(visible.is_empty());
+        assert_eq!(cipher.unwrap().client_to_server, "aes256-ctr");
+    }
+
+    #[test]
+    fn preserves_terminal_text_around_rekeys() {
+        let mut stream = DebugStream::new(true);
+        let log = concat!(
+            "Welcome\r\n",
+            "debug1: kex: algorithm: mlkem768x25519-sha256\r\n",
+            "debug1: kex: server->client cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n",
+            "debug1: kex: client->server cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n",
+            "router# ",
+            "debug1: kex: algorithm: curve25519-sha256\r\n",
+            "debug1: kex: server->client cipher: chacha20-poly1305@openssh.com MAC: <implicit> compression: none\r\n",
+            "debug1: kex: client->server cipher: chacha20-poly1305@openssh.com MAC: <implicit> compression: none\r\n",
+            "show version\r\n",
+        );
+        let (visible, ciphers) = stream.feed_events(log.as_bytes());
+        assert_eq!(visible, b"Welcome\r\nrouter# show version\r\n".to_vec());
+        assert_eq!(ciphers.len(), 2);
+        assert_eq!(ciphers[0].client_to_server, "aes256-ctr");
+        assert_eq!(
+            ciphers[1].client_to_server,
+            "chacha20-poly1305@openssh.com"
+        );
+    }
+
+    #[test]
+    fn an_unterminated_debug_line_does_not_grow_memory_without_bound() {
+        let mut stream = DebugStream::new(true);
+        let mut chunk = b"debug1: ".to_vec();
+        chunk.extend(std::iter::repeat_n(b'x', CIPHER_SCAN_LIMIT * 2));
+        let (visible, cipher) = stream.feed(&chunk);
+        assert!(cipher.is_none());
+        assert!(!visible.is_empty(), "excess text is preserved for the terminal");
+        assert!(stream.pending.len() <= CIPHER_SCAN_LIMIT);
+        assert!(stream.raw.len() <= CIPHER_SCAN_LIMIT);
+    }
+
+    #[test]
     fn ssh_and_sftp_require_a_username_instead_of_the_os_default() {
         assert!(needs_ssh_username(SessionKind::Ssh, ""));
         assert!(needs_ssh_username(SessionKind::Sftp, "   "));
@@ -3876,7 +4112,7 @@ mod tests {
         .unwrap();
         let arguments = |kex: Option<&str>| {
             endpoint
-                .command_with_vault(SessionKind::Ssh, false, false, kex)
+                .command_with_vault(SessionKind::Ssh, false, false, kex, None)
                 .get_argv()
                 .iter()
                 .map(|arg| arg.to_string_lossy().into_owned())
@@ -4037,18 +4273,18 @@ mod tests {
         );
 
         let ssh = endpoint
-            .command_with_vault(SessionKind::Ssh, false, false, kex.as_deref())
+            .command_with_vault(SessionKind::Ssh, false, false, kex.as_deref(), None)
             .get_argv()
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect::<Vec<_>>();
         let sftp = endpoint
-            .command_with_vault(SessionKind::Sftp, false, false, kex.as_deref())
+            .command_with_vault(SessionKind::Sftp, false, false, kex.as_deref(), None)
             .get_argv()
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect::<Vec<_>>();
-        let transfer = endpoint.transfer_command(false, false, kex.as_deref());
+        let transfer = endpoint.transfer_command(false, false, kex.as_deref(), None);
         let transfer = std::iter::once(transfer.get_program().to_string_lossy().into_owned())
             .chain(
                 transfer
@@ -4077,14 +4313,14 @@ mod tests {
         .unwrap();
         let session = |kind: SessionKind, kex: Option<&str>| {
             endpoint
-                .command_with_vault(kind, false, false, kex)
+                .command_with_vault(kind, false, false, kex, None)
                 .get_argv()
                 .iter()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
         };
         let transfer = |kex: Option<&str>| {
-            let command = endpoint.transfer_command(false, false, kex);
+            let command = endpoint.transfer_command(false, false, kex, None);
             std::iter::once(command.get_program().to_string_lossy().into_owned())
                 .chain(
                     command
@@ -4803,5 +5039,291 @@ mod transcript_tests {
         assert!(outcome.closed);
         assert!(!outcome.timed_out);
         assert!(outcome.bytes.is_empty());
+    }
+
+    fn post_quantum_host_key_capabilities() -> SshCapabilities {
+        SshCapabilities {
+            version: "10.6p1".into(),
+            kex: vec!["mlkem768x25519-sha256".into(), "curve25519-sha256".into()],
+            host_key_algorithms: vec![
+                "ssh-ed25519-cert-v01@openssh.com".into(),
+                "ssh-ed25519".into(),
+                "ssh-mldsa44-ed25519-cert-v01@openssh.com".into(),
+                "ssh-mldsa44-ed25519".into(),
+                "ssh-mldsa65-ed25519".into(),
+                "ssh-mldsa87-ed25519-cert-v01@openssh.com".into(),
+                "ssh-mldsa87-p384".into(),
+                "ssh-mldsa87-p384-cert-v01@openssh.com".into(),
+                "ssh-mldsa44".into(),
+                "ssh-mldsa44-ed25519-extra".into(),
+                "ssh-mldsa44-p384".into(),
+                "rsa-sha2-512".into(),
+            ],
+            post_quantum_kex: vec!["mlkem768x25519-sha256".into()],
+            post_quantum_host_keys: vec![
+                "ssh-mldsa44-ed25519-cert-v01@openssh.com".into(),
+                "ssh-mldsa44-ed25519".into(),
+                "ssh-mldsa65-ed25519".into(),
+                "ssh-mldsa87-p384".into(),
+                "ssh-mldsa87-p384-cert-v01@openssh.com".into(),
+                "ssh-mldsa44".into(),
+                "ssh-mldsa44-p384".into(),
+            ],
+        }
+    }
+
+    #[test]
+    fn host_key_policy_defaults_and_serializes_as_kebab_case() {
+        let options: SshOptions =
+            serde_json::from_value(serde_json::json!({ "compression": true })).unwrap();
+        assert_eq!(options.host_key_policy, HostKeyPolicy::Default);
+
+        for (policy, serialized) in [
+            (HostKeyPolicy::Default, "default"),
+            (HostKeyPolicy::PostQuantum, "post-quantum"),
+            (HostKeyPolicy::PostQuantumOnly, "post-quantum-only"),
+        ] {
+            let mut options = SshOptions::default();
+            options.host_key_policy = policy;
+            let value = serde_json::to_value(&options).unwrap();
+            assert_eq!(value["hostKeyPolicy"], serialized);
+            let reloaded: SshOptions = serde_json::from_value(value).unwrap();
+            assert_eq!(reloaded.host_key_policy, policy);
+        }
+    }
+
+    #[test]
+    fn resolves_host_key_policy_against_the_effective_destination_list() {
+        let capabilities = post_quantum_host_key_capabilities();
+        let endpoint: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+            "host": "router", "username": "operator", "port": null
+        }))
+        .unwrap()
+        .validated()
+        .unwrap();
+
+        assert_eq!(
+            endpoint.resolve_host_key_capabilities(&capabilities).unwrap(),
+            None
+        );
+
+        let mut preferred = endpoint.clone();
+        preferred.options.host_key_policy = HostKeyPolicy::PostQuantum;
+        assert_eq!(
+            preferred
+                .resolve_host_key_capabilities(&capabilities)
+                .unwrap()
+                .as_deref(),
+            Some(
+                "ssh-mldsa44-ed25519-cert-v01@openssh.com,ssh-mldsa44-ed25519,ssh-mldsa87-p384,ssh-mldsa87-p384-cert-v01@openssh.com,ssh-ed25519-cert-v01@openssh.com,ssh-ed25519,ssh-mldsa65-ed25519,ssh-mldsa87-ed25519-cert-v01@openssh.com,ssh-mldsa44,ssh-mldsa44-ed25519-extra,ssh-mldsa44-p384,rsa-sha2-512"
+            )
+        );
+
+        let mut required = endpoint.clone();
+        required.options.host_key_policy = HostKeyPolicy::PostQuantumOnly;
+        assert_eq!(
+            required
+                .resolve_host_key_capabilities(&capabilities)
+                .unwrap()
+                .as_deref(),
+            Some(
+                "ssh-mldsa44-ed25519-cert-v01@openssh.com,ssh-mldsa44-ed25519,ssh-mldsa87-p384,ssh-mldsa87-p384-cert-v01@openssh.com"
+            )
+        );
+    }
+
+    #[test]
+    fn host_key_policy_fails_closed_when_the_effective_list_has_no_mldsa() {
+        let mut endpoint: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+            "host": "router", "username": "operator", "port": null,
+            "options": { "hostKeyPolicy": "post-quantum-only" }
+        }))
+        .unwrap();
+        let disabled = SshCapabilities {
+            version: "10.6p1".into(),
+            kex: vec!["curve25519-sha256".into()],
+            host_key_algorithms: vec![
+                "ssh-ed25519".into(),
+                "ssh-mldsa44".into(),
+                "ssh-mldsa44-ed25519-extra".into(),
+            ],
+            post_quantum_kex: Vec::new(),
+            post_quantum_host_keys: vec!["ssh-mldsa44-ed25519".into()],
+        };
+        let error = endpoint
+            .resolve_host_key_capabilities(&disabled)
+            .unwrap_err();
+        assert!(error.contains("HostKeyAlgorithms"), "{error}");
+        assert!(error.contains("ML-DSA"), "{error}");
+        assert!(error.contains("OpenSSH 10.6p1"), "{error}");
+        assert!(!error.contains("Install OpenSSH"), "{error}");
+
+        endpoint.options.host_key_policy = HostKeyPolicy::PostQuantum;
+        assert_eq!(
+            endpoint
+            .resolve_host_key_capabilities(&disabled)
+                .unwrap()
+                .as_deref(),
+            Some("ssh-ed25519,ssh-mldsa44,ssh-mldsa44-ed25519-extra")
+        );
+
+        let legacy = SshCapabilities {
+            version: "9.5p2".into(),
+            host_key_algorithms: vec!["ssh-ed25519".into()],
+            ..SshCapabilities::default()
+        };
+        endpoint.options.host_key_policy = HostKeyPolicy::PostQuantumOnly;
+        let error = endpoint
+            .resolve_host_key_capabilities(&legacy)
+            .unwrap_err();
+        assert!(error.contains("OpenSSH 9.5p2"), "{error}");
+        assert!(error.contains("OpenSSH 10.0"), "{error}");
+    }
+
+    #[test]
+    fn host_key_resolution_validates_probes_the_destination_and_fails_on_probe_error() {
+        let invalid: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+            "host": "not a host", "username": "operator", "port": null,
+            "options": { "hostKeyPolicy": "post-quantum" }
+        }))
+        .unwrap();
+        let probed = std::cell::Cell::new(false);
+        let error = invalid
+            .resolved_host_keys_using(|_| {
+                probed.set(true);
+                None
+            })
+            .unwrap_err();
+        assert!(!probed.get(), "invalid destination must not be probed");
+        assert!(error.contains("hostname"), "{error}");
+
+        let endpoint: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+            "host": "router", "username": "operator", "port": 2222,
+            "options": {
+                "identityFile": "/keys/id_ed25519",
+                "certificateFile": "/keys/id_ed25519-cert.pub",
+                "jumpHost": "jump@bastion",
+                "hostKeyPolicy": "post-quantum"
+            }
+        }))
+        .unwrap()
+        .validated()
+        .unwrap();
+        let seen: std::cell::RefCell<Option<Vec<String>>> = std::cell::RefCell::new(None);
+        let resolved = endpoint
+            .resolved_host_keys_using(|args| {
+                *seen.borrow_mut() = Some(args.to_vec());
+                Some(post_quantum_host_key_capabilities())
+            })
+            .unwrap();
+        assert!(resolved.is_some());
+        let args = seen.borrow_mut().take().unwrap();
+        assert!(args.windows(2).any(|pair| pair == ["-i", "/keys/id_ed25519"]));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["-J", "jump@bastion"]));
+        assert!(args.windows(2).any(|pair| pair == ["-p", "2222"]));
+        assert_eq!(
+            &args[args.len() - 2..],
+            ["--".to_string(), "router".to_string()]
+        );
+
+        let error = endpoint.resolved_host_keys_using(|_| None).unwrap_err();
+        assert!(error.contains("Could not determine"), "{error}");
+        assert!(error.contains("host key algorithms"), "{error}");
+        assert!(!error.contains("HostKeyAlgorithms"), "{error}");
+    }
+
+    #[test]
+    fn default_host_key_policy_does_not_probe_the_destination() {
+        let endpoint: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+            "host": "router", "username": "operator", "port": null
+        }))
+        .unwrap()
+        .validated()
+        .unwrap();
+        let resolved = endpoint
+            .resolved_host_keys_using(|_| {
+                panic!("the default host key policy must leave the destination probe untouched")
+            })
+            .unwrap();
+        assert_eq!(resolved, None);
+    }
+
+    #[test]
+    fn host_key_override_is_applied_to_ssh_sftp_and_transfer_without_mux_or_legacy_retry() {
+        let endpoint: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+            "host": "router", "username": "operator", "port": null,
+            "options": { "hostKeyPolicy": "post-quantum-only" }
+        }))
+        .unwrap()
+        .validated()
+        .unwrap();
+        let host_keys = Some(
+            "ssh-mldsa44-ed25519-cert-v01@openssh.com,ssh-mldsa44-ed25519",
+        );
+        let kex = Some("mlkem768x25519-sha256");
+        let session = |kind: SessionKind| {
+            endpoint
+                .command_with_vault(kind, false, true, kex, host_keys)
+                .get_argv()
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let transfer = {
+            let command = endpoint.transfer_command(false, true, kex, host_keys);
+            std::iter::once(command.get_program().to_string_lossy().into_owned())
+                .chain(
+                    command
+                        .get_args()
+                        .map(|arg| arg.to_string_lossy().into_owned()),
+                )
+                .collect::<Vec<_>>()
+        };
+        for argv in [
+            session(SessionKind::Ssh),
+            session(SessionKind::Sftp),
+            transfer,
+        ] {
+            assert!(argv.iter().any(|arg| {
+                arg == "HostKeyAlgorithms=ssh-mldsa44-ed25519-cert-v01@openssh.com,ssh-mldsa44-ed25519"
+            }));
+            assert!(argv
+                .iter()
+                .any(|arg| arg == "KexAlgorithms=mlkem768x25519-sha256"));
+            assert!(argv.iter().any(|arg| arg == "StrictHostKeyChecking=ask"));
+            assert!(argv.windows(2).any(|pair| pair == ["-o", "ControlMaster=no"]));
+            assert!(argv.windows(2).any(|pair| pair == ["-o", "ControlPath=none"]));
+            assert!(
+                !argv
+                    .iter()
+                    .any(|arg| arg == "HostKeyAlgorithms=+ssh-rsa"),
+                "a host key override must not be bypassed by the legacy retry: {argv:?}"
+            );
+        }
+
+        let vault_arguments = endpoint
+            .command_with_vault(SessionKind::Ssh, true, true, None, host_keys)
+            .get_argv()
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert!(!vault_arguments
+            .iter()
+            .any(|arg| arg == "HostKeyAlgorithms=+ssh-rsa"));
+        assert!(vault_arguments
+            .iter()
+            .any(|arg| arg.starts_with("HostKeyAlgorithms=ssh-mldsa")));
+
+        let default_arguments = endpoint
+            .command_with_vault(SessionKind::Ssh, false, false, None, None)
+            .get_argv()
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert!(!default_arguments
+            .iter()
+            .any(|arg| arg.starts_with("HostKeyAlgorithms=")));
     }
 }

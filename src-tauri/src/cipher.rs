@@ -4,6 +4,11 @@
 //! actually uses is decided by OpenSSH, not by the app. The client writes the
 //! outcome of the key exchange to its debug log (`-v -E <file>`); this module
 //! turns the relevant lines into one small struct for the status bar.
+//!
+//! This is local debug telemetry for display only, not cryptographic proof of
+//! the session's keys. The same PTY carries remote output, so a remote peer
+//! could print lookalike `debug1:` lines; never use this data to authenticate a
+//! server or treat it as verified key-exchange evidence.
 
 use serde::Serialize;
 
@@ -39,39 +44,113 @@ const MAC_SEPARATOR: &str = " MAC: ";
 const COMPRESSION_SEPARATOR: &str = " compression: ";
 const KEX_ALGORITHM: &str = "kex: algorithm: ";
 const HOST_KEY_ALGORITHM: &str = "kex: host key algorithm: ";
+const DEBUG_LINE_PREFIX: &str = "debug1: ";
+
+#[derive(Default)]
+struct PendingNegotiation {
+    kex: String,
+    host_key: String,
+    client_to_server: Option<(String, String)>,
+    server_to_client: Option<(String, String)>,
+}
+
+/// Follows the client's own debug lines across chunks.
+///
+/// A new `kex: algorithm:` line starts a fresh negotiation, discarding any
+/// half-read previous one so an interrupted key exchange cannot combine one
+/// direction from the old keys with the other direction from the new keys.
+/// Both directions are required before a cipher is reported; identical
+/// repeated rekeys report again. The debug log is local-client telemetry for
+/// the status display, not cryptographic authentication.
+#[derive(Default)]
+pub struct CipherTracker {
+    pending: PendingNegotiation,
+}
+
+impl CipherTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Read one complete debug line. Returns the negotiated algorithms when
+    /// this line completes a negotiation.
+    pub fn observe_line(&mut self, line: &str) -> Option<CipherInfo> {
+        let line = line.trim_end_matches(['\r', '\n']);
+        let Some(rest) = line.strip_prefix(DEBUG_LINE_PREFIX) else {
+            return None;
+        };
+        if let Some(kex) = field_after(rest, KEX_ALGORITHM) {
+            self.pending = PendingNegotiation {
+                kex,
+                ..PendingNegotiation::default()
+            };
+            return None;
+        }
+        if let Some(host_key) = field_after(rest, HOST_KEY_ALGORITHM) {
+            if self.pending.client_to_server.is_some() || self.pending.server_to_client.is_some() {
+                self.pending = PendingNegotiation::default();
+            }
+            self.pending.host_key = host_key;
+            return None;
+        }
+        if let Some((cipher, mac)) = direction(rest, CLIENT_TO_SERVER) {
+            self.pending.client_to_server = Some((cipher, mac));
+        } else if let Some((cipher, mac)) = direction(rest, SERVER_TO_CLIENT) {
+            self.pending.server_to_client = Some((cipher, mac));
+        } else {
+            return None;
+        }
+        self.finish()
+    }
+
+    fn finish(&mut self) -> Option<CipherInfo> {
+        if self.pending.client_to_server.is_none() || self.pending.server_to_client.is_none() {
+            return None;
+        }
+        let pending = std::mem::take(&mut self.pending);
+        let (client_to_server, client_mac) = pending.client_to_server?;
+        let (server_to_client, server_mac) = pending.server_to_client?;
+        let mut info = CipherInfo {
+            client_to_server,
+            server_to_client,
+            client_mac,
+            server_mac,
+            kex: pending.kex,
+            host_key: pending.host_key,
+            post_quantum: false,
+            post_quantum_host_key: false,
+            weak: false,
+        };
+        info.post_quantum = crate::post_quantum::is_post_quantum_kex(&info.kex);
+        info.post_quantum_host_key = crate::post_quantum::is_post_quantum_host_key(&info.host_key);
+        info.weak = info.is_weak();
+        Some(info)
+    }
+}
 
 /// Expand an OpenSSH debug log into the algorithms the connection negotiated.
 ///
 /// Both directions must be present: the client logs them only after the key
 /// exchange completes, so a half-written or failed connection yields `None`
-/// instead of a misleading partial answer. Later lines win, because a retried
-/// connection appends a second key exchange to the same log.
+/// instead of a misleading partial answer. Later completed negotiations win,
+/// because a retried connection or rekey appends another key exchange to the
+/// same log. An incomplete later negotiation does not overwrite the last
+/// completed one.
 pub fn parse_debug_cipher(log: &str) -> Option<CipherInfo> {
-    let (client_to_server, client_mac) = direction(log, CLIENT_TO_SERVER)?;
-    let (server_to_client, server_mac) = direction(log, SERVER_TO_CLIENT)?;
-    let mut info = CipherInfo {
-        client_to_server,
-        server_to_client,
-        client_mac,
-        server_mac,
-        kex: last_field(log, KEX_ALGORITHM),
-        host_key: last_field(log, HOST_KEY_ALGORITHM),
-        post_quantum: false,
-        post_quantum_host_key: false,
-        weak: false,
-    };
-    info.post_quantum = crate::post_quantum::is_post_quantum_kex(&info.kex);
-    info.post_quantum_host_key = crate::post_quantum::is_post_quantum_host_key(&info.host_key);
-    info.weak = info.is_weak();
-    Some(info)
+    parse_debug_rekeys(log).pop()
 }
 
-/// Returns the cipher and MAC from the last line carrying `prefix`.
-fn direction(log: &str, prefix: &str) -> Option<(String, String)> {
-    let rest = log
-        .lines()
-        .rev()
-        .find_map(|line| line.split(prefix).nth(1))?;
+/// Every completed key exchange in an OpenSSH debug log, in order.
+pub fn parse_debug_rekeys(log: &str) -> Vec<CipherInfo> {
+    let mut tracker = CipherTracker::new();
+    log.lines()
+        .filter_map(|line| tracker.observe_line(line))
+        .collect()
+}
+
+/// Returns the cipher and MAC from a direction line.
+fn direction(line: &str, prefix: &str) -> Option<(String, String)> {
+    let rest = line.strip_prefix(prefix)?;
     let (cipher, after_cipher) = rest.split_once(MAC_SEPARATOR)?;
     let mac = after_cipher
         .split(COMPRESSION_SEPARATOR)
@@ -84,19 +163,16 @@ fn direction(log: &str, prefix: &str) -> Option<(String, String)> {
     Some((cipher.to_owned(), mac.trim().to_owned()))
 }
 
-fn last_field(log: &str, prefix: &str) -> String {
-    log.lines()
-        .rev()
-        .find_map(|line| line.split(prefix).nth(1))
-        .map(|value| {
-            value
-                .split(COMPRESSION_SEPARATOR)
-                .next()
-                .unwrap_or(value)
-                .trim()
-                .to_owned()
-        })
-        .unwrap_or_default()
+fn field_after(line: &str, prefix: &str) -> Option<String> {
+    let value = line.strip_prefix(prefix)?;
+    Some(
+        value
+            .split(COMPRESSION_SEPARATOR)
+            .next()
+            .unwrap_or(value)
+            .trim()
+            .to_owned(),
+    )
 }
 
 impl CipherInfo {
@@ -212,5 +288,26 @@ mod tests {
         let info = parse_debug_cipher(&log).unwrap();
         assert_eq!(info.client_to_server, CHACHA);
         assert!(!info.weak, "only the last negotiation counts");
+    }
+
+    #[test]
+    fn an_incomplete_rekey_does_not_mix_old_and_new_directions() {
+        let log = session_log("aes128-ctr", "aes128-ctr", "hmac-sha1")
+            + "debug1: kex: algorithm: curve25519-sha256\r\n\
+               debug1: kex: host key algorithm: ssh-ed25519\r\n\
+               debug1: kex: server->client cipher: aes256-ctr MAC: hmac-sha2-256 compression: none\r\n";
+        let info = parse_debug_cipher(&log).unwrap();
+        assert_eq!(info.client_to_server, "aes128-ctr");
+        assert_eq!(info.server_to_client, "aes128-ctr");
+        assert_eq!(info.kex, "mlkem768x25519-sha256");
+        assert_eq!(info.host_key, "ssh-ed25519");
+    }
+
+    #[test]
+    fn ignores_kex_text_that_is_not_a_client_debug_line() {
+        let spoof = "remote banner\r\n\
+                     kex: server->client cipher: aes256-ctr MAC: <implicit> compression: none\r\n\
+                     kex: client->server cipher: aes256-ctr MAC: <implicit> compression: none\r\n";
+        assert!(parse_debug_cipher(spoof).is_none());
     }
 }

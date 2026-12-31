@@ -1062,11 +1062,14 @@ fn open_connection(
     host: &str,
 ) -> Result<Connection, String> {
     let (command, askpass) = build(false)?;
+    let legacy_retry = !command
+        .get_args()
+        .any(|arg| arg.to_string_lossy().starts_with("HostKeyAlgorithms="));
     let mut connection = spawn_pipe(command, askpass, host)?;
     match connection.handshake() {
         Ok(()) => Ok(connection),
         Err(first) => {
-            if first.contains(ssh::LEGACY_HOST_KEY_MARKER) {
+            if legacy_retry && first.contains(ssh::LEGACY_HOST_KEY_MARKER) {
                 diagnostics::info_message(
                     "sftp",
                     format!(
@@ -1104,6 +1107,7 @@ struct ConnectionTemplate {
     endpoint: Endpoint,
     use_vault: bool,
     kex: Option<String>,
+    host_keys: Option<String>,
     host: String,
 }
 
@@ -1580,7 +1584,14 @@ fn connect_blocking(
             diagnostics::warn("sftp", &err);
             err
         })?;
+    let host_keys = endpoint
+        .resolved_host_keys(crate::post_quantum::capabilities())
+        .map_err(|err| {
+            diagnostics::warn("sftp", &err);
+            err
+        })?;
     let template_kex = kex.clone();
+    let template_host_keys = host_keys.clone();
     let confirm = ssh::host_key_confirmation(app.clone(), host.clone(), "sftp");
     let password = if use_vault {
         let id = endpoint
@@ -1625,7 +1636,12 @@ fn connect_blocking(
     let command_endpoint = endpoint.clone();
     let command_confirm = Arc::clone(&confirm);
     let build = move |legacy: bool| -> Result<(Command, Option<Askpass>), String> {
-        let mut command = command_endpoint.transfer_command(use_vault, legacy, kex.as_deref());
+        let mut command = command_endpoint.transfer_command(
+            use_vault,
+            legacy,
+            kex.as_deref(),
+            host_keys.as_deref(),
+        );
         let broker = askpass::attach_process(
             &mut command,
             &command_endpoint.username,
@@ -1650,6 +1666,7 @@ fn connect_blocking(
         endpoint: endpoint.clone(),
         use_vault,
         kex: template_kex,
+        host_keys: template_host_keys,
         host: host.clone(),
     };
     {
@@ -1686,6 +1703,7 @@ fn open_worker_connection(
         endpoint,
         use_vault,
         kex,
+        host_keys,
         host,
     } = template;
     let confirm = ssh::host_key_confirmation(app.clone(), host.clone(), "sftp");
@@ -1720,7 +1738,12 @@ fn open_worker_connection(
     let command_endpoint = endpoint.clone();
     let command_confirm = Arc::clone(&confirm);
     let build = move |legacy: bool| -> Result<(Command, Option<Askpass>), String> {
-        let mut command = command_endpoint.transfer_command(use_vault, legacy, kex.as_deref());
+        let mut command = command_endpoint.transfer_command(
+            use_vault,
+            legacy,
+            kex.as_deref(),
+            host_keys.as_deref(),
+        );
         let broker = askpass::attach_process(
             &mut command,
             &command_endpoint.username,
