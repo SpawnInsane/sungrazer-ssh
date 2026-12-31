@@ -37,7 +37,7 @@ server shares the same terminal tools with external AI agent harnesses. SSH and
 SFTP use the system OpenSSH client. The
 backend is Rust with Tauri 2 and the terminal front end is xterm.js.
 
-<p align="center"><img src="docs/media/hero.png" alt="Sungrazer SSH workspace: the device library on the left, a live SSH session to a lab server on the right, the workspace header with the layout picker, Find, Tools and settings buttons, the Commands and Files rail on the right edge, and the PQ Safe security badge in the status bar" width="900"></p>
+<p align="center"><img src="docs/media/hero.png" alt="Sungrazer SSH workspace: the device library on the left, a live SSH session to a lab server on the right, the workspace header with the layout picker, Active sessions, AI agent, Find, Tools and settings buttons, the Commands and Files rail on the right edge, and the PQ Safe security badge in the status bar" width="900"></p>
 
 ## Contents
 
