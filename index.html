@@ -167,6 +167,17 @@
             </div>
             <p class="agent-dock-notice" id="agent-dock-notice" role="status" hidden></p>
             <div class="agent-dock-messages" id="agent-dock-messages" role="log" aria-label="Agent conversation"></div>
+            <section class="agent-usage-footer" id="agent-usage-footer" aria-label="AI agent usage">
+              <div class="agent-usage-bar">
+                <span class="agent-usage-summary" id="agent-usage-summary">Loading usage…</span>
+                <span class="agent-usage-warning-badge" id="agent-usage-warning-badge" hidden></span>
+                <span class="sr-only" id="agent-usage-warning" role="status" aria-live="polite"></span>
+                <button type="button" class="icon-button agent-usage-icon" id="agent-usage-refresh" title="Refresh usage" aria-label="Refresh usage" data-icon="refresh"></button>
+                <button type="button" class="icon-button agent-usage-icon" id="agent-usage-details-toggle" title="Show usage details" aria-label="Show usage details" aria-expanded="false" aria-controls="agent-usage-details" data-icon="down"></button>
+                <button type="button" class="icon-button agent-usage-icon" id="agent-usage-collapse" title="Collapse usage bar" aria-label="Collapse usage bar" aria-expanded="true" data-icon="collapse"></button>
+              </div>
+              <div class="agent-usage-details" id="agent-usage-details" hidden></div>
+            </section>
             <form class="agent-dock-form" id="agent-dock-form">
               <textarea id="agent-dock-input" rows="3" placeholder="Ask about this session. Ctrl+Enter sends." aria-label="Message the AI agent"></textarea>
               <div class="agent-dock-actions">
@@ -1100,6 +1111,8 @@
               </header>
               <div class="settings-pane-body">
                 <p class="settings-note agent-egress-notice">Messages, the instructions file, and terminal output are sent to the configured endpoint when you use the AI Agent.</p>
+                <label class="settings-check"><input type="checkbox" id="agent-usage-visible" checked> Show the usage bar above the AI Agent composer</label>
+                <p class="settings-note">Hide only changes the dock display; local usage totals continue to be recorded for the active provider.</p>
                 <div class="agent-pending-policy" id="agent-pending-policy" hidden>
                   <p class="agent-pending-policy-title">A synced agent.md policy is waiting for review. The AI Agent will not run until you confirm it.</p>
                   <ul id="agent-pending-policy-changes" class="agent-pending-policy-changes"></ul>

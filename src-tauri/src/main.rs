@@ -10,6 +10,8 @@ mod agent_identity;
 mod agent_policy;
 #[allow(dead_code)]
 mod agent_provider;
+#[allow(dead_code)]
+mod agent_usage;
 mod askpass;
 mod cipher;
 mod cli;
@@ -157,6 +159,7 @@ fn main() {
             agent::agent_set_platform_override,
             agent::agent_confirm_pending_policy,
             agent::agent_discard_pending_policy,
+            agent_usage::agent_usage,
             mcp::mcp_status,
             mcp::mcp_update_config,
             mcp::mcp_copy_config,

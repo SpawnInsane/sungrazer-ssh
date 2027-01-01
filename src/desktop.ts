@@ -916,6 +916,49 @@ export interface AgentStatus {
   pendingPolicyChanges?: string[];
 }
 
+/** Local agent activity totals for one scope. Costs marked estimated are local estimates. */
+export interface AgentUsageTotals {
+  requests: number;
+  tools: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cachedTokens: number | null;
+  costUsd: number | null;
+  estimated: boolean;
+}
+
+/** A provider-reported rate window with remaining capacity and absolute reset time. */
+export interface AgentUsageWindow {
+  label: string;
+  remainingPercent: number;
+  resetMs: number | null;
+}
+
+/**
+ * Active provider usage snapshot. Every provider-reported limit or balance is
+ * nullable: null means the provider did not report it, never zero.
+ */
+export interface AgentUsage {
+  profileId: string;
+  provider: string;
+  model: string;
+  updatedAtMs: number | null;
+  remainingUsd: number | null;
+  limitUsd: number | null;
+  requestsRemaining: number | null;
+  requestsLimit: number | null;
+  tokensRemaining: number | null;
+  tokensLimit: number | null;
+  requestsResetMs: number | null;
+  tokensResetMs: number | null;
+  turn: AgentUsageTotals;
+  conversation: AgentUsageTotals;
+  session: AgentUsageTotals;
+  day: AgentUsageTotals;
+  month: AgentUsageTotals;
+  windows: AgentUsageWindow[];
+}
+
 export interface AgentInstructions {
   path: string;
   exists: boolean;
@@ -929,6 +972,15 @@ export interface AgentTestResult {
 export function agentStatus(): Promise<AgentStatus> {
   if (!isTauri()) throw new Error("Open the desktop app to configure the AI agent.");
   return invoke("agent_status");
+}
+
+/**
+ * Read the active provider's usage snapshot. Pass refresh=true for the manual
+ * Refresh action; otherwise the backend may use its cached provider report.
+ */
+export function agentUsage(sessionId: string | null, refresh: boolean): Promise<AgentUsage | null> {
+  if (!isTauri()) throw new Error("Open the desktop app to view AI agent usage.");
+  return invoke<AgentUsage | null>("agent_usage", { sessionId, refresh });
 }
 
 export function saveAgentProvider(profile: AgentProviderInput, key: string | null): Promise<AgentStatus> {
@@ -1019,7 +1071,15 @@ export function agentDiscardPendingPolicy(): Promise<AgentStatus> {
   return invoke("agent_discard_pending_policy");
 }
 
-export type ApprovalDecision = "runOnce" | "allowForRun" | "deny";
+export type ApprovalDecision =
+  | "once"
+  | "task"
+  | "conversation"
+  | "15min"
+  | "session"
+  | "deny"
+  | "runOnce"
+  | "allowForRun";
 
 export type AgentEvent =
   | { type: "text"; text: string }
@@ -1031,6 +1091,12 @@ export type AgentEvent =
       command: string;
       sessionId: string;
       sessionName: string;
+      source?: "agent" | "mcp";
+      category?: string;
+      rule?: string | null;
+      reason?: string;
+      expiresAtMs?: number;
+      choices?: ApprovalDecision[];
     }
   | { type: "toolEnd"; id: string; status: string; output: string | null }
   | { type: "turnComplete"; cancelled: boolean }
@@ -1130,6 +1196,12 @@ export interface McpPendingApproval {
   session: string;
   sessionName: string;
   command: string;
+  source?: "agent" | "mcp";
+  category?: string;
+  rule?: string | null;
+  reason?: string;
+  expiresAtMs?: number;
+  choices?: ApprovalDecision[];
 }
 
 export type McpConfigKind = "http" | "stdio";

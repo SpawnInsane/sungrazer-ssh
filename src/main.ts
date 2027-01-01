@@ -61,6 +61,11 @@ import { bindSyncSettings } from "./sync-settings";
 import { bindAgentSettings } from "./agent-settings";
 import { bindMcpSettings } from "./mcp-settings";
 import { bindAgentDock } from "./agent-dock";
+import {
+  bindAgentUsageFooter,
+  readAgentUsageVisible,
+  writeAgentUsageVisible,
+} from "./agent-usage-footer";
 import { listen } from "@tauri-apps/api/event";
 import {
   accentContrastWarning, accentPresets, normalizeHexColor, parseAccent, parseThemeSelection,
@@ -3641,6 +3646,8 @@ const syncSettings = bindSyncSettings({
   },
 });
 
+let agentUsageFooter: ReturnType<typeof bindAgentUsageFooter> | null = null;
+
 const agentSettings = bindAgentSettings({
   status: () => desktop.agentStatus(),
   saveProvider: (profile, key) => desktop.saveAgentProvider(profile, key),
@@ -3655,6 +3662,7 @@ const agentSettings = bindAgentSettings({
   openInstructions: () => desktop.openAgentInstructions(),
   confirmPendingPolicy: () => desktop.agentConfirmPendingPolicy(),
   discardPendingPolicy: () => desktop.agentDiscardPendingPolicy(),
+  onStatusChanged: (status) => agentUsageFooter?.providerChanged(status.active),
 });
 
 const mcpSettings = bindMcpSettings({
@@ -3689,6 +3697,32 @@ const agentDock = bindAgentDock({
     sessions
       .filter((session) => !session.removed && session.state === "open" && session.id && session.kind === "ssh")
       .map((session) => ({ id: session.id!, name: session.name, kind: session.kind })),
+  usage: {
+    opened: () => agentUsageFooter?.dockOpened(),
+    closed: () => agentUsageFooter?.dockClosed(),
+    sessionChanged: (sessionId) => agentUsageFooter?.sessionChanged(sessionId),
+    turnStarted: () => agentUsageFooter?.turnStarted(),
+    turnEnded: () => agentUsageFooter?.turnEnded(),
+    statusChanged: (providerId) => agentUsageFooter?.providerChanged(providerId),
+  },
+});
+
+agentUsageFooter = bindAgentUsageFooter({
+  usage: (sessionId, refresh) => desktop.agentUsage(sessionId, refresh),
+  visible: () => readAgentUsageVisible(),
+  activeSessionId: () => {
+    if (active && active.state === "open" && active.id && active.kind === "ssh") {
+      return active.id;
+    }
+    return null;
+  },
+});
+
+const agentUsageVisible = element<HTMLInputElement>("agent-usage-visible");
+agentUsageVisible.checked = readAgentUsageVisible();
+agentUsageVisible.addEventListener("change", () => {
+  writeAgentUsageVisible(agentUsageVisible.checked);
+  agentUsageFooter?.setVisible(agentUsageVisible.checked);
 });
 
 /** Apply settings pulled by sync, then refresh the device list and vault. */

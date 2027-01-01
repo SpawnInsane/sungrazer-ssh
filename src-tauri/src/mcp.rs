@@ -8,8 +8,8 @@
 //! terminal.
 
 use crate::agent::{
-    AgentState, ApprovalDecision, DeviceIdentityView, render_command_reading,
-    render_terminal_reading,
+    AgentState, ApprovalDecision, ApprovalSurface, DeviceIdentityView, MCP_APPROVAL_CHOICES,
+    PendingApprovalEntry, explain_ask, now_ms, render_command_reading, render_terminal_reading,
 };
 use crate::agent_policy::{AgentTool, CommandVerdict, normalize_command};
 use crate::diagnostics;
@@ -25,7 +25,7 @@ use std::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tempfile::NamedTempFile;
@@ -345,6 +345,16 @@ impl McpManager {
         }
     }
 
+    fn drain_pending(&self) -> Vec<McpPendingApproval> {
+        match self.pending.lock() {
+            Ok(mut map) => map.drain().map(|(_, pending)| pending).collect(),
+            Err(_) => {
+                diagnostics::error(LOG_TARGET, "Could not access the MCP approval requests.");
+                Vec::new()
+            }
+        }
+    }
+
     fn pending_approvals(&self) -> Result<Vec<McpPendingApproval>, String> {
         let mut list: Vec<McpPendingApproval> = self
             .pending
@@ -409,6 +419,7 @@ impl McpManager {
                 format!("MCP server listening on 127.0.0.1:{port}"),
             );
             spawn_accept_loop(app.clone(), listener, port, stop);
+            cancel_mcp_pending(app);
             self.status()
         } else {
             write_config(
@@ -428,9 +439,21 @@ impl McpManager {
             if let Some(old) = old {
                 old.stop.store(true, Ordering::SeqCst);
             }
+            cancel_mcp_pending(app);
             self.status()
         }
     }
+}
+
+/// Disabling the MCP server or rotating its bearer token revokes every MCP
+/// grant, cancels pending MCP approvals, and clears their cards in the UI.
+fn cancel_mcp_pending(app: &AppHandle) {
+    let manager = app.state::<McpManager>();
+    let agent = app.state::<AgentState>();
+    for pending in manager.drain_pending() {
+        let _ = app.emit("mcp-approval-resolved", json!({ "id": pending.id }));
+    }
+    agent.revoke_surface(ApprovalSurface::Mcp);
 }
 
 /// Status of the MCP server for the Settings pane. Never includes the token.
@@ -452,6 +475,13 @@ pub(crate) struct McpPendingApproval {
     pub(crate) session: Uuid,
     pub(crate) session_name: String,
     pub(crate) command: String,
+    pub(crate) source: ApprovalSurface,
+    pub(crate) category: String,
+    pub(crate) rule: Option<String>,
+    pub(crate) reason: String,
+    #[serde(rename = "expiresAtMs")]
+    pub(crate) expires_at_ms: u64,
+    pub(crate) choices: Vec<ApprovalDecision>,
 }
 
 /// Start the loopback server when the saved configuration enables it.
@@ -584,6 +614,7 @@ pub(crate) async fn mcp_copy_config(app: AppHandle, kind: String) -> Result<(), 
 #[tauri::command]
 pub(crate) async fn mcp_regenerate_token(app: AppHandle) -> Result<McpStatus, String> {
     regenerate_token()?;
+    cancel_mcp_pending(&app);
     let manager = app.state::<McpManager>();
     manager.status()
 }
@@ -1185,25 +1216,64 @@ impl McpSurface<'_> {
             .parse_run_command(object)
             .map_err(|reason| format!("Invalid run_command arguments: {reason}"))?;
         let normalized = normalize_command(&command);
+        let policy_revision = self.agent.policy_revision();
         match policy.evaluate(&command) {
             CommandVerdict::Refuse(refusal) => return Err(refusal.reason().to_string()),
-            CommandVerdict::Allow => {}
+            CommandVerdict::Allow => {
+                if let Err(message) = self.agent.recheck_dispatch(
+                    Some(self.sessions),
+                    session,
+                    &command,
+                    ApprovalSurface::Mcp,
+                    None,
+                ) {
+                    return Err(message);
+                }
+            }
             CommandVerdict::Ask => {
-                let pre_approved = normalized
-                    .as_deref()
-                    .is_some_and(|norm| self.agent.allowance_matches(session, norm));
+                let explanation = explain_ask(&policy, &command);
+                let pre_approved = normalized.as_deref().is_some_and(|norm| {
+                    self.agent.allowance_matches_context(
+                        session,
+                        norm,
+                        ApprovalSurface::Mcp,
+                        None,
+                        None,
+                    )
+                });
                 if !pre_approved {
-                    match self.request_approval(session, &command).await? {
+                    match self
+                        .request_approval(session, &command, &explanation, &policy_revision)
+                        .await?
+                    {
                         ApprovalDecision::RunOnce => {}
-                        ApprovalDecision::AllowForRun => {
+                        ApprovalDecision::AllowFor15Min => {
                             if let Some(norm) = &normalized {
-                                self.agent.remember_allowance(session, norm);
+                                self.agent.remember_grant(
+                                    session,
+                                    norm,
+                                    ApprovalSurface::Mcp,
+                                    ApprovalDecision::AllowFor15Min,
+                                    None,
+                                    None,
+                                    Some(&policy_revision),
+                                );
                             }
                         }
                         ApprovalDecision::Deny => {
                             return Err("The operator denied this command.".into());
                         }
+                        _ => return Err("The operator denied this command.".into()),
                     }
+                }
+                if let Err(message) = self.agent.recheck_dispatch(
+                    Some(self.sessions),
+                    session,
+                    &command,
+                    ApprovalSurface::Mcp,
+                    Some(&policy_revision),
+                ) {
+                    return Err(message);
                 }
             }
         }
@@ -1222,10 +1292,28 @@ impl McpSurface<'_> {
         &self,
         session: Uuid,
         command: &str,
+        explanation: &crate::agent::ApprovalExplanation,
+        policy_revision: &str,
     ) -> Result<ApprovalDecision, String> {
         let request_id = Uuid::new_v4();
         let (sender, mut receiver) = oneshot::channel();
-        self.agent.insert_approval(request_id, sender)?;
+        let (policy, profile) = self.agent.security_revisions();
+        let expires_at_ms = now_ms() + APPROVAL_TIMEOUT.as_millis() as u64;
+        self.agent.insert_approval_entry(
+            request_id,
+            PendingApprovalEntry {
+                sender: Some(sender),
+                session,
+                surface: ApprovalSurface::Mcp,
+                policy_revision: if policy.is_empty() {
+                    policy_revision.to_owned()
+                } else {
+                    policy
+                },
+                profile_revision: profile,
+                expires_at_ms,
+            },
+        )?;
         // Disarmed only by leaving scope; on every exit path (including a
         // cancelled future) the guard clears the pending descriptor and slot.
         let _cleanup = PendingApprovalGuard {
@@ -1249,15 +1337,29 @@ impl McpSurface<'_> {
             session,
             session_name,
             command: command.to_owned(),
+            source: ApprovalSurface::Mcp,
+            category: explanation.category.clone(),
+            rule: explanation.rule.clone(),
+            reason: explanation.reason.clone(),
+            expires_at_ms,
+            choices: MCP_APPROVAL_CHOICES.to_vec(),
         };
         self.manager.insert_pending(pending.clone());
         if let Some(notifier) = self.notifier {
             notifier.request(&pending);
         }
+        let fingerprint = self.agent.security_fingerprint();
         let deadline = tokio::time::Instant::now() + APPROVAL_TIMEOUT;
+        let mut last_check = Instant::now();
         let decision = loop {
             if tokio::time::Instant::now() >= deadline {
                 break ApprovalDecision::Deny;
+            }
+            if last_check.elapsed() >= Duration::from_millis(500) {
+                last_check = Instant::now();
+                if self.agent.security_fingerprint() != fingerprint {
+                    break ApprovalDecision::Deny;
+                }
             }
             match tokio::time::timeout(APPROVAL_POLL, &mut receiver).await {
                 Ok(Ok(decision)) => break decision,
@@ -2548,7 +2650,7 @@ Test policy body.
     }
 
     #[test]
-    fn approval_allow_for_run_remembers_the_normalized_command() {
+    fn approval_allow_for_15_min_remembers_the_normalized_command() {
         let fixture = Fixture::new();
         fixture.write_instructions(CONFIRM_POLICY);
         let (session, received) = insert_echo_session(&fixture);
@@ -2556,15 +2658,29 @@ Test policy body.
         let (result, _notifier) = call_with_approval(
             &fixture,
             run_arguments(session, "  set   hostname  lab  "),
-            ApprovalDecision::AllowForRun,
+            ApprovalDecision::AllowFor15Min,
         );
         assert!(!is_error(&result), "{}", result_text(&result));
         assert!(!received.lock().unwrap().is_empty());
-        assert!(fixture.agent.allowance_matches(session, "set hostname lab"));
+        assert!(fixture.agent.allowance_matches_context(
+            session,
+            "set hostname lab",
+            ApprovalSurface::Mcp,
+            None,
+            None
+        ));
         assert!(
-            !fixture
-                .agent
-                .allowance_matches(session, "set   hostname  lab")
+            !fixture.agent.allowance_matches(session, "set hostname lab"),
+            "an MCP grant is not reused by the in-app agent"
+        );
+        assert!(
+            !fixture.agent.allowance_matches_context(
+                session,
+                "set   hostname  lab",
+                ApprovalSurface::Mcp,
+                None,
+                None
+            )
         );
         assert!(fixture.manager.pending_approvals().unwrap().is_empty());
     }
@@ -2603,10 +2719,10 @@ Test policy body.
 
         fixture
             .agent
-            .approve_request(request_id, ApprovalDecision::AllowForRun)
+            .approve_request(request_id, ApprovalDecision::AllowForSession)
             .unwrap();
         let decision = tauri::async_runtime::block_on(receiver).unwrap();
-        assert_eq!(decision, ApprovalDecision::AllowForRun);
+        assert_eq!(decision, ApprovalDecision::AllowForSession);
         assert_eq!(
             fixture
                 .agent

@@ -168,7 +168,10 @@ describe("agent settings helpers", () => {
       text: "Line 4: unknown policy key.",
       error: true,
     });
-    expect(formatAgentPolicyStatus(null, null)).toEqual({ text: "", error: false });
+    expect(formatAgentPolicyStatus(null, null)).toEqual({
+      text: "No policy file yet. Create the agent instructions file to enable the AI agent.",
+      error: false,
+    });
   });
 
   it("states whether an API key is stored", () => {

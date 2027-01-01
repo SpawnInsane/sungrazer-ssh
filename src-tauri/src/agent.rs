@@ -11,8 +11,10 @@ use crate::agent_policy::{
     AgentPolicy, AgentTool, CommandVerdict, INSTRUCTIONS_TEMPLATE, normalize_command,
 };
 use crate::agent_provider::{
-    self, AssistantTurn, ChatMessage, ProviderTestOutcome, ToolCall, ToolSpec,
+    self, AssistantTurn, ChatMessage, CompletionFailure, CompletionOutcome, ProviderTestOutcome,
+    ToolCall, ToolSpec,
 };
+use crate::agent_usage::{ProfileUsageMeter, UsageMeter, UsageTracker};
 use crate::ssh::{AgentCommandOutcome, AgentTranscript, transcript_tail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -29,7 +31,7 @@ use std::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::ipc::Channel;
 use tempfile::NamedTempFile;
@@ -408,7 +410,7 @@ impl AgentStore {
             Some(text) => text,
             None => String::new(),
         };
-        Ok(frontmatter_changes(&local, &pending))
+        Ok(policy_review_changes(&local, &pending))
     }
 
     /// Replace `agent.md` with the pending synced policy after validating it.
@@ -442,7 +444,11 @@ impl AgentStore {
         }
         let local = self.read_instructions()?;
         let same_frontmatter = match &local {
-            Some(local) => frontmatter_block(local) == frontmatter_block(text),
+            Some(local) => {
+                let local_block = raw_frontmatter_block(local);
+                let incoming_block = raw_frontmatter_block(text);
+                local_block.is_some() && local_block == incoming_block
+            }
             None => false,
         };
         if same_frontmatter {
@@ -820,54 +826,89 @@ fn frontmatter_block(text: &str) -> Option<&str> {
     None
 }
 
-const MAX_PENDING_CHANGE_LINES: usize = 40;
-
-/// Line-level frontmatter diff as review lines: removed local lines prefixed
-/// `- `, then added pending lines prefixed `+ `, capped at 40 lines.
-fn frontmatter_changes(local: &str, pending: &str) -> Vec<String> {
-    fn stripped_lines(text: &str) -> Vec<&str> {
-        frontmatter_block(text)
-            .map(|block| {
-                block
-                    .lines()
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default()
+/// Raw YAML frontmatter between a leading `---` line and the next `---` line.
+/// Whitespace and formatting inside the block are preserved verbatim so any
+/// change, including formatting, counts as a policy change.
+fn raw_frontmatter_block(text: &str) -> Option<&str> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text.split_inclusive('\n');
+    let first = lines.next()?;
+    if first.trim_end_matches(['\r', '\n']).trim() != "---" {
+        return None;
     }
-
-    let local_lines = stripped_lines(local);
-    let pending_lines = stripped_lines(pending);
-    let pending_block_missing = frontmatter_block(pending).is_none();
-
-    let mut pending_counts: HashMap<&str, usize> = HashMap::new();
-    for &line in &pending_lines {
-        *pending_counts.entry(line).or_default() += 1;
+    let start = first.len();
+    let mut offset = start;
+    for line in lines {
+        if line.trim_end_matches(['\r', '\n']).trim() == "---" {
+            return Some(&text[start..offset]);
+        }
+        offset += line.len();
     }
+    None
+}
+
+/// Line-level differences between a local `agent.md` and a pending synced
+/// policy, covering front matter and prose in file order. Removed local lines
+/// are prefixed `- ` and added pending lines `+ `.
+fn policy_review_changes(local: &str, pending: &str) -> Vec<String> {
+    let old: Vec<&str> = local.split('\n').collect();
+    let new: Vec<&str> = pending.split('\n').collect();
+    let mut prefix = 0usize;
+    while prefix < old.len() && prefix < new.len() && old[prefix] == new[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < old.len() - prefix
+        && suffix < new.len() - prefix
+        && old[old.len() - 1 - suffix] == new[new.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let old_mid = &old[prefix..old.len() - suffix];
+    let new_mid = &new[prefix..new.len() - suffix];
     let mut changes = Vec::new();
-    for &line in &local_lines {
-        match pending_counts.get_mut(line) {
-            Some(count) if *count > 0 => *count -= 1,
-            _ => changes.push(format!("- {line}")),
+    if old_mid.len().saturating_mul(new_mid.len()) > 2_000_000 {
+        for line in old_mid {
+            changes.push(format!("- {line}"));
+        }
+        for line in new_mid {
+            changes.push(format!("+ {line}"));
+        }
+        return changes;
+    }
+    let m = old_mid.len();
+    let n = new_mid.len();
+    let mut table = vec![vec![0u32; n + 1]; m + 1];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            table[i][j] = if old_mid[i] == new_mid[j] {
+                table[i + 1][j + 1] + 1
+            } else {
+                table[i + 1][j].max(table[i][j + 1])
+            };
         }
     }
-
-    let mut local_counts: HashMap<&str, usize> = HashMap::new();
-    for &line in &local_lines {
-        *local_counts.entry(line).or_default() += 1;
-    }
-    for &line in &pending_lines {
-        match local_counts.get_mut(line) {
-            Some(count) if *count > 0 => *count -= 1,
-            _ => changes.push(format!("+ {line}")),
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < m && j < n {
+        if old_mid[i] == new_mid[j] {
+            i += 1;
+            j += 1;
+        } else if table[i + 1][j] >= table[i][j + 1] {
+            changes.push(format!("- {}", old_mid[i]));
+            i += 1;
+        } else {
+            changes.push(format!("+ {}", new_mid[j]));
+            j += 1;
         }
     }
-
-    if pending_block_missing {
-        changes.push("+ (policy block missing or unreadable)".to_string());
+    while i < m {
+        changes.push(format!("- {}", old_mid[i]));
+        i += 1;
     }
-    changes.truncate(MAX_PENDING_CHANGE_LINES);
+    while j < n {
+        changes.push(format!("+ {}", new_mid[j]));
+        j += 1;
+    }
     changes
 }
 
@@ -1239,10 +1280,12 @@ struct AgentConversationState {
 /// without a Tauri runtime.
 pub(crate) struct AgentState {
     store: AgentStore,
+    usage: UsageTracker,
     conversations: Mutex<AgentConversationState>,
-    approvals: Mutex<HashMap<Uuid, oneshot::Sender<ApprovalDecision>>>,
-    allowances: Mutex<HashMap<Uuid, HashSet<String>>>,
+    approvals: Mutex<HashMap<Uuid, PendingApprovalEntry>>,
+    allowances: Mutex<Vec<ApprovalGrant>>,
     policy_fingerprint: Mutex<Option<String>>,
+    profile_fingerprint: Mutex<Option<String>>,
     identity_probes: Mutex<HashMap<Uuid, DeviceIdentity>>,
     identity_overrides: Mutex<HashMap<Uuid, Platform>>,
 }
@@ -1250,11 +1293,13 @@ pub(crate) struct AgentState {
 impl AgentState {
     pub(crate) fn new(directory: PathBuf) -> Self {
         Self {
-            store: AgentStore::new(directory),
+            store: AgentStore::new(directory.clone()),
+            usage: UsageTracker::new(directory),
             conversations: Mutex::new(AgentConversationState::default()),
             approvals: Mutex::new(HashMap::new()),
-            allowances: Mutex::new(HashMap::new()),
+            allowances: Mutex::new(Vec::new()),
             policy_fingerprint: Mutex::new(None),
+            profile_fingerprint: Mutex::new(None),
             identity_probes: Mutex::new(HashMap::new()),
             identity_overrides: Mutex::new(HashMap::new()),
         }
@@ -1264,15 +1309,20 @@ impl AgentState {
         &self.store
     }
 
+    pub(crate) fn usage(&self) -> &UsageTracker {
+        &self.usage
+    }
+
+    /// Resolve a session id or thread id for usage lookups.
+    pub(crate) fn thread_id_for_usage(&self, key: Uuid) -> Option<Uuid> {
+        self.conversations.lock().ok()?.resolve_thread(key)
+    }
+
     /// Notice the policy text used by a turn. A fingerprint that differs from
     /// the previous one clears every "Allow for this run" command allowance;
     /// the first call only records the fingerprint.
     fn note_policy_text(&self, text: &str) {
-        let digest = Sha256::digest(text.as_bytes());
-        let mut fingerprint = String::with_capacity(digest.len() * 2);
-        for byte in digest {
-            fingerprint.push_str(&format!("{byte:02x}"));
-        }
+        let fingerprint = digest_hex("policy:", text.as_bytes());
         let changed = match self.policy_fingerprint.lock() {
             Ok(mut stored) => {
                 let changed = stored
@@ -1286,11 +1336,149 @@ impl AgentState {
                     LOG_TARGET,
                     "Could not access the AI agent policy fingerprint.",
                 );
-                false
+                true
             }
         };
         if changed {
-            self.clear_allowances();
+            self.revoke_all_grants_and_pending();
+        }
+    }
+
+    fn compute_policy_revision(&self) -> String {
+        match self.store.pending_policy() {
+            Ok(Some(pending)) => digest_hex("policy-pending:", pending.as_bytes()),
+            Ok(None) => match self.store.read_instructions() {
+                Ok(Some(text)) => digest_hex("policy:", text.as_bytes()),
+                Ok(None) => "policy:missing".to_string(),
+                Err(_) => "policy:unreadable".to_string(),
+            },
+            Err(_) => "policy:unreadable".to_string(),
+        }
+    }
+
+    fn compute_profile_revision(&self) -> String {
+        match self.store.sync_profiles() {
+            Ok(Some((providers, active))) => {
+                let mut bytes = Vec::new();
+                bytes.extend_from_slice(b"profiles:");
+                if let Ok(encoded) = serde_json::to_vec(&providers) {
+                    bytes.extend_from_slice(&encoded);
+                }
+                bytes.extend_from_slice(active.map(|id| id.to_string()).unwrap_or_default().as_bytes());
+                digest_hex("profile:", &bytes)
+            }
+            Ok(None) => "profile:none".to_string(),
+            Err(_) => "profile:unreadable".to_string(),
+        }
+    }
+
+    /// Refresh the policy and profile revisions, revoking every remembered
+    /// grant and pending approval when either changed outside a local command
+    /// (external file edits, sync, backup restore, or profile changes).
+    fn refresh_security_state(&self) -> SecurityRevisions {
+        let policy_revision = self.compute_policy_revision();
+        let profile_revision = self.compute_profile_revision();
+        let mut revoke = false;
+        match self.policy_fingerprint.lock() {
+            Ok(mut stored) => {
+                if stored
+                    .as_deref()
+                    .is_some_and(|previous| previous != policy_revision)
+                {
+                    revoke = true;
+                }
+                *stored = Some(policy_revision.clone());
+            }
+            Err(_) => revoke = true,
+        }
+        match self.profile_fingerprint.lock() {
+            Ok(mut stored) => {
+                if stored
+                    .as_deref()
+                    .is_some_and(|previous| previous != profile_revision)
+                {
+                    revoke = true;
+                }
+                *stored = Some(profile_revision.clone());
+            }
+            Err(_) => revoke = true,
+        }
+        if revoke {
+            self.revoke_all_grants_and_pending();
+        }
+        SecurityRevisions {
+            policy_revision,
+            profile_revision,
+        }
+    }
+
+    pub(crate) fn policy_revision(&self) -> String {
+        self.refresh_security_state().policy_revision
+    }
+
+    pub(crate) fn security_fingerprint(&self) -> String {
+        let revisions = self.refresh_security_state();
+        format!(
+            "{}|{}",
+            revisions.policy_revision, revisions.profile_revision
+        )
+    }
+
+    pub(crate) fn security_revisions(&self) -> (String, String) {
+        let revisions = self.refresh_security_state();
+        (revisions.policy_revision, revisions.profile_revision)
+    }
+
+    /// Re-evaluate the active policy immediately before a command is sent to
+    /// a session. Pending synced policy changes, closed sessions, a changed
+    /// policy revision since the approval, or a command that is no longer
+    /// allowed all fail closed.
+    pub(crate) fn recheck_dispatch(
+        &self,
+        sessions: Option<&crate::ssh::Sessions>,
+        session: Uuid,
+        command: &str,
+        surface: ApprovalSurface,
+        expected_policy_revision: Option<&str>,
+    ) -> Result<(), String> {
+        if self
+            .store
+            .pending_policy()
+            .map_err(|_| "Could not read the pending agent policy.".to_string())?
+            .is_some()
+        {
+            return Err(
+                "A synced agent.md policy change is waiting for review in Settings → AI Agent."
+                    .into(),
+            );
+        }
+        let revisions = self.refresh_security_state();
+        if let Some(expected) = expected_policy_revision
+            && revisions.policy_revision != expected
+        {
+            return Err(
+                "The agent policy changed after this approval was requested. Run the command again to request approval."
+                    .into(),
+            );
+        }
+        if let Some(sessions) = sessions {
+            sessions.agent_attach_check(session)?;
+        }
+        let policy = match self.store.instructions_policy()? {
+            Some(policy) => policy,
+            None => return Err("Create the agent instructions file in Settings → AI Agent.".into()),
+        };
+        match policy.evaluate(command) {
+            CommandVerdict::Refuse(refusal) => Err(refusal.reason().to_string()),
+            CommandVerdict::Allow => Ok(()),
+            CommandVerdict::Ask => {
+                if expected_policy_revision.is_some() {
+                    Ok(())
+                } else {
+                    let _ = surface;
+                    Err("The agent policy now requires approval for this command. Run the command again to request approval.".into())
+                }
+            }
         }
     }
 
@@ -1400,6 +1588,25 @@ impl AgentState {
         request_id: Uuid,
         sender: oneshot::Sender<ApprovalDecision>,
     ) -> Result<(), String> {
+        let revisions = self.refresh_security_state();
+        self.insert_approval_entry(
+            request_id,
+            PendingApprovalEntry {
+                sender: Some(sender),
+                session: Uuid::nil(),
+                surface: ApprovalSurface::Agent,
+                policy_revision: revisions.policy_revision,
+                profile_revision: revisions.profile_revision,
+                expires_at_ms: now_ms() + APPROVAL_TIMEOUT.as_millis() as u64,
+            },
+        )
+    }
+
+    pub(crate) fn insert_approval_entry(
+        &self,
+        request_id: Uuid,
+        entry: PendingApprovalEntry,
+    ) -> Result<(), String> {
         let mut approvals = self.approvals.lock().map_err(|_| {
             crate::diagnostics::error(
                 LOG_TARGET,
@@ -1410,7 +1617,7 @@ impl AgentState {
         if approvals.contains_key(&request_id) {
             return Err("This approval request is already waiting.".into());
         }
-        approvals.insert(request_id, sender);
+        approvals.insert(request_id, entry);
         Ok(())
     }
 
@@ -1427,21 +1634,95 @@ impl AgentState {
             );
             "Could not access the AI agent approval requests.".to_string()
         })?;
-        let Some(sender) = approvals.remove(&request_id) else {
+        let Some(entry) = approvals.get(&request_id) else {
+            return Err("This approval request is no longer waiting.".into());
+        };
+        if !decision.allowed_on(entry.surface) {
+            return Err("That approval choice is not available for this request.".into());
+        }
+        if now_ms() >= entry.expires_at_ms {
+            approvals.remove(&request_id);
+            return Err("This approval request is no longer waiting.".into());
+        }
+        let Some(entry) = approvals.remove(&request_id) else {
             return Err("This approval request is no longer waiting.".into());
         };
         drop(approvals);
-        let _ = sender.send(decision);
+        if let Some(sender) = entry.sender {
+            let _ = sender.send(decision);
+        }
         Ok(())
     }
 
     pub(crate) fn remember_allowance(&self, session: Uuid, command: &str) {
+        self.remember_grant(
+            session,
+            command,
+            ApprovalSurface::Agent,
+            ApprovalDecision::AllowForSession,
+            None,
+            None,
+            None,
+        );
+    }
+
+    pub(crate) fn remember_grant(
+        &self,
+        session: Uuid,
+        command: &str,
+        surface: ApprovalSurface,
+        decision: ApprovalDecision,
+        conversation: Option<Uuid>,
+        task: Option<Uuid>,
+        expected_policy_revision: Option<&str>,
+    ) {
+        let Some(scope) = decision.grant_scope() else {
+            return;
+        };
+        if !decision.allowed_on(surface) {
+            return;
+        }
+        let revisions = self.refresh_security_state();
+        if let Some(expected) = expected_policy_revision
+            && revisions.policy_revision != expected
+        {
+            return;
+        }
+        let (thread, task_id, expires_at) = match scope {
+            GrantScope::Task => match task {
+                Some(task) => (None, Some(task), None),
+                None => return,
+            },
+            GrantScope::Conversation => match conversation {
+                Some(thread) => (Some(thread), None, None),
+                None => return,
+            },
+            GrantScope::Min15 => (None, None, Some(Instant::now() + APPROVAL_GRANT_TTL)),
+            GrantScope::Session => (None, None, None),
+        };
+        let grant = ApprovalGrant {
+            session,
+            command: command.to_owned(),
+            surface,
+            policy_revision: revisions.policy_revision,
+            profile_revision: revisions.profile_revision,
+            scope,
+            thread,
+            task: task_id,
+            expires_at,
+        };
         match self.allowances.lock() {
             Ok(mut allowances) => {
-                allowances
-                    .entry(session)
-                    .or_default()
-                    .insert(command.to_owned());
+                allowances.retain(|existing| {
+                    existing.expires_at.is_none_or(|until| Instant::now() < until)
+                });
+                allowances.retain(|existing| {
+                    !(existing.session == grant.session
+                        && existing.command == grant.command
+                        && existing.surface == grant.surface
+                        && existing.scope == grant.scope)
+                });
+                allowances.push(grant);
             }
             Err(_) => {
                 crate::diagnostics::error(
@@ -1453,10 +1734,40 @@ impl AgentState {
     }
 
     pub(crate) fn allowance_matches(&self, session: Uuid, command: &str) -> bool {
+        self.allowance_matches_context(session, command, ApprovalSurface::Agent, None, None)
+    }
+
+    pub(crate) fn allowance_matches_context(
+        &self,
+        session: Uuid,
+        command: &str,
+        surface: ApprovalSurface,
+        conversation: Option<Uuid>,
+        task: Option<Uuid>,
+    ) -> bool {
+        let revisions = self.refresh_security_state();
+        let now = Instant::now();
         match self.allowances.lock() {
-            Ok(allowances) => allowances
-                .get(&session)
-                .is_some_and(|commands| commands.contains(command)),
+            Ok(mut allowances) => {
+                allowances.retain(|grant| grant.expires_at.is_none_or(|until| now < until));
+                allowances.iter().any(|grant| {
+                    grant.session == session
+                        && grant.command == command
+                        && grant.surface == surface
+                        && grant.policy_revision == revisions.policy_revision
+                        && grant.profile_revision == revisions.profile_revision
+                        && match grant.scope {
+                            GrantScope::Task => task.is_some() && grant.task == task,
+                            GrantScope::Conversation => {
+                                conversation.is_some() && grant.thread == conversation
+                            }
+                            GrantScope::Min15 => {
+                                grant.expires_at.is_none_or(|until| now < until)
+                            }
+                            GrantScope::Session => true,
+                        }
+                })
+            }
             Err(_) => {
                 crate::diagnostics::error(
                     LOG_TARGET,
@@ -1479,7 +1790,74 @@ impl AgentState {
         }
     }
 
+    fn cancel_pending_where(&self, predicate: impl Fn(&PendingApprovalEntry) -> bool) {
+        let removed: Vec<PendingApprovalEntry> = match self.approvals.lock() {
+            Ok(mut approvals) => {
+                let ids: Vec<Uuid> = approvals
+                    .iter()
+                    .filter(|(_, entry)| predicate(entry))
+                    .map(|(id, _)| *id)
+                    .collect();
+                ids.into_iter()
+                    .filter_map(|id| approvals.remove(&id))
+                    .collect()
+            }
+            Err(_) => {
+                crate::diagnostics::error(
+                    LOG_TARGET,
+                    "Could not access the AI agent approval requests.",
+                );
+                Vec::new()
+            }
+        };
+        drop(removed);
+    }
+
+    fn cancel_all_pending(&self) {
+        self.cancel_pending_where(|_| true);
+    }
+
+    pub(crate) fn cancel_pending_for_session(&self, session: Uuid) {
+        self.cancel_pending_where(|entry| entry.session == session);
+    }
+
+    pub(crate) fn cancel_pending_for_surface(&self, surface: ApprovalSurface) {
+        self.cancel_pending_where(|entry| entry.surface == surface);
+    }
+
+    fn revoke_all_grants_and_pending(&self) {
+        self.clear_allowances();
+        self.cancel_all_pending();
+    }
+
+    pub(crate) fn revoke_session(&self, session: Uuid) {
+        match self.allowances.lock() {
+            Ok(mut allowances) => allowances.retain(|grant| grant.session != session),
+            Err(_) => {
+                crate::diagnostics::error(
+                    LOG_TARGET,
+                    "Could not access the AI agent command allowances.",
+                );
+            }
+        }
+        self.cancel_pending_for_session(session);
+    }
+
+    pub(crate) fn revoke_surface(&self, surface: ApprovalSurface) {
+        match self.allowances.lock() {
+            Ok(mut allowances) => allowances.retain(|grant| grant.surface != surface),
+            Err(_) => {
+                crate::diagnostics::error(
+                    LOG_TARGET,
+                    "Could not access the AI agent command allowances.",
+                );
+            }
+        }
+        self.cancel_pending_for_surface(surface);
+    }
+
     pub(crate) fn status(&self) -> Result<AgentStatus, String> {
+        let _ = self.refresh_security_state();
         let providers = self
             .store
             .providers()?
@@ -1563,23 +1941,25 @@ impl AgentState {
         if let Some(key) = key {
             self.store.set_api_key(saved.id, &key)?;
         }
+        self.revoke_all_grants_and_pending();
         self.status()
     }
 
     pub(crate) fn delete_provider(&self, id: Uuid) -> Result<AgentStatus, String> {
         self.store.delete_provider(id)?;
-        self.clear_allowances();
+        self.revoke_all_grants_and_pending();
         self.status()
     }
 
     pub(crate) fn set_active_provider(&self, id: Uuid) -> Result<AgentStatus, String> {
         self.store.set_active_provider(id)?;
-        self.clear_allowances();
+        self.revoke_all_grants_and_pending();
         self.status()
     }
 
     pub(crate) fn clear_key(&self, id: Uuid) -> Result<AgentStatus, String> {
         self.store.clear_api_key(id)?;
+        self.revoke_all_grants_and_pending();
         self.status()
     }
 
@@ -1601,13 +1981,14 @@ impl AgentState {
 
     pub(crate) fn write_instructions(&self, text: &str) -> Result<AgentStatus, String> {
         self.store.write_instructions(text)?;
-        self.clear_allowances();
+        self.revoke_all_grants_and_pending();
+        self.policy_fingerprint.lock().ok().map(|mut f| *f = None);
         self.status()
     }
 
     pub(crate) fn confirm_pending_policy(&self) -> Result<AgentStatus, String> {
         self.store.confirm_pending_policy()?;
-        self.clear_allowances();
+        self.revoke_all_grants_and_pending();
         self.status()
     }
 
@@ -1618,7 +1999,7 @@ impl AgentState {
 
     pub(crate) fn create_instructions_template(&self) -> Result<AgentStatus, String> {
         self.store.create_instructions_template()?;
-        self.clear_allowances();
+        self.revoke_all_grants_and_pending();
         self.status()
     }
 
@@ -1901,6 +2282,9 @@ impl AgentState {
     /// The UI reported that a session ended or its tab closed. Detach it from
     /// its thread; the thread survives while another session remains attached.
     pub(crate) fn session_ended(&self, session_id: Uuid) -> Result<(), String> {
+        // Revoke grants and cancel pending approvals even when the session was
+        // never attached to a conversation thread.
+        self.revoke_session(session_id);
         let mut state = self
             .conversations
             .lock()
@@ -1918,6 +2302,9 @@ impl AgentState {
                 flag.store(true, Ordering::Relaxed);
             }
             state.threads.remove(&thread_id);
+            if let Err(message) = self.usage.conversation_reset(thread_id) {
+                crate::diagnostics::warn(LOG_TARGET, &message);
+            }
         }
         Ok(())
     }
@@ -1967,6 +2354,9 @@ impl AgentState {
                 if let Some(flag) = state.turns.remove(&thread_id) {
                     flag.store(true, Ordering::Relaxed);
                 }
+                if let Err(message) = self.usage.conversation_reset(thread_id) {
+                    crate::diagnostics::warn(LOG_TARGET, &message);
+                }
                 // Remove any mappings still pointing at the dropped thread.
                 state
                     .session_threads
@@ -1976,11 +2366,19 @@ impl AgentState {
                 );
             }
             let removed: Vec<Uuid> = current_ids(&current, &live);
-            for id in removed {
-                if state.session_threads.get(&id) == Some(&thread_id) {
-                    state.session_threads.remove(&id);
+            for id in &removed {
+                if state.session_threads.get(id) == Some(&thread_id) {
+                    state.session_threads.remove(id);
                 }
             }
+            drop(state);
+            for id in &removed {
+                self.revoke_session(*id);
+            }
+            let mut state = self
+                .conversations
+                .lock()
+                .map_err(|_| "Could not access the AI agent conversation.".to_string())?;
             if let Some(thread) = state.threads.get_mut(&thread_id) {
                 thread.sessions = live.clone();
             }
@@ -1997,12 +2395,20 @@ impl AgentState {
             Some(text) => AgentPolicy::parse(&text).map_err(|error| error.to_string())?,
             None => return Err("Create the agent instructions file in Settings → AI Agent.".into()),
         };
+        let _ = self.refresh_security_state();
         let (cancel, history) = self.begin_turn(thread_id)?;
-        let approver = StateApprover { state: self };
+        if let Err(message) = self.usage.begin_turn(profile.id, thread_id) {
+            crate::diagnostics::warn(LOG_TARGET, &message);
+        }
+        let approver = StateApprover {
+            state: self,
+            sessions: Some(sessions),
+        };
         let identity = StateIdentity {
             state: self,
             sessions,
         };
+        let meter = ProfileUsageMeter::new(&self.usage, &profile, thread_id);
         let result = run_turn(
             &ProviderModel,
             sessions,
@@ -2013,10 +2419,12 @@ impl AgentState {
                 history,
                 message,
                 session: thread_id,
+                task: Uuid::new_v4(),
                 attachments,
                 cancel: cancel.as_ref(),
                 approver: &approver,
                 identity: &identity,
+                meter: Some(&meter),
             },
             sink,
         )
@@ -2064,6 +2472,11 @@ impl AgentState {
             && let Some(thread) = state.threads.get_mut(&thread_id)
         {
             thread.messages.clear();
+        }
+        if let Some(thread_id) = resolved {
+            if let Err(message) = self.usage.conversation_reset(thread_id) {
+                crate::diagnostics::warn(LOG_TARGET, &message);
+            }
         }
         Ok(())
     }
@@ -2397,6 +2810,13 @@ pub(crate) enum AgentEvent {
         #[serde(rename = "sessionName")]
         session_name: String,
         command: String,
+        source: ApprovalSurface,
+        category: String,
+        rule: Option<String>,
+        reason: String,
+        #[serde(rename = "expiresAtMs")]
+        expires_at_ms: u64,
+        choices: Vec<ApprovalDecision>,
     },
     TurnComplete {
         cancelled: bool,
@@ -2406,79 +2826,264 @@ pub(crate) enum AgentEvent {
     },
 }
 
+/// Which surface asked for a command approval. Grants are bound to the
+/// surface, so an MCP client can never reuse an in-app allowance or vice versa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ApprovalSurface {
+    Agent,
+    Mcp,
+}
+
 /// Operator decision for one pending `run_command` approval request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum ApprovalDecision {
+    #[serde(rename = "once", alias = "runOnce")]
     RunOnce,
-    AllowForRun,
+    #[serde(rename = "task", alias = "allowForTask")]
+    AllowForTask,
+    #[serde(rename = "conversation", alias = "allowForConversation")]
+    AllowForConversation,
+    #[serde(
+        rename = "15min",
+        alias = "allowFor15Min",
+        alias = "allow15Min",
+        alias = "min15",
+        alias = "allowFor15Minutes"
+    )]
+    AllowFor15Min,
+    #[serde(
+        rename = "session",
+        alias = "allowForSession",
+        alias = "allowForRun",
+        alias = "allowSession"
+    )]
+    AllowForSession,
+    #[serde(rename = "deny")]
     Deny,
+}
+
+impl ApprovalDecision {
+    /// MCP clients get narrower choices: no task, conversation, or long-lived
+    /// session grant for an external harness.
+    pub(crate) fn allowed_on(self, surface: ApprovalSurface) -> bool {
+        match surface {
+            ApprovalSurface::Agent => true,
+            ApprovalSurface::Mcp => matches!(
+                self,
+                ApprovalDecision::RunOnce | ApprovalDecision::AllowFor15Min | ApprovalDecision::Deny
+            ),
+        }
+    }
+
+    fn grant_scope(self) -> Option<GrantScope> {
+        match self {
+            ApprovalDecision::RunOnce | ApprovalDecision::Deny => None,
+            ApprovalDecision::AllowForTask => Some(GrantScope::Task),
+            ApprovalDecision::AllowForConversation => Some(GrantScope::Conversation),
+            ApprovalDecision::AllowFor15Min => Some(GrantScope::Min15),
+            ApprovalDecision::AllowForSession => Some(GrantScope::Session),
+        }
+    }
+}
+
+const AGENT_APPROVAL_CHOICES: [ApprovalDecision; 6] = [
+    ApprovalDecision::RunOnce,
+    ApprovalDecision::AllowForTask,
+    ApprovalDecision::AllowForConversation,
+    ApprovalDecision::AllowFor15Min,
+    ApprovalDecision::AllowForSession,
+    ApprovalDecision::Deny,
+];
+
+pub(crate) const MCP_APPROVAL_CHOICES: [ApprovalDecision; 3] = [
+    ApprovalDecision::RunOnce,
+    ApprovalDecision::AllowFor15Min,
+    ApprovalDecision::Deny,
+];
+
+const APPROVAL_GRANT_TTL: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GrantScope {
+    Task,
+    Conversation,
+    Min15,
+    Session,
+}
+
+struct ApprovalGrant {
+    session: Uuid,
+    command: String,
+    surface: ApprovalSurface,
+    policy_revision: String,
+    profile_revision: String,
+    scope: GrantScope,
+    thread: Option<Uuid>,
+    task: Option<Uuid>,
+    expires_at: Option<Instant>,
+}
+
+pub(crate) struct PendingApprovalEntry {
+    pub(crate) sender: Option<oneshot::Sender<ApprovalDecision>>,
+    pub(crate) session: Uuid,
+    pub(crate) surface: ApprovalSurface,
+    pub(crate) policy_revision: String,
+    pub(crate) profile_revision: String,
+    pub(crate) expires_at_ms: u64,
+}
+
+struct SecurityRevisions {
+    policy_revision: String,
+    profile_revision: String,
+}
+
+/// Details shown on an approval card and bound into remember-grant decisions.
+pub(crate) struct ApprovalPrompt<'a> {
+    pub(crate) session: Uuid,
+    pub(crate) session_name: &'a str,
+    pub(crate) call_id: &'a str,
+    pub(crate) command: &'a str,
+    pub(crate) surface: ApprovalSurface,
+    pub(crate) conversation: Option<Uuid>,
+    pub(crate) task: Option<Uuid>,
+    pub(crate) policy_revision: &'a str,
+    pub(crate) category: &'a str,
+    pub(crate) rule: Option<&'a str>,
+    pub(crate) reason: &'a str,
+    pub(crate) choices: &'a [ApprovalDecision],
 }
 
 /// Operator decision seam, decoupled from Tauri state for scripted tests.
 pub(crate) trait ApprovalBroker: Send + Sync {
     fn decision<'a>(
         &'a self,
-        session: Uuid,
-        session_name: &'a str,
-        call_id: &'a str,
-        command: &'a str,
+        prompt: ApprovalPrompt<'a>,
         cancel: &'a AtomicBool,
         sink: &'a dyn EventSink,
     ) -> Pin<Box<dyn Future<Output = ApprovalDecision> + Send + 'a>>;
-    fn allowance(&self, session: Uuid, command: &str) -> bool;
-    fn remember(&self, session: Uuid, command: &str);
+    fn allowance(
+        &self,
+        session: Uuid,
+        command: &str,
+        surface: ApprovalSurface,
+        conversation: Option<Uuid>,
+        task: Option<Uuid>,
+    ) -> bool;
+    fn remember(
+        &self,
+        session: Uuid,
+        command: &str,
+        surface: ApprovalSurface,
+        decision: ApprovalDecision,
+        conversation: Option<Uuid>,
+        task: Option<Uuid>,
+        policy_revision: &str,
+    );
+    fn policy_revision(&self) -> String {
+        String::new()
+    }
+    fn recheck_dispatch(
+        &self,
+        _session: Uuid,
+        _command: &str,
+        _surface: ApprovalSurface,
+        _expected_policy_revision: Option<&str>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// How long a pending approval waits for the operator before denying.
-const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
+
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn digest_hex(prefix: &str, bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(prefix.as_bytes());
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(prefix.len() + digest.len() * 2);
+    out.push_str(prefix);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
 
 /// Approval broker backed by the managed state: pending requests wait on a
 /// oneshot channel until `agent_approve` delivers a decision, the turn is
-/// cancelled, or the approval times out.
+/// cancelled, the policy/profile/session changes, or the approval times out.
 struct StateApprover<'a> {
     state: &'a AgentState,
+    sessions: Option<&'a crate::ssh::Sessions>,
 }
 
 impl<'s> ApprovalBroker for StateApprover<'s> {
     fn decision<'a>(
         &'a self,
-        session: Uuid,
-        session_name: &'a str,
-        call_id: &'a str,
-        command: &'a str,
+        prompt: ApprovalPrompt<'a>,
         cancel: &'a AtomicBool,
         sink: &'a dyn EventSink,
     ) -> Pin<Box<dyn Future<Output = ApprovalDecision> + Send + 'a>> {
         Box::pin(async move {
             let request_id = Uuid::new_v4();
             let (sender, mut receiver) = oneshot::channel();
-            match self.state.approvals.lock() {
-                Ok(mut approvals) => {
-                    approvals.insert(request_id, sender);
-                }
-                Err(_) => {
-                    crate::diagnostics::error(
-                        LOG_TARGET,
-                        "Could not access the AI agent approval requests.",
-                    );
-                    return ApprovalDecision::Deny;
-                }
+            let revisions = self.state.refresh_security_state();
+            let expires_at_ms = now_ms() + APPROVAL_TIMEOUT.as_millis() as u64;
+            let entry = PendingApprovalEntry {
+                sender: Some(sender),
+                session: prompt.session,
+                surface: prompt.surface,
+                policy_revision: revisions.policy_revision.clone(),
+                profile_revision: revisions.profile_revision.clone(),
+                expires_at_ms,
+            };
+            if let Err(error) = self.state.insert_approval_entry(request_id, entry) {
+                let _ = error;
+                return ApprovalDecision::Deny;
             }
             sink.emit(AgentEvent::ApprovalRequest {
                 id: request_id,
-                call_id: call_id.to_owned(),
-                session_id: session,
-                session_name: session_name.to_owned(),
-                command: command.to_owned(),
+                call_id: prompt.call_id.to_owned(),
+                session_id: prompt.session,
+                session_name: prompt.session_name.to_owned(),
+                command: prompt.command.to_owned(),
+                source: prompt.surface,
+                category: prompt.category.to_owned(),
+                rule: prompt.rule.map(str::to_owned),
+                reason: prompt.reason.to_owned(),
+                expires_at_ms,
+                choices: prompt.choices.to_vec(),
             });
             let deadline = tokio::time::Instant::now() + APPROVAL_TIMEOUT;
+            let mut last_check = Instant::now();
             let decision = loop {
                 if cancel.load(Ordering::Relaxed) {
                     break ApprovalDecision::Deny;
                 }
                 if tokio::time::Instant::now() >= deadline {
                     break ApprovalDecision::Deny;
+                }
+                if last_check.elapsed() >= Duration::from_millis(500) {
+                    last_check = Instant::now();
+                    let now = self.state.refresh_security_state();
+                    if now.policy_revision != revisions.policy_revision
+                        || now.profile_revision != revisions.profile_revision
+                    {
+                        break ApprovalDecision::Deny;
+                    }
+                    if let Some(sessions) = self.sessions
+                        && sessions.agent_attach_check(prompt.session).is_err()
+                    {
+                        break ApprovalDecision::Deny;
+                    }
                 }
                 match tokio::time::timeout(Duration::from_millis(100), &mut receiver).await {
                     Ok(Ok(decision)) => break decision,
@@ -2497,16 +3102,145 @@ impl<'s> ApprovalBroker for StateApprover<'s> {
                     );
                 }
             }
+            if !decision.allowed_on(prompt.surface) {
+                return ApprovalDecision::Deny;
+            }
+            let now = self.state.refresh_security_state();
+            if now.policy_revision != revisions.policy_revision
+                || now.profile_revision != revisions.profile_revision
+            {
+                return ApprovalDecision::Deny;
+            }
+            if let Some(sessions) = self.sessions
+                && sessions.agent_attach_check(prompt.session).is_err()
+            {
+                return ApprovalDecision::Deny;
+            }
             decision
         })
     }
 
-    fn allowance(&self, session: Uuid, command: &str) -> bool {
-        self.state.allowance_matches(session, command)
+    fn allowance(
+        &self,
+        session: Uuid,
+        command: &str,
+        surface: ApprovalSurface,
+        conversation: Option<Uuid>,
+        task: Option<Uuid>,
+    ) -> bool {
+        self.state
+            .allowance_matches_context(session, command, surface, conversation, task)
     }
 
-    fn remember(&self, session: Uuid, command: &str) {
-        self.state.remember_allowance(session, command);
+    fn remember(
+        &self,
+        session: Uuid,
+        command: &str,
+        surface: ApprovalSurface,
+        decision: ApprovalDecision,
+        conversation: Option<Uuid>,
+        task: Option<Uuid>,
+        policy_revision: &str,
+    ) {
+        self.state.remember_grant(
+            session,
+            command,
+            surface,
+            decision,
+            conversation,
+            task,
+            Some(policy_revision),
+        );
+    }
+
+    fn policy_revision(&self) -> String {
+        self.state.policy_revision()
+    }
+
+    fn recheck_dispatch(
+        &self,
+        session: Uuid,
+        command: &str,
+        surface: ApprovalSurface,
+        expected_policy_revision: Option<&str>,
+    ) -> Result<(), String> {
+        self.state.recheck_dispatch(
+            self.sessions,
+            session,
+            command,
+            surface,
+            expected_policy_revision,
+        )
+    }
+}
+
+/// Why a command is asking for approval, for the approval card.
+pub(crate) struct ApprovalExplanation {
+    pub(crate) category: String,
+    pub(crate) rule: Option<String>,
+    pub(crate) reason: String,
+}
+
+const APPROVAL_GUARD_CHARS: [char; 9] = [';', '&', '|', '$', '`', '>', '<', '(', ')'];
+
+fn approval_glob_match(pattern: &str, text: &str) -> bool {
+    let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
+    let text: Vec<char> = text.to_lowercase().chars().collect();
+    let mut p = 0usize;
+    let mut t = 0usize;
+    let mut star: Option<usize> = None;
+    let mut star_match = 0usize;
+    while t < text.len() {
+        if p < pattern.len() && pattern[p] == '*' {
+            star = Some(p);
+            p += 1;
+            star_match = t;
+        } else if p < pattern.len() && (pattern[p] == '?' || pattern[p] == text[t]) {
+            p += 1;
+            t += 1;
+        } else if let Some(s) = star {
+            p = s + 1;
+            star_match += 1;
+            t = star_match;
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == '*' {
+        p += 1;
+    }
+    p == pattern.len()
+}
+
+fn approval_guard_allows(pattern: &str, command: &str) -> bool {
+    let pattern = pattern.to_lowercase();
+    let command = command.to_lowercase();
+    APPROVAL_GUARD_CHARS
+        .iter()
+        .all(|&guard| !command.contains(guard) || pattern.contains(guard))
+}
+
+/// Explain an `Ask` verdict: the matching ask rule, or why an unmatched
+/// command still asks under confirm autonomy.
+pub(crate) fn explain_ask(policy: &AgentPolicy, command: &str) -> ApprovalExplanation {
+    if let Some(normalised) = normalize_command(command) {
+        for pattern in policy.ask() {
+            if approval_glob_match(pattern, &normalised)
+                && approval_guard_allows(pattern, &normalised)
+            {
+                return ApprovalExplanation {
+                    category: "ask-rule".to_string(),
+                    rule: Some(pattern.clone()),
+                    reason: format!("Matches the ask rule \"{pattern}\"."),
+                };
+            }
+        }
+    }
+    ApprovalExplanation {
+        category: "unmatched".to_string(),
+        rule: None,
+        reason: "No allow or ask rule matched; confirm autonomy asks before running this command."
+            .to_string(),
     }
 }
 
@@ -2530,6 +3264,29 @@ pub(crate) trait AgentModel: Send + Sync {
         &'a self,
         request: CompletionRequest<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<AssistantTurn, String>> + Send + 'a>>;
+
+    /// Complete with usage and rate-limit metadata. Scripted models keep the
+    /// simple `complete` contract and flow through this default wrapper.
+    fn complete_with_metadata<'a>(
+        &'a self,
+        request: CompletionRequest<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<CompletionOutcome, CompletionFailure>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            match self.complete(request).await {
+                Ok(turn) => Ok(CompletionOutcome {
+                    turn,
+                    ..CompletionOutcome::default()
+                }),
+                Err(message) => Err(CompletionFailure {
+                    message,
+                    usage: Default::default(),
+                    rate_limits: Default::default(),
+                    received_at_ms: crate::agent_usage::now_epoch_ms(),
+                }),
+            }
+        })
+    }
 }
 
 pub(crate) trait TerminalSource: Send + Sync {
@@ -2576,6 +3333,22 @@ impl AgentModel for ProviderModel {
         request: CompletionRequest<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<AssistantTurn, String>> + Send + 'a>> {
         Box::pin(agent_provider::complete_with_session(
+            request.profile,
+            request.api_key,
+            Some(request.session),
+            request.system,
+            request.messages,
+            request.tools,
+            request.max_tokens,
+        ))
+    }
+
+    fn complete_with_metadata<'a>(
+        &'a self,
+        request: CompletionRequest<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<CompletionOutcome, CompletionFailure>> + Send + 'a>>
+    {
+        Box::pin(agent_provider::complete_with_session_metadata(
             request.profile,
             request.api_key,
             Some(request.session),
@@ -3136,6 +3909,8 @@ struct ToolContext<'a> {
     cancel: &'a AtomicBool,
     sink: &'a dyn EventSink,
     identity: &'a dyn IdentitySource,
+    thread: Uuid,
+    task: Uuid,
 }
 
 async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
@@ -3217,6 +3992,12 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
             };
             let single = targets.len() == 1;
             let normalised = normalize_command(&command);
+            let explanation = if asks {
+                Some(explain_ask(ctx.policy, &command))
+            } else {
+                None
+            };
+            let policy_revision = ctx.approver.policy_revision();
             enum TargetOutcome {
                 Done(String),
                 Denied,
@@ -3232,26 +4013,56 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
             let mut results: Vec<(&AgentSessionRef, TargetOutcome)> = Vec::new();
             for target in targets {
                 if asks {
-                    let pre_approved = normalised
-                        .as_deref()
-                        .is_some_and(|norm| ctx.approver.allowance(target.id, norm));
+                    let pre_approved = normalised.as_deref().is_some_and(|norm| {
+                        ctx.approver.allowance(
+                            target.id,
+                            norm,
+                            ApprovalSurface::Agent,
+                            Some(ctx.thread),
+                            Some(ctx.task),
+                        )
+                    });
                     if !pre_approved {
-                        match ctx
+                        let explanation = explanation
+                            .as_ref()
+                            .expect("ask explanation is computed for ask verdicts");
+                        let decision = ctx
                             .approver
                             .decision(
-                                target.id,
-                                &target.name,
-                                &call.id,
-                                &command,
+                                ApprovalPrompt {
+                                    session: target.id,
+                                    session_name: &target.name,
+                                    call_id: &call.id,
+                                    command: &command,
+                                    surface: ApprovalSurface::Agent,
+                                    conversation: Some(ctx.thread),
+                                    task: Some(ctx.task),
+                                    policy_revision: &policy_revision,
+                                    category: &explanation.category,
+                                    rule: explanation.rule.as_deref(),
+                                    reason: &explanation.reason,
+                                    choices: &AGENT_APPROVAL_CHOICES,
+                                },
                                 ctx.cancel,
                                 ctx.sink,
                             )
-                            .await
-                        {
+                            .await;
+                        match decision {
                             ApprovalDecision::RunOnce => {}
-                            ApprovalDecision::AllowForRun => {
+                            ApprovalDecision::AllowForTask
+                            | ApprovalDecision::AllowForConversation
+                            | ApprovalDecision::AllowFor15Min
+                            | ApprovalDecision::AllowForSession => {
                                 if let Some(norm) = &normalised {
-                                    ctx.approver.remember(target.id, norm);
+                                    ctx.approver.remember(
+                                        target.id,
+                                        norm,
+                                        ApprovalSurface::Agent,
+                                        decision,
+                                        Some(ctx.thread),
+                                        Some(ctx.task),
+                                        &policy_revision,
+                                    );
                                 }
                             }
                             ApprovalDecision::Deny => {
@@ -3266,6 +4077,23 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                             return denied_outcome(target);
                         }
                     }
+                    if let Err(message) = ctx.approver.recheck_dispatch(
+                        target.id,
+                        &command,
+                        ApprovalSurface::Agent,
+                        Some(&policy_revision),
+                    ) {
+                        results.push((target, TargetOutcome::Failed(message)));
+                        continue;
+                    }
+                } else if let Err(message) = ctx.approver.recheck_dispatch(
+                    target.id,
+                    &command,
+                    ApprovalSurface::Agent,
+                    None,
+                ) {
+                    results.push((target, TargetOutcome::Failed(message)));
+                    continue;
                 }
                 match ctx
                     .terminal
@@ -3382,10 +4210,14 @@ struct TurnInput<'a> {
     message: String,
     /// Thread id used as the provider session identity.
     session: Uuid,
+    /// Identity of this operator turn for task-scoped approvals.
+    task: Uuid,
     attachments: Vec<AgentSessionRef>,
     cancel: &'a AtomicBool,
     approver: &'a dyn ApprovalBroker,
     identity: &'a dyn IdentitySource,
+    /// Optional metering hook for the conversation's provider usage.
+    meter: Option<&'a dyn UsageMeter>,
 }
 
 struct TurnResult {
@@ -3430,13 +4262,34 @@ async fn run_turn(
             tools: &tools,
             max_tokens: MAX_REPLY_TOKENS,
         };
-        let reply = model.complete(request).await;
+        let reply = model.complete_with_metadata(request).await;
+        match &reply {
+            Ok(outcome) => {
+                if let Some(meter) = input.meter {
+                    meter.record_completion(
+                        &outcome.usage,
+                        &outcome.rate_limits,
+                        outcome.received_at_ms,
+                    );
+                }
+            }
+            Err(failure) => {
+                if let Some(meter) = input.meter {
+                    meter.record_completion(
+                        &failure.usage,
+                        &failure.rate_limits,
+                        failure.received_at_ms,
+                    );
+                }
+            }
+        }
         if input.cancel.load(Ordering::Relaxed) {
             return cancelled(sink, messages);
         }
         let turn = match reply {
-            Ok(turn) => turn,
-            Err(message) => {
+            Ok(outcome) => outcome.turn,
+            Err(failure) => {
+                let message = failure.message;
                 crate::diagnostics::warn(LOG_TARGET, "Agent model call failed");
                 sink.emit(AgentEvent::Error { message });
                 sink.emit(AgentEvent::TurnComplete { cancelled: false });
@@ -3469,6 +4322,9 @@ async fn run_turn(
                 tool: call.name.clone(),
                 summary: describe_tool_call(call),
             });
+            if let Some(meter) = input.meter {
+                meter.record_tool(crate::agent_usage::now_epoch_ms());
+            }
             let outcome = {
                 let ctx = ToolContext {
                     policy: input.policy,
@@ -3478,6 +4334,8 @@ async fn run_turn(
                     cancel: input.cancel,
                     sink,
                     identity: input.identity,
+                    thread: input.session,
+                    task: input.task,
                 };
                 execute_tool(call, &ctx).await
             };
@@ -4305,48 +5163,64 @@ mod tests {
     }
 
     #[test]
-    fn frontmatter_changes_reports_added_removed_and_replaced_lines() {
+    fn policy_review_changes_reports_full_ordered_changes_including_prose() {
         let header = "version: 1\nautonomy: confirm\n";
         let with_extra = format!("---\n{header}tools: [read_terminal]\n---\n");
-        let local = format!("---\n{header}---\n");
+        let local = format!("---\n{header}---\n\ntext\n");
+        let with_extra = format!("{with_extra}\ntext\n");
         assert_eq!(
-            frontmatter_changes(&local, &with_extra),
+            policy_review_changes(&local, &with_extra),
             vec!["+ tools: [read_terminal]"]
         );
         assert_eq!(
-            frontmatter_changes(&with_extra, &local),
+            policy_review_changes(&with_extra, &local),
             vec!["- tools: [read_terminal]"]
         );
 
-        let replaced = format!("---\nautonomy: auto\nversion: 1\n---\n");
+        let replaced = "---\nautonomy: auto\nversion: 1\n---\nNew prose.\n";
+        let changes = policy_review_changes(&local, replaced);
         assert_eq!(
-            frontmatter_changes(&local, &replaced),
-            vec!["- autonomy: confirm", "+ autonomy: auto"]
-        );
-
-        // Identical frontmatter has no changes.
-        assert!(frontmatter_changes(&local, &local).is_empty());
-
-        // Pending without a policy block is flagged.
-        assert_eq!(
-            frontmatter_changes(&local, "just prose\n"),
+            changes,
             vec![
-                "- version: 1",
+                "+ autonomy: auto",
                 "- autonomy: confirm",
-                "+ (policy block missing or unreadable)"
+                "- ",
+                "- text",
+                "+ New prose."
             ]
         );
 
-        // Blank lines and surrounding whitespace are ignored.
-        let spaced = "---\n\n  version: 1  \n\nautonomy: confirm\n---\n";
-        assert!(frontmatter_changes(&local, spaced).is_empty());
+        // Identical policies have no changes.
+        assert!(policy_review_changes(&local, &local).is_empty());
 
-        // Long diffs are capped at 40 lines.
+        // A pending file without a policy block is a full ordered review,
+        // including the prose that replaces the block.
+        let missing = policy_review_changes(&local, "just prose\n");
+        assert_eq!(
+            missing,
+            vec![
+                "- ---",
+                "- version: 1",
+                "- autonomy: confirm",
+                "- ---",
+                "- ",
+                "- text",
+                "+ just prose"
+            ]
+        );
+
+        // Whitespace and formatting differences are changes, not ignored.
+        let spaced = "---\n\n  version: 1  \n\nautonomy: confirm\n---\n\ntext\n";
+        let spaced_changes = policy_review_changes(&local, spaced);
+        assert!(spaced_changes.contains(&"- version: 1".to_string()));
+        assert!(spaced_changes.contains(&"+   version: 1  ".to_string()));
+
+        // The review is not capped.
         let many_local: String = (0..30).map(|i| format!("local-{i}\n")).collect();
         let many_pending: String = (0..30).map(|i| format!("pending-{i}\n")).collect();
         let local = format!("---\n{many_local}---\n");
         let pending = format!("---\n{many_pending}---\n");
-        assert_eq!(frontmatter_changes(&local, &pending).len(), 40);
+        assert_eq!(policy_review_changes(&local, &pending).len(), 60);
     }
 
     #[test]
@@ -4437,7 +5311,13 @@ mod tests {
         );
         assert_eq!(
             store.pending_policy_changes().unwrap(),
-            vec!["+ version: 1", "+ autonomy: auto"]
+            vec![
+                "+ ---",
+                "+ version: 1",
+                "+ autonomy: auto",
+                "+ ---",
+                "+ Body one."
+            ]
         );
     }
 
@@ -4589,7 +5469,13 @@ mod tests {
         write_file(&store.pending_policy_path(), SIMPLE_POLICY);
         assert_eq!(
             store.pending_policy_changes().unwrap(),
-            vec!["+ version: 1", "+ autonomy: confirm"],
+            vec![
+                "+ ---",
+                "+ version: 1",
+                "+ autonomy: confirm",
+                "+ ---",
+                "+ Body one."
+            ],
             "a missing local file treats every pending line as added"
         );
 
@@ -4606,7 +5492,7 @@ mod tests {
                 "- autonomy: confirm",
                 "+ autonomy: auto",
                 "+ commands:",
-                "+ allow: []"
+                "+   allow: []"
             ]
         );
     }
@@ -5481,9 +6367,9 @@ mod state_tests {
 
         let request_id = Uuid::new_v4();
         let (sender, receiver) = oneshot::channel();
-        state.approvals.lock().unwrap().insert(request_id, sender);
+        state.insert_approval(request_id, sender).unwrap();
         state
-            .approve_request(request_id, ApprovalDecision::AllowForRun)
+            .approve_request(request_id, ApprovalDecision::AllowForSession)
             .unwrap();
         assert_eq!(
             state
@@ -5492,14 +6378,14 @@ mod state_tests {
             "This approval request is no longer waiting."
         );
         let decision = tauri::async_runtime::block_on(receiver).unwrap();
-        assert_eq!(decision, ApprovalDecision::AllowForRun);
+        assert_eq!(decision, ApprovalDecision::AllowForSession);
 
         // A waiter whose receiver was dropped is still cleared, and the send
         // failure is ignored.
         let (sender, receiver) = oneshot::channel();
         drop(receiver);
         let request_id = Uuid::new_v4();
-        state.approvals.lock().unwrap().insert(request_id, sender);
+        state.insert_approval(request_id, sender).unwrap();
         assert!(
             state
                 .approve_request(request_id, ApprovalDecision::Deny)
@@ -5741,7 +6627,12 @@ mod state_tests {
         assert_eq!(status.pending_policy.as_deref(), Some(POLICY_B));
         assert_eq!(
             status.pending_policy_changes,
-            vec!["- autonomy: confirm", "+ autonomy: auto"]
+            vec![
+                "- autonomy: confirm",
+                "+ autonomy: auto",
+                "- Body one.",
+                "+ Body two."
+            ]
         );
         assert_eq!(
             state.read_instructions().unwrap().text,
@@ -5823,27 +6714,19 @@ mod state_tests {
         let _keyring = crate::keyring_test_lock();
         let (_directory, state) = state();
         let session = Uuid::new_v4();
+        state.write_instructions(POLICY_A).unwrap();
         state.remember_allowance(session, "set hostname x");
 
-        state.note_policy_text("policy one");
-        assert!(
-            state.allowance_matches(session, "set hostname x"),
-            "the first observation only records the fingerprint"
-        );
-        state.note_policy_text("policy one");
+        state.note_policy_text(POLICY_A);
         assert!(
             state.allowance_matches(session, "set hostname x"),
             "unchanged policy text keeps allowances"
         );
-        state.note_policy_text("policy two");
+        state.note_policy_text(POLICY_B);
         assert!(
             !state.allowance_matches(session, "set hostname x"),
             "changed policy text clears allowances"
         );
-
-        state.remember_allowance(session, "set hostname x");
-        state.note_policy_text("policy two");
-        assert!(state.allowance_matches(session, "set hostname x"));
     }
 
     fn live_session(sessions: &crate::ssh::Sessions, id: Uuid) {
@@ -6227,6 +7110,343 @@ mod state_tests {
         assert_eq!(view.thread_id, session);
         assert_eq!(view.sessions, vec![reference(session, "test")]);
     }
+
+    #[test]
+    fn remembered_grants_bind_command_surface_target_scope_and_revision() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        state.write_instructions(POLICY_A).unwrap();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let thread = Uuid::new_v4();
+        let task = Uuid::new_v4();
+
+        state.remember_grant(
+            first,
+            "set hostname x",
+            ApprovalSurface::Agent,
+            ApprovalDecision::AllowForTask,
+            Some(thread),
+            Some(task),
+            None,
+        );
+        assert!(state.allowance_matches_context(
+            first,
+            "set hostname x",
+            ApprovalSurface::Agent,
+            Some(thread),
+            Some(task)
+        ));
+        assert!(
+            !state.allowance_matches_context(
+                first,
+                "set hostname x",
+                ApprovalSurface::Agent,
+                Some(thread),
+                Some(Uuid::new_v4())
+            ),
+            "a task grant ends with the task"
+        );
+        assert!(
+            !state.allowance_matches_context(
+                first,
+                "set hostname y",
+                ApprovalSurface::Agent,
+                Some(thread),
+                Some(task)
+            ),
+            "a grant is bound to the exact command"
+        );
+        assert!(
+            !state.allowance_matches_context(
+                second,
+                "set hostname x",
+                ApprovalSurface::Agent,
+                Some(thread),
+                Some(task)
+            ),
+            "a grant is bound to the target session"
+        );
+        assert!(
+            !state.allowance_matches_context(
+                first,
+                "set hostname x",
+                ApprovalSurface::Mcp,
+                Some(thread),
+                Some(task)
+            ),
+            "a grant is bound to its surface"
+        );
+
+        state.remember_grant(
+            first,
+            "set hostname x",
+            ApprovalSurface::Agent,
+            ApprovalDecision::AllowForConversation,
+            Some(thread),
+            None,
+            None,
+        );
+        assert!(state.allowance_matches_context(
+            first,
+            "set hostname x",
+            ApprovalSurface::Agent,
+            Some(thread),
+            None
+        ));
+        assert!(
+            !state.allowance_matches_context(
+                first,
+                "set hostname x",
+                ApprovalSurface::Agent,
+                Some(Uuid::new_v4()),
+                None
+            ),
+            "a conversation grant ends with the conversation"
+        );
+
+        // The policy revision is bound into each grant.
+        fs::write(state.store().instructions_path(), POLICY_B).unwrap();
+        assert!(
+            !state.allowance_matches_context(
+                first,
+                "set hostname x",
+                ApprovalSurface::Agent,
+                Some(thread),
+                None
+            ),
+            "a policy change revokes the grant"
+        );
+    }
+
+    #[test]
+    fn grants_expire_after_fifteen_minutes_and_revoke_on_session_or_profile_change() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        state.write_instructions(POLICY_A).unwrap();
+        let session = Uuid::new_v4();
+        state.remember_grant(
+            session,
+            "set hostname x",
+            ApprovalSurface::Agent,
+            ApprovalDecision::AllowFor15Min,
+            None,
+            None,
+            None,
+        );
+        assert!(state.allowance_matches_context(
+            session,
+            "set hostname x",
+            ApprovalSurface::Agent,
+            None,
+            None
+        ));
+        state.allowances.lock().unwrap()[0].expires_at =
+            Some(Instant::now() - Duration::from_secs(1));
+        assert!(
+            !state.allowance_matches_context(
+                session,
+                "set hostname x",
+                ApprovalSurface::Agent,
+                None,
+                None
+            ),
+            "an expired 15 minute grant is not reused"
+        );
+
+        state.remember_allowance(session, "set hostname x");
+        assert!(state.allowance_matches(session, "set hostname x"));
+        state.session_ended(session).unwrap();
+        assert!(
+            !state.allowance_matches(session, "set hostname x"),
+            "closing the session revokes its grants"
+        );
+
+        state.remember_allowance(session, "set hostname x");
+        assert!(state.allowance_matches(session, "set hostname x"));
+        let second = ProviderProfile {
+            id: Uuid::new_v4(),
+            label: "Second".into(),
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: "https://gateway.example/v1".into(),
+            model: "model-a".into(),
+            session_header: None,
+        };
+        state.store().save_provider(second).unwrap();
+        assert!(
+            !state.allowance_matches(session, "set hostname x"),
+            "an external profile edit revokes grants"
+        );
+
+        state.remember_allowance(session, "set hostname x");
+        state.save_provider(input(None, "Third"), None).unwrap();
+        assert!(
+            !state.allowance_matches(session, "set hostname x"),
+            "saving a profile revokes grants"
+        );
+    }
+
+    #[test]
+    fn closing_a_session_or_revoking_a_surface_cancels_pending_approvals() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        state.write_instructions(POLICY_A).unwrap();
+        let (policy_revision, profile_revision) = state.security_revisions();
+        let session = Uuid::new_v4();
+        let request_id = Uuid::new_v4();
+        let (sender, receiver) = oneshot::channel();
+        state
+            .insert_approval_entry(
+                request_id,
+                PendingApprovalEntry {
+                    sender: Some(sender),
+                    session,
+                    surface: ApprovalSurface::Mcp,
+                    policy_revision: policy_revision.clone(),
+                    profile_revision: profile_revision.clone(),
+                    expires_at_ms: now_ms() + 120_000,
+                },
+            )
+            .unwrap();
+        assert!(state.approvals.lock().unwrap().contains_key(&request_id));
+        state.session_ended(session).unwrap();
+        assert!(!state.approvals.lock().unwrap().contains_key(&request_id));
+        assert!(
+            tauri::async_runtime::block_on(receiver).is_err(),
+            "a cancelled approval resolves to deny"
+        );
+
+        let request_id = Uuid::new_v4();
+        let (sender, receiver) = oneshot::channel();
+        state
+            .insert_approval_entry(
+                request_id,
+                PendingApprovalEntry {
+                    sender: Some(sender),
+                    session,
+                    surface: ApprovalSurface::Mcp,
+                    policy_revision: policy_revision.clone(),
+                    profile_revision,
+                    expires_at_ms: now_ms() + 120_000,
+                },
+            )
+            .unwrap();
+        state.revoke_surface(ApprovalSurface::Mcp);
+        assert!(tauri::async_runtime::block_on(receiver).is_err());
+    }
+
+    #[test]
+    fn mcp_approvals_reject_narrowed_out_choices() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        state.write_instructions(POLICY_A).unwrap();
+        let (policy_revision, profile_revision) = state.security_revisions();
+        assert!(
+            !ApprovalDecision::AllowForTask.allowed_on(ApprovalSurface::Mcp)
+        );
+        assert!(
+            !ApprovalDecision::AllowForConversation.allowed_on(ApprovalSurface::Mcp)
+        );
+        assert!(!ApprovalDecision::AllowForSession.allowed_on(ApprovalSurface::Mcp));
+        assert!(ApprovalDecision::RunOnce.allowed_on(ApprovalSurface::Mcp));
+        assert!(ApprovalDecision::AllowFor15Min.allowed_on(ApprovalSurface::Mcp));
+        assert!(ApprovalDecision::Deny.allowed_on(ApprovalSurface::Mcp));
+
+        let request_id = Uuid::new_v4();
+        let (sender, receiver) = oneshot::channel();
+        state
+            .insert_approval_entry(
+                request_id,
+                PendingApprovalEntry {
+                    sender: Some(sender),
+                    session: Uuid::new_v4(),
+                    surface: ApprovalSurface::Mcp,
+                    policy_revision,
+                    profile_revision,
+                    expires_at_ms: now_ms() + 120_000,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            state
+                .approve_request(request_id, ApprovalDecision::AllowForSession)
+                .unwrap_err(),
+            "That approval choice is not available for this request."
+        );
+        state
+            .approve_request(request_id, ApprovalDecision::AllowFor15Min)
+            .unwrap();
+        assert_eq!(
+            tauri::async_runtime::block_on(receiver).unwrap(),
+            ApprovalDecision::AllowFor15Min
+        );
+    }
+
+    #[test]
+    fn recheck_dispatch_refuses_pending_and_changed_policy() {
+        let _keyring = crate::keyring_test_lock();
+        let (_directory, state) = state();
+        state
+            .write_instructions(
+                "---\nversion: 1\nautonomy: confirm\ncommands:\n  deny: [\"reboot *\"]\n  ask: [\"set *\"]\n---\nBody.\n",
+            )
+            .unwrap();
+        let session = Uuid::new_v4();
+        let revision = state.policy_revision();
+        assert!(
+            state
+                .recheck_dispatch(None, session, "set hostname x", ApprovalSurface::Agent, Some(&revision))
+                .is_ok()
+        );
+        assert!(
+            state
+                .recheck_dispatch(None, session, "reboot now", ApprovalSurface::Agent, Some(&revision))
+                .is_err()
+        );
+        fs::write(state.store().instructions_path(), POLICY_B).unwrap();
+        assert!(
+            state
+                .recheck_dispatch(None, session, "set hostname x", ApprovalSurface::Agent, Some(&revision))
+                .is_err(),
+            "the policy revision changed after approval"
+        );
+        let current = state.policy_revision();
+        state
+            .store()
+            .apply_synced_instructions(Some(
+                "---\nversion: 1\nautonomy: confirm\ncommands:\n  ask: [\"set *\"]\n---\nBody.\n",
+            ))
+            .unwrap();
+        assert!(
+            state
+                .recheck_dispatch(None, session, "set hostname x", ApprovalSurface::Agent, Some(&current))
+                .is_err(),
+            "a pending synced policy blocks dispatch"
+        );
+    }
+
+    #[test]
+    fn raw_frontmatter_formatting_changes_park_for_review_with_full_diff() {
+        let _keyring = crate::keyring_test_lock();
+        let directory = tempfile::tempdir().unwrap();
+        let store = AgentStore::new(directory.path().to_owned());
+        store
+            .write_instructions("---\nversion: 1\nautonomy: confirm\n---\nBody.\n")
+            .unwrap();
+        store
+            .apply_synced_instructions(Some(
+                "---\nversion: 1\nautonomy: confirm \n---\nBody.\n",
+            ))
+            .unwrap();
+        assert!(
+            store.pending_policy().unwrap().is_some(),
+            "formatting differences in the frontmatter count as a policy change"
+        );
+        assert_eq!(
+            store.pending_policy_changes().unwrap(),
+            vec!["- autonomy: confirm", "+ autonomy: confirm "]
+        );
+    }
 }
 
 #[cfg(test)]
@@ -6457,18 +7677,15 @@ mod loop_tests {
     impl ApprovalBroker for FakeApprover {
         fn decision<'a>(
             &'a self,
-            session: Uuid,
-            session_name: &'a str,
-            call_id: &'a str,
-            command: &'a str,
+            prompt: ApprovalPrompt<'a>,
             cancel: &'a AtomicBool,
             sink: &'a dyn EventSink,
         ) -> Pin<Box<dyn Future<Output = ApprovalDecision> + Send + 'a>> {
             self.calls.lock().unwrap().push(DecisionCall {
-                session,
-                session_name: session_name.to_owned(),
-                call_id: call_id.to_owned(),
-                command: command.to_owned(),
+                session: prompt.session,
+                session_name: prompt.session_name.to_owned(),
+                call_id: prompt.call_id.to_owned(),
+                command: prompt.command.to_owned(),
             });
             Box::pin(async move {
                 let _ = sink;
@@ -6483,18 +7700,38 @@ mod loop_tests {
             })
         }
 
-        fn allowance(&self, session: Uuid, command: &str) -> bool {
+        fn allowance(
+            &self,
+            session: Uuid,
+            command: &str,
+            _surface: ApprovalSurface,
+            _conversation: Option<Uuid>,
+            _task: Option<Uuid>,
+        ) -> bool {
             self.allowances
                 .lock()
                 .unwrap()
                 .contains(&(session, command.to_owned()))
         }
 
-        fn remember(&self, session: Uuid, command: &str) {
+        fn remember(
+            &self,
+            session: Uuid,
+            command: &str,
+            _surface: ApprovalSurface,
+            _decision: ApprovalDecision,
+            _conversation: Option<Uuid>,
+            _task: Option<Uuid>,
+            _policy_revision: &str,
+        ) {
             self.allowances
                 .lock()
                 .unwrap()
                 .insert((session, command.to_owned()));
+        }
+
+        fn policy_revision(&self) -> String {
+            "test-revision".into()
         }
     }
 
@@ -6606,10 +7843,12 @@ mod loop_tests {
                 history,
                 message: message.to_owned(),
                 session: terminal.session,
+                task: Uuid::new_v4(),
                 attachments: single_attachment(terminal),
                 cancel,
                 approver,
                 identity,
+                meter: None,
             },
             &sink,
         ));
@@ -7263,6 +8502,8 @@ mod loop_tests {
             cancel,
             sink: &sink,
             identity: &identity,
+            thread: terminal.session,
+            task: Uuid::new_v4(),
         };
         tauri::async_runtime::block_on(execute_tool(call, &ctx))
     }
@@ -7469,6 +8710,98 @@ mod loop_tests {
         assert!(!requests[1].system.is_empty());
         assert_eq!(requests[1].messages, result.messages[..3].to_vec());
         assert_eq!(requests[1].tools, vec!["read_terminal".to_string()]);
+    }
+
+    #[test]
+    fn run_turn_meters_completions_and_tools_including_error_paths() {
+        use crate::agent_provider::{CompletionUsage, RateLimits};
+
+        #[derive(Default)]
+        struct RecordingMeter {
+            calls: Mutex<Vec<(CompletionUsage, RateLimits, i64)>>,
+            tools: Mutex<u64>,
+        }
+        impl UsageMeter for RecordingMeter {
+            fn record_completion(
+                &self,
+                usage: &CompletionUsage,
+                rate_limits: &RateLimits,
+                received_at_ms: i64,
+            ) {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push((usage.clone(), rate_limits.clone(), received_at_ms));
+            }
+            fn record_tool(&self, _now_ms: i64) {
+                *self.tools.lock().unwrap() += 1;
+            }
+        }
+
+        let profile = make_profile();
+        let policy = make_policy("read_terminal", "confirm", "Inspect.");
+        let terminal = FakeTerminal::new(b"line\r\n", false);
+        let cancel = AtomicBool::new(false);
+        let tool_turn = AssistantTurn {
+            text: String::new(),
+            tool_calls: vec![tool_call("call_1", "read_terminal", "{}")],
+        };
+        let final_turn = AssistantTurn {
+            text: "Done.".into(),
+            tool_calls: Vec::new(),
+        };
+        let model = ScriptedModel::new(vec![Ok(tool_turn), Ok(final_turn)]);
+        let approver = FakeApprover::new(Vec::new());
+        let identity = FakeIdentity::unknown();
+        let meter = RecordingMeter::default();
+        let sink = CollectSink::new();
+        tauri::async_runtime::block_on(run_turn(
+            &model,
+            &terminal,
+            TurnInput {
+                profile: &profile,
+                api_key: Some("test-key"),
+                policy: &policy,
+                history: Vec::new(),
+                message: "hi".into(),
+                session: terminal.session,
+                attachments: single_attachment(&terminal),
+                cancel: &cancel,
+                approver: &approver,
+                identity: &identity,
+                task: Uuid::new_v4(),
+                meter: Some(&meter),
+            },
+            &sink,
+        ));
+        assert_eq!(meter.calls.lock().unwrap().len(), 2);
+        assert_eq!(*meter.tools.lock().unwrap(), 1);
+
+        // A model error still records one provider request.
+        let failing = ScriptedModel::new(vec![Err("The provider endpoint timed out.".into())]);
+        let meter = RecordingMeter::default();
+        let sink = CollectSink::new();
+        tauri::async_runtime::block_on(run_turn(
+            &failing,
+            &terminal,
+            TurnInput {
+                profile: &profile,
+                api_key: Some("test-key"),
+                policy: &policy,
+                history: Vec::new(),
+                message: "hi".into(),
+                session: terminal.session,
+                attachments: single_attachment(&terminal),
+                cancel: &cancel,
+                approver: &approver,
+                identity: &identity,
+                task: Uuid::new_v4(),
+                meter: Some(&meter),
+            },
+            &sink,
+        ));
+        assert_eq!(meter.calls.lock().unwrap().len(), 1);
+        assert_eq!(*meter.tools.lock().unwrap(), 0);
     }
 
     #[test]
@@ -8044,6 +9377,12 @@ mod loop_tests {
             session_id: id,
             session_name: "edge-1".into(),
             command: "set hostname x".into(),
+            source: ApprovalSurface::Agent,
+            category: "ask-rule".into(),
+            rule: Some("set *".into()),
+            reason: "Matches the ask rule \"set *\".".into(),
+            expires_at_ms: 1_700_000_000_000,
+            choices: AGENT_APPROVAL_CHOICES.to_vec(),
         })
         .unwrap();
         assert_eq!(value["type"], "approvalRequest");
@@ -8052,17 +9391,43 @@ mod loop_tests {
         assert_eq!(value["sessionId"], id.to_string());
         assert_eq!(value["sessionName"], "edge-1");
         assert_eq!(value["command"], "set hostname x");
+        assert_eq!(value["source"], "agent");
+        assert_eq!(value["category"], "ask-rule");
+        assert_eq!(value["rule"], "set *");
+        assert_eq!(value["expiresAtMs"], 1_700_000_000_000u64);
+        assert_eq!(value["choices"][0], "once");
+        assert_eq!(value["choices"][5], "deny");
         assert!(value.get("call_id").is_none());
         assert!(value.get("session_id").is_none());
         assert!(value.get("sessionName").is_some());
 
         assert_eq!(
+            serde_json::from_value::<ApprovalDecision>(serde_json::json!("once")).unwrap(),
+            ApprovalDecision::RunOnce
+        );
+        assert_eq!(
             serde_json::from_value::<ApprovalDecision>(serde_json::json!("runOnce")).unwrap(),
             ApprovalDecision::RunOnce
         );
         assert_eq!(
+            serde_json::from_value::<ApprovalDecision>(serde_json::json!("task")).unwrap(),
+            ApprovalDecision::AllowForTask
+        );
+        assert_eq!(
+            serde_json::from_value::<ApprovalDecision>(serde_json::json!("conversation")).unwrap(),
+            ApprovalDecision::AllowForConversation
+        );
+        assert_eq!(
+            serde_json::from_value::<ApprovalDecision>(serde_json::json!("15min")).unwrap(),
+            ApprovalDecision::AllowFor15Min
+        );
+        assert_eq!(
+            serde_json::from_value::<ApprovalDecision>(serde_json::json!("session")).unwrap(),
+            ApprovalDecision::AllowForSession
+        );
+        assert_eq!(
             serde_json::from_value::<ApprovalDecision>(serde_json::json!("allowForRun")).unwrap(),
-            ApprovalDecision::AllowForRun
+            ApprovalDecision::AllowForSession
         );
         assert_eq!(
             serde_json::from_value::<ApprovalDecision>(serde_json::json!("deny")).unwrap(),
@@ -8194,7 +9559,7 @@ mod loop_tests {
             Ok(command_outcome(b"first\n", false, false, false)),
             Ok(command_outcome(b"second\n", false, false, false)),
         ]);
-        let approver = FakeApprover::new(vec![ApprovalDecision::AllowForRun]);
+        let approver = FakeApprover::new(vec![ApprovalDecision::AllowForSession]);
         let cancel = AtomicBool::new(false);
         let model = ScriptedModel::new(vec![
             Ok(AssistantTurn {
@@ -8921,7 +10286,7 @@ mod loop_tests {
         ]);
         let second = Uuid::new_v4();
         let approver = FakeApprover::new(vec![
-            ApprovalDecision::AllowForRun,
+            ApprovalDecision::AllowForSession,
             ApprovalDecision::RunOnce,
         ]);
         let cancel = AtomicBool::new(false);
@@ -9029,13 +10394,21 @@ mod loop_tests {
             events: Mutex::new(Vec::new()),
         };
         let policy = make_policy("run_command", "confirm", "Body.");
+        state
+            .write_instructions(
+                "---\nversion: 1\nautonomy: confirm\ntools: [run_command]\ncommands:\n  allow:\n    - \"show *\"\n    - \"ls *\"\n  ask:\n    - \"set *\"\n  deny:\n    - \"commit\"\n    - \"rm *\"\n---\nBody.\n",
+            )
+            .unwrap();
         let terminal = FakeTerminal::new(b"", false).with_outcomes(vec![
             Ok(command_outcome(b"one\n", false, false, false)),
             Ok(command_outcome(b"two\n", false, false, false)),
         ]);
         let second = Uuid::new_v4();
         let cancel = AtomicBool::new(false);
-        let approver = StateApprover { state: &state };
+        let approver = StateApprover {
+            state: &state,
+            sessions: None,
+        };
         let identity = FakeIdentity::unknown();
         let attachments = [
             AgentSessionRef {
@@ -9055,6 +10428,8 @@ mod loop_tests {
             cancel: &cancel,
             sink: &sink,
             identity: &identity,
+            thread: Uuid::new_v4(),
+            task: Uuid::new_v4(),
         };
         let outcome = tauri::async_runtime::block_on(execute_tool(
             &tool_call(
