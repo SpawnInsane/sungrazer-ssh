@@ -198,7 +198,10 @@ open SSH sessions. Nothing is sent until you save a profile and send a message.
   `usage.limits` sets cost limits per turn/conversation/day/month and
   token/request limits per turn; a reached limit stops the next provider
   request, missing usage pauses for `ask` or stops, and provider-reported
-  exhaustion also stops requests. **Pause agent** blocks new provider requests;
+  exhaustion also stops requests. Subscription-only usage windows warn by
+  remaining percent and reset time instead of dollar low-credit alerts or
+  critical confirmations, and local budgets at or below the credit threshold
+  do not warn before any spend. **Pause agent** blocks new provider requests;
   explicit budget increases add a one-time allowance for the current window.
   Missing provider values are shown as **Not reported**, never estimated or
   treated as zero; local totals persist only day/month values in local

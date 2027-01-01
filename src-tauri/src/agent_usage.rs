@@ -357,6 +357,15 @@ struct BudgetCache {
     windows: Vec<UsageWindow>,
 }
 
+impl BudgetCache {
+    /// Whether the cached snapshot describes a subscription-only allowance:
+    /// reported usage windows with no dollar balance or limit. A missing or
+    /// empty snapshot is unknown and is never classified as subscription.
+    fn is_subscription_only(&self) -> bool {
+        self.remaining_usd.is_none() && self.limit_usd.is_none() && !self.windows.is_empty()
+    }
+}
+
 struct UsageState {
     document: UsageDocument,
     sessions: HashMap<Uuid, UsageTotals>,
@@ -1537,6 +1546,34 @@ fn fmt_usd(value: f64) -> String {
     format!("${value:.4}")
 }
 
+/// Countdown wording for a reported reset time, matching the usage bar.
+fn format_reset_countdown(reset_ms: Option<i64>, now_ms: i64) -> String {
+    let Some(reset_ms) = reset_ms else {
+        return "reset time not reported".to_string();
+    };
+    if reset_ms <= now_ms {
+        return "resets now".to_string();
+    }
+    let total_seconds = (reset_ms - now_ms).saturating_add(999) / 1000;
+    if total_seconds < 60 {
+        format!("resets in {total_seconds}s")
+    } else if total_seconds < 3600 {
+        format!("resets in {}m {}s", total_seconds / 60, total_seconds % 60)
+    } else if total_seconds < 86_400 {
+        format!(
+            "resets in {}h {}m",
+            total_seconds / 3600,
+            (total_seconds % 3600) / 60
+        )
+    } else {
+        format!(
+            "resets in {}d {}h",
+            total_seconds / 86_400,
+            (total_seconds % 86_400) / 3600
+        )
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct SpendEvaluation {
     hard_stop: Option<(&'static str, String)>,
@@ -1701,8 +1738,9 @@ fn evaluate_spend(
                 &mut hard_stop,
                 "provider_budget_exhausted",
                 format!(
-                    "AI agent paused: the provider reports that its {} usage window is exhausted.",
-                    window.label
+                    "AI agent paused: the provider reports that its {} usage window is exhausted ({}).",
+                    window.label,
+                    format_reset_countdown(window.reset_ms, now_ms)
                 ),
             );
         }
@@ -1879,47 +1917,54 @@ fn evaluate_spend(
     }
 
     // Warnings from policy thresholds, using only recorded totals and reported
-    // provider balances.
+    // provider balances. A subscription-only snapshot (usage windows without
+    // a dollar balance) never raises dollar low-credit alerts or critical
+    // confirmations; its windows warn by remaining percent and reset instead.
+    let subscription_only = state
+        .budgets
+        .get(&profile)
+        .is_some_and(BudgetCache::is_subscription_only);
     let mut warnings = Vec::new();
     if let Some(threshold) = policy.warnings.remaining_percent {
-        for row in &cost_rows {
-            let Some(limit) = row.limit else { continue };
-            if limit <= 0.0 {
-                continue;
-            }
-            if let Some(spent) = row.totals.cost_usd {
-                let remaining = (limit - spent).max(0.0);
-                let percent = (remaining / limit) * 100.0;
-                if percent <= f64::from(threshold) {
-                    let estimated_note = if row.totals.estimated {
-                        " estimated"
-                    } else {
-                        ""
-                    };
-                    warnings.push(SpendWarningView {
-                        code: "remaining_percent".to_string(),
-                        scope: row.kind.scope_name().to_string(),
-                        message: format!(
-                            "AI agent {} budget: {:.1}% remaining ({}{} of {}).",
-                            row.kind.scope_name(),
-                            percent,
-                            fmt_usd(remaining),
-                            estimated_note,
-                            fmt_usd(limit)
-                        ),
-                        remaining_percent: Some(percent),
-                        remaining_usd: Some(remaining),
-                        threshold_percent: Some(threshold),
-                        threshold_usd: None,
-                        estimated: row.totals.estimated,
-                        critical: true,
-                        exhausted: remaining <= COST_EPSILON,
-                    });
+        if !subscription_only {
+            for row in &cost_rows {
+                let Some(limit) = row.limit else { continue };
+                if limit <= 0.0 {
+                    continue;
+                }
+                if let Some(spent) = row.totals.cost_usd {
+                    let remaining = (limit - spent).max(0.0);
+                    let percent = (remaining / limit) * 100.0;
+                    if percent <= f64::from(threshold) {
+                        let estimated_note = if row.totals.estimated {
+                            " estimated"
+                        } else {
+                            ""
+                        };
+                        warnings.push(SpendWarningView {
+                            code: "remaining_percent".to_string(),
+                            scope: row.kind.scope_name().to_string(),
+                            message: format!(
+                                "AI agent {} budget: {:.1}% remaining ({}{} of {}).",
+                                row.kind.scope_name(),
+                                percent,
+                                fmt_usd(remaining),
+                                estimated_note,
+                                fmt_usd(limit)
+                            ),
+                            remaining_percent: Some(percent),
+                            remaining_usd: Some(remaining),
+                            threshold_percent: Some(threshold),
+                            threshold_usd: None,
+                            estimated: row.totals.estimated,
+                            critical: true,
+                            exhausted: remaining <= COST_EPSILON,
+                        });
+                    }
                 }
             }
-        }
-        if let Some(cache) = state.budgets.get(&profile) {
-            if let (Some(limit), Some(remaining)) = (cache.limit_usd, cache.remaining_usd)
+            if let Some(cache) = state.budgets.get(&profile)
+                && let (Some(limit), Some(remaining)) = (cache.limit_usd, cache.remaining_usd)
                 && limit > 0.0
             {
                 let percent = (remaining.max(0.0) / limit) * 100.0;
@@ -1943,30 +1988,42 @@ fn evaluate_spend(
                     });
                 }
             }
+        }
+        if let Some(cache) = state.budgets.get(&profile) {
             for window in &cache.windows {
                 if u32::from(window.remaining_percent) <= threshold {
                     warnings.push(SpendWarningView {
                         code: "remaining_percent".to_string(),
                         scope: "provider_window".to_string(),
                         message: format!(
-                            "Provider-reported {} window: {}% remaining.",
-                            window.label, window.remaining_percent
+                            "Provider-reported {} subscription window: {}% remaining ({}).",
+                            window.label,
+                            window.remaining_percent,
+                            format_reset_countdown(window.reset_ms, now_ms)
                         ),
                         remaining_percent: Some(f64::from(window.remaining_percent)),
                         remaining_usd: None,
                         threshold_percent: Some(threshold),
                         threshold_usd: None,
                         estimated: false,
-                        critical: true,
+                        critical: false,
                         exhausted: window.remaining_percent == 0,
                     });
                 }
             }
         }
     }
-    if let Some(threshold) = policy.warnings.remaining_credit {
+    if let Some(threshold) = policy.warnings.remaining_credit
+        && !subscription_only
+    {
         for row in &cost_rows {
             let Some(limit) = row.limit else { continue };
+            // An absolute credit threshold only means something when the scope
+            // starts above it; otherwise the warning would fire before any
+            // spending. Percentage thresholds still cover these budgets.
+            if limit <= threshold {
+                continue;
+            }
             if let Some(spent) = row.totals.cost_usd {
                 let remaining = (limit - spent).max(0.0);
                 if remaining <= threshold {
@@ -2041,13 +2098,13 @@ fn evaluate_spend(
     }
     let warning_keys: Vec<String> = warnings
         .iter()
-        .filter(|warning| !warning.exhausted)
+        .filter(|warning| warning.critical && !warning.exhausted)
         .map(|warning| format!("warning:{}:{}", warning.code, warning.scope))
         .collect();
     if state.spend.critical_confirm {
         let confirmed = thread.and_then(|thread| state.confirmed_warnings.get(&(profile, thread)));
         for warning in &warnings {
-            if warning.exhausted {
+            if warning.exhausted || !warning.critical {
                 continue;
             }
             let key = format!("warning:{}:{}", warning.code, warning.scope);
@@ -3852,5 +3909,245 @@ mod tests {
             MAX_STORED_PROFILES
         );
         assert!(text.len() <= MAX_USAGE_FILE_BYTES as usize);
+    }
+
+    #[test]
+    fn default_policy_does_not_warn_about_local_limits_below_the_credit_threshold() {
+        let dir = tempfile::tempdir().unwrap();
+        let tracker = tracker_at(dir.path(), day1());
+        let id = Uuid::new_v4();
+        let thread = Uuid::new_v4();
+        let p = profile(id);
+        let policy =
+            crate::agent_policy::AgentPolicy::parse(crate::agent_policy::INSTRUCTIONS_TEMPLATE)
+                .unwrap()
+                .usage_policy();
+        tracker.begin_turn(id, thread).unwrap();
+        // OpenCode Go reports a zero cost for subscription allowance usage, so
+        // the local totals exist with cost 0 before any dollar budget is spent.
+        tracker
+            .record_model(
+                &p,
+                thread,
+                &CompletionUsage {
+                    cost_usd: Some(0.0),
+                    ..CompletionUsage::default()
+                },
+                &RateLimits::default(),
+                day1(),
+            )
+            .unwrap();
+        let view = tracker
+            .spend_view(&p, Some(thread), &policy, "account-a", day1() + 1, 2048)
+            .unwrap();
+        assert!(
+            view.warnings.is_empty(),
+            "a pristine local limit at or below the credit threshold must not warn: {:?}",
+            view.warnings
+        );
+    }
+
+    #[test]
+    fn configured_local_limits_above_the_credit_threshold_still_warn() {
+        let dir = tempfile::tempdir().unwrap();
+        let tracker = tracker_at(dir.path(), day1());
+        let id = Uuid::new_v4();
+        let thread = Uuid::new_v4();
+        let p = profile(id);
+        let limits = crate::agent_policy::UsageLimits {
+            max_cost_per_day: Some(10.0),
+            ..Default::default()
+        };
+        let mut policy = spend_policy(limits);
+        policy.warnings = crate::agent_policy::UsageWarnings {
+            remaining_percent: Some(20),
+            remaining_credit: Some(5.0),
+        };
+        tracker.begin_turn(id, thread).unwrap();
+        // An empty or as-yet-unloaded budget snapshot is unknown, not a
+        // subscription allowance, so genuine local warnings still apply.
+        tracker
+            .record_budget(id, KeyBudget::default(), day1())
+            .unwrap();
+        tracker
+            .record_model(
+                &p,
+                thread,
+                &CompletionUsage {
+                    cost_usd: Some(5.5),
+                    ..CompletionUsage::default()
+                },
+                &RateLimits::default(),
+                day1(),
+            )
+            .unwrap();
+        let view = tracker
+            .spend_view(&p, Some(thread), &policy, "account-a", day1() + 1, 2048)
+            .unwrap();
+        let warning = view
+            .warnings
+            .iter()
+            .find(|warning| warning.code == "remaining_credit" && warning.scope == "day")
+            .unwrap_or_else(|| panic!("expected a day credit warning: {:?}", view.warnings));
+        assert!(warning.critical);
+        assert_eq!(warning.remaining_usd, Some(4.5));
+        assert!(
+            warning
+                .message
+                .contains("$4.5000 remaining, at or below the $5.0000 warning threshold."),
+            "{}",
+            warning.message
+        );
+    }
+
+    #[test]
+    fn subscription_windows_warn_by_percent_and_reset_without_dollar_alerts_or_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let tracker = tracker_at(dir.path(), day1());
+        let id = Uuid::new_v4();
+        let thread = Uuid::new_v4();
+        let p = provider_profile(
+            id,
+            ProviderProtocol::ChatCompletions,
+            agent_provider::OPENCODE_GO_DEFAULT_BASE_URL,
+        );
+        let limits = crate::agent_policy::UsageLimits {
+            max_cost_per_day: Some(10.0),
+            ..Default::default()
+        };
+        let mut policy = spend_policy(limits.clone());
+        policy.warnings = crate::agent_policy::UsageWarnings {
+            remaining_percent: Some(50),
+            remaining_credit: Some(5.0),
+        };
+        tracker
+            .record_budget(
+                id,
+                KeyBudget {
+                    remaining_usd: None,
+                    limit_usd: None,
+                    windows: vec![UsageWindow {
+                        label: "5-hour".into(),
+                        remaining_percent: 15,
+                        reset_ms: Some(day1() + 7_200_000),
+                    }],
+                },
+                day1(),
+            )
+            .unwrap();
+        tracker.begin_turn(id, thread).unwrap();
+        tracker
+            .record_model(
+                &p,
+                thread,
+                &CompletionUsage {
+                    cost_usd: Some(5.5),
+                    ..CompletionUsage::default()
+                },
+                &RateLimits::default(),
+                day1(),
+            )
+            .unwrap();
+        let view = tracker
+            .spend_view(&p, Some(thread), &policy, "account-a", day1(), 2048)
+            .unwrap();
+        assert_eq!(view.warnings.len(), 1, "{:?}", view.warnings);
+        let warning = &view.warnings[0];
+        assert_eq!(warning.code, "remaining_percent");
+        assert_eq!(warning.scope, "provider_window");
+        assert_eq!(warning.remaining_percent, Some(15.0));
+        assert!(!warning.critical);
+        assert!(
+            warning.message.contains("15% remaining"),
+            "{}",
+            warning.message
+        );
+        assert!(
+            warning.message.contains("resets in 2h 0m"),
+            "{}",
+            warning.message
+        );
+        assert!(
+            view.warnings
+                .iter()
+                .all(|warning| warning.code != "remaining_credit")
+        );
+
+        // Subscription window warnings stay informational even when critical
+        // confirmation is enabled.
+        tracker.set_critical_confirm(true).unwrap();
+        let allowed = allowance(authorize(
+            &tracker,
+            &p,
+            thread,
+            &policy,
+            day1() + 1_000,
+            None,
+        ));
+        tracker.cancel_reserved(allowed.reservation).unwrap();
+
+        // The configured local hard limit still stops requests.
+        let stricter = spend_policy(crate::agent_policy::UsageLimits {
+            max_cost_per_day: Some(5.0),
+            ..Default::default()
+        });
+        match authorize(&tracker, &p, thread, &stricter, day1() + 2_000, None) {
+            SpendGateOutcome::Stop { code, message } => {
+                assert_eq!(code, "budget_exceeded");
+                assert!(message.contains("cost per day"), "{message}");
+            }
+            other => panic!("expected local limit stop, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pay_as_you_go_balance_warnings_and_confirmation_are_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let tracker = tracker_at(dir.path(), day1());
+        let id = Uuid::new_v4();
+        let thread = Uuid::new_v4();
+        let p = profile(id);
+        let mut policy = spend_policy(crate::agent_policy::UsageLimits::default());
+        policy.warnings = crate::agent_policy::UsageWarnings {
+            remaining_percent: Some(20),
+            remaining_credit: Some(5.0),
+        };
+        tracker
+            .record_budget(
+                id,
+                KeyBudget {
+                    remaining_usd: Some(3.0),
+                    limit_usd: Some(10.0),
+                    windows: Vec::new(),
+                },
+                day1(),
+            )
+            .unwrap();
+        tracker.begin_turn(id, thread).unwrap();
+        let view = tracker
+            .spend_view(&p, Some(thread), &policy, "account-a", day1() + 1, 2048)
+            .unwrap();
+        let warning = view
+            .warnings
+            .iter()
+            .find(|warning| {
+                warning.code == "remaining_credit" && warning.scope == "provider_budget"
+            })
+            .unwrap_or_else(|| panic!("expected a provider balance warning: {:?}", view.warnings));
+        assert!(warning.critical);
+        assert!(
+            warning
+                .message
+                .contains("$3.0000 remaining, at or below the $5.0000 warning threshold."),
+            "{}",
+            warning.message
+        );
+        tracker.set_critical_confirm(true).unwrap();
+        match authorize(&tracker, &p, thread, &policy, day1() + 2, None) {
+            SpendGateOutcome::Confirm { prompt, .. } => {
+                assert!(prompt.contains("Provider-reported balance"), "{prompt}");
+            }
+            other => panic!("expected pay-as-you-go warning confirmation, got {other:?}"),
+        }
     }
 }
