@@ -5,11 +5,11 @@
   "license": "MPL-2.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
+    "dev": "vite",
     "check": "tsc --noEmit",
     "test": "vitest run",
     "build": "npm run check && vite build",
-    "tauri": "tauri"
+    "tauri": "node scripts/tauri.mjs"
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "^6.0.0",

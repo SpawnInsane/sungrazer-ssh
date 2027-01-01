@@ -1,4 +1,5 @@
 # Release notes
+- `npm run tauri dev` now stays on port 1420 when it is free and otherwise selects the next free loopback port for both Vite and the app, so another worktree or a leftover development server no longer blocks the command.
 - **PQ Key Exchange** identifies ML-KEM or SNTRUP separately from server authentication. The tooltip flags legacy algorithms, explains migration advisories and marks user authentication as unverified by this view.
 - SSH and SFTP now apply explicit key-exchange preferences using the destination’s OpenSSH configuration, even when it differs from the device editor’s local hint.
 - Added a public [Cryptographic inventory and migration guide](https://docs.sungrazer.dev/crypto-transition) covering algorithms, credentials, backups, sync, update signing, the OS matrix, old-installation limits, and migration steps without claiming compliance.
