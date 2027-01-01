@@ -16,6 +16,15 @@ import {
   renderRoadmapPage,
   validateRoadmap,
 } from "./build-roadmap.mjs";
+import {
+  ENDPOINT as LIVE_ENDPOINT,
+  REFRESH_MS,
+  RoadmapPayloadError,
+  STATUSES as LIVE_STATUSES,
+  filterItems,
+  groupItems,
+  normalizePayload,
+} from "../roadmap-live.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, "build-roadmap.mjs");
@@ -296,7 +305,11 @@ test("page shell carries canonical metadata, nav, skip link and scripts", () => 
   assert.ok(html.includes('<a href="roadmap.html" aria-current="page">Roadmap</a>'));
   assert.ok(html.includes('<a href="index.html#features">Features</a>'));
   assert.ok(html.includes('<script src="app.js" defer></script>'));
-  assert.ok(html.includes('<script src="roadmap.js" defer></script>'));
+  assert.ok(html.includes('<script type="module" src="roadmap-live.js"></script>'));
+  assert.ok(html.includes('class="roadmap-live" data-roadmap-live'));
+  assert.ok(html.includes('data-roadmap-live-view hidden'));
+  assert.ok(html.includes('data-roadmap-fallback'));
+  assert.ok(html.includes("Showing the published snapshot while the live roadmap loads."));
   assert.ok(html.includes('<main id="main">'));
   assert.ok(html.includes('class="site-footer"'));
 });
@@ -362,4 +375,144 @@ test("CLI rejects invalid --input/--output arguments", () => {
 test("script resolves its default paths from its own location", () => {
   const resolved = resolve(HERE, "..", "roadmap.html");
   assert.ok(resolved.endsWith(join("site", "roadmap.html")));
+});
+
+/* ------------------------------------------------------------------ live roadmap client */
+
+function liveFixture() {
+  return {
+    updatedAt: "2026-12-31T12:00:00.000Z",
+    stale: false,
+    items: [
+      {
+        issue: 318,
+        title: "Stability",
+        description: "Finish incomplete controls.",
+        status: "In development",
+        targetVersion: "1.0",
+        category: "Stability",
+        priority: "High",
+        progress: 40,
+        latestUpdate: "Keyboard pass in review.",
+        lastUpdated: "2026-12-30",
+      },
+      {
+        issue: 320,
+        title: "Sync MFA",
+        description: "Second verification step.",
+        status: "Testing",
+        targetVersion: "1.0",
+        category: "Sync accounts",
+      },
+      {
+        issue: 322,
+        title: "Federated sign-in",
+        description: "Link an external identity.",
+        status: "Planned",
+        targetVersion: "1.x",
+        category: "Sync accounts",
+      },
+    ],
+  };
+}
+
+test("live roadmap client targets the published endpoint and refreshes every five minutes", () => {
+  assert.equal(LIVE_ENDPOINT, "https://roadmap.sungrazer.dev/v1/roadmap");
+  assert.equal(REFRESH_MS, 5 * 60 * 1000);
+  assert.deepEqual(LIVE_STATUSES, STATUSES);
+});
+
+test("live payload accepts a full response and an empty item list", () => {
+  const normalized = normalizePayload(liveFixture());
+  assert.equal(normalized.stale, false);
+  assert.equal(normalized.items.length, 3);
+  assert.deepEqual(normalized.items[0], liveFixture().items[0]);
+  assert.deepEqual(normalizePayload({ updatedAt: "2026-12-31T12:00:00Z", stale: true, items: [] }), {
+    updatedAt: "2026-12-31T12:00:00Z",
+    stale: true,
+    items: [],
+  });
+});
+
+test("live payload trims strings and omits blank optional fields", () => {
+  const data = normalizePayload({
+    updatedAt: " 2026-12-31T12:00:00Z ",
+    stale: false,
+    items: [
+      {
+        issue: 7,
+        title: "  Title  ",
+        description: "  Body  ",
+        status: "Planned",
+        targetVersion: " 1.x ",
+        category: " Connectivity ",
+        priority: "  ",
+        latestUpdate: "",
+      },
+    ],
+  });
+  assert.equal(data.updatedAt, "2026-12-31T12:00:00Z");
+  assert.deepEqual(data.items[0], {
+    issue: 7,
+    title: "Title",
+    description: "Body",
+    status: "Planned",
+    targetVersion: "1.x",
+    category: "Connectivity",
+  });
+});
+
+test("live payload rejects malformed responses and fields", () => {
+  const problemsFor = (payload) => {
+    try {
+      normalizePayload(payload);
+    } catch (error) {
+      assert.ok(error instanceof RoadmapPayloadError);
+      return error.problems.join("\n");
+    }
+    assert.fail("expected normalizePayload to reject");
+  };
+  assert.match(problemsFor(null), /response must be a JSON object/);
+  assert.match(problemsFor({ ...liveFixture(), updatedAt: "not a date" }), /updatedAt must be an ISO/);
+  assert.match(problemsFor({ ...liveFixture(), stale: "false" }), /stale must be a boolean/);
+  assert.match(problemsFor({ ...liveFixture(), items: {} }), /items must be an array/);
+  const badItem = liveFixture();
+  badItem.items[0].issue = 0;
+  badItem.items[0].status = "In progress";
+  badItem.items[0].progress = 120;
+  badItem.items[0].lastUpdated = "31/12/2026";
+  const problems = problemsFor(badItem);
+  assert.match(problems, /issue must be a positive integer/);
+  assert.match(problems, /status must be one of/);
+  assert.match(problems, /progress must be an integer from 0 to 100/);
+  assert.match(problems, /lastUpdated must be a YYYY-MM-DD/);
+});
+
+test("live items group by target version and filter by status and category", () => {
+  const items = normalizePayload(liveFixture()).items;
+  const groups = groupItems(items);
+  assert.deepEqual(
+    groups.map((group) => [group.version, group.items.length]),
+    [
+      ["1.0", 2],
+      ["1.x", 1],
+    ],
+  );
+  assert.equal(filterItems(items, { status: "Testing" }).length, 1);
+  assert.equal(filterItems(items, { category: "Sync accounts" }).length, 2);
+  assert.equal(filterItems(items, { status: "Planned", category: "Sync accounts" }).length, 1);
+  assert.equal(filterItems(items, { status: "Testing", category: "Stability" }).length, 0);
+});
+
+test("live client renders only text and DOM APIs, never markup injection", () => {
+  const source = readFileSync(resolve(HERE, "..", "roadmap-live.js"), "utf8");
+  assert.equal(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/.test(source), false);
+  assert.ok(source.includes("textContent"));
+  assert.ok(source.includes("createElement"));
+});
+
+test("website headers allow the live roadmap origin and scripts stay self-hosted", () => {
+  const headers = readFileSync(resolve(HERE, "..", "_headers"), "utf8");
+  assert.match(headers, /connect-src [^;]*https:\/\/roadmap\.sungrazer\.dev/);
+  assert.match(headers, /script-src 'self'(?! 'unsafe-inline')/);
 });

@@ -19,4 +19,4 @@
 - Settings → Sync only offers signed-in device and MFA management on a computer signed in with MFA; a computer still connected with its account key keeps syncing without sign-out controls, and its account key is never sent to the device list. Incorrect account keys and authenticator codes now show their specific errors instead of a generic sign-in message.
 - Hosted Sync MFA adds email alerts for security changes and a **Recent security activity** list in Settings → Sync showing up to 50 events from the past 30 days.
 - Sync now explains when enrollment is disabled and handles invalid device and activity dates consistently. Daily cleanup removes obsolete sign-in records while preserving active devices and unused recovery codes.
-- Follow planned and in-progress work on the public roadmap in the repository, website and guides. Filter by status or category and open the linked tracking issues. Sync MFA and authorized devices are now in testing.
+- Follow the public roadmap on the website and in the guides between releases. See status changes and progress notes from the project board, with a saved snapshot when live updates are unavailable.

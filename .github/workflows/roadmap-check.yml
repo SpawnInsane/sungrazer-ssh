@@ -8,7 +8,10 @@ on:
       - "docs-site/content/roadmap.md"
       - "scripts/roadmap*"
       - "site/roadmap.html"
+      - "site/roadmap-live.js"
+      - "site/_headers"
       - "site/tools/build-roadmap*"
+      - "roadmap-worker/**"
       - "docs/roadmap-maintenance.md"
       - ".github/workflows/roadmap*.yml"
   push:
@@ -22,7 +25,10 @@ on:
       - "docs-site/content/roadmap.md"
       - "scripts/roadmap*"
       - "site/roadmap.html"
+      - "site/roadmap-live.js"
+      - "site/_headers"
       - "site/tools/build-roadmap*"
+      - "roadmap-worker/**"
       - "docs/roadmap-maintenance.md"
       - ".github/workflows/roadmap*.yml"
   workflow_dispatch:
@@ -36,7 +42,7 @@ concurrency:
 
 jobs:
   check:
-    name: Roadmap source, Markdown and website
+    name: Roadmap snapshot and feed
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -50,18 +56,18 @@ jobs:
         with:
           node-version: 26
 
-      # Fixture-only tests: no GitHub token, network, or gh CLI is used.
-      - name: Test the roadmap sync tooling
-        run: node --test scripts/roadmap-sync.test.mjs
+      # Fixture-only tests: no GitHub token or network is used.
+      - name: Test the roadmap snapshot tooling
+        run: node --test scripts/*.test.mjs
+
+      - name: Test the roadmap worker
+        run: npm --prefix roadmap-worker test
 
       - name: Test the roadmap website builder
-        run: node --test site/tools/build-roadmap.test.mjs
+        run: node --test site/tools/*.test.mjs
 
-      - name: Verify roadmap.json and generated Markdown
+      - name: Verify roadmap.json and generated Markdown snapshots
         run: node scripts/roadmap.mjs --check
 
       - name: Verify the generated roadmap website page
         run: node site/tools/build-roadmap.mjs --check
-
-      - name: Validate roadmap.json for sync
-        run: node scripts/roadmap-sync.mjs check

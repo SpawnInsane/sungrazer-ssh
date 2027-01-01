@@ -510,7 +510,7 @@ ${bar.join("\n")}
           <ul class="rm-legend-list">
 ${rows.join("\n")}
           </ul>
-          <p class="roadmap-legend-foot">Generated from <code>roadmap.json</code> in the repository.</p>
+          <p class="roadmap-legend-foot">Closing an issue does not mean the feature has shipped.</p>
         </aside>`;
 }
 
@@ -587,7 +587,7 @@ ${renderHeader()}
           <div class="roadmap-hero-copy">
             <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Public roadmap</p>
             <h1>Where Sungrazer SSH <span class="sun-text">is heading.</span></h1>
-            <p class="lede">Every milestone and item below is published from the repository's <code>roadmap.json</code>, with its current status and a tracking issue when one is public. Nothing here is a promise of a date.</p>
+            <p class="lede">Follow progress from the public project board between releases. Target versions are plans, not delivery dates.</p>
             <div class="roadmap-actions">
 ${heroActions.join("\n")}
             </div>
@@ -608,14 +608,20 @@ ${itemCount ? renderLegend(items) : ""}
           <p class="section-note">Filter by status or category to see what is moving. Each item links to its tracking issue when one is public.</p>
         </div>
 
-${body.join("\n")}
+        <div class="roadmap-live" data-roadmap-live>
+          <p class="roadmap-live-status" data-roadmap-live-status role="status" aria-live="polite">Showing the published snapshot while the live roadmap loads.</p>
+          <div class="roadmap-live-view" data-roadmap-live-view hidden></div>
+          <div class="roadmap-live-fallback" data-roadmap-fallback>
+${indent(body.join("\n"), 12)}
+          </div>
+        </div>
       </section>
     </main>
 
 ${renderFooter()}
 
     <script src="app.js" defer></script>
-    <script src="roadmap.js" defer></script>
+    <script type="module" src="roadmap-live.js"></script>
   </body>
 </html>
 `;
@@ -701,7 +707,7 @@ function main(argv) {
       );
       return 1;
     }
-    const current = readFileSync(options.output, "utf8");
+    const current = readFileSync(options.output, "utf8").replaceAll("\r\n", "\n");
     if (current !== html) {
       console.error(
         `${displayPath(options.output)} is out of date with ${displayPath(options.input)}; run \`node site/tools/build-roadmap.mjs\` and commit the result`,

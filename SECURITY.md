@@ -48,7 +48,15 @@ Report issues that could expose credentials, bypass host verification, execute c
 
 ## Public roadmap
 
-Only publish reviewed, non-sensitive plans in `roadmap.json`. Pull request checks validate generated pages without project credentials. The optional scheduled check reads tracking data; manual synchronization runs on the default branch and requires explicit confirmation before writing public issues or project statuses. Use a dedicated scoped credential. Never put incident details or unpatched vulnerabilities on the public board.
+The project board is public. Never post credentials, incident details or unpatched
+vulnerabilities there. Visibility controls inclusion in the feed, not access to
+the board. Previously published data can persist in caches and static snapshots.
+
+The isolated roadmap service uses a dedicated read-only credential, never a
+maintainer session or a Sync secret. Only active, explicitly public issues from
+this public repository qualify. Treat titles and approved fields as plain text;
+never forward issue bodies, comments, upstream errors or credentials. Pull request
+checks need no project access. Snapshot builds must not write to the board.
 
 ## Release automation
 

@@ -141,7 +141,10 @@ test("validates every documented status", () => {
 test("GitHub rendering includes milestones, items, metadata, links, and generation notice", () => {
   const markdown = renderGitHubRoadmap(fixture());
   assert.match(markdown, /^# Sungrazer SSH roadmap\n/);
-  assert.match(markdown, /Generated from roadmap\.json/);
+  assert.match(markdown, /Generated snapshot from roadmap\.json/);
+  assert.match(markdown, /static snapshot generated from `roadmap\.json`/);
+  assert.match(markdown, /\[live roadmap\]\(https:\/\/sungrazer\.dev\/roadmap\)/);
+  assert.match(markdown, /Live roadmap: https:\/\/sungrazer\.dev\/roadmap/);
   assert.match(markdown, /## 1\.0 — Stability/);
   assert.match(markdown, /### Stability/);
   assert.match(markdown, /\*\*Status:\*\* In development/);
@@ -163,7 +166,9 @@ test("docs rendering adds front matter, no duplicate H1, and links the GitHub ro
   assert.match(markdown, /\ndescription: .+\n/);
   assert.match(markdown, /\norder: 95\nsection: Reference\n---\n/);
   assert.equal(/^# /m.test(markdown), false, "docs page title comes from front matter");
-  assert.match(markdown, /Generated from roadmap\.json/);
+  assert.match(markdown, /Generated snapshot from roadmap\.json/);
+  assert.match(markdown, /static snapshot generated from `roadmap\.json`/);
+  assert.match(markdown, /\[live roadmap\]\(https:\/\/sungrazer\.dev\/roadmap\)/);
   assert.match(markdown, /https:\/\/github\.com\/SpawnInsane\/sungrazer-ssh\/blob\/develop\/ROADMAP\.md/);
   assert.equal(/Project board/.test(markdown), true, "optional projectUrl is supported");
   assert.equal(
@@ -228,9 +233,16 @@ test("checked-in generated roadmaps match roadmap.json and the contract", () => 
   for (const expected of ["In development", "Planned", "Under consideration", "Researching"]) {
     assert.equal(statuses.has(expected), true, `roadmap.json uses ${expected}`);
   }
-  const output = execFileSync(process.execPath, [SCRIPT, "--check"], {
+  const ro = execFileSync(process.execPath, [SCRIPT, "--check"], {
     cwd: ROOT,
     encoding: "utf8",
   });
-  assert.match(output, /up to date/i);
+  assert.match(ro, /up to date/i);
+
+  for (const file of ["ROADMAP.md", "docs-site/content/roadmap.md"]) {
+    const markdown = readFileSync(join(ROOT, file), "utf8");
+    assert.match(markdown, /Generated snapshot from roadmap\.json/);
+    assert.match(markdown, /https:\/\/sungrazer\.dev\/roadmap/);
+    assert.match(markdown, /\[Project board\]\(https:\/\/github\.com\/users\/SpawnInsane\/projects\/2\)/);
+  }
 });
