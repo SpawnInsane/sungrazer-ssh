@@ -365,6 +365,8 @@ The server offers four terminal tools over explicitly shared open SSH sessions, 
 
 ### Saved-device session management
 
+If any matching device requires approval to list, Sungrazer waits for consent before returning the list. It rechecks access after approval and excludes devices added during the wait. Request a new listing to include them.
+
 Saved-device lifecycle is separately gated at every layer and denies everything by default:
 
 1. **Client permission:** the authenticated client must have the specific lifecycle permission enabled (`list_devices`, `open_session`, `close_session`, or `reconnect_session`). New clients, existing clients from earlier versions, and the default token client do not.

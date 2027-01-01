@@ -1,5 +1,7 @@
 # Release notes
 
+- Agent approval prompts and decision history now reflect device restrictions. Saved-device listings exclude devices added while approval is pending.
+
 - Agent approvals, privacy checks, device permissions and spending alerts now handle policy changes, overlapping updates and provider errors more reliably.
 - Sync keeps recovery codes visible until acknowledged, invalidates outstanding recovery links when keys change and reports incomplete disconnects.
 - Roadmap counts follow live updates, and CSV readiness exports respect the same row limit as JSON.

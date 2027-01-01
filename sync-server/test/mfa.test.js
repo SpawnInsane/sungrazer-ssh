@@ -742,6 +742,55 @@ test('delivery failures clean up pending state and no secret material is logged'
   }
 });
 
+test('d1: bound listDevices and listActivity apply account and time bindings through all()', async () => {
+  const ctx = setup('d1');
+  const accountA = await addAccount(ctx.storage, { id: 'acct_list_a' });
+  const accountB = await addAccount(ctx.storage, { id: 'acct_list_b' });
+  const now = ctx.clock();
+  const base = { keyGeneration: 0, createdAt: now - 1_000 };
+  await ctx.storage.createDevice({
+    ...base,
+    id: 'dev_a_active',
+    accountId: accountA.id,
+    tokenHash: 'hash_a_active',
+    name: 'A active',
+    expiresAt: now + 60_000
+  });
+  await ctx.storage.createDevice({
+    ...base,
+    id: 'dev_a_expired',
+    accountId: accountA.id,
+    tokenHash: 'hash_a_expired',
+    name: 'A expired',
+    expiresAt: now - 1
+  });
+  await ctx.storage.createDevice({
+    ...base,
+    id: 'dev_a_revoked',
+    accountId: accountA.id,
+    tokenHash: 'hash_a_revoked',
+    name: 'A revoked',
+    expiresAt: now + 60_000,
+    revokedAt: now - 500
+  });
+  await ctx.storage.createDevice({
+    ...base,
+    id: 'dev_b_active',
+    accountId: accountB.id,
+    tokenHash: 'hash_b_active',
+    name: 'B active',
+    expiresAt: now + 60_000
+  });
+
+  const devices = await ctx.storage.listDevices(accountA.id, now);
+  assert.deepEqual(devices.map((device) => device.id), ['dev_a_active']);
+
+  await ctx.storage.recordActivity(accountA.id, ['device_authorized'], now - 5_000);
+  await ctx.storage.recordActivity(accountB.id, ['device_revoked'], now - 5_000);
+  const events = await ctx.storage.listActivity(accountA.id, now);
+  assert.deepEqual(events, [{ type: 'device_authorized', createdAt: now - 5_000 }]);
+});
+
 test('D1 stores only sealed secrets, hashed email challenges and hashed recovery codes', async () => {
   const ctx = setup('d1');
   const account = await addAccount(ctx.storage);

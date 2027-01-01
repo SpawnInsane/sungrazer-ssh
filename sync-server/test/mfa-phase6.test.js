@@ -569,6 +569,8 @@ for (const backend of BACKENDS) {
       token: 'active-device-token'
     }));
     assert.equal(devicesRes.status, 200);
+    const listedDevices = await devicesRes.json();
+    assert.deepEqual(listedDevices.devices.map((device) => device.id), ['dev_active']);
     assert.equal(
       await ctx.storage.consumeRecoveryToken('rt_valid', now),
       account.id,

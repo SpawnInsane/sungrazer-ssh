@@ -4272,6 +4272,25 @@ fn audit_decision(
     audit_codes(ctx, tool, outcome, source, &category, &codes, session);
 }
 
+/// Use `decision` as the source of the approval prompt and ask audit metadata.
+/// Callers apply decisions in increasing strictness, so the last source that
+/// asked (the local device/folder policy) owns the recorded category and codes.
+fn apply_ask_metadata(
+    decision: &crate::agent_policy::Decision,
+    explanation: &mut Option<ApprovalExplanation>,
+    ask_category: &mut String,
+    ask_codes: &mut Vec<&'static str>,
+) {
+    let (category, rule, reason) = gate::approval_explanation(decision);
+    *ask_category = category.clone();
+    *ask_codes = decision.reasons.iter().map(|reason| reason.code).collect();
+    *explanation = Some(ApprovalExplanation {
+        category,
+        rule,
+        reason,
+    });
+}
+
 /// Version 2 tool approval. An explicit operator grant is remembered under a
 /// `tool:<name>` key, scoped and lifetime-capped by the approval policy.
 async fn authorize_tool(
@@ -4847,18 +4866,9 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                 let mut ask_codes: Vec<&'static str> = vec!["command_ask"];
                 let mut allow_codes: Vec<&'static str> = vec!["command_allow"];
                 if v2 {
-                    let tool = ctx.policy.evaluate_tool(AgentTool::RunCommand);
-                    if tool.verdict == Verdict::Ask && !asks {
-                        asks = true;
-                        let (category, rule, reason) = gate::approval_explanation(&tool);
-                        ask_category = category.clone();
-                        ask_codes = tool.reasons.iter().map(|reason| reason.code).collect();
-                        explanation = Some(ApprovalExplanation {
-                            category,
-                            rule,
-                            reason,
-                        });
-                    }
+                    // The per-target command decision includes the tool
+                    // permission, command rules, capabilities and platform, so
+                    // a tool-level ask never bypasses it.
                     let platform = ctx.identity.current(target.id).platform;
                     let decision = gate::command_decision(ctx.policy, &command, platform);
                     match decision.verdict {
@@ -4879,14 +4889,12 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                         }
                         Verdict::Ask => {
                             asks = true;
-                            let (category, rule, reason) = gate::approval_explanation(&decision);
-                            ask_category = category.clone();
-                            ask_codes = decision.reasons.iter().map(|reason| reason.code).collect();
-                            explanation = Some(ApprovalExplanation {
-                                category,
-                                rule,
-                                reason,
-                            });
+                            apply_ask_metadata(
+                                &decision,
+                                &mut explanation,
+                                &mut ask_category,
+                                &mut ask_codes,
+                            );
                         }
                         Verdict::Allow => {
                             allow_codes =
@@ -4903,22 +4911,13 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                         Some(&command),
                     ) {
                         Ok(Some(local_decision)) => {
-                            if !asks {
-                                asks = true;
-                                let (category, rule, reason) =
-                                    gate::approval_explanation(&local_decision);
-                                ask_category = category.clone();
-                                ask_codes = local_decision
-                                    .reasons
-                                    .iter()
-                                    .map(|reason| reason.code)
-                                    .collect();
-                                explanation = Some(ApprovalExplanation {
-                                    category,
-                                    rule,
-                                    reason,
-                                });
-                            }
+                            asks = true;
+                            apply_ask_metadata(
+                                &local_decision,
+                                &mut explanation,
+                                &mut ask_category,
+                                &mut ask_codes,
+                            );
                         }
                         Ok(None) => {}
                         Err(message) => {
@@ -8889,6 +8888,7 @@ mod loop_tests {
         decisions: Mutex<VecDeque<ApprovalDecision>>,
         allowances: Mutex<HashSet<(Uuid, String)>>,
         calls: Mutex<Vec<DecisionCall>>,
+        prompt_metadata: Mutex<Vec<(Uuid, String, Option<String>, String)>>,
         on_decision: Option<Box<dyn Fn(&AtomicBool) + Send + Sync>>,
         /// When set, audit events are written to this directory as production does.
         audit_directory: Option<PathBuf>,
@@ -8902,6 +8902,7 @@ mod loop_tests {
                 decisions: Mutex::new(decisions.into()),
                 allowances: Mutex::new(HashSet::new()),
                 calls: Mutex::new(Vec::new()),
+                prompt_metadata: Mutex::new(Vec::new()),
                 on_decision: None,
                 audit_directory: None,
                 recheck_error: None,
@@ -8935,6 +8936,10 @@ mod loop_tests {
             self.calls.lock().unwrap().clone()
         }
 
+        fn prompt_metadata(&self) -> Vec<(Uuid, String, Option<String>, String)> {
+            self.prompt_metadata.lock().unwrap().clone()
+        }
+
         fn remembered(&self, session: Uuid, command: &str) -> bool {
             self.allowances
                 .lock()
@@ -8956,6 +8961,12 @@ mod loop_tests {
                 call_id: prompt.call_id.to_owned(),
                 command: prompt.command.to_owned(),
             });
+            self.prompt_metadata.lock().unwrap().push((
+                prompt.session,
+                prompt.category.to_owned(),
+                prompt.rule.map(str::to_owned),
+                prompt.reason.to_owned(),
+            ));
             Box::pin(async move {
                 let _ = sink;
                 if let Some(hook) = &self.on_decision {
@@ -9798,6 +9809,35 @@ mod loop_tests {
             turn_commands: &turn_commands,
             privacy: None,
             scope: None,
+        };
+        tauri::async_runtime::block_on(execute_tool(call, &ctx))
+    }
+
+    fn execute_with_scope(
+        call: &ToolCall,
+        policy: &AgentPolicy,
+        terminal: &FakeTerminal,
+        approver: &FakeApprover,
+        cancel: &AtomicBool,
+        attachments: &[AgentSessionRef],
+        identity: &dyn IdentitySource,
+        scope: &dyn ScopeGate,
+    ) -> ToolOutcome {
+        let sink = CollectSink::new();
+        let turn_commands = AtomicUsize::new(0);
+        let ctx = ToolContext {
+            policy,
+            terminal,
+            approver,
+            attachments,
+            cancel,
+            sink: &sink,
+            identity,
+            thread: terminal.session,
+            task: Uuid::new_v4(),
+            turn_commands: &turn_commands,
+            privacy: None,
+            scope: Some(scope),
         };
         tauri::async_runtime::block_on(execute_tool(call, &ctx))
     }
@@ -12883,6 +12923,280 @@ mod loop_tests {
         for _ in 0..5 {
             assert!(state.reserve_command(&v1).is_ok());
         }
+    }
+
+    fn scope_decision(
+        verdict: crate::agent_policy::Verdict,
+    ) -> crate::agent_policy::Decision {
+        crate::agent_policy::Decision {
+            verdict,
+            reasons: vec![crate::agent_policy::DecisionReason {
+                code: "scope_restriction",
+                detail: "Fixed test restriction.".into(),
+            }],
+            capabilities: Vec::new(),
+            classification: crate::agent_policy::ClassificationStatus::Known,
+            platform: None,
+            tool: None,
+            command: None,
+        }
+    }
+
+    struct MappedScope {
+        commands: HashMap<Uuid, crate::agent_policy::Verdict>,
+    }
+
+    impl MappedScope {
+        fn new() -> Self {
+            Self {
+                commands: HashMap::new(),
+            }
+        }
+
+        fn with_command(mut self, session: Uuid, verdict: crate::agent_policy::Verdict) -> Self {
+            self.commands.insert(session, verdict);
+            self
+        }
+    }
+
+    impl ScopeGate for MappedScope {
+        fn check_session(&self, _session: Uuid, _surface: ScopeSurface) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn command_decision(
+            &self,
+            _global: Option<&AgentPolicy>,
+            session: Uuid,
+            _command: &str,
+        ) -> Result<crate::agent_policy::Decision, String> {
+            let verdict = self
+                .commands
+                .get(&session)
+                .copied()
+                .unwrap_or(crate::agent_policy::Verdict::Allow);
+            Ok(scope_decision(verdict))
+        }
+
+        fn tool_decision(
+            &self,
+            _global: Option<&AgentPolicy>,
+            _session: Uuid,
+            _tool: AgentTool,
+        ) -> Result<crate::agent_policy::Decision, String> {
+            Ok(scope_decision(crate::agent_policy::Verdict::Allow))
+        }
+
+        fn mcp_decision(
+            &self,
+            _global: Option<&AgentPolicy>,
+            _session: Uuid,
+            _shared: bool,
+        ) -> Result<crate::agent_policy::Decision, String> {
+            Ok(scope_decision(crate::agent_policy::Verdict::Allow))
+        }
+    }
+
+    #[test]
+    fn v2_tool_ask_still_enforces_per_target_command_denials() {
+        let directory = tempfile::tempdir().unwrap();
+        let policy = v2_policy_with_tools(
+            "  read_terminal: allow\n  device_identity: allow\n  run_command: ask\n",
+            "sessions:\n  allow_broadcast: true\n  max_targets: 4\n",
+        );
+        let terminal = FakeTerminal::new(b"", false);
+        let second = Uuid::new_v4();
+        let attachments = [
+            AgentSessionRef {
+                id: terminal.session,
+                name: "edge-1".into(),
+            },
+            AgentSessionRef {
+                id: second,
+                name: "edge-2".into(),
+            },
+        ];
+        let approver =
+            FakeApprover::new(Vec::new()).with_audit_directory(directory.path().to_owned());
+        let cancel = AtomicBool::new(false);
+        let identity = known_identity();
+        let scope = MappedScope::new();
+        let outcome = execute_with_scope(
+            &tool_call(
+                "tool_ask_deny",
+                "run_command",
+                r#"{"command":"commit now","session":"all"}"#,
+            ),
+            &policy,
+            &terminal,
+            &approver,
+            &cancel,
+            &attachments,
+            &identity,
+            &scope,
+        );
+        assert_eq!(outcome.status, "blocked");
+        assert_eq!(
+            outcome.content.matches("[command_deny]").count(),
+            2,
+            "{}",
+            outcome.content
+        );
+        assert!(outcome.content.contains("edge-1"), "{}", outcome.content);
+        assert!(outcome.content.contains("edge-2"), "{}", outcome.content);
+        assert!(approver.calls().is_empty());
+        assert!(approver.prompt_metadata().is_empty());
+        assert!(terminal.calls().is_empty());
+
+        let entries = crate::agent_audit::history(directory.path());
+        assert_eq!(entries.len(), 2);
+        for entry in entries {
+            assert_eq!(entry.outcome, AuditOutcome::Denied);
+            assert_eq!(entry.source, AuditSource::Policy);
+            assert_eq!(entry.category, "command_deny");
+            assert_eq!(entry.rule_codes, vec!["command_deny"]);
+        }
+    }
+
+    #[test]
+    fn v2_tool_ask_honors_per_target_scope_and_strictest_ask_metadata() {
+        use crate::agent_policy::Verdict;
+
+        let directory = tempfile::tempdir().unwrap();
+        let policy = v2_policy_with_tools(
+            "  read_terminal: allow\n  device_identity: allow\n  run_command: ask\n",
+            "sessions:\n  allow_broadcast: true\n  max_targets: 4\n",
+        );
+        let terminal = FakeTerminal::new(b"", false).with_outcomes(vec![
+            Ok(command_outcome(b"one\n", false, false, false)),
+            Ok(command_outcome(b"three\n", false, false, false)),
+        ]);
+        let second = Uuid::new_v4();
+        let third = Uuid::new_v4();
+        let attachments = [
+            AgentSessionRef {
+                id: terminal.session,
+                name: "edge-1".into(),
+            },
+            AgentSessionRef {
+                id: second,
+                name: "edge-2".into(),
+            },
+            AgentSessionRef {
+                id: third,
+                name: "edge-3".into(),
+            },
+        ];
+        let approver =
+            FakeApprover::new(vec![ApprovalDecision::RunOnce, ApprovalDecision::RunOnce])
+                .with_audit_directory(directory.path().to_owned());
+        let cancel = AtomicBool::new(false);
+        let identity = known_identity();
+        let scope = MappedScope::new()
+            .with_command(terminal.session, Verdict::Ask)
+            .with_command(second, Verdict::Deny);
+        let outcome = execute_with_scope(
+            &tool_call(
+                "tool_ask_mixed",
+                "run_command",
+                r#"{"command":"show version","session":"all"}"#,
+            ),
+            &policy,
+            &terminal,
+            &approver,
+            &cancel,
+            &attachments,
+            &identity,
+            &scope,
+        );
+        assert_eq!(outcome.status, "done");
+        assert_eq!(approver.calls().len(), 2);
+        assert_eq!(approver.calls()[0].session, terminal.session);
+        assert_eq!(approver.calls()[1].session, third);
+        let calls = terminal.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].session, terminal.session);
+        assert_eq!(calls[1].session, third);
+        assert!(outcome.content.contains("edge-2: Blocked by a device or folder policy"));
+
+        let metadata = approver.prompt_metadata();
+        assert_eq!(metadata.len(), 2);
+        assert_eq!(metadata[0].0, terminal.session);
+        assert_eq!(metadata[0].1, "scope_restriction");
+        assert!(
+            metadata[0].3.contains("[scope_restriction]"),
+            "{}",
+            metadata[0].3
+        );
+        assert_eq!(metadata[1].0, third);
+        assert_eq!(metadata[1].1, "tool_ask");
+        assert!(metadata[1].3.contains("[tool_ask]"), "{}", metadata[1].3);
+
+        let entries = crate::agent_audit::history(directory.path());
+        assert_eq!(entries.len(), 3);
+        // Newest first: target 3 approved for tool_ask, target 2 scope denial,
+        // target 1 approved for the stricter local scope ask.
+        assert_eq!(entries[0].outcome, AuditOutcome::Approved);
+        assert_eq!(entries[0].source, AuditSource::Approval);
+        assert_eq!(entries[0].category, "tool_ask");
+        assert!(entries[0].rule_codes.iter().any(|code| code == "tool_ask"));
+        assert_eq!(entries[1].outcome, AuditOutcome::Denied);
+        assert_eq!(entries[1].source, AuditSource::Scope);
+        assert_eq!(entries[1].category, "scope_denied");
+        assert_eq!(entries[1].rule_codes, vec!["scope_denied"]);
+        assert_eq!(entries[2].outcome, AuditOutcome::Approved);
+        assert_eq!(entries[2].source, AuditSource::Approval);
+        assert_eq!(entries[2].category, "scope_restriction");
+        assert_eq!(entries[2].rule_codes, vec!["scope_restriction"]);
+    }
+
+    #[test]
+    fn v2_local_scope_ask_uses_scope_metadata_when_global_allows() {
+        use crate::agent_policy::Verdict;
+
+        let directory = tempfile::tempdir().unwrap();
+        let policy = v2_policy("");
+        let terminal = FakeTerminal::new(b"", false)
+            .with_outcomes(vec![Ok(command_outcome(b"ok\n", false, false, false))]);
+        let attachments = [AgentSessionRef {
+            id: terminal.session,
+            name: "edge-1".into(),
+        }];
+        let approver = FakeApprover::new(vec![ApprovalDecision::RunOnce])
+            .with_audit_directory(directory.path().to_owned());
+        let cancel = AtomicBool::new(false);
+        let identity = known_identity();
+        let scope = MappedScope::new().with_command(terminal.session, Verdict::Ask);
+        let outcome = execute_with_scope(
+            &tool_call(
+                "scope_ask_allow",
+                "run_command",
+                r#"{"command":"show version"}"#,
+            ),
+            &policy,
+            &terminal,
+            &approver,
+            &cancel,
+            &attachments,
+            &identity,
+            &scope,
+        );
+        assert_eq!(outcome.status, "done");
+        assert_eq!(terminal.calls().len(), 1);
+        let metadata = approver.prompt_metadata();
+        assert_eq!(metadata.len(), 1);
+        assert_eq!(metadata[0].1, "scope_restriction");
+        assert!(
+            metadata[0].3.contains("[scope_restriction]"),
+            "{}",
+            metadata[0].3
+        );
+        let entries = crate::agent_audit::history(directory.path());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].outcome, AuditOutcome::Approved);
+        assert_eq!(entries[0].source, AuditSource::Approval);
+        assert_eq!(entries[0].category, "scope_restriction");
+        assert_eq!(entries[0].rule_codes, vec!["scope_restriction"]);
     }
 }
 

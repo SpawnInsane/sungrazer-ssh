@@ -1,6 +1,9 @@
 // Run with: node .github/scripts/ai-review.test.cjs
 const assert = require("node:assert/strict");
-const { alreadyReviewed, answeredFindings, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, carryOverFindings, chunkDiff, chooseReviewDiff, decodeFindings, encodeFindings, findPreviousReview, isTrustedPeer, mapPool, mergeReviews, normalizeVerdict, parseReview, reviewRequestBody, reviewSha, splitDiffSections, touchedFiles } = require("./ai-review.cjs");
+const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { alreadyReviewed, answeredFindings, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, carryOverFindings, chunkDiff, chooseReviewDiff, decodeFindings, effectiveVerdict, encodeFindings, findPreviousReview, isTrustedPeer, main, mapPool, mergeReviews, normalizeVerdict, parseReview, reviewRequestBody, reviewSha, splitDiffSections, touchedFiles } = require("./ai-review.cjs");
 
 // A clean JSON answer.
 const clean = parseReview(JSON.stringify({
@@ -94,6 +97,28 @@ assert.equal(normalizeVerdict("REQUEST_CHANGES"), "request_changes");
 assert.equal(normalizeVerdict("approve"), "comment");
 assert.equal(normalizeVerdict(undefined), "comment");
 
+// Nonempty blocking always means request_changes, even when the model labels
+// the verdict a comment; an explicit request with no findings is preserved;
+// a comment with no blocking findings stays a comment.
+const commentWithBlocking = parseReview(JSON.stringify({
+  verdict: "comment",
+  summary: "Looks fine overall.",
+  blocking: [{ file: "src/a.ts", line: 7, title: "Leak", detail: "Close the handle." }],
+}));
+assert.equal(commentWithBlocking.verdict, "request_changes", "blocking findings override a model comment");
+const explicitRequest = parseReview(JSON.stringify({ verdict: "request_changes", summary: "No.", blocking: [] }));
+assert.equal(explicitRequest.verdict, "request_changes", "explicit request survives with no blockers");
+const plainComment = parseReview(JSON.stringify({ verdict: "comment", summary: "Fine.", blocking: [] }));
+assert.equal(plainComment.verdict, "comment", "legitimate no-blocker comment stays a comment");
+assert.equal(effectiveVerdict({ verdict: "comment", blocking: [{ title: "x" }] }), "request_changes");
+assert.equal(effectiveVerdict({ verdict: "request_changes", blocking: [] }), "request_changes");
+assert.equal(effectiveVerdict({ verdict: "comment", blocking: [] }), "comment");
+const mergedBlockingComment = mergeReviews([
+  { verdict: "comment", summary: "a", blocking: [], notes: [] },
+  { verdict: "comment", summary: "b", blocking: [{ file: "src/a.ts", line: 1, title: "Bug", detail: "d" }], notes: [] },
+]);
+assert.equal(mergedBlockingComment.verdict, "request_changes", "merged chunks with blocking findings request changes");
+
 // Duplicate-run detection is keyed on the reviewed commit.
 const reviews = [
   { id: 1, state: "CHANGES_REQUESTED", user: { login: "github-actions[bot]" }, body: "<!-- sungrazer-ssh-ai-review -->\n<!-- sha: abc123 -->\nbody" },
@@ -119,6 +144,20 @@ const mixed = [
   { id: 5, state: "CHANGES_REQUESTED", user: { login: "github-actions[bot]" }, body: "<!-- sungrazer-ssh-ai-review -->\n<!-- sha: aa11 -->" },
 ];
 assert.equal(cachedReviewExitCode(findReview(mixed, "aa11"), true), 1, "a standing block outranks an earlier comment");
+const commentedBlocker = {
+  id: 6,
+  state: "COMMENTED",
+  submitted_at: "2026-12-26T01:00:00Z",
+  user: { login: "github-actions[bot]" },
+  body: `<!-- sungrazer-ssh-ai-review -->\n<!-- sha: cc22 -->\n<!-- findings: ${Buffer.from(JSON.stringify([{ file: "src/a.ts", line: 1, title: "Bug", detail: "d" }])).toString("base64")} -->`,
+};
+assert.equal(cachedReviewExitCode(findReview([commentedBlocker], "cc22"), true), 1, "prior commented blockers still fail enforce mode");
+assert.equal(cachedReviewExitCode(findReview([commentedBlocker], "cc22"), false), 0, "prior commented blockers stay advisory when not enforced");
+const mixedCommented = [
+  commentedBlocker,
+  { id: 7, state: "COMMENTED", submitted_at: "2026-12-26T02:00:00Z", user: { login: "github-actions[bot]" }, body: `<!-- sungrazer-ssh-ai-review -->\n<!-- sha: cc22 -->\n<!-- findings: ${Buffer.from("[]").toString("base64")} -->` },
+];
+assert.equal(cachedReviewExitCode(findReview(mixedCommented, "cc22"), true), 1, "a later empty comment cannot hide a commented blocker");
 
 // The review body carries the marker, the commit and every finding.
 const body = buildReviewBody({
@@ -295,6 +334,19 @@ assert.equal(confirmedAll.carried.length, 0);
 const noHunks = carryOverFindings({ review: cleanDeltaReview, priorReview: priorWithMarker, delta: "diff --git a/src/a.ts b/src/a.ts\n" });
 assert.equal(noHunks.carried.length, 3);
 
+// A prior commented review with blocking findings still carries them and
+// becomes a request_changes verdict; a model comment with blockers is effective.
+const commentedPrior = { ...priorWithMarker, state: "COMMENTED" };
+const carriedFromComment = carryOverFindings({ review: cleanDeltaReview, priorReview: commentedPrior, delta: deltaWithHunk });
+assert.equal(carriedFromComment.review.verdict, "request_changes");
+assert.deepEqual(carriedFromComment.carried.map((finding) => finding.file).sort(), ["src/c.ts", "src/d.ts"]);
+const commentModelCarry = carryOverFindings({
+  review: { verdict: "comment", summary: "Delta looks fine.", blocking: [{ file: "src/new.ts", line: 4, title: "New bug", detail: "d" }], notes: [] },
+  priorReview: { ...priorWithMarker, state: "COMMENTED", body: encodeFindings({ blocking: [] }) },
+  delta: deltaWithHunk,
+});
+assert.equal(commentModelCarry.review.verdict, "request_changes", "carry path preserves a blocking finding");
+
 // A dismissed review is a valid diff base but its findings are not carried.
 const dismissed = carryOverFindings({ review: cleanDeltaReview, priorReview: { ...priorWithMarker, state: "DISMISSED" }, delta: deltaWithHunk });
 assert.equal(dismissed.carried.length, 0);
@@ -402,6 +454,96 @@ assert.match(incBody, /of the changes since `bbb222` \(2 files\)/);
 
 // mapPool keeps order and bounds concurrency.
 (async () => {
+  // End-to-end fresh/cached workflow failure mode: a model answer labelled
+  // "comment" with blocking findings must post REQUEST_CHANGES and exit 1.
+  const savedFetch = global.fetch;
+  const envNames = [
+    "GITHUB_REPOSITORY", "GITHUB_TOKEN", "PR_NUMBER", "PR_DIFF_FILE", "PR_HEAD_SHA",
+    "PR_BASE_SHA", "PR_TITLE", "PR_BODY", "OPENROUTER_API_KEY", "OPENROUTER_MODEL",
+    "OPENROUTER_DRY_RUN", "AI_REVIEW_ENFORCE",
+  ];
+  const savedEnv = Object.fromEntries(envNames.map((name) => [name, process.env[name]]));
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "ai-review-test-"));
+  const diffPath = path.join(tmp, "pr.diff");
+  writeFileSync(diffPath, "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-x\n+y\n");
+  const jsonResponse = (data) => ({ ok: true, status: 200, json: async () => data, text: async () => JSON.stringify(data) });
+  try {
+    Object.assign(process.env, {
+      GITHUB_REPOSITORY: "o/r",
+      GITHUB_TOKEN: "test-token",
+      PR_NUMBER: "1",
+      PR_DIFF_FILE: diffPath,
+      PR_HEAD_SHA: "head123",
+      PR_BASE_SHA: "base123",
+      PR_TITLE: "test",
+      PR_BODY: "",
+      OPENROUTER_API_KEY: "test-key",
+      OPENROUTER_MODEL: "test-model",
+      AI_REVIEW_ENFORCE: "1",
+    });
+    delete process.env.OPENROUTER_DRY_RUN;
+
+    let posted = null;
+    global.fetch = async (url, init = {}) => {
+      const method = String(init.method || "GET").toUpperCase();
+      if (String(url).includes("openrouter.ai")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            model: "test-model",
+            choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
+              verdict: "comment",
+              summary: "Overall looks okay.",
+              blocking: [{ file: "src/a.ts", line: 1, title: "Secret leak", detail: "Do not log the token." }],
+              notes: [],
+            }) } }],
+          }),
+        };
+      }
+      if (String(url).includes("/pulls/1/reviews") && method === "POST") {
+        posted = JSON.parse(init.body);
+        return jsonResponse({ id: 99 });
+      }
+      if (String(url).includes("/reviews")) return jsonResponse([]);
+      if (String(url).includes("/comments")) return jsonResponse([]);
+      throw new Error(`unexpected fetch ${method} ${url}`);
+    };
+    const freshCode = await main();
+    assert.equal(freshCode, 1, "comment verdict with blocking findings fails the enforced check");
+    assert.ok(posted, "a review was posted");
+    assert.equal(posted.event, "REQUEST_CHANGES", "workflow event is REQUEST_CHANGES despite model verdict comment");
+    assert.match(posted.body, /changes requested/);
+    assert.match(posted.body, /Secret leak/);
+    assert.ok(decodeFindings(posted.body).length > 0, "findings are recorded for carry-over and cache");
+
+    const postedBody = posted.body;
+    posted = null;
+    global.fetch = async (url, init = {}) => {
+      const method = String(init.method || "GET").toUpperCase();
+      if (String(url).includes("/pulls/1/reviews") && method === "GET") {
+        return jsonResponse([{
+          id: 11,
+          state: "COMMENTED",
+          submitted_at: "2026-12-26T01:00:00Z",
+          user: { login: "github-actions[bot]" },
+          body: postedBody,
+        }]);
+      }
+      throw new Error(`unexpected fetch ${method} ${url}`);
+    };
+    const cachedCode = await main();
+    assert.equal(cachedCode, 1, "cached commented blockers keep failing the enforced check");
+    assert.equal(posted, null, "cached run does not submit a duplicate review");
+  } finally {
+    global.fetch = savedFetch;
+    for (const name of envNames) {
+      if (savedEnv[name] === undefined) delete process.env[name];
+      else process.env[name] = savedEnv[name];
+    }
+    rmSync(tmp, { recursive: true, force: true });
+  }
+
   let active = 0;
   let peak = 0;
   const out = await mapPool([1, 2, 3, 4, 5, 6, 7], 3, async (item) => {
