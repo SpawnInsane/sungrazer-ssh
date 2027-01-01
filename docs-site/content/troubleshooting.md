@@ -84,6 +84,8 @@ Report bugs via the [GitHub Issues](https://github.com/SpawnInsane/sungrazer-ssh
 - For connection issues, the host/IP, port, and protocol (SSH/SFTP/Telnet/raw/serial).
 - For UI bugs, a screenshot or recording is helpful.
 
+Under **Affected area**, select every choice that applies (for example, AI Agent and MCP Server), or **Other** if none apply.
+
 Do not include passwords, private keys, or sensitive terminal output in bug reports. Use the [Security Advisory](https://github.com/SpawnInsane/sungrazer-ssh/security) flow for issues that could expose credentials or bypass host verification.
 
 ## Post-quantum badge not teal
