@@ -38,7 +38,7 @@
           "title": "Multi-factor authentication for Sync accounts",
           "description": "Add a second verification step for Sungrazer Sync account access, with recovery codes and careful enrollment, reset, and lockout handling.",
           "category": "Sync accounts",
-          "status": "In development",
+          "status": "Testing",
           "details": "Workspace encryption stays local and separate from account sign-in; the sync passphrase and recovery code remain the only way to decrypt the workspace file.",
           "issue": 320
         },
@@ -47,7 +47,7 @@
           "title": "Authorized devices",
           "description": "Show the devices authorized to access a Sync account and let the account owner revoke access for a lost, retired, or unknown device.",
           "category": "Sync accounts",
-          "status": "In development",
+          "status": "Testing",
           "details": "Revoking a device affects account access; the encrypted workspace file and each computer's local device library stay untouched.",
           "issue": 321
         }

@@ -75,17 +75,19 @@
           </div>
         <aside class="roadmap-legend" aria-labelledby="roadmap-legend-title">
           <p class="roadmap-legend-title" id="roadmap-legend-title">Items by status</p>
-          <div class="rm-legend-bar" role="img" aria-label="Status distribution: Under consideration 4, Researching 5, Planned 1, In development 4">
+          <div class="rm-legend-bar" role="img" aria-label="Status distribution: Under consideration 4, Researching 5, Planned 1, In development 2, Testing 2">
           <span data-status="Under consideration" style="flex-grow: 4"></span>
           <span data-status="Researching" style="flex-grow: 5"></span>
           <span data-status="Planned" style="flex-grow: 1"></span>
-          <span data-status="In development" style="flex-grow: 4"></span>
+          <span data-status="In development" style="flex-grow: 2"></span>
+          <span data-status="Testing" style="flex-grow: 2"></span>
           </div>
           <ul class="rm-legend-list">
           <li data-status="Under consideration"><span class="rm-status-dot" aria-hidden="true"></span><span class="rm-legend-label">Under consideration</span><span class="rm-legend-count" aria-hidden="true">4</span></li>
           <li data-status="Researching"><span class="rm-status-dot" aria-hidden="true"></span><span class="rm-legend-label">Researching</span><span class="rm-legend-count" aria-hidden="true">5</span></li>
           <li data-status="Planned"><span class="rm-status-dot" aria-hidden="true"></span><span class="rm-legend-label">Planned</span><span class="rm-legend-count" aria-hidden="true">1</span></li>
-          <li data-status="In development"><span class="rm-status-dot" aria-hidden="true"></span><span class="rm-legend-label">In development</span><span class="rm-legend-count" aria-hidden="true">4</span></li>
+          <li data-status="In development"><span class="rm-status-dot" aria-hidden="true"></span><span class="rm-legend-label">In development</span><span class="rm-legend-count" aria-hidden="true">2</span></li>
+          <li data-status="Testing"><span class="rm-status-dot" aria-hidden="true"></span><span class="rm-legend-label">Testing</span><span class="rm-legend-count" aria-hidden="true">2</span></li>
           </ul>
           <p class="roadmap-legend-foot">Generated from <code>roadmap.json</code> in the repository.</p>
         </aside>
@@ -107,7 +109,8 @@
       <button type="button" class="rm-filter-chip" data-filter-status="Under consideration" aria-pressed="false" aria-label="Under consideration, 4 items">Under consideration <span class="rm-count" aria-hidden="true">4</span></button>
       <button type="button" class="rm-filter-chip" data-filter-status="Researching" aria-pressed="false" aria-label="Researching, 5 items">Researching <span class="rm-count" aria-hidden="true">5</span></button>
       <button type="button" class="rm-filter-chip" data-filter-status="Planned" aria-pressed="false" aria-label="Planned, 1 item">Planned <span class="rm-count" aria-hidden="true">1</span></button>
-      <button type="button" class="rm-filter-chip" data-filter-status="In development" aria-pressed="false" aria-label="In development, 4 items">In development <span class="rm-count" aria-hidden="true">4</span></button>
+      <button type="button" class="rm-filter-chip" data-filter-status="In development" aria-pressed="false" aria-label="In development, 2 items">In development <span class="rm-count" aria-hidden="true">2</span></button>
+      <button type="button" class="rm-filter-chip" data-filter-status="Testing" aria-pressed="false" aria-label="Testing, 2 items">Testing <span class="rm-count" aria-hidden="true">2</span></button>
           </div>
         </div>
         <div class="roadmap-filter">
@@ -205,11 +208,11 @@
             <p>Strengthen Sungrazer Sync accounts with multi-factor authentication and a reviewable list of devices allowed to access the account.</p>
           </div>
           <ol class="roadmap-items">
-            <li class="roadmap-item" id="item-sync-mfa" data-status="In development" data-category="Sync accounts">
+            <li class="roadmap-item" id="item-sync-mfa" data-status="Testing" data-category="Sync accounts">
               <article aria-labelledby="item-sync-mfa-title">
                 <header class="roadmap-item-head">
                   <h3 id="item-sync-mfa-title">Multi-factor authentication for Sync accounts</h3>
-                  <span class="rm-status" data-status="In development"><span class="rm-status-dot" aria-hidden="true"></span>In development</span>
+                  <span class="rm-status" data-status="Testing"><span class="rm-status-dot" aria-hidden="true"></span>Testing</span>
                 </header>
                 <p class="roadmap-item-desc">Add a second verification step for Sungrazer Sync account access, with recovery codes and careful enrollment, reset, and lockout handling.</p>
                 <details class="roadmap-details">
@@ -224,11 +227,11 @@
                 </footer>
               </article>
             </li>
-            <li class="roadmap-item" id="item-authorized-devices" data-status="In development" data-category="Sync accounts">
+            <li class="roadmap-item" id="item-authorized-devices" data-status="Testing" data-category="Sync accounts">
               <article aria-labelledby="item-authorized-devices-title">
                 <header class="roadmap-item-head">
                   <h3 id="item-authorized-devices-title">Authorized devices</h3>
-                  <span class="rm-status" data-status="In development"><span class="rm-status-dot" aria-hidden="true"></span>In development</span>
+                  <span class="rm-status" data-status="Testing"><span class="rm-status-dot" aria-hidden="true"></span>Testing</span>
                 </header>
                 <p class="roadmap-item-desc">Show the devices authorized to access a Sync account and let the account owner revoke access for a lost, retired, or unknown device.</p>
                 <details class="roadmap-details">

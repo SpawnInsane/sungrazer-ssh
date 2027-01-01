@@ -44,7 +44,7 @@ Strengthen Sungrazer Sync accounts with multi-factor authentication and a review
 ### Multi-factor authentication for Sync accounts
 
 - **Category:** Sync accounts
-- **Status:** In development
+- **Status:** Testing
 - **Issue:** [#320](https://github.com/SpawnInsane/sungrazer-ssh/issues/320)
 - **Details:** Workspace encryption stays local and separate from account sign-in; the sync passphrase and recovery code remain the only way to decrypt the workspace file.
 
@@ -53,7 +53,7 @@ Add a second verification step for Sungrazer Sync account access, with recovery 
 ### Authorized devices
 
 - **Category:** Sync accounts
-- **Status:** In development
+- **Status:** Testing
 - **Issue:** [#321](https://github.com/SpawnInsane/sungrazer-ssh/issues/321)
 - **Details:** Revoking a device affects account access; the encrypted workspace file and each computer's local device library stay untouched.
 
