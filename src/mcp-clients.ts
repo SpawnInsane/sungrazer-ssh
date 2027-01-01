@@ -100,6 +100,7 @@ export function bindMcpClients(deps: McpClientsDeps) {
   };
 
   let current: McpClientsStatus = { legacyTokenPresent: false, clients: [] };
+  const pendingClients = new Set<string>();
 
   function setStatus(text: string, error = false): void {
     statusLine.textContent = text;
@@ -111,27 +112,44 @@ export function bindMcpClients(deps: McpClientsDeps) {
     secretLine.textContent = tokenNotice(created);
   }
 
-  function permissionCheckbox(permission: keyof McpClientPermissions, client: McpClientView, initial: boolean): ElementLike {
+  function permissionCheckbox(
+    permission: keyof McpClientPermissions,
+    client: McpClientView,
+    initial: boolean,
+    setDisabled: (disabled: boolean) => void,
+  ): { label: ElementLike; input: ElementLike } {
     const label = document.createElement("label") as unknown as ElementLike;
     label.className = "checkbox-line";
     const input = document.createElement("input") as unknown as ElementLike;
     input.type = "checkbox";
     input.checked = initial;
+    input.disabled = pendingClients.has(client.id);
     input.addEventListener("change", async () => {
-      const next = { ...client.permissions, [permission]: input.checked };
+      if (pendingClients.has(client.id)) {
+        input.checked = current.clients.find((entry) => entry.id === client.id)?.permissions[permission] ?? initial;
+        return;
+      }
+      const latest = current.clients.find((entry) => entry.id === client.id)?.permissions ?? client.permissions;
+      const next = { ...latest, [permission]: input.checked };
+      pendingClients.add(client.id);
+      setDisabled(true);
       try {
-        current = await deps.updatePermissions(client.id, next);
+        const updated = await deps.updatePermissions(client.id, next);
+        pendingClients.delete(client.id);
+        current = updated;
         render();
         setStatus(`Updated permissions for ${client.name}.`);
       } catch (reason) {
-        input.checked = !input.checked;
+        pendingClients.delete(client.id);
+        input.checked = latest[permission];
+        setDisabled(false);
         setStatus(errorMessage(reason), true);
       }
     });
     const text = document.createElement("span") as unknown as ElementLike;
     text.textContent = MCP_CLIENT_PERMISSION_LABELS.find((entry) => entry.key === permission)?.label ?? permission;
     label.append(input, text);
-    return label;
+    return { label, input };
   }
 
   function renderClients(): void {
@@ -152,8 +170,14 @@ export function bindMcpClients(deps: McpClientsDeps) {
       row.append(title, summary);
 
       if (!client.legacy) {
+        const permissionInputs: ElementLike[] = [];
+        const setDisabled = (disabled: boolean): void => {
+          for (const entry of permissionInputs) entry.disabled = disabled;
+        };
         for (const entry of MCP_CLIENT_PERMISSION_LABELS) {
-          row.append(permissionCheckbox(entry.key, client, client.permissions[entry.key]));
+          const box = permissionCheckbox(entry.key, client, client.permissions[entry.key], setDisabled);
+          permissionInputs.push(box.input);
+          row.append(box.label);
         }
         const regenerate = document.createElement("button") as unknown as ElementLike;
         regenerate.type = "button";

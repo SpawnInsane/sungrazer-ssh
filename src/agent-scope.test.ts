@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import indexHtml from "../index.html?raw";
 import {
   bindAgentScope,
+  bindSessionShareControls,
   formatScopeAssignment,
   parseScopeConnections,
   scopeKeyForDevice,
@@ -11,7 +12,7 @@ import {
   writeScopeConnections,
   type AgentScopeDeps,
 } from "./agent-scope";
-import type { ScopeStatusView } from "./desktop";
+import type { ScopeStatusView, SessionShareView } from "./desktop";
 
 class FakeElement {
   readonly listeners = new Map<string, Array<(event?: unknown) => unknown>>();
@@ -288,6 +289,43 @@ describe("AI access settings UI", () => {
     expect(calls[0]?.policy).toContain("  open_session: allow\n");
   });
 
+  it("preserves the selected device when rebuilding options for editing", async () => {
+    const elements = installDom();
+    const calls: Array<{ key: string; policy: string }> = [];
+    const scope = bindAgentScope(
+      testDeps({
+        status: async () =>
+          sampleStatus({
+            assignments: [
+              {
+                key: "device:d2",
+                kind: "device",
+                policy: "---\nversion: 2\nautonomy: confirm\n---\n",
+                report: sampleGlobal,
+                error: null,
+              },
+            ],
+          }),
+        save: async (key, policy) => {
+          calls.push({ key, policy });
+          return sampleStatus();
+        },
+      }),
+    );
+    const deviceSelect = elements.get("scope-device-select")!;
+    const replace = deviceSelect.replaceChildren.bind(deviceSelect);
+    deviceSelect.replaceChildren = (...nodes) => {
+      replace(...nodes);
+      deviceSelect.value = nodes[0]?.value ?? "";
+    };
+    await scope.refresh();
+    const row = elements.get("scope-assignments")!.children[0];
+    await row.children[2].dispatch("click");
+    expect(deviceSelect.value).toBe("d2");
+    await elements.get("scope-save")!.dispatch("click");
+    expect(calls[0]?.key).toBe("device:d2");
+  });
+
   it("switches to folder mode, requires a valid path, and deletes saved policies", async () => {
     const elements = installDom();
     const removed: string[] = [];
@@ -328,5 +366,106 @@ describe("AI access settings UI", () => {
     await removeButton.dispatch("click");
     expect(removed).toEqual(["folder:Prod"]);
     expect(elements.get("scope-status")!.textContent).toContain("Removed the policy");
+  });
+});
+
+describe("session share controls", () => {
+  function shareView(overrides: Partial<SessionShareView> = {}): SessionShareView {
+    return { id: "s1", name: "Core", builtin: false, mcp: false, ...overrides };
+  }
+
+  function appendRow(
+    controls: ReturnType<typeof bindSessionShareControls>,
+    session: { id?: string; name: string },
+  ): { row: FakeElement; inputs: FakeElement[] } {
+    const row = new FakeElement("div");
+    controls.append(row as unknown as HTMLElement, session);
+    const labels = row.children.filter((child) => child.tag === "label");
+    return { row, inputs: labels.map((label) => label.children[0]) };
+  }
+
+  it("stays disabled until shares load and serializes rapid toggles", async () => {
+    installDom();
+    let resolveLoad!: (shares: SessionShareView[]) => void;
+    const load = new Promise<SessionShareView[]>((resolve) => {
+      resolveLoad = resolve;
+    });
+    let resolveSave!: (share: SessionShareView) => void;
+    const saveCalls: Array<[string, boolean, boolean]> = [];
+    let settled = 0;
+    const controls = bindSessionShareControls({
+      load: () => load,
+      save: (id, builtin, mcp) => {
+        saveCalls.push([id, builtin, mcp]);
+        return new Promise<SessionShareView>((resolve) => {
+          resolveSave = resolve;
+        });
+      },
+      onError: () => {
+        throw new Error("unexpected save error");
+      },
+      onSettled: () => {
+        settled += 1;
+      },
+    });
+
+    const before = appendRow(controls, { id: "s1", name: "Core" });
+    expect(before.inputs.every((input) => input.disabled)).toBe(true);
+    before.inputs[0].checked = true;
+    await before.inputs[0].dispatch("change");
+    expect(saveCalls).toEqual([]);
+    expect(before.inputs[0].checked).toBe(false);
+
+    resolveLoad([shareView({ builtin: true, mcp: false })]);
+    await controls.refresh();
+    const loaded = appendRow(controls, { id: "s1", name: "Core" });
+    expect(loaded.inputs.map((input) => input.checked)).toEqual([true, false]);
+    expect(loaded.inputs.every((input) => !input.disabled)).toBe(true);
+
+    loaded.inputs[0].checked = false;
+    const saving = loaded.inputs[0].dispatch("change");
+    await Promise.resolve();
+    expect(saveCalls).toEqual([["s1", false, false]]);
+    expect(loaded.inputs.every((input) => input.disabled)).toBe(true);
+
+    loaded.inputs[1].checked = true;
+    await loaded.inputs[1].dispatch("change");
+    expect(saveCalls).toEqual([["s1", false, false]]);
+    expect(loaded.inputs[1].checked).toBe(false);
+
+    resolveSave(shareView({ builtin: false, mcp: false }));
+    await saving;
+    expect(settled).toBe(1);
+    const after = appendRow(controls, { id: "s1", name: "Core" });
+    expect(after.inputs.map((input) => input.checked)).toEqual([false, false]);
+    expect(after.inputs.every((input) => !input.disabled)).toBe(true);
+
+    controls.prepare();
+    const stale = appendRow(controls, { id: "s1", name: "Core" });
+    expect(stale.inputs.every((input) => input.disabled)).toBe(true);
+  });
+
+  it("rolls back a failed share save and reports the error", async () => {
+    installDom();
+    const errors: string[] = [];
+    let rejectSave!: (reason: unknown) => void;
+    const controls = bindSessionShareControls({
+      load: async () => [shareView({ builtin: true, mcp: false })],
+      save: () =>
+        new Promise<SessionShareView>((_resolve, reject) => {
+          rejectSave = reject;
+        }),
+      onError: (text) => errors.push(text),
+    });
+    await controls.refresh();
+    const { inputs } = appendRow(controls, { id: "s1", name: "Core" });
+    inputs[0].checked = false;
+    const saving = inputs[0].dispatch("change");
+    await Promise.resolve();
+    rejectSave(new Error("Share save failed."));
+    await saving;
+    expect(inputs[0].checked).toBe(true);
+    expect(inputs.every((input) => !input.disabled)).toBe(true);
+    expect(errors).toEqual(["Share save failed."]);
   });
 });

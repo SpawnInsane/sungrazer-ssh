@@ -159,6 +159,52 @@ test("projects eligible public issues across pages and keeps optional fields opt
   assert.equal("progress" in items[1], false);
 });
 
+test("null optional field values are treated as absent and hidden items are skipped before required fields", async () => {
+  const { fetchImpl } = mockFetch([
+    pagePayload([
+      item(publicFields(318, {
+        extra: [
+          single("Priority", null),
+          number("Progress", null),
+          text("Latest update", null),
+          date("Last updated", null),
+        ],
+      }), issue(318, "Stability")),
+      item([
+        single("Public visibility", "Hidden"),
+        single("Status", null),
+        text("Target version", null),
+        text("Category", null),
+        text("Summary", null),
+        single("Priority", null),
+        number("Progress", null),
+        date("Last updated", null),
+      ], issue(500, "Hidden item")),
+      item([single("Public visibility", null), text("Summary", null)], issue(501, "Unset visibility")),
+      item([
+        single("Public visibility", "Hidden"),
+        { __typename: "ProjectV2ItemFieldTextValue", text: null, field: { name: "Category" } },
+      ], { ...issue(502, ""), number: 0 }),
+    ]),
+  ]);
+
+  const items = await refreshFromGitHub(
+    { SNAPSHOTS: new MemoryKV(), GITHUB_TOKEN: "test-token" },
+    { fetchImpl, now: NOW },
+  );
+
+  assert.deepEqual(items, [
+    {
+      issue: 318,
+      title: "Stability",
+      description: "Summary 318",
+      status: "In development",
+      targetVersion: "1.0",
+      category: "Stability",
+    },
+  ]);
+});
+
 test("successful refresh stores an ISO updatedAt snapshot in KV", async () => {
   const kv = new MemoryKV();
   const { fetchImpl } = mockFetch([pagePayload([item(publicFields(318), issue(318))])]);

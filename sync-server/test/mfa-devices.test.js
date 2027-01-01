@@ -608,6 +608,38 @@ for (const backend of BACKENDS) {
     }
   });
 
+  test(`${backend}: key rotation invalidates every outstanding recovery token`, async () => {
+    const ctx = setup(backend);
+    const account = await addAccount(ctx.storage, { id: 'acct_reset_tokens', key: 'before-rotation' });
+    for (const token of ['rotation-reset-one', 'rotation-reset-two']) {
+      await ctx.storage.createRecoveryToken({
+        tokenHash: sha256hex(token),
+        accountId: account.id,
+        expiresAt: ctx.clock() + 600_000,
+        createdAt: ctx.clock()
+      });
+    }
+
+    const rotated = await ctx.storage.rotateAccountKey(
+      account.id,
+      sha256hex('after-rotation'),
+      ctx.clock(),
+      'reset'
+    );
+    assert.ok(rotated);
+    for (const token of ['rotation-reset-one', 'rotation-reset-two']) {
+      const record = await ctx.storage.findRecoveryToken(sha256hex(token));
+      assert.equal(record.used, true, `rotation must invalidate ${token}`);
+    }
+
+    const secondReset = await ctx.worker(new Request('https://example.com/v1/account/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: 'rotation-reset-two' })
+    }));
+    assert.equal(secondReset.status, 400, 'the second outstanding link must not rotate the key again');
+  });
+
   test(`${backend}: MFA account reset and billing require step-up and never silently downgrade`, async () => {
     const stripeCalls = [];
     const stripe = {

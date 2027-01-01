@@ -4978,6 +4978,7 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                             Some(target.id),
                         );
                     }
+                    let mut remember_grant = None;
                     if !pre_approved {
                         let explanation = explanation
                             .as_ref()
@@ -5019,17 +5020,7 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                             | ApprovalDecision::AllowForConversation
                             | ApprovalDecision::AllowFor15Min
                             | ApprovalDecision::AllowForSession => {
-                                if let Some(norm) = &normalised {
-                                    ctx.approver.remember(
-                                        target.id,
-                                        norm,
-                                        ApprovalSurface::Agent,
-                                        decision,
-                                        Some(ctx.thread),
-                                        Some(ctx.task),
-                                        &policy_revision,
-                                    );
-                                }
+                                remember_grant = Some(decision);
                                 audit_codes(
                                     ctx,
                                     AuditTool::RunCommand,
@@ -5078,6 +5069,20 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                         );
                         results.push((target, TargetOutcome::Failed(message)));
                         continue;
+                    }
+                    // Only remember the grant once dispatch recheck passes: a
+                    // policy or profile change while the card was open must not
+                    // record an approval for a command that is then rejected.
+                    if let (Some(decision), Some(norm)) = (remember_grant, normalised.as_deref()) {
+                        ctx.approver.remember(
+                            target.id,
+                            norm,
+                            ApprovalSurface::Agent,
+                            decision,
+                            Some(ctx.thread),
+                            Some(ctx.task),
+                            &policy_revision,
+                        );
                     }
                 } else if let Err(message) =
                     ctx.approver
@@ -5162,9 +5167,6 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                         Some(target.id),
                     );
                 }
-                if v2 {
-                    ctx.turn_commands.fetch_add(1, Ordering::Relaxed);
-                }
                 match ctx
                     .terminal
                     .run_command(
@@ -5177,6 +5179,11 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                 {
                     Err(message) => results.push((target, TargetOutcome::Failed(message))),
                     Ok(outcome) => {
+                        // Count only a command that reached the terminal; output
+                        // withheld after dispatch still spent the budget.
+                        if v2 {
+                            ctx.turn_commands.fetch_add(1, Ordering::Relaxed);
+                        }
                         let raw = render_command_reading_with_limit(&outcome, timeout_s, limit);
                         ctx.identity.observe_command_output(target.id, &raw);
                         match filter_private_output(
@@ -8885,6 +8892,8 @@ mod loop_tests {
         on_decision: Option<Box<dyn Fn(&AtomicBool) + Send + Sync>>,
         /// When set, audit events are written to this directory as production does.
         audit_directory: Option<PathBuf>,
+        /// When set, `recheck_dispatch` refuses the command with this message.
+        recheck_error: Option<String>,
     }
 
     impl FakeApprover {
@@ -8895,6 +8904,7 @@ mod loop_tests {
                 calls: Mutex::new(Vec::new()),
                 on_decision: None,
                 audit_directory: None,
+                recheck_error: None,
             }
         }
 
@@ -8905,6 +8915,11 @@ mod loop_tests {
 
         fn with_hook(mut self, hook: impl Fn(&AtomicBool) + Send + Sync + 'static) -> Self {
             self.on_decision = Some(Box::new(hook));
+            self
+        }
+
+        fn with_recheck_error(mut self, message: &str) -> Self {
+            self.recheck_error = Some(message.to_owned());
             self
         }
 
@@ -8986,6 +9001,19 @@ mod loop_tests {
 
         fn policy_revision(&self) -> String {
             "test-revision".into()
+        }
+
+        fn recheck_dispatch(
+            &self,
+            _session: Uuid,
+            _command: &str,
+            _surface: ApprovalSurface,
+            _expected_policy_revision: Option<&str>,
+        ) -> Result<(), String> {
+            match &self.recheck_error {
+                Some(message) => Err(message.clone()),
+                None => Ok(()),
+            }
         }
 
         fn audit(&self, policy: &AgentPolicy, event: &AuditEvent<'_>) {
@@ -11961,6 +11989,40 @@ mod loop_tests {
     }
 
     #[test]
+    fn run_command_does_not_remember_a_grant_when_dispatch_recheck_fails() {
+        let policy = make_policy("run_command", "confirm", "Body.");
+        let terminal = FakeTerminal::new(b"", false)
+            .with_outcomes(vec![Ok(command_outcome(b"ok\n", false, false, false))]);
+        let approver = FakeApprover::new(vec![ApprovalDecision::AllowForSession])
+            .with_recheck_error("The agent policy changed after this approval was requested.");
+        let cancel = AtomicBool::new(false);
+        let outcome = execute(
+            &tool_call(
+                "call_recheck",
+                "run_command",
+                r#"{"command":"set hostname x"}"#,
+            ),
+            &policy,
+            &terminal,
+            &approver,
+            &cancel,
+            terminal.session,
+        );
+        assert_eq!(outcome.status, "failed");
+        assert!(
+            outcome.content.contains("policy changed"),
+            "{}",
+            outcome.content
+        );
+        assert_eq!(approver.calls().len(), 1);
+        assert!(
+            !approver.remembered(terminal.session, "set hostname x"),
+            "a rejected dispatch must not remember the approval"
+        );
+        assert!(terminal.calls().is_empty(), "no command ran");
+    }
+
+    #[test]
     fn run_command_with_several_attachments_can_target_one_by_name() {
         let policy = make_policy("run_command", "confirm", "Body.");
         let terminal = FakeTerminal::new(b"", false).with_outcomes(vec![Ok(command_outcome(
@@ -12428,6 +12490,105 @@ mod loop_tests {
             ChatMessage::ToolResult { content, .. } => {
                 assert!(content.contains("[commands_per_turn]"), "{content}");
                 assert!(content.contains("1 commands per turn"), "{content}");
+            }
+            other => panic!("unexpected message {other:?}"),
+        }
+    }
+
+    #[test]
+    fn v2_failed_dispatch_does_not_consume_the_turn_command_budget() {
+        let policy = v2_policy("limits:\n  commands_per_turn: 1\n");
+        let terminal = FakeTerminal::new(b"", false).with_outcomes(vec![
+            Err("This session has ended.".to_string()),
+            Ok(command_outcome(b"second\n", false, false, false)),
+        ]);
+        let approver = FakeApprover::new(Vec::new());
+        let cancel = AtomicBool::new(false);
+        let model = tool_calls_then_final(vec![
+            tool_call("c1", "run_command", r#"{"command":"show version"}"#),
+            tool_call("c2", "run_command", r#"{"command":"show clock"}"#),
+        ]);
+        let (result, sink) = run_with_identity_approver(
+            &model,
+            &terminal,
+            &known_identity(),
+            &approver,
+            &make_profile(),
+            &policy,
+            &cancel,
+            Vec::new(),
+            "go",
+        );
+        let statuses: Vec<String> = sink
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                AgentEvent::ToolEnd { status, .. } => Some(status),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            statuses,
+            vec!["failed".to_string(), "done".to_string()],
+            "a command that was never dispatched must not spend the budget"
+        );
+        assert_eq!(terminal.calls().len(), 2);
+        match &result.messages[3] {
+            ChatMessage::ToolResult { content, .. } => {
+                assert!(content.contains("second"), "{content}");
+            }
+            other => panic!("unexpected message {other:?}"),
+        }
+    }
+
+    #[test]
+    fn v2_withheld_output_still_counts_against_the_turn_command_budget() {
+        let policy = v2_policy(
+            "limits:\n  commands_per_turn: 1\nprivacy:\n  redact_secrets: true\n  sensitive_output: ask\n  anonymize: false\n",
+        );
+        let terminal = FakeTerminal::new(b"", false).with_outcomes(vec![
+            Ok(command_outcome(
+                b"username admin password 0 s3cret\r\nplain line\r\n",
+                false,
+                false,
+                false,
+            )),
+            Ok(command_outcome(b"second\n", false, false, false)),
+        ]);
+        let approver = FakeApprover::new(vec![ApprovalDecision::Deny]);
+        let cancel = AtomicBool::new(false);
+        let model = tool_calls_then_final(vec![
+            tool_call("c1", "run_command", r#"{"command":"show version"}"#),
+            tool_call("c2", "run_command", r#"{"command":"show clock"}"#),
+        ]);
+        let (result, sink) = run_with_identity_approver(
+            &model,
+            &terminal,
+            &known_identity(),
+            &approver,
+            &make_profile(),
+            &policy,
+            &cancel,
+            Vec::new(),
+            "go",
+        );
+        let statuses: Vec<String> = sink
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                AgentEvent::ToolEnd { status, .. } => Some(status),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(statuses, vec!["blocked".to_string(), "blocked".to_string()]);
+        assert_eq!(
+            terminal.calls().len(),
+            1,
+            "the dispatched command spent the budget even though its output was withheld"
+        );
+        match &result.messages[3] {
+            ChatMessage::ToolResult { content, .. } => {
+                assert!(content.contains("[commands_per_turn]"), "{content}");
             }
             other => panic!("unexpected message {other:?}"),
         }

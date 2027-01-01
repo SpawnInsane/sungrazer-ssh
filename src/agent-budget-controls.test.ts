@@ -167,6 +167,16 @@ function flush(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 describe("agent budget controls pure helpers", () => {
   it("uses assertive alerts for blocks and critical or exhausted warnings only", () => {
     expect(spendStatusAccessibility(null)).toEqual({ role: "status", live: "polite" });
@@ -509,6 +519,163 @@ describe("agent budget DOM binding", () => {
     await refreshed.refresh();
     expect(settingsRefreshed).toBe(true);
     expect(refreshed.currentView()?.profileId).toBe("p1");
+  });
+
+  it("clears stale session state when a status load fails", async () => {
+    const elements = installBudgetDom();
+    let fail = false;
+    const handle = bindAgentBudgetControls(
+      testDeps({
+        status: async () => {
+          if (fail) throw new Error("Status offline.");
+          return spendView({
+            paused: true,
+            warnings: [
+              {
+                code: "remaining_percent",
+                scope: "day",
+                message: "Day budget low.",
+                remainingPercent: 20,
+                remainingUsd: 0.2,
+                thresholdPercent: 20,
+                thresholdUsd: null,
+                estimated: true,
+                critical: true,
+                exhausted: false,
+              },
+            ],
+            increases: [
+              { id: "i1", scope: "cost_per_day", amount: 0.5, window: "day", createdAtMs: 1 },
+            ],
+          });
+        },
+      }),
+    );
+    await handle.refresh();
+    expect(elements.get("agent-budget-warnings")!.children).toHaveLength(1);
+    expect(elements.get("agent-budget-increases")!.children).toHaveLength(1);
+
+    fail = true;
+    handle.sessionChanged("s2");
+    await flush();
+    expect(elements.get("agent-budget-warnings")!.children).toHaveLength(0);
+    expect(elements.get("agent-budget-increases")!.children).toHaveLength(0);
+    expect(elements.get("agent-budget-paused")!.checked).toBe(false);
+    expect(elements.get("agent-budget-pause")!.textContent).toBe("Pause agent");
+    expect(handle.currentView()).toBeNull();
+  });
+
+  it("shows a failed status reload instead of masking it with the operation notice", async () => {
+    const elements = installBudgetDom();
+    let calls = 0;
+    const handle = bindAgentBudgetControls(
+      testDeps({
+        status: async () => {
+          calls += 1;
+          if (calls === 2) throw new Error("Status offline.");
+          return spendView();
+        },
+        setPaused: async (paused) => ({ paused, criticalConfirm: false }),
+      }),
+    );
+    await handle.refresh();
+    await elements.get("agent-budget-pause")!.dispatch("click");
+    await flush();
+    expect(elements.get("agent-budget-status")!.textContent).toBe(
+      "Could not load spending status: Status offline.",
+    );
+  });
+
+  it("ignores an older in-flight status load after an increase is applied", async () => {
+    const elements = installBudgetDom();
+    const staleLoad = deferred<AgentSpendView | null>();
+    const increaseResult = deferred<AgentSpendView>();
+    let statusCalls = 0;
+    const handle = bindAgentBudgetControls(
+      testDeps({
+        status: () => {
+          statusCalls += 1;
+          if (statusCalls === 1) return Promise.resolve(spendView());
+          return staleLoad.promise;
+        },
+        increase: () => increaseResult.promise,
+      }),
+    );
+    await handle.refresh();
+    handle.turnEnded();
+    await flush();
+    elements.get("agent-budget-scope")!.value = "requests_per_turn";
+    elements.get("agent-budget-amount")!.value = "5";
+    await elements.get("agent-budget-increase")!.dispatch("click");
+    await flush();
+    increaseResult.resolve(
+      spendView({
+        limits: {
+          requestsPerTurn: null,
+          tokensPerTurn: null,
+          costPerTurn: null,
+          costPerConversation: null,
+          costPerDay: 5,
+          costPerMonth: null,
+        },
+      }),
+    );
+    await flush();
+    staleLoad.resolve(spendView());
+    await flush();
+    expect(handle.currentView()?.limits.costPerDay).toBe(5);
+  });
+
+  it("does not apply an in-flight increase after the active session changes", async () => {
+    const elements = installBudgetDom();
+    const increaseResult = deferred<AgentSpendView>();
+    let active = "s1";
+    const views: Record<string, AgentSpendView> = {
+      s1: spendView(),
+      s2: spendView({
+        profileId: "p2",
+        limits: {
+          requestsPerTurn: null,
+          tokensPerTurn: null,
+          costPerTurn: null,
+          costPerConversation: null,
+          costPerDay: 2,
+          costPerMonth: null,
+        },
+      }),
+    };
+    const handle = bindAgentBudgetControls(
+      testDeps({
+        activeSessionId: () => active,
+        status: async (sessionId) => views[sessionId ?? ""] ?? null,
+        increase: async () => increaseResult.promise,
+      }),
+    );
+    await handle.refresh();
+    elements.get("agent-budget-scope")!.value = "requests_per_turn";
+    elements.get("agent-budget-amount")!.value = "5";
+    await elements.get("agent-budget-increase")!.dispatch("click");
+    await flush();
+    active = "s2";
+    handle.sessionChanged("s2");
+    await flush();
+    expect(handle.currentView()?.profileId).toBe("p2");
+
+    increaseResult.resolve(
+      spendView({
+        limits: {
+          requestsPerTurn: null,
+          tokensPerTurn: null,
+          costPerTurn: null,
+          costPerConversation: null,
+          costPerDay: 9,
+          costPerMonth: null,
+        },
+      }),
+    );
+    await flush();
+    expect(handle.currentView()?.profileId).toBe("p2");
+    expect(handle.currentView()?.limits.costPerDay).toBe(2);
   });
 
   it("does not call the backend after dispose", async () => {

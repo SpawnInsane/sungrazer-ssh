@@ -1184,7 +1184,6 @@ export function createWorker(config = {}) {
     // recovery links. An active MFA factor and its unused recovery codes are
     // retained.
     const rotated = await storage.rotateAccountKey(account.id, sha256hex(accountKey), now, 'reset');
-    await storage.invalidateRecoveryTokens(account.id);
     if (rotated && verifiedReset) {
       const resetEvents = ['account_key_reset'];
       if (verifiedReset.method === 'recovery') resetEvents.push('recovery_code_used');

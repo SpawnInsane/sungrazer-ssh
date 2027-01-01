@@ -181,7 +181,7 @@ fn split_segments(command: &str) -> Vec<(char, &str)> {
 
 /// Strip leading variable assignments and benign wrapper commands.
 fn command_tokens(segment: &str) -> Vec<&str> {
-    let mut tokens: Vec<&str> = segment.split_whitespace().collect();
+    let mut tokens: Vec<&str> = segment.split_whitespace().map(clean).collect();
     loop {
         while tokens
             .first()
@@ -224,6 +224,93 @@ fn first_non_flag<'a>(tokens: &'a [&'a str]) -> Option<&'a str> {
     tokens.iter().copied().find(|token| !token.starts_with('-'))
 }
 
+/// The subcommand xargs will execute, skipping its own options and the
+/// separate values those options take (`-n 1`, `-I {}`).
+fn xargs_command<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = args[index];
+        if arg == "--" {
+            return args.get(index + 1).copied();
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            return Some(arg);
+        }
+        // Commands are lower-cased before classification, so both `-I`/`-i`
+        // and `-L`/`-l` (and `-E`/`-e`) arrive as the same token.
+        let takes_value = matches!(
+            arg,
+            "-a" | "-d" | "-e" | "-i" | "-j" | "-l" | "-n" | "-p" | "-r" | "-s"
+        ) || matches!(
+            arg,
+            "--arg-file"
+                | "--delimiter"
+                | "--eof"
+                | "--replace"
+                | "--max-lines"
+                | "--max-args"
+                | "--max-procs"
+                | "--max-chars"
+        );
+        let attached = arg.starts_with("--") && arg.contains('=');
+        if takes_value && !attached {
+            // If the following token is itself a dangerous command it is the
+            // subcommand, not this option's value (for example `xargs -i rm`).
+            let next_is_command = args
+                .get(index + 1)
+                .is_some_and(|next| is_dangerous_prog(basename(next)));
+            index += if next_is_command { 1 } else { 2 };
+        } else {
+            index += 1;
+        }
+    }
+    None
+}
+
+/// Whether `date` arguments ask to set the system clock (anything other than
+/// display options, option values, or a `+format` string).
+fn date_sets_clock(args: &[&str]) -> bool {
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = args[index];
+        if arg == "--" {
+            return args[index + 1..].iter().any(|next| !next.starts_with('+'));
+        }
+        if arg.starts_with("--") {
+            if arg == "--set" || arg.starts_with("--set=") {
+                return true;
+            }
+            let takes_value = matches!(arg, "--date" | "--file" | "--reference");
+            index += if takes_value { 2 } else { 1 };
+            continue;
+        }
+        if arg.starts_with('-') && arg.len() > 1 {
+            if arg.starts_with("-s") {
+                return true;
+            }
+            let takes_value = arg.starts_with("-d")
+                || arg.starts_with("-f")
+                || arg.starts_with("-r");
+            let attached = arg.len() > 2;
+            index += if takes_value && !attached { 2 } else { 1 };
+            continue;
+        }
+        if !arg.starts_with('+') {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+/// Match an argument that names a configuration read, including the common
+/// unambiguous prefixes (`show run`, `display cur`).
+fn is_config_read_arg(arg: &str, names: &[&str]) -> bool {
+    names
+        .iter()
+        .any(|name| arg == *name || (arg.len() >= 3 && name.starts_with(arg)))
+}
+
 fn contains_any(tokens: &[&str], needles: &[&str]) -> bool {
     tokens.iter().any(|token| needles.contains(token))
 }
@@ -256,7 +343,7 @@ fn classify_generic_danger(segment: &str) -> Option<Vec<Capability>> {
         return Some(caps);
     }
     if prog == "xargs"
-        && let Some(sub) = first_non_flag(args)
+        && let Some(sub) = xargs_command(args)
     {
         let sub = basename(sub);
         if dangerous_caps(sub, &mut caps) {
@@ -297,7 +384,7 @@ fn classify_shell_segment(segment: &str) -> Option<Vec<Capability>> {
         return Some(caps);
     }
     if prog == "xargs" {
-        if let Some(sub) = first_non_flag(args) {
+        if let Some(sub) = xargs_command(args) {
             let sub = basename(sub);
             if dangerous_caps(sub, &mut caps) {
                 finish(&mut caps);
@@ -308,11 +395,82 @@ fn classify_shell_segment(segment: &str) -> Option<Vec<Capability>> {
     }
     let result = match prog {
         "ping" | "ping6" | "traceroute" | "traceroute6" | "tracepath" | "mtr" | "dig"
-        | "nslookup" | "host" | "whois" | "uname" | "hostname" | "whoami" | "id" | "uptime"
-        | "date" | "ps" | "top" | "htop" | "free" | "dmesg" | "lsblk" | "lscpu" | "lspci"
-        | "lsusb" | "w" | "who" | "last" | "vmstat" | "iostat" | "mpstat" | "sar"
-        | "journalctl" | "ss" | "netstat" | "arp" | "locale" | "printenv" => {
+        | "nslookup" | "host" | "whois" | "uname" | "whoami" | "id" | "uptime" | "ps" | "top"
+        | "htop" | "free" | "lsblk" | "lscpu" | "lspci" | "lsusb" | "w" | "who" | "last"
+        | "vmstat" | "iostat" | "mpstat" | "sar" | "ss" | "netstat" | "locale" | "printenv" => {
             push_cap(&mut caps, Capability::Diagnostics);
+            Some(())
+        }
+        "hostname" => {
+            if contains_any(args, &["-F", "--file"])
+                || args.iter().any(|arg| !arg.starts_with('-'))
+            {
+                push_cap(&mut caps, Capability::ConfigurationWrite);
+            } else {
+                push_cap(&mut caps, Capability::Diagnostics);
+            }
+            Some(())
+        }
+        "date" => {
+            if date_sets_clock(args) {
+                push_cap(&mut caps, Capability::ConfigurationWrite);
+            } else {
+                push_cap(&mut caps, Capability::Diagnostics);
+            }
+            Some(())
+        }
+        "journalctl" => {
+            if starts_any(args, &["--vacuum"]) {
+                push_cap(&mut caps, Capability::FilesystemWrite);
+                push_cap(&mut caps, Capability::Destructive);
+            } else if contains_any(
+                args,
+                &[
+                    "--rotate",
+                    "--flush",
+                    "--sync",
+                    "--setup-keys",
+                    "--update-catalog",
+                    "--relinquish-var",
+                    "--smart-relinquish-var",
+                ],
+            ) {
+                push_cap(&mut caps, Capability::FilesystemWrite);
+            } else {
+                push_cap(&mut caps, Capability::Diagnostics);
+            }
+            Some(())
+        }
+        "arp" => {
+            if contains_any(
+                args,
+                &["-d", "-s", "-f", "--delete", "--set", "--file"],
+            ) {
+                push_cap(&mut caps, Capability::ConfigurationWrite);
+            } else {
+                push_cap(&mut caps, Capability::Diagnostics);
+            }
+            Some(())
+        }
+        "dmesg" => {
+            if contains_any(args, &["-c", "-C", "--read-clear", "--clear"]) {
+                push_cap(&mut caps, Capability::FilesystemWrite);
+                push_cap(&mut caps, Capability::Destructive);
+            } else if starts_any(
+                args,
+                &[
+                    "-n",
+                    "-D",
+                    "-E",
+                    "--console-level",
+                    "--console-off",
+                    "--console-on",
+                ],
+            ) {
+                push_cap(&mut caps, Capability::ConfigurationWrite);
+            } else {
+                push_cap(&mut caps, Capability::Diagnostics);
+            }
             Some(())
         }
         "echo" | "printf" => {
@@ -548,7 +706,7 @@ fn classify_cli_segment(platform: Platform, segment: &str) -> Option<Vec<Capabil
     if let Some(caps) = classify_generic_danger(segment) {
         return Some(caps);
     }
-    let tokens: Vec<&str> = segment.split_whitespace().collect();
+    let tokens: Vec<&str> = segment.split_whitespace().map(clean).collect();
     let prog = tokens.first().map(|token| basename(token))?;
     let args = &tokens[1..];
     let mut caps = Vec::new();
@@ -556,15 +714,17 @@ fn classify_cli_segment(platform: Platform, segment: &str) -> Option<Vec<Capabil
     let result = match platform {
         Platform::ShowCli => match prog {
             "show" => {
-                if contains_any(
-                    args,
-                    &[
-                        "running-config",
-                        "startup-config",
-                        "config",
-                        "configuration",
-                    ],
-                ) {
+                if args.iter().any(|arg| {
+                    is_config_read_arg(
+                        arg,
+                        &[
+                            "running-config",
+                            "startup-config",
+                            "config",
+                            "configuration",
+                        ],
+                    )
+                }) {
                     push_cap(&mut caps, Capability::ConfigurationRead);
                 } else if contains_any(args, &["flash", "file", "files", "filesystem"])
                     || starts_any(args, &["flash", "bootflash", "file"])
@@ -622,15 +782,17 @@ fn classify_cli_segment(platform: Platform, segment: &str) -> Option<Vec<Capabil
         },
         Platform::DisplayCli => match prog {
             "display" => {
-                if contains_any(
-                    args,
-                    &[
-                        "current-configuration",
-                        "configuration",
-                        "saved-configuration",
-                        "config",
-                    ],
-                ) {
+                if args.iter().any(|arg| {
+                    is_config_read_arg(
+                        arg,
+                        &[
+                            "current-configuration",
+                            "configuration",
+                            "saved-configuration",
+                            "config",
+                        ],
+                    )
+                }) {
                     push_cap(&mut caps, Capability::ConfigurationRead);
                 } else if contains_any(args, &["flash", "file", "files"]) {
                     push_cap(&mut caps, Capability::FilesystemRead);
@@ -1023,6 +1185,154 @@ mod tests {
         );
         assert_eq!(
             caps("xargs rm -rf", Platform::Shell),
+            (
+                vec![Capability::FilesystemWrite, Capability::Destructive],
+                ClassificationStatus::Known
+            )
+        );
+    }
+
+    #[test]
+    fn shell_arguments_are_cleaned_before_option_checks() {
+        assert_eq!(
+            caps("sed \"-i\" s/a/b/ file", Platform::Shell),
+            (
+                vec![Capability::FilesystemWrite],
+                ClassificationStatus::Known
+            )
+        );
+        assert_eq!(
+            caps("find / \"-delete\"", Platform::Shell),
+            (
+                vec![
+                    Capability::FilesystemRead,
+                    Capability::FilesystemWrite,
+                    Capability::Destructive
+                ],
+                ClassificationStatus::Known
+            )
+        );
+        assert_eq!(
+            caps("ip link \"set\" eth0 up", Platform::Shell),
+            (
+                vec![Capability::ConfigurationWrite],
+                ClassificationStatus::Known
+            )
+        );
+    }
+
+    #[test]
+    fn xargs_options_with_values_still_detect_dangerous_subcommands() {
+        for command in [
+            "xargs -n 1 rm -rf /tmp/x",
+            "xargs -I {} rm -rf /tmp/x",
+            "xargs -n1 rm -rf /tmp/x",
+        ] {
+            assert_eq!(
+                caps(command, Platform::Shell),
+                (
+                    vec![Capability::FilesystemWrite, Capability::Destructive],
+                    ClassificationStatus::Known
+                ),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn cli_configuration_read_abbreviations_are_configuration_reads() {
+        for command in ["show run", "show startup", "show conf"] {
+            assert_eq!(
+                caps(command, Platform::ShowCli),
+                (
+                    vec![Capability::ConfigurationRead],
+                    ClassificationStatus::Known
+                ),
+                "{command}"
+            );
+        }
+        for command in ["display cur", "display sav", "display conf"] {
+            assert_eq!(
+                caps(command, Platform::DisplayCli),
+                (
+                    vec![Capability::ConfigurationRead],
+                    ClassificationStatus::Known
+                ),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn diagnostic_commands_that_mutate_state_are_classified_by_arguments() {
+        assert_eq!(
+            caps("hostname", Platform::Shell),
+            (vec![Capability::Diagnostics], ClassificationStatus::Known)
+        );
+        assert_eq!(
+            caps("hostname R1", Platform::Shell),
+            (
+                vec![Capability::ConfigurationWrite],
+                ClassificationStatus::Known
+            )
+        );
+        assert_eq!(
+            caps("date", Platform::Shell),
+            (vec![Capability::Diagnostics], ClassificationStatus::Known)
+        );
+        assert_eq!(
+            caps("date -d tomorrow", Platform::Shell),
+            (vec![Capability::Diagnostics], ClassificationStatus::Known)
+        );
+        assert_eq!(
+            caps("date -s 2020-01-01", Platform::Shell),
+            (
+                vec![Capability::ConfigurationWrite],
+                ClassificationStatus::Known
+            )
+        );
+        assert_eq!(
+            caps("date 010100002020", Platform::Shell),
+            (
+                vec![Capability::ConfigurationWrite],
+                ClassificationStatus::Known
+            )
+        );
+        assert_eq!(
+            caps("journalctl -u sshd", Platform::Shell),
+            (vec![Capability::Diagnostics], ClassificationStatus::Known)
+        );
+        assert_eq!(
+            caps("journalctl --vacuum-time=1d", Platform::Shell),
+            (
+                vec![Capability::FilesystemWrite, Capability::Destructive],
+                ClassificationStatus::Known
+            )
+        );
+        assert_eq!(
+            caps("arp -a", Platform::Shell),
+            (vec![Capability::Diagnostics], ClassificationStatus::Known)
+        );
+        assert_eq!(
+            caps("arp -d 192.0.2.1", Platform::Shell),
+            (
+                vec![Capability::ConfigurationWrite],
+                ClassificationStatus::Known
+            )
+        );
+        assert_eq!(
+            caps("dmesg", Platform::Shell),
+            (vec![Capability::Diagnostics], ClassificationStatus::Known)
+        );
+        assert_eq!(
+            caps("dmesg -n 1", Platform::Shell),
+            (
+                vec![Capability::ConfigurationWrite],
+                ClassificationStatus::Known
+            )
+        );
+        assert_eq!(
+            caps("dmesg -c", Platform::Shell),
             (
                 vec![Capability::FilesystemWrite, Capability::Destructive],
                 ClassificationStatus::Known

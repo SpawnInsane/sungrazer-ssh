@@ -2142,18 +2142,50 @@ fn snapshot_sync_files(manager: &SyncManager) -> Result<Vec<(PathBuf, Option<Vec
         .collect()
 }
 
-fn restore_sync_files(manager: &SyncManager, snapshot: &[(PathBuf, Option<Vec<u8>>)]) {
+fn restore_sync_files(
+    manager: &SyncManager,
+    snapshot: &[(PathBuf, Option<Vec<u8>>)],
+) -> Result<(), String> {
+    let mut failure = None;
     if snapshot
         .iter()
         .any(|(_, bytes)| bytes.is_some())
+        && fs::create_dir_all(&manager.directory).is_err()
     {
-        let _ = fs::create_dir_all(&manager.directory);
+        failure = Some("Could not restore the previous sync settings.".to_string());
     }
     for (path, previous) in snapshot {
-        if let Some(bytes) = previous {
-            let _ = fs::write(path, bytes);
+        let restored = match previous {
+            Some(bytes) => fs::write(path, bytes),
+            // Disconnect only removes files. Never delete a concurrent writer's new file.
+            None => continue,
+        };
+        if restored.is_err() && failure.is_none() {
+            failure = Some("Could not restore the previous sync settings.".to_string());
         }
     }
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+fn rollback_disconnect_state(
+    manager: &SyncManager,
+    backend: &impl SecretBackend,
+    file_snapshot: &[(PathBuf, Option<Vec<u8>>)],
+    secret_snapshot: &SecretSnapshot,
+    error: &str,
+) -> String {
+    restore_secrets(backend, secret_snapshot);
+    if restore_sync_files(manager, file_snapshot).is_ok() {
+        return error.to_string();
+    }
+    crate::diagnostics::debug(
+        "sync",
+        "sync disconnect rollback could not restore the previous local sync files",
+    );
+    "The previous local sync settings could not be fully restored, so this device may be only partially disconnected.".into()
 }
 
 /// Remove local sync configuration, state and stored keys. On any failure the
@@ -2170,20 +2202,25 @@ fn disconnect_sync_with_backend(
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => {
-                restore_sync_files(manager, &file_snapshot);
-                restore_secrets(backend, &secret_snapshot);
-                return Err("Could not clear the sync settings; this device is still connected."
-                    .into());
+                return Err(rollback_disconnect_state(
+                    manager,
+                    backend,
+                    &file_snapshot,
+                    &secret_snapshot,
+                    "Could not clear the sync settings; this device is still connected.",
+                ));
             }
         }
     }
     for name in [KEY_DATA_KEY, KEY_WEBDAV_PASSWORD, KEY_RELAY_TOKEN] {
         if backend.delete(name).is_err() {
-            restore_sync_files(manager, &file_snapshot);
-            restore_secrets(backend, &secret_snapshot);
-            return Err(
-                "Could not clear the stored sync keys; this device is still connected.".into(),
-            );
+            return Err(rollback_disconnect_state(
+                manager,
+                backend,
+                &file_snapshot,
+                &secret_snapshot,
+                "Could not clear the stored sync keys; this device is still connected.",
+            ));
         }
     }
     crate::diagnostics::debug(
@@ -5296,5 +5333,104 @@ mod tests {
         let _ = manager_a.agent.clear_api_key(provider_1);
         let _ = manager_b.agent.clear_api_key(provider_1);
         let _ = manager_a.agent.clear_api_key(provider_2);
+    }
+
+    struct FailingDeleteBackend<'a>(&'a FakeSecretBackend, Option<PathBuf>);
+
+    impl SecretBackend for FailingDeleteBackend<'_> {
+        fn get(&self, name: &str) -> Result<Option<Zeroizing<String>>, String> {
+            self.0.get(name)
+        }
+
+        fn set(&self, name: &str, value: &str) -> Result<(), String> {
+            self.0.set(name, value)
+        }
+
+        fn delete(&self, _name: &str) -> Result<(), String> {
+            if let Some(path) = &self.1 {
+                fs::create_dir_all(path).unwrap();
+            }
+            Err("keychain unavailable".to_string())
+        }
+    }
+
+    #[test]
+    fn restore_sync_files_reports_failures_and_preserves_new_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = SyncManager::new(directory.path().join("a"));
+        fs::create_dir_all(&manager.directory).unwrap();
+        let config = manager.directory.join(CONFIG_FILE);
+        let state = manager.directory.join(STATE_FILE);
+        fs::write(&config, b"created after snapshot").unwrap();
+        fs::write(&state, b"state before snapshot").unwrap();
+        let snapshot = vec![
+            (config.clone(), None),
+            (state.clone(), Some(b"state before snapshot".to_vec())),
+        ];
+
+        restore_sync_files(&manager, &snapshot).unwrap();
+        assert_eq!(fs::read(&config).unwrap(), b"created after snapshot");
+        assert_eq!(fs::read(&state).unwrap(), b"state before snapshot");
+
+        let blocked = manager.directory.join("blocked");
+        fs::create_dir_all(&blocked).unwrap();
+        let error = restore_sync_files(&manager, &[(blocked, Some(b"data".to_vec()))]).unwrap_err();
+        assert!(error.contains("restore"), "unexpected restore error: {error}");
+    }
+
+    #[test]
+    fn disconnect_rolls_back_files_and_keys_and_reports_failed_rollback() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = SyncManager::new(directory.path().join("a"));
+        fs::create_dir_all(&manager.directory).unwrap();
+        let config = manager.directory.join(CONFIG_FILE);
+        let state = manager.directory.join(STATE_FILE);
+        fs::write(&config, b"config before disconnect").unwrap();
+        fs::write(&state, b"state before disconnect").unwrap();
+        let backend = FakeSecretBackend(std::cell::RefCell::new(BTreeMap::from([
+            (KEY_DATA_KEY.to_string(), "data-key".to_string()),
+            (KEY_WEBDAV_PASSWORD.to_string(), "webdav-password".to_string()),
+            (KEY_RELAY_TOKEN.to_string(), "relay-token".to_string()),
+        ])));
+
+        let error = disconnect_sync_locked_with_backend(&manager, &FailingDeleteBackend(&backend, None))
+            .unwrap_err();
+        assert!(error.contains("still connected"), "unexpected error: {error}");
+        assert_eq!(fs::read(&config).unwrap(), b"config before disconnect");
+        assert_eq!(fs::read(&state).unwrap(), b"state before disconnect");
+        assert_eq!(
+            backend
+                .get(KEY_DATA_KEY)
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
+            Some("data-key")
+        );
+        assert_eq!(
+            backend
+                .get(KEY_RELAY_TOKEN)
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
+            Some("relay-token")
+        );
+
+        let failed_directory = tempfile::tempdir().unwrap();
+        let failed_manager = SyncManager::new(failed_directory.path().join("a"));
+        fs::create_dir_all(&failed_manager.directory).unwrap();
+        let failed_config = failed_manager.directory.join(CONFIG_FILE);
+        fs::write(&failed_config, b"original").unwrap();
+        let failed_backend =
+            FakeSecretBackend(std::cell::RefCell::new(BTreeMap::new()));
+        let failed_error = disconnect_sync_locked_with_backend(
+            &failed_manager,
+            &FailingDeleteBackend(&failed_backend, Some(failed_config.clone())),
+        )
+        .unwrap_err();
+        assert!(
+            failed_error.contains("partially disconnected"),
+            "rollback failure must be surfaced: {failed_error}"
+        );
+        assert!(failed_config.is_dir(), "the simulated restore blocker is present");
     }
 }

@@ -654,6 +654,17 @@ function exportTimestamp(value: number | null): string | null {
   return new Date(value).toISOString();
 }
 
+/** Apply the shared export row budget to devices first, then sessions. */
+function exportRows(snapshot: ReadinessSnapshot): {
+  devices: ReadinessDeviceRow[];
+  sessions: ReadinessSessionRow[];
+} {
+  const max = READINESS_LIMITS.exportRows;
+  const devices = snapshot.devices.slice(0, max);
+  const sessions = snapshot.sessions.slice(0, Math.max(0, max - devices.length));
+  return { devices, sessions };
+}
+
 /**
  * Build the privacy-safe export document. It carries only readiness findings,
  * device names/groups/protocols, counts, timestamps, and jump hop statuses:
@@ -664,9 +675,7 @@ function buildExport(
   snapshot: ReadinessSnapshot,
   generatedAt: number,
 ): ReadinessExport {
-  const max = READINESS_LIMITS.exportRows;
-  const devices = snapshot.devices.slice(0, max);
-  const sessions = snapshot.sessions.slice(0, Math.max(0, max - devices.length));
+  const { devices, sessions } = exportRows(snapshot);
   return {
     format: "sungrazer-ssh-crypto-readiness",
     version: 1,
@@ -736,8 +745,9 @@ function stateLabel(state: ReadinessDeviceRow["state"]): string {
 }
 
 function buildCsv(snapshot: ReadinessSnapshot): string {
+  const { devices, sessions } = exportRows(snapshot);
   const lines: string[] = [CSV_HEADER.map(csvCell).join(",")];
-  for (const row of snapshot.devices) {
+  for (const row of devices) {
     lines.push(
       [
         "Device",
@@ -762,7 +772,7 @@ function buildCsv(snapshot: ReadinessSnapshot): string {
         .join(","),
     );
   }
-  for (const row of snapshot.sessions) {
+  for (const row of sessions) {
     lines.push(
       [
         "Session",

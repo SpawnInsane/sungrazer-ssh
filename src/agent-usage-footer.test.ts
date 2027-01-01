@@ -766,6 +766,35 @@ describe("agent usage footer binding", () => {
     expect(elements.get("agent-usage-summary")!.textContent).toBe("Usage unavailable");
     expect(textOf(elements.get("agent-usage-details")!)).toContain("Could not load usage: usage endpoint offline");
   });
+
+  it("marks cached usage when a refresh fails and clears the mark on success", async () => {
+    const elements = installUsageDom();
+    let outcome: Promise<AgentUsage | null> = Promise.resolve(usage());
+    const handle = bindAgentUsageFooter({
+      usage: () => outcome,
+      visible: () => true,
+      activeSessionId: () => "s1",
+      now: () => NOW,
+    });
+    handle.dockOpened();
+    await flush();
+    const summary = elements.get("agent-usage-summary")!;
+    expect(summary.textContent).toContain("Key limit: $4.20 of $10.00 left");
+    expect(summary.textContent).not.toContain("refresh failed");
+    expect(summary.title).toBe("");
+
+    outcome = Promise.reject(new Error("usage endpoint offline"));
+    await handle.refresh();
+    expect(summary.textContent).toContain("Key limit: $4.20 of $10.00 left");
+    expect(summary.textContent).toContain("refresh failed");
+    expect(summary.title).toContain("usage endpoint offline");
+
+    outcome = Promise.resolve(usage({ model: "gpt-4.2" }));
+    await handle.refresh();
+    expect(summary.textContent).toContain("gpt-4.2");
+    expect(summary.textContent).not.toContain("refresh failed");
+    expect(summary.title).toBe("");
+  });
 });
 
 

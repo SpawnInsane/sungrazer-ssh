@@ -475,6 +475,20 @@ describe("CSV and JSON exports", () => {
     expect(csvCell("a\nb")).toBe('"a\nb"');
   });
 
+  it("bounds CSV export rows using the shared export budget", () => {
+    const tracker = createReadinessTracker();
+    const bulk = Array.from({ length: READINESS_LIMITS.exportRows + 5 }, (_, index) =>
+      profile(`bulk-${index}`, { name: `Bulk ${index}`, group: "Bulk" }),
+    );
+    tracker.refresh(bulk, capabilities());
+    tracker.observe("s1", "bulk-0", "tab one", endpointFor(bulk[0]), cipher());
+    tracker.observe("s2", "bulk-1", "tab two", endpointFor(bulk[1]), cipher());
+    const csv = tracker.toCsv();
+    const lines = csv.trimEnd().split("\n");
+    expect(lines).toHaveLength(READINESS_LIMITS.exportRows + 1);
+    expect(lines.some((line) => line.startsWith("Session,"))).toBe(false);
+  });
+
   it("exports the filtered dashboard as CSV without secrets, addresses, usernames, jump hosts, or session labels", () => {
     const tracker = setup();
     const csv = tracker.toCsv();

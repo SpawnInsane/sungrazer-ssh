@@ -247,6 +247,7 @@ describe("agent.md document helpers", () => {
     expect(quoteAgentPolicyPattern('say "hi"')).toBe("'say \"hi\"'");
     expect(quoteAgentPolicyPattern('both \' and " here')).toBe('both \' and " here');
     expect(quoteAgentPolicyPattern('both \' and " # here')).toBeNull();
+    expect(quoteAgentPolicyPattern('#both \' and " here')).toBeNull();
   });
 
   it("splits pattern textareas into trimmed non-empty lines and validates limits", () => {
@@ -349,6 +350,15 @@ describe("policy form serialisation", () => {
   it("rejects a pattern that cannot be quoted", () => {
     const state = stateFromReport(sampleReport());
     state.commands.deny = "both ' and \" # here";
+    const built = buildAgentPolicyMarkdown(state, "");
+    expect(built.ok).toBe(false);
+    if (built.ok) return;
+    expect(built.errors[0]).toContain("cannot be written");
+  });
+
+  it("rejects a bare pattern starting with # that mixes quotes", () => {
+    const state = stateFromReport(sampleReport());
+    state.commands.deny = "#both ' and \" here";
     const built = buildAgentPolicyMarkdown(state, "");
     expect(built.ok).toBe(false);
     if (built.ok) return;

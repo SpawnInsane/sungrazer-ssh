@@ -28,6 +28,9 @@ function createSqliteD1(initialSql = readFileSync(new URL('../schema.sql', impor
             async run() {
               const result = statement.run(...params);
               return { meta: { changes: Number(result.changes) } };
+            },
+            async all() {
+              return { results: statement.all(...params) };
             }
           };
         }

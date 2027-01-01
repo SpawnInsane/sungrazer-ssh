@@ -388,7 +388,8 @@ export function bindAgentUsageFooter(deps: AgentUsageFooterDeps): AgentUsageFoot
       if (loaded) return "No active AI provider";
       return "Loading usage…";
     }
-    return formatUsageSummary(usage, clock());
+    const text = formatUsageSummary(usage, clock());
+    return refreshError ? `${text} · refresh failed` : text;
   }
 
   function warningMarkup(): void {
@@ -633,7 +634,7 @@ export function bindAgentUsageFooter(deps: AgentUsageFooterDeps): AgentUsageFoot
     footer.hidden = !visible;
     footer.classList.toggle("collapsed", collapsed);
     summary.textContent = summaryText();
-    summary.title = !usage && refreshError ? refreshError : "";
+    summary.title = refreshError ?? "";
     refreshButton.disabled = loading;
     refreshButton.hidden = collapsed;
     detailsToggle.hidden = collapsed;
