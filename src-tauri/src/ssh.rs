@@ -1365,7 +1365,7 @@ impl SessionStop {
 pub struct Sessions(Arc<Mutex<HashMap<Uuid, Session>>>);
 
 impl Sessions {
-    fn close(&self, id: Uuid) -> Result<(), String> {
+    pub(crate) fn close(&self, id: Uuid) -> Result<(), String> {
         if let Some(session) = self.0.lock().map_err(|err| err.to_string())?.get_mut(&id) {
             session
                 .stop
@@ -1405,6 +1405,7 @@ impl Sessions {
                 {
                     let _ = writer.flush();
                 }
+                crate::agent_connection::session_ended(*id);
             }
         }
     }
@@ -1415,6 +1416,7 @@ impl Sessions {
             .lock()
             .ok()
             .and_then(|mut sessions| sessions.remove(&id));
+        crate::agent_connection::session_ended(id);
         drop(session);
     }
 
@@ -1761,6 +1763,43 @@ pub(crate) fn session_endpoint(
     }
 }
 
+/// Longest an agent-requested connection may wait for OpenSSH to confirm
+/// authentication before it is closed and reported as failed.
+const AUTH_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// One-shot authentication result for an agent-requested SSH session.
+struct AuthSignal {
+    sender: Mutex<Option<tokio::sync::oneshot::Sender<Result<(), String>>>>,
+}
+
+impl AuthSignal {
+    fn new() -> (Arc<Self>, tokio::sync::oneshot::Receiver<Result<(), String>>) {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        (
+            Arc::new(Self {
+                sender: Mutex::new(Some(sender)),
+            }),
+            receiver,
+        )
+    }
+
+    fn succeed(&self) {
+        if let Ok(mut sender) = self.sender.lock()
+            && let Some(sender) = sender.take()
+        {
+            let _ = sender.send(Ok(()));
+        }
+    }
+
+    fn fail(&self, detail: &str) {
+        if let Ok(mut sender) = self.sender.lock()
+            && let Some(sender) = sender.take()
+        {
+            let _ = sender.send(Err(detail.to_owned()));
+        }
+    }
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn start_session(
@@ -1773,9 +1812,31 @@ pub async fn start_session(
     cols: u16,
     rows: u16,
     output: Channel<SessionEvent>,
+    agent_request: Option<Uuid>,
 ) -> Result<Uuid, String> {
     let size = terminal_size(cols, rows)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let agent = match agent_request {
+        Some(request) => {
+            if kind != SessionKind::Ssh {
+                return Err("Only SSH sessions can be opened for an MCP client.".into());
+            }
+            Some((request, crate::agent_connection::claim_open(request)?))
+        }
+        None => None,
+    };
+    let agent_profile = agent.as_ref().map(|(_, claimed)| claimed.profile.clone());
+    let agent_device = agent_profile.as_ref().map(|_| agent.as_ref().unwrap().1.device);
+    let agent_session = agent.is_some();
+    let (auth_signal, auth_receiver) = if agent_session {
+        let (signal, receiver) = AuthSignal::new();
+        (Some(signal), Some(receiver))
+    } else {
+        (None, None)
+    };
+    let auth_for_process = auth_signal.clone();
+    let result = {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
         match kind {
             SessionKind::Local => start_process(
                 &app.state::<Sessions>(),
@@ -1786,15 +1847,36 @@ pub async fn start_session(
                 output,
                 false,
                 None,
+                false,
+                None,
             ),
             SessionKind::Telnet | SessionKind::Raw => {
                 Err("Telnet and Raw sessions use the TCP transport.".into())
             }
             _ => {
-                let mut endpoint = session_endpoint(use_vault, profile_id, endpoint, |profile| {
-                    app.state::<crate::profiles::Profiles>()
-                        .saved_endpoint(profile)
-                })?
+                let (endpoint, use_vault, profile_id) =
+                    if let (Some(profile), Some(device)) = (agent_profile, agent_device) {
+                        let mut saved = profile.endpoint;
+                        // The operator may type the username in the existing
+                        // connect prompt when the saved device has none.
+                        if saved.username.is_empty()
+                            && let Some(username) = endpoint
+                                .as_ref()
+                                .map(|provided| provided.username.trim())
+                                .filter(|username| !username.is_empty())
+                        {
+                            saved.username = username.to_owned();
+                        }
+                        let use_vault = saved.credential_id.is_some();
+                        (saved, use_vault, Some(device))
+                    } else {
+                        let endpoint = session_endpoint(use_vault, profile_id, endpoint, |profile| {
+                            app.state::<crate::profiles::Profiles>()
+                                .saved_endpoint(profile)
+                        })?;
+                        (endpoint, use_vault, profile_id)
+                    };
+                let mut endpoint = endpoint
                 .validated()
                 .map_err(|err| {
                     crate::diagnostics::warn("ssh", &err);
@@ -1906,6 +1988,8 @@ pub async fn start_session(
                         output,
                         true,
                         profile_id,
+                        agent_session,
+                        auth_for_process.clone(),
                     )
                 } else {
                     if needs_ssh_username(kind, &endpoint.username) {
@@ -1954,13 +2038,70 @@ pub async fn start_session(
                         output,
                         true,
                         profile_id,
+                        agent_session,
+                        auth_for_process,
                     )
                 }
             }
         }
-    })
-    .await
-    .map_err(|_| "Could not start the terminal session.")?
+        })
+        .await
+        .map_err(|_| "Could not start the terminal session.".to_string())
+    };
+    let result = match result {
+        Ok(result) => result,
+        Err(_) => {
+            if let Some((request, _)) = agent {
+                crate::agent_connection::fail_request(request, "the connection task stopped unexpectedly");
+            }
+            return Err("Could not start the terminal session.".into());
+        }
+    };
+    match result {
+        Ok(id) => {
+            if let Some((request, _)) = agent {
+                let authenticated = match auth_receiver {
+                    Some(receiver) => matches!(
+                        tokio::time::timeout(AUTH_TIMEOUT, receiver).await,
+                        Ok(Ok(Ok(())))
+                    ),
+                    None => true,
+                };
+                if !authenticated {
+                    let sessions = app.state::<Sessions>();
+                    let _ = sessions.close(id);
+                    crate::agent_connection::session_ended(id);
+                    crate::agent_connection::fail_request(
+                        request,
+                        "the connection did not authenticate",
+                    );
+                    return Err("The connection could not be opened.".into());
+                }
+                let sessions = app.state::<Sessions>();
+                let observed = sessions.agent_profile_id(id);
+                if crate::agent_connection::complete_request(
+                    sessions.inner(),
+                    request,
+                    id,
+                    observed,
+                )
+                .is_err()
+                {
+                    let _ = sessions.close(id);
+                    crate::agent_connection::session_ended(id);
+                    return Err("The connection could not be opened.".into());
+                }
+            }
+            Ok(id)
+        }
+        Err(err) => {
+            if let Some((request, _)) = agent {
+                crate::agent_connection::fail_request(request, &err);
+                return Err("The connection could not be opened.".into());
+            }
+            Err(err)
+        }
+    }
 }
 
 /// One chunk of output from a PTY reader thread.
@@ -2177,6 +2318,8 @@ fn start_process(
     output: Channel<SessionEvent>,
     verbose: bool,
     profile_id: Option<Uuid>,
+    agent_session: bool,
+    auth: Option<Arc<AuthSignal>>,
 ) -> Result<Uuid, String> {
     {
         let sessions = state.0.lock().map_err(|err| err.to_string())?;
@@ -2274,6 +2417,13 @@ fn start_process(
             },
         );
     }
+    if kind == SessionKind::Ssh {
+        if agent_session {
+            crate::agent_connection::session_started_agent(id);
+        } else {
+            crate::agent_connection::session_started(id);
+        }
+    }
     crate::diagnostics::info_message(
         "ssh",
         format!("Session {} opened to {host}", &id.simple().to_string()[..8]),
@@ -2284,6 +2434,7 @@ fn start_process(
     let pump_transcript = transcript.clone();
     let pump_host = host.clone();
     let pump_banner = server_banner.clone();
+    let pump_auth = auth.clone();
     let sink = output.clone();
     let pump = thread::Builder::new()
         .name("ssh-output".into())
@@ -2291,6 +2442,11 @@ fn start_process(
             let mut stream = DebugStream::new(verbose);
             let mut forward = |bytes: &[u8]| {
                 let (visible, ciphers) = stream.feed_events(bytes);
+                if stream.authenticated()
+                    && let Some(auth) = &pump_auth
+                {
+                    auth.succeed();
+                }
                 if let Some(software) = stream.peek_server_software()
                     && let Ok(mut banner) = pump_banner.lock()
                     && banner.is_none()
@@ -2340,6 +2496,7 @@ fn start_process(
     };
 
     let waiter_state = state.clone();
+    let waiter_auth = auth;
     let waiter = thread::Builder::new()
         .name("ssh-exit".into())
         .spawn(move || {
@@ -2348,6 +2505,9 @@ fn start_process(
                 Ok(exit) => exit.to_string(),
                 Err(err) => format!("Could not read SSH exit status: {err}"),
             };
+            if let Some(auth) = &waiter_auth {
+                auth.fail("the connection ended before authentication completed");
+            }
             // ConPTY can keep its output pipe open until the master closes.
             waiter_state.remove(id);
             let _ = pump.join();
@@ -2385,6 +2545,15 @@ struct DebugStream {
     /// Survives `take_server_software()` so later chunks are not rescanned for
     /// a banner after the value has been handed to the session.
     software_done: bool,
+    /// OpenSSH reported that user authentication succeeded.
+    authenticated: bool,
+}
+
+fn is_authentication_success_line(line: &str) -> bool {
+    let line = line.trim_end_matches(['\r', '\n']);
+    line.starts_with("debug1: Authentication succeeded")
+        || line.starts_with("debug1: Authenticated to ")
+        || line.starts_with("Authenticated to ")
 }
 
 impl DebugStream {
@@ -2397,7 +2566,12 @@ impl DebugStream {
             queued_ciphers: Vec::new(),
             server_software: None,
             software_done: !verbose,
+            authenticated: false,
         }
+    }
+
+    fn authenticated(&self) -> bool {
+        self.authenticated
     }
 
     fn take_server_software(&mut self) -> Option<String> {
@@ -2425,6 +2599,9 @@ impl DebugStream {
             if byte == b'\n' {
                 if self.pending.starts_with(DEBUG_PREFIX) {
                     let text = String::from_utf8_lossy(&self.pending);
+                    if is_authentication_success_line(&text) {
+                        self.authenticated = true;
+                    }
                     if !self.software_done
                         && let Some(software) =
                             crate::agent_identity::server_software_from_debug(&text)
@@ -3116,6 +3293,7 @@ pub fn close_session(state: tauri::State<'_, Sessions>, id: Uuid) -> Result<(), 
     let short = &id.simple().to_string()[..8];
     match state.close(id) {
         Ok(()) => {
+            crate::agent_connection::session_ended(id);
             crate::diagnostics::info_message(
                 "ssh",
                 format!("Session {short} closed by the operator"),
@@ -3684,6 +3862,28 @@ mod tests {
             stream.feed(b"debug1: Reading configuration data\r\nWelcome\r\nlogin as: ");
         assert_eq!(visible, b"Welcome\r\nlogin as: ".to_vec());
         assert!(cipher.is_none());
+        assert!(!stream.authenticated());
+    }
+
+    #[test]
+    fn detects_authentication_success_in_verbose_or_plain_output() {
+        let mut debug = DebugStream::new(true);
+        let (visible, _) = debug.feed(
+            b"debug1: kex: algorithm: curve25519-sha256\r\ndebug1: Authentication succeeded (publickey).\r\n",
+        );
+        assert!(visible.is_empty(), "debug lines stay hidden");
+        assert!(debug.authenticated());
+
+        let mut plain = DebugStream::new(true);
+        plain.feed(b"debug1: Authenticated to router (via 192.0.2.1:22).\r\n");
+        assert!(plain.authenticated());
+
+        let mut local = DebugStream::new(false);
+        local.feed(b"debug1: Authentication succeeded (publickey).\r\n");
+        assert!(
+            !local.authenticated(),
+            "only verbose SSH sessions use the debug signal"
+        );
     }
 
     #[test]

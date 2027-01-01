@@ -16,9 +16,9 @@ pub(crate) use classify::{Capability, Classification, ClassificationStatus, clas
 #[allow(unused_imports)]
 pub(crate) use policy_v2::{
     ApprovalScope, ApprovalsPolicy, AuditPolicy, BudgetExceededAction, CapabilitiesPolicy,
-    CommandsPolicy, Decision, DecisionReason, EvaluationContext, LimitsPolicy, McpPolicy,
-    Permission, PolicyReport, PrivacyPolicy, SensitivityPolicy, SessionsPolicy, ToolsPolicy,
-    UsageLimits, UsagePolicy, UsageUnavailableAction, UsageWarnings, Verdict,
+    CommandsPolicy, ConnectionsPolicy, Decision, DecisionReason, EvaluationContext, LimitsPolicy,
+    McpPolicy, Permission, PolicyReport, PrivacyPolicy, SensitivityPolicy, SessionsPolicy,
+    ToolsPolicy, UsageLimits, UsagePolicy, UsageUnavailableAction, UsageWarnings, Verdict,
 };
 
 /// The example `agent.md` shipped from Settings → AI Agent.

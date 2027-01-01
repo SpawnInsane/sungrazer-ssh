@@ -177,6 +177,20 @@ describe("policy editor markup contract", () => {
     expect(pane![0]).toContain('id="agent-policy-migrate"');
   });
 
+  it("defaults the connections permission controls to deny before a policy loads", () => {
+    for (const id of [
+      "agent-policy-connections-list-devices",
+      "agent-policy-connections-open-session",
+      "agent-policy-connections-close-session",
+      "agent-policy-connections-reconnect-session",
+    ]) {
+      const select = new RegExp(`<select id="${id}">([\\s\\S]*?)</select>`).exec(indexHtml);
+      expect(select, id).not.toBeNull();
+      expect(select![1], id).toContain('<option value="deny" selected>Deny</option>');
+    }
+    expect(indexHtml).toMatch(/id="agent-policy-connections-max-concurrent"[^>]*value="1"/);
+  });
+
   it("offers the six shipped presets and both simulator targets in the markup hints", () => {
     expect(indexHtml).toContain("Apply preset to editor");
     expect(indexHtml).toContain("Preview migration");
@@ -369,6 +383,37 @@ describe("policy form serialisation", () => {
     expect(built.markdown).toContain("  redact_secrets: false\n  sensitive_output: ask\n  anonymize: false\n");
     expect(built.markdown).toContain("mcp:\n  enabled: false\n  shared_sessions_only: false\n");
     expect(built.markdown).toContain("audit:\n  enabled: false\n  record_output: false\n");
+  });
+
+  it("omits the connections section when absent and round-trips it when present", () => {
+    const without = buildAgentPolicyMarkdown(stateFromReport(sampleReport()), "");
+    expect(without.ok).toBe(true);
+    if (without.ok) expect(without.markdown).not.toContain("connections:");
+
+    const report = sampleReport({
+      connections: {
+        listDevices: "allow",
+        openSession: "ask",
+        closeSession: "allow",
+        reconnectSession: "deny",
+        maxConcurrentSessions: 3,
+        agentOwnedOnly: true,
+      },
+    });
+    const built = buildAgentPolicyMarkdown(stateFromReport(report), "");
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.markdown).toContain(
+      "connections:\n  list_devices: allow\n  open_session: ask\n  close_session: allow\n  reconnect_session: deny\n  max_concurrent_sessions: 3\n  agent_owned_only: true\n",
+    );
+
+    const state = stateFromReport(report);
+    state.connections.maxConcurrentSessions = "0";
+    const invalid = buildAgentPolicyMarkdown(state, "");
+    expect(invalid.ok).toBe(false);
+    if (!invalid.ok) {
+      expect(invalid.errors[0]).toContain("Maximum concurrent agent sessions");
+    }
   });
 });
 

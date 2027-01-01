@@ -231,20 +231,38 @@ describe("agent dock pure helpers", () => {
     expect(agentDockToolStatusLabel("queued")).toBe("queued");
   });
 
-  it("narrows usage and sensitive-output approvals to run once or deny only", () => {
+  it("narrows usage, sensitive-output and connection approvals to run once or deny only", () => {
     const all: ApprovalDecision[] = ["once", "task", "conversation", "15min", "session", "deny"];
     const mcp: ApprovalDecision[] = ["once", "15min", "deny"];
     expect(agentApprovalChoices("usage", all, all)).toEqual(["once", "deny"]);
     expect(agentApprovalChoices("sensitive-output", all, all)).toEqual(["once", "deny"]);
     expect(agentApprovalChoices(" Sensitive-Output ", mcp, mcp)).toEqual(["once", "deny"]);
     expect(agentApprovalChoices("usage", undefined, all)).toEqual(["once", "deny"]);
+    for (const category of [
+      "connection_list",
+      "connection_open",
+      "connection_close",
+      "connection_reconnect",
+      " Connection_Open ",
+    ]) {
+      expect(agentApprovalChoices(category, all, all)).toEqual(["once", "deny"]);
+      expect(agentApprovalChoices(category, mcp, mcp)).toEqual(["once", "deny"]);
+      expect(agentApprovalChoices(category, undefined, all)).toEqual(["once", "deny"]);
+    }
     expect(agentApprovalChoices("ask-rule", mcp, all)).toEqual(mcp);
     expect(agentApprovalChoices("ask-rule", undefined, all)).toEqual(all);
   });
 
   it("reduces one-shot approval event categories to once and deny", () => {
     const all: ApprovalDecision[] = ["once", "task", "conversation", "15min", "session", "deny"];
-    for (const category of ["usage", "sensitive-output"]) {
+    for (const category of [
+      "usage",
+      "sensitive-output",
+      "connection_list",
+      "connection_open",
+      "connection_close",
+      "connection_reconnect",
+    ]) {
       const op = reduceAgentDockEvent(
         approvalEvent({ id: "a1", category, choices: all }),
       );
@@ -2174,24 +2192,26 @@ describe("agent dock binding", () => {
     expect(messages.scrollTop).toBe(messages.scrollHeight);
   });
 
-  it("renders only once and deny buttons for an MCP sensitive-preview approval", () => {
-    const elements = installAgentDom();
-    const handle = bindAgentDock(testDeps());
-    const messages = elements.get("agent-dock-messages")!;
+  it("renders only once and deny buttons for MCP sensitive-preview and connection approvals", () => {
+    for (const category of ["sensitive-output", "connection_list", "connection_open", "connection_close", "connection_reconnect"]) {
+      const elements = installAgentDom();
+      const handle = bindAgentDock(testDeps());
+      const messages = elements.get("agent-dock-messages")!;
 
-    handle.mcpApprovalRequested(
-      mcpInfo({
-        category: "sensitive-output",
-        choices: ["once", "15min", "deny"],
-        command: "Filtered preview",
-      }),
-    );
+      handle.mcpApprovalRequested(
+        mcpInfo({
+          category,
+          choices: ["once", "15min", "deny"],
+          command: "Filtered preview",
+        }),
+      );
 
-    const card = messages.children.at(-1)!;
-    expect(card.children[4].textContent).toBe("Category: sensitive-output");
-    const actions = card.children[9];
-    expect(actions.children.map((button) => button.textContent)).toEqual(["Run once", "Deny"]);
-    expect(actions.children.map((button) => button.dataset.decision)).toEqual(["once", "deny"]);
+      const card = messages.children.at(-1)!;
+      expect(card.children[4].textContent).toBe(`Category: ${category}`);
+      const actions = card.children[9];
+      expect(actions.children.map((button) => button.textContent)).toEqual(["Run once", "Deny"]);
+      expect(actions.children.map((button) => button.dataset.decision)).toEqual(["once", "deny"]);
+    }
   });
 
   it("does not append a second MCP card for an id already shown", () => {

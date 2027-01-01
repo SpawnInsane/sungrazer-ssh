@@ -1,6 +1,116 @@
 import type { ScopeAssignmentView, ScopeStatusView, SessionShareView } from "./desktop";
 
 export type ShareSurface = "builtin" | "mcp";
+type ScopePermission = "allow" | "ask" | "deny";
+
+/** Editable `connections` section inside a local device or folder policy. */
+export interface ScopeConnectionGrant {
+  listDevices: ScopePermission;
+  openSession: ScopePermission;
+  closeSession: ScopePermission;
+  reconnectSession: ScopePermission;
+  maxConcurrentSessions: string;
+}
+
+export const SCOPE_CONNECTION_ACTIONS = [
+  ["listDevices", "list_devices"],
+  ["openSession", "open_session"],
+  ["closeSession", "close_session"],
+  ["reconnectSession", "reconnect_session"],
+] as const;
+
+export const SCOPE_CONNECTION_CONTROL_IDS = [
+  "scope-connections-enabled",
+  "scope-connections-list-devices",
+  "scope-connections-open-session",
+  "scope-connections-close-session",
+  "scope-connections-reconnect-session",
+  "scope-connections-max-concurrent",
+] as const;
+
+function scopePermission(raw: string | undefined): ScopePermission {
+  return raw === "allow" || raw === "ask" || raw === "deny" ? raw : "deny";
+}
+
+/** Read the optional `connections` block of a local policy. Returns null when absent. */
+export function parseScopeConnections(policy: string): ScopeConnectionGrant | null {
+  const open = /^[ \t]*---[ \t]*(?:\r?\n|$)/.exec(policy);
+  if (!open) return null;
+  const rest = policy.slice(open[0].length);
+  const close = /^[ \t]*---[ \t]*(?:\r?\n|$)/m.exec(rest);
+  if (!close) return null;
+  const lines = rest.slice(0, close.index).split(/\r?\n/);
+  const start = lines.findIndex((line) => /^connections:\s*(?:#.*)?$/.test(line.trimEnd()));
+  if (start === -1) return null;
+  const grant: ScopeConnectionGrant = {
+    listDevices: "deny",
+    openSession: "deny",
+    closeSession: "deny",
+    reconnectSession: "deny",
+    maxConcurrentSessions: "1",
+  };
+  for (const line of lines.slice(start + 1)) {
+    if (line.trim() !== "" && !/^\s/.test(line)) break;
+    const match = /^\s+([a-z_]+):\s*(.*?)\s*(?:#.*)?$/.exec(line);
+    if (!match) continue;
+    const [, key, raw] = match;
+    const value = raw.replace(/^['"]|['"]$/g, "");
+    if (key === "list_devices") grant.listDevices = scopePermission(value);
+    else if (key === "open_session") grant.openSession = scopePermission(value);
+    else if (key === "close_session") grant.closeSession = scopePermission(value);
+    else if (key === "reconnect_session") grant.reconnectSession = scopePermission(value);
+    else if (key === "max_concurrent_sessions" && /^\d+$/.test(value)) {
+      grant.maxConcurrentSessions = value;
+    }
+  }
+  return grant;
+}
+
+/**
+ * Replace (or remove, when `grant` is null) the top-level `connections` block
+ * in a local policy while leaving every other line and the Markdown body as
+ * written. Documents without frontmatter are returned unchanged.
+ */
+export function writeScopeConnections(policy: string, grant: ScopeConnectionGrant | null): string {
+  const open = /^[ \t]*---[ \t]*(?:\r?\n|$)/.exec(policy);
+  if (!open) return policy;
+  const rest = policy.slice(open[0].length);
+  const close = /^[ \t]*---[ \t]*(?:\r?\n|$)/m.exec(rest);
+  if (!close) return policy;
+  const frontmatter = rest.slice(0, close.index);
+  const body = rest.slice(close.index + close[0].length);
+  const lines = frontmatter.split(/\r?\n/);
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  const kept: string[] = [];
+  let skipping = false;
+  for (const line of lines) {
+    const topLevel = line.trim() !== "" && !/^\s/.test(line);
+    if (/^connections:\s*(?:#.*)?$/.test(line.trimEnd())) {
+      skipping = true;
+      continue;
+    }
+    if (skipping && (topLevel || line.trim() === "")) {
+      // Blank lines and the next top-level key end the section; keep both.
+      skipping = false;
+    }
+    if (!skipping) kept.push(line);
+  }
+  const block: string[] = [];
+  if (grant) {
+    const max = grant.maxConcurrentSessions.trim();
+    block.push(
+      "connections:",
+      `  list_devices: ${grant.listDevices}`,
+      `  open_session: ${grant.openSession}`,
+      `  close_session: ${grant.closeSession}`,
+      `  reconnect_session: ${grant.reconnectSession}`,
+      `  max_concurrent_sessions: ${/^\d+$/.test(max) ? max : "1"}`,
+      "  agent_owned_only: true",
+    );
+  }
+  const merged = [...kept, ...block];
+  return `---\n${merged.length > 0 ? `${merged.join("\n")}\n` : ""}---\n${body}`;
+}
 
 /** Canonical device scope key matching the Rust normalizer. */
 export function scopeKeyForDevice(id: string): string {
@@ -75,6 +185,55 @@ export function bindAgentScope(deps: AgentScopeDeps) {
   const statusLine = required("scope-status");
   const globalLine = required("scope-global-status");
   const list = required("scope-assignments");
+  const grantEnabled = required("scope-connections-enabled");
+  const grantListDevices = required("scope-connections-list-devices");
+  const grantOpenSession = required("scope-connections-open-session");
+  const grantCloseSession = required("scope-connections-close-session");
+  const grantReconnectSession = required("scope-connections-reconnect-session");
+  const grantMaxConcurrent = required("scope-connections-max-concurrent");
+
+  function readGrantControls(): ScopeConnectionGrant {
+    return {
+      listDevices: grantListDevices.value as ScopeConnectionGrant["listDevices"],
+      openSession: grantOpenSession.value as ScopeConnectionGrant["openSession"],
+      closeSession: grantCloseSession.value as ScopeConnectionGrant["closeSession"],
+      reconnectSession: grantReconnectSession.value as ScopeConnectionGrant["reconnectSession"],
+      maxConcurrentSessions: grantMaxConcurrent.value,
+    };
+  }
+
+  function renderGrantControls(grant: ScopeConnectionGrant | null): void {
+    grantEnabled.checked = grant !== null;
+    grantListDevices.value = grant?.listDevices ?? "deny";
+    grantOpenSession.value = grant?.openSession ?? "deny";
+    grantCloseSession.value = grant?.closeSession ?? "deny";
+    grantReconnectSession.value = grant?.reconnectSession ?? "deny";
+    grantMaxConcurrent.value = grant?.maxConcurrentSessions ?? "1";
+  }
+
+  function syncGrantFromPolicy(): void {
+    renderGrantControls(parseScopeConnections(policyText.value));
+  }
+
+  function writeGrantToPolicy(): void {
+    const grant = grantEnabled.checked ? readGrantControls() : null;
+    const next = writeScopeConnections(policyText.value, grant);
+    if (next !== policyText.value) policyText.value = next;
+  }
+
+  for (const control of [
+    grantEnabled,
+    grantListDevices,
+    grantOpenSession,
+    grantCloseSession,
+    grantReconnectSession,
+    grantMaxConcurrent,
+  ]) {
+    control.addEventListener("change", writeGrantToPolicy);
+    control.addEventListener("input", writeGrantToPolicy);
+  }
+  policyText.addEventListener("input", syncGrantFromPolicy);
+  policyText.addEventListener("change", syncGrantFromPolicy);
 
   let current: ScopeStatusView = { global: null, globalError: null, assignments: [], devices: [], folders: [] };
   let selectedAssignment = "";
@@ -128,6 +287,7 @@ export function bindAgentScope(deps: AgentScopeDeps) {
       deviceSelect.value = assignment.key.slice("device:".length);
     }
     renderTargets();
+    syncGrantFromPolicy();
     setStatus(`Editing ${scopeTargetLabel(assignment.key)}. Saving replaces that policy.`);
   }
 
@@ -175,6 +335,7 @@ export function bindAgentScope(deps: AgentScopeDeps) {
 
   function render(): void {
     renderTargets();
+    syncGrantFromPolicy();
     renderAssignments();
     if (current.globalError) {
       globalLine.textContent = `Global agent.md could not be read: ${current.globalError}`;
@@ -223,9 +384,11 @@ export function bindAgentScope(deps: AgentScopeDeps) {
   clearButton.addEventListener("click", () => {
     selectedAssignment = "";
     policyText.value = "";
+    renderGrantControls(null);
     setStatus("");
   });
 
+  renderGrantControls(null);
   return { refresh, render, selectedKey };
 }
 

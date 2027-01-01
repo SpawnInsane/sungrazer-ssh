@@ -7,7 +7,7 @@ import { LigaturesAddon } from "@xterm/addon-ligatures";
 import "@xterm/xterm/css/xterm.css";
 import "./style.css";
 import * as desktop from "./desktop";
-import type { Endpoint, KeyExchangePolicy, McpPendingApproval, Profile, SerialOptions, SessionAuthPrompt, SessionCipher, SessionKind, SessionShareView, SshCapabilities } from "./desktop";
+import type { AgentConnectRequest, Endpoint, KeyExchangePolicy, McpPendingApproval, Profile, SerialOptions, SessionAuthPrompt, SessionCipher, SessionKind, SessionShareView, SshCapabilities } from "./desktop";
 import {
   bindSavedLoginSession, loginAnswerError, sessionLoginHint, sessionLoginInputLabel, sessionLoginSaveLabel,
   sessionLoginTitle, suggestedLoginName,
@@ -258,9 +258,20 @@ interface Session extends SessionDescriptor {
   resizeTimer: number | null;
   sentCols: number | null;
   sentRows: number | null;
+  /** MCP request that caused this visible tab, and its owning client label. */
+  agentRequestId: string | null;
+  agentOwnerLabel: string | null;
 }
 const sessions: Session[] = [];
 const selectedSessions = new Set<Session>();
+const canceledAgentRequests = new Set<string>();
+/** Backend session ids of agent-opened tabs, kept after the tab ends so a late close event still finds it. */
+const agentSessionsById = new Map<string, Session>();
+
+interface AgentOpen {
+  requestId: string;
+  ownerLabel: string;
+}
 let active: Session | null = null;
 let deviceRestoreReady = false;
 let transferPanel: TransferPanelHandle | null = null;
@@ -881,16 +892,31 @@ function renderSessions() {
     const selected = session === active;
     session.pane.hidden = layout === "tabs" && !selected;
     session.pane.classList.toggle("selected", selected);
-    session.pane.querySelector<HTMLElement>(".tile-label")!.textContent =
-      session.kind === "sftp" ? `SFTP · ${session.name}` : session.name;
+    const liveAgent = session.agentOwnerLabel && (session.state === "starting" || session.state === "open")
+      ? session.agentOwnerLabel
+      : null;
+    const title = session.kind === "sftp" ? `SFTP · ${session.name}` : session.name;
+    const paneLabel = session.pane.querySelector<HTMLElement>(".tile-label")!;
+    paneLabel.replaceChildren(document.createTextNode(title));
+    paneLabel.title = liveAgent ? `Opened by ${liveAgent} through MCP` : "";
+    if (liveAgent) {
+      const paneBadge = make("span", "tab-agent-badge", "Agent");
+      paneBadge.title = `Opened by ${liveAgent} through MCP`;
+      paneLabel.append(" ", paneBadge);
+    }
     const tab = make("div", `tab${selected ? " selected" : ""}`);
     const select = make("button", "tab-select");
     select.type = "button";
-    select.title = `${sessionKinds[session.kind]} · ${destination(session)}`;
+    select.title = `${sessionKinds[session.kind]} · ${destination(session)}${liveAgent ? ` · Opened by ${liveAgent} through MCP` : ""}`;
     select.setAttribute("aria-pressed", String(selected));
     const marker = make("span", "tab-marker");
     marker.dataset.state = session.state;
-    select.append(marker, make("span", "tab-name", session.kind === "sftp" ? `SFTP · ${session.name}` : session.name));
+    select.append(marker, make("span", "tab-name", title));
+    if (liveAgent) {
+      const tabBadge = make("span", "tab-agent-badge", "Agent");
+      tabBadge.title = `Opened by ${liveAgent} through MCP`;
+      select.append(tabBadge);
+    }
     select.addEventListener("click", () => selectSession(session));
     const close = iconButton("icon-button tab-close", "close", `Close ${session.name}`);
     close.addEventListener("click", () => void removeSession(session));
@@ -909,6 +935,7 @@ function rememberOpenDevices() {
   const entries: ReopenDevice[] = [];
   for (const session of sessions) {
     const { profileId, kind, state } = session;
+    if (session.agentRequestId) continue;
     if (profileId && (kind === "ssh" || kind === "sftp") && (state === "starting" || state === "open")) {
       entries.push({ id: profileId, kind, useVault: session.usingVault });
     }
@@ -1294,7 +1321,13 @@ function openSession(
   serial: SerialOptions | null = null,
   useVault = true,
   loginMemory: string = crypto.randomUUID(),
+  agent: AgentOpen | null = null,
 ) {
+  if (agent && canceledAgentRequests.has(agent.requestId)) {
+    canceledAgentRequests.delete(agent.requestId);
+    void desktop.agentOpenFailed(agent.requestId).catch(() => {});
+    return;
+  }
   if (endpoint && "id" in endpoint && typeof endpoint.id === "string" && !endpoint.username.trim()) {
     const id = endpoint.id;
     const current = profiles.find((profile) => profile.id === id);
@@ -1305,9 +1338,15 @@ function openSession(
     const device =
       "id" in endpoint && typeof endpoint.id === "string" ? (endpoint as unknown as Profile) : null;
     void promptUsername(endpoint.host, device !== null).then((choice) => {
-      if (!choice) return;
+      if (!choice) {
+        if (agent) {
+          canceledAgentRequests.delete(agent.requestId);
+          void desktop.agentOpenFailed(agent.requestId).catch(() => {});
+        }
+        return;
+      }
       const connect = () =>
-        openSession({ ...endpoint, username: choice.username }, name, kind, serial, useVault, loginMemory);
+        openSession({ ...endpoint, username: choice.username }, name, kind, serial, useVault, loginMemory, agent);
       if (device && choice.remember) {
         void rememberUsername(device, choice.username).then(connect);
       } else {
@@ -1360,6 +1399,8 @@ function openSession(
       kind === "local" ? undefined : () => keywords.sets),
     logonRunner: null, pendingInitial: null, pasteJob: null, decoder: new TextDecoder(),
     resizeGuard: null, resizeTimer: null, sentCols: null, sentRows: null,
+    agentRequestId: agent?.requestId ?? null,
+    agentOwnerLabel: agent?.ownerLabel ?? null,
   };
   paneLabel.addEventListener("click", () => selectSession(session));
   bindContextMenu(paneLabel, paneLabel, (event, anchor) => showSessionMenu(event, anchor, session));
@@ -1431,7 +1472,7 @@ function openSession(
         ? "Disconnected"
         : `Session ended (${event.status})`);
     }
-  }).then((id) => {
+  }, agent?.requestId ?? null).then((id) => {
     if (session.removed) {
       readiness.closeSession(id);
       void desktop.closeSession(id).catch((error: unknown) => console.error(error));
@@ -1439,8 +1480,11 @@ function openSession(
     }
     if (session.state === "ended") return;
     session.id = id;
+    if (session.agentRequestId) agentSessionsById.set(id, session);
     session.state = "open";
-    session.detail = kind === "local" ? "Local shell open" : `${sessionKinds[kind]} session open`;
+    session.detail = kind === "local"
+      ? "Local shell open"
+      : `${sessionKinds[kind]} session open${session.agentOwnerLabel ? ` · Agent: ${session.agentOwnerLabel}` : ""}`;
     if (session.pendingCiphers.length) {
       const pending = session.pendingCiphers;
       session.pendingCiphers = [];
@@ -1464,6 +1508,7 @@ function openSession(
     }
     if (session.logSettings.startOnConnect) void beginLogging(session);
   }).catch((error: unknown) => {
+    if (agent) void desktop.agentOpenFailed(agent.requestId).catch(() => {});
     if (!session.removed) endSession(session, errorMessage(error));
   });
 }
@@ -1512,7 +1557,7 @@ async function disconnect(session: Session) {
   }
 }
 
-async function removeSession(session: Session, keepLoginMemory = false) {
+async function removeSession(session: Session, keepLoginMemory = false, closeBackend = true) {
   if (session.removed) return;
   session.removed = true;
   if (!keepLoginMemory) void desktop.forgetLoginMemory(session.loginMemory).catch(() => {});
@@ -1520,6 +1565,10 @@ async function removeSession(session: Session, keepLoginMemory = false) {
   session.resizeTimer = null;
   session.resizeGuard = null;
   const removedId = session.id;
+  session.id = null;
+  for (const [id, entry] of agentSessionsById) {
+    if (entry === session) agentSessionsById.delete(id);
+  }
   cancelPasteJob(session);
   selectedSessions.delete(session);
   const index = sessions.indexOf(session);
@@ -1532,14 +1581,14 @@ async function removeSession(session: Session, keepLoginMemory = false) {
   if (activeChanged) agentDock.tabChanged();
   fitTerminals(!manager.open);
   if (active && !findBar.hidden) findInTerminal();
-  if (session.id) {
-    try {
-      await desktop.closeSession(session.id);
-    } catch (error) {
-      status.textContent = errorMessage(error);
-    }
-  }
   if (removedId) {
+    if (closeBackend) {
+      try {
+        await desktop.closeSession(removedId);
+      } catch (error) {
+        status.textContent = errorMessage(error);
+      }
+    }
     readiness.closeSession(removedId);
     agentDock.sessionEnded(removedId);
   }
@@ -3940,6 +3989,42 @@ function applySyncedWorkspaceSettings(changedKeys: SyncedWorkspaceKey[]): void {
   message("Workspace settings updated from sync.");
 }
 
+async function resolveAgentOwner(owner: string): Promise<string> {
+  try {
+    const status = await desktop.mcpClientsStatus();
+    const client = status.clients.find((entry) => entry.id === owner);
+    if (client) return client.name;
+  } catch {
+    // Fall back to the generic visible owner label.
+  }
+  return "Agent";
+}
+
+async function handleAgentConnect(request: AgentConnectRequest): Promise<void> {
+  if (canceledAgentRequests.has(request.requestId)) {
+    canceledAgentRequests.delete(request.requestId);
+    return;
+  }
+  let profile = profiles.find((entry) => entry.id === request.device);
+  if (!profile) {
+    await refreshDevices();
+    profile = profiles.find((entry) => entry.id === request.device);
+  }
+  if (!profile) {
+    void desktop.agentOpenFailed(request.requestId).catch(() => {});
+    return;
+  }
+  const ownerLabel = await resolveAgentOwner(request.owner);
+  if (canceledAgentRequests.has(request.requestId)) {
+    canceledAgentRequests.delete(request.requestId);
+    return;
+  }
+  openSession(profile, profile.name, "ssh", null, true, crypto.randomUUID(), {
+    requestId: request.requestId,
+    ownerLabel,
+  });
+}
+
 // Background sync (or a sync triggered elsewhere) can change the library while
 // the window is open, so refresh the device list, vault and Sync pane when it
 // finishes. `sync-progress` events only move the ring for a foreground run
@@ -3958,6 +4043,21 @@ if (desktop.isDesktop()) {
   void listen<{ id: string }>("mcp-approval-resolved", (event) => {
     agentDock.mcpApprovalResolved(event.payload.id);
   }).catch((error) => console.error("mcp-approval-resolved listener failed", error));
+  void listen<AgentConnectRequest>("agent-connection-request", (event) => {
+    void handleAgentConnect(event.payload);
+  }).catch((error) => console.error("agent-connection-request listener failed", error));
+  void listen<{ session: string }>("agent-connection-closed", (event) => {
+    const session =
+      sessions.find((entry) => entry.id === event.payload.session) ??
+      agentSessionsById.get(event.payload.session);
+    if (session && sessions.includes(session)) void removeSession(session, false, false);
+  }).catch((error) => console.error("agent-connection-closed listener failed", error));
+  void listen<{ requestId: string }>("agent-connection-cancel", (event) => {
+    canceledAgentRequests.add(event.payload.requestId);
+    for (const session of [...sessions]) {
+      if (session.agentRequestId === event.payload.requestId) void removeSession(session);
+    }
+  }).catch((error) => console.error("agent-connection-cancel listener failed", error));
   void listen<SessionAuthPrompt>("session-auth-prompt", (event) => enqueueSessionLogin(event.payload)).catch(
     (error) => console.error("session-auth-prompt listener failed", error),
   );

@@ -1386,6 +1386,45 @@
                   </fieldset>
 
                   <fieldset class="agent-policy-group">
+                    <legend>Agent device connections</legend>
+                    <p class="settings-note">Lets agents list and manage saved SSH sessions. Connections always require explicit operator approval, remain agent-owned, and also need an explicit local device or folder grant in AI access.</p>
+                    <label class="settings-check"><input type="checkbox" id="agent-policy-connections-enabled"> Include the connections section in agent.md</label>
+                    <div class="agent-policy-grid">
+                      <label class="settings-field">List devices
+                        <select id="agent-policy-connections-list-devices">
+                          <option value="allow">Allow</option>
+                          <option value="ask">Ask</option>
+                          <option value="deny" selected>Deny</option>
+                        </select>
+                      </label>
+                      <label class="settings-field">Open session
+                        <select id="agent-policy-connections-open-session">
+                          <option value="allow">Allow</option>
+                          <option value="ask">Ask</option>
+                          <option value="deny" selected>Deny</option>
+                        </select>
+                      </label>
+                      <label class="settings-field">Close session
+                        <select id="agent-policy-connections-close-session">
+                          <option value="allow">Allow</option>
+                          <option value="ask">Ask</option>
+                          <option value="deny" selected>Deny</option>
+                        </select>
+                      </label>
+                      <label class="settings-field">Reconnect session
+                        <select id="agent-policy-connections-reconnect-session">
+                          <option value="allow">Allow</option>
+                          <option value="ask">Ask</option>
+                          <option value="deny" selected>Deny</option>
+                        </select>
+                      </label>
+                      <label class="settings-field">Max concurrent sessions
+                        <input id="agent-policy-connections-max-concurrent" type="number" min="1" max="32" step="1" inputmode="numeric" value="1">
+                      </label>
+                    </div>
+                  </fieldset>
+
+                  <fieldset class="agent-policy-group">
                     <legend>Usage budgets</legend>
                     <label class="settings-check"><input type="checkbox" id="agent-policy-usage-tracking"> Track provider usage against these budgets</label>
                     <div class="agent-policy-grid">
@@ -1547,6 +1586,44 @@
                 <label class="settings-field">Policy file
                   <textarea id="scope-policy-text" rows="10" spellcheck="false" placeholder="---&#10;version: 2&#10;autonomy: confirm&#10;---"></textarea>
                 </label>
+                <details class="scope-connections">
+                  <summary>Connection grant (optional)</summary>
+                  <p class="settings-note">Explicitly grants local agent-managed sessions for this device or folder only. The global policy must also allow the action, parent folders can still deny it, and every connection still needs your approval in the app.</p>
+                  <label class="settings-check"><input type="checkbox" id="scope-connections-enabled"> Allow agent-managed connections for this target</label>
+                  <div class="agent-policy-grid">
+                    <label class="settings-field">List devices
+                      <select id="scope-connections-list-devices">
+                        <option value="allow">Allow</option>
+                        <option value="ask">Ask</option>
+                        <option value="deny">Deny</option>
+                      </select>
+                    </label>
+                    <label class="settings-field">Open session
+                      <select id="scope-connections-open-session">
+                        <option value="allow">Allow</option>
+                        <option value="ask">Ask</option>
+                        <option value="deny">Deny</option>
+                      </select>
+                    </label>
+                    <label class="settings-field">Close session
+                      <select id="scope-connections-close-session">
+                        <option value="allow">Allow</option>
+                        <option value="ask">Ask</option>
+                        <option value="deny">Deny</option>
+                      </select>
+                    </label>
+                    <label class="settings-field">Reconnect session
+                      <select id="scope-connections-reconnect-session">
+                        <option value="allow">Allow</option>
+                        <option value="ask">Ask</option>
+                        <option value="deny">Deny</option>
+                      </select>
+                    </label>
+                    <label class="settings-field">Max concurrent sessions
+                      <input id="scope-connections-max-concurrent" type="number" min="1" max="32" step="1" inputmode="numeric" value="1">
+                    </label>
+                  </div>
+                </details>
                 <div class="inline-controls">
                   <button type="button" class="button primary small" id="scope-save">Save scoped policy</button>
                   <button type="button" class="button small secondary" id="scope-clear">Clear form</button>
@@ -1563,6 +1640,10 @@
                   <label class="checkbox-line"><input type="checkbox" id="mcp-client-perm-read-terminal" checked> Read terminal output (read_terminal)</label>
                   <label class="checkbox-line"><input type="checkbox" id="mcp-client-perm-device-identity" checked> Read device identity (device_identity)</label>
                   <label class="checkbox-line"><input type="checkbox" id="mcp-client-perm-run-command"> Run commands (run_command)</label>
+                  <label class="checkbox-line"><input type="checkbox" id="mcp-client-perm-list-devices"> List authorized saved devices (list_devices)</label>
+                  <label class="checkbox-line"><input type="checkbox" id="mcp-client-perm-open-session"> Open approved sessions (open_session)</label>
+                  <label class="checkbox-line"><input type="checkbox" id="mcp-client-perm-close-session"> Close owned sessions (close_session)</label>
+                  <label class="checkbox-line"><input type="checkbox" id="mcp-client-perm-reconnect-session"> Reconnect owned sessions (reconnect_session)</label>
                   <div class="inline-controls">
                     <button type="button" class="button small primary" id="mcp-client-create">Create client</button>
                   </div>

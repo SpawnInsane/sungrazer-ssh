@@ -30,7 +30,7 @@ It is built with [Tauri 2](https://v2.tauri.app/), a Rust backend, and an [xterm
   </a>
   <a class="doc-card" href="agent">
     <strong>AI agent</strong>
-    <span>Provider profiles, the layered agent.md policy (version 1 and 2), visual editor and simulator, device and folder restrictions, explicit session sharing, approval cards, output privacy, spending budgets and usage bar, policy decision audit, and the optional loopback MCP server with per-client tokens.</span>
+    <span>Provider profiles, the layered agent.md policy (version 1 and 2), visual editor and simulator, device and folder restrictions, explicit session sharing, approval cards, output privacy, spending budgets and usage bar, policy decision audit, and the optional loopback MCP server with per-client tokens and opt-in saved-device session management.</span>
   </a>
   <a class="doc-card" href="architecture">
     <strong>Architecture</strong>

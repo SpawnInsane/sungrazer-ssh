@@ -192,6 +192,16 @@ impl ProfileEdit {
     }
 }
 
+/// Immutable snapshot of one saved SSH device resolved for an authorized
+/// agent connection. Approvals and the visible connect flow both bind to the
+/// same snapshot so editing the device library cannot redirect them.
+#[derive(Clone, PartialEq)]
+pub(crate) struct SavedSshDevice {
+    pub(crate) name: String,
+    pub(crate) folder: String,
+    pub(crate) endpoint: Endpoint,
+}
+
 pub struct Profiles {
     file: PathBuf,
     lock: Mutex<()>,
@@ -215,6 +225,38 @@ impl Profiles {
             .find(|profile| profile.id == id)
             .map(|profile| profile.fields.endpoint)
             .ok_or_else(|| "The saved device could not be found.".into())
+    }
+
+    /// Current saved SSH device snapshot. Rejects a missing device and any
+    /// non-SSH device so agent-opened connections only reuse the saved SSH
+    /// connection path.
+    pub(crate) fn saved_ssh_device(&self, id: Uuid) -> Result<SavedSshDevice, String> {
+        let _lock = self
+            .lock
+            .lock()
+            .map_err(|_| "Could not load the saved device.".to_string())?;
+        let profile = self
+            .read()?
+            .into_iter()
+            .find(|profile| profile.id == id)
+            .ok_or_else(|| "The saved device could not be found.".to_string())?;
+        if profile.fields.protocol != SessionKind::Ssh {
+            return Err("This saved device is not an SSH device.".into());
+        }
+        Ok(SavedSshDevice {
+            name: profile.fields.name,
+            folder: profile.fields.group.trim().to_owned(),
+            endpoint: profile.fields.endpoint,
+        })
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn saved_ssh_endpoint(
+        &self,
+        id: Uuid,
+    ) -> Result<(String, String, Endpoint), String> {
+        let saved = self.saved_ssh_device(id)?;
+        Ok((saved.name, saved.folder, saved.endpoint))
     }
 
     /// A device's name and its current saved-login binding, or `None` when the
@@ -284,6 +326,21 @@ impl Profiles {
         Ok(self
             .read()?
             .into_iter()
+            .map(|profile| (profile.id, profile.fields.name, profile.fields.group))
+            .collect())
+    }
+
+    /// Id, name and folder for every saved SSH device only, for agent-managed
+    /// connection grants. SFTP, Telnet, Raw and Local devices are excluded.
+    pub(crate) fn ssh_device_directory(&self) -> Result<Vec<(Uuid, String, String)>, String> {
+        let _lock = self
+            .lock
+            .lock()
+            .map_err(|_| "Could not load the saved devices.".to_string())?;
+        Ok(self
+            .read()?
+            .into_iter()
+            .filter(|profile| profile.fields.protocol == SessionKind::Ssh)
             .map(|profile| (profile.id, profile.fields.name, profile.fields.group))
             .collect())
     }

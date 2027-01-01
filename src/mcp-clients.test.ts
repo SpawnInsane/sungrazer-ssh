@@ -62,14 +62,24 @@ const clientIds = [
   "mcp-client-perm-read-terminal",
   "mcp-client-perm-device-identity",
   "mcp-client-perm-run-command",
+  "mcp-client-perm-list-devices",
+  "mcp-client-perm-open-session",
+  "mcp-client-perm-close-session",
+  "mcp-client-perm-reconnect-session",
 ];
+
+const defaultCheckedIds = new Set([
+  "mcp-client-perm-list-sessions",
+  "mcp-client-perm-read-terminal",
+  "mcp-client-perm-device-identity",
+]);
 
 function installDom(omit?: string): Map<string, FakeElement> {
   const elements = new Map<string, FakeElement>();
   for (const id of clientIds) {
     if (id === omit) continue;
     const element = new FakeElement(id.endsWith("create") ? "button" : "div");
-    if (id.startsWith("mcp-client-perm-")) element.checked = !id.endsWith("run-command");
+    if (defaultCheckedIds.has(id)) element.checked = true;
     if (id === "mcp-client-secret") element.hidden = true;
     elements.set(id, element);
   }
@@ -83,7 +93,16 @@ function installDom(omit?: string): Map<string, FakeElement> {
 const readOnlyClient = {
   id: "c1",
   name: "Dashboard",
-  permissions: { listSessions: true, readTerminal: true, deviceIdentity: true, runCommand: false },
+  permissions: {
+    listSessions: true,
+    readTerminal: true,
+    deviceIdentity: true,
+    runCommand: false,
+    listDevices: false,
+    openSession: false,
+    closeSession: false,
+    reconnectSession: false,
+  },
   legacy: false,
 };
 
@@ -94,7 +113,16 @@ function sampleStatus(overrides: Partial<McpClientsStatus> = {}): McpClientsStat
       {
         id: "legacy",
         name: "Default token client",
-        permissions: { listSessions: true, readTerminal: true, deviceIdentity: true, runCommand: true },
+        permissions: {
+          listSessions: true,
+          readTerminal: true,
+          deviceIdentity: true,
+          runCommand: true,
+          listDevices: false,
+          openSession: false,
+          closeSession: false,
+          reconnectSession: false,
+        },
         legacy: true,
       },
       readOnlyClient,
@@ -120,16 +148,30 @@ function testDeps(overrides: Partial<McpClientsDeps> = {}): McpClientsDeps {
 }
 
 describe("MCP client helpers", () => {
-  it("defaults new clients to no command execution and summarises granted tools", () => {
+  it("defaults new clients to no command execution or lifecycle access and summarises granted tools", () => {
     expect(defaultMcpClientPermissions()).toEqual({
       listSessions: true,
       readTerminal: true,
       deviceIdentity: true,
       runCommand: false,
+      listDevices: false,
+      openSession: false,
+      closeSession: false,
+      reconnectSession: false,
     });
     expect(permissionSummary(defaultMcpClientPermissions())).not.toContain("Run commands");
+    expect(permissionSummary(defaultMcpClientPermissions())).not.toContain("Open approved");
     expect(
-      permissionSummary({ listSessions: false, readTerminal: false, deviceIdentity: false, runCommand: false }),
+      permissionSummary({
+        listSessions: false,
+        readTerminal: false,
+        deviceIdentity: false,
+        runCommand: false,
+        listDevices: false,
+        openSession: false,
+        closeSession: false,
+        reconnectSession: false,
+      }),
     ).toBe("No tools");
     expect(
       readMcpClientPermissions({
@@ -137,8 +179,21 @@ describe("MCP client helpers", () => {
         readTerminal: { checked: false },
         deviceIdentity: { checked: true },
         runCommand: { checked: true },
+        listDevices: { checked: true },
+        openSession: { checked: false },
+        closeSession: { checked: true },
+        reconnectSession: { checked: false },
       }),
-    ).toEqual({ listSessions: true, readTerminal: false, deviceIdentity: true, runCommand: true });
+    ).toEqual({
+      listSessions: true,
+      readTerminal: false,
+      deviceIdentity: true,
+      runCommand: true,
+      listDevices: true,
+      openSession: false,
+      closeSession: true,
+      reconnectSession: false,
+    });
   });
 
   it("shows a created token once with the client name", () => {
@@ -164,10 +219,12 @@ describe("MCP client settings UI", () => {
   it("lists clients with permissions and creates a client showing its token once", async () => {
     const elements = installDom();
     const createdNames: Array<{ name: string; runCommand: boolean }> = [];
+    const createdPermissions: Array<Record<string, boolean>> = [];
     const settings = bindMcpClients(
       testDeps({
         create: async (name, permissions) => {
           createdNames.push({ name, runCommand: permissions.runCommand });
+          createdPermissions.push({ ...permissions });
           return created;
         },
       }),
@@ -181,8 +238,11 @@ describe("MCP client settings UI", () => {
 
     elements.get("mcp-client-name")!.value = "Lab harness";
     elements.get("mcp-client-perm-run-command")!.checked = true;
+    elements.get("mcp-client-perm-list-devices")!.checked = true;
+    elements.get("mcp-client-perm-open-session")!.checked = true;
     await elements.get("mcp-client-create")!.dispatch("click");
     expect(createdNames).toEqual([{ name: "Lab harness", runCommand: true }]);
+    expect(createdPermissions[0]).toMatchObject({ listDevices: true, openSession: true, closeSession: false, reconnectSession: false });
     expect(elements.get("mcp-client-secret")!.hidden).toBe(false);
     expect(elements.get("mcp-client-secret")!.textContent).toContain(created.token);
     expect(elements.get("mcp-client-secret")!.textContent).toContain("shown once");

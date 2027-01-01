@@ -1,13 +1,13 @@
 ---
 title: AI agent
-description: Configure model provider profiles, write the agent.md policy and instructions, use the policy editor, presets and simulator, control device and folder restrictions, set spending limits and output privacy, review local decision audits, run policy-checked commands with approval cards, and optionally expose terminal tools to external harnesses over MCP with explicit session sharing and per-client tokens.
+description: Configure model provider profiles, write the agent.md policy and instructions, use the policy editor, presets and simulator, control device and folder restrictions, set spending limits and output privacy, review local decision audits, run policy-checked commands with approval cards, and optionally expose terminal tools and saved-device session management to external harnesses over MCP with explicit session sharing, policy grants and per-client tokens.
 order: 36
 section: Guide
 ---
 
 The AI agent is an optional assistant that sits in a dock in the workspace and works alongside one or more open SSH sessions. You ask questions in the dock and the agent reads recent terminal output from the attached sessions and can run commands through the policy. Nothing is sent anywhere until you save a provider profile and send a message.
 
-Agent access is layered. The global `agent.md` policy controls tools, commands, capabilities, sessions, approvals, limits, privacy, MCP access, audit and usage budgets. Local device and folder policies under **Settings → AI access** can only add restrictions, and sessions must be explicitly shared with each surface (built-in agent or MCP). A version 2 policy adds these controls; version 1 files keep their original behaviour. The **Policy editor** includes presets, a version 1 migration preview and an offline simulator so changes can be checked before saving.
+Agent access is layered. The global `agent.md` policy controls tools, commands, capabilities, sessions, approvals, limits, privacy, MCP access, optional saved-device connection grants (`connections`), audit and usage budgets. Local device and folder policies under **Settings → AI access** can only add restrictions and can carry explicit local connection grants, and sessions must be explicitly shared with each surface (built-in agent or MCP). A version 2 policy adds these controls; version 1 files keep their original behaviour. The **Policy editor** includes presets, a version 1 migration preview and an offline simulator so changes can be checked before saving.
 
 ## Tools
 
@@ -19,7 +19,7 @@ The `tools` section in `agent.md` decides which tools the model may request. Any
 | `device_identity` | MCP tool permission only (in-app model is not offered this tool) | The MCP `device_identity` tool takes a shared session id and returns the controlled platform identity. |
 | `run_command` | `command` (up to 4,096 characters), optional `timeout_s` (5–120, default 20), optional `session` | Evaluated against the policy in Rust, then typed into each target session and its output captured. |
 
-The optional `session` argument accepts an attached session's name or id, or `"all"` for every attached session. When one session is attached it can be omitted; when several are attached it is required, so the model can target one session or all of them only when asked — it never broadcasts implicitly. Multi-session output is split into labelled sections and capped overall, keeping every session heading visible. There is no raw shell, no file access, no session management, and no local action. `run_command` writes only into attached open SSH sessions' existing session writers, never runs a program on this computer, and never opens another connection.
+The optional `session` argument accepts an attached session's name or id, or `"all"` for every attached session. When one session is attached it can be omitted; when several are attached it is required, so the model can target one session or all of them only when asked — it never broadcasts implicitly. Multi-session output is split into labelled sections and capped overall, keeping every session heading visible. The built-in agent has no raw shell, no file access, no session management, and no local action. `run_command` writes only into attached open SSH sessions' existing session writers, never runs a program on this computer, and never opens another connection. The four MCP-only saved-device lifecycle tools (`list_devices`, `open_session`, `close_session`, `reconnect_session`) are not offered to the in-app model; they have their own `connections` policy section, local grants and per-client permissions described under [MCP server](#saved-device-session-management).
 
 ## Configure a provider
 
@@ -118,6 +118,7 @@ Only `version` and `autonomy` are required in version 2; omitted sections use th
 | `limits` | `commands_per_turn` (1–500, default 20), `commands_per_minute` (1–600, default 30), `max_output_bytes` (256–1,048,576, default 16384). |
 | `privacy` | `redact_secrets` (default `true`), `sensitive_output` (`allow`, `ask`, or `redact`, default `redact`), `anonymize` (default `true`). |
 | `mcp` | `enabled` (default `true`), `shared_sessions_only` (default `true`). Requiring explicit MCP session sharing is always enforced independently. |
+| `connections` | Optional saved-device lifecycle section; absent means every lifecycle action is denied. `list_devices`, `open_session`, `close_session`, `reconnect_session`, each `allow`, `ask`, or `deny` (default `deny`); `max_concurrent_sessions` (1–32, default 1); `agent_owned_only` (only `true` is accepted). Requires the global `mcp` gate and an explicit local folder or device grant per device. |
 | `audit` | `enabled` (default `true`), `record_output` (only `false` is accepted). |
 | `usage` | `tracking` (default `true`), optional cost/token/request limits, optional warning thresholds, `on_budget_exceeded` (only `stop`), `on_usage_unavailable` (`ask` or `stop`, default `stop`). |
 
@@ -125,7 +126,7 @@ Version 1 files remain accepted with `version: 1`, `autonomy`, an optional `tool
 
 ### Policy editor, presets and simulator
 
-**Settings → AI Agent → Policy editor** edits the version 2 settings visually while preserving the Markdown instructions after the closing `---` exactly. It offers presets — **Observer** (read-only inspection, no approvals), **Diagnostics** (read-only checks run, changes ask), **Network operator** (reads run, changes ask per session, saves/commits/reloads denied), **Restricted production** (every command asks, writes denied, MCP off, tight limits), **Lab automation** (configuration and service changes run, destructive actions denied), and **Custom** (the conservative starting point). Applying a preset only changes the editor; nothing is written until you save and confirm the policy.
+**Settings → AI Agent → Policy editor** edits the version 2 settings visually while preserving the Markdown instructions after the closing `---` exactly. It offers presets — **Observer** (read-only inspection, no approvals), **Diagnostics** (read-only checks run, changes ask), **Network operator** (reads run, changes ask per session, saves/commits/reloads denied), **Restricted production** (every command asks, writes denied, MCP off, tight limits), **Lab automation** (configuration and service changes run, destructive actions denied), and **Custom** (the conservative starting point). Applying a preset only changes the editor; nothing is written until you save and confirm the policy. The **Agent device connections** group optionally includes a `connections` section with its four action permissions and maximum concurrent sessions; the section is omitted unless you tick its include checkbox. The editor always writes `agent_owned_only: true`.
 
 A version 1 file opens read-only in the visual editor until you preview its migration. **Preview migration** shows the proposed version 2 settings and the new Markdown; **Use preview in editor** places it in the editor for review, and it still requires saving. The editor always writes `share_between_agents: false`, `record_output: false` and `on_budget_exceeded: stop`.
 
@@ -195,12 +196,14 @@ When you send a message, the operator messages, the `agent.md` instructions, ter
 
 The pane lists the global policy status, every saved device and known folder, existing assignments with edit/delete actions, and validation errors. A scoped policy is parsed with the same strict parser as `agent.md`; an invalid local policy fails closed instead of being ignored. Policies apply to the built-in agent and to MCP. The policy simulator can include one saved device's inherited folder and device restrictions, or evaluate those local restrictions on their own with the standalone option.
 
+A local policy may also include an optional **Connection grant** (`connections` block), edited in the same pane. It grants agent-managed session lifecycle for that device or folder only; no grant exists until a local `connections` block is saved. Every applicable local `connections` block defaults omitted actions to `deny`, its `max_concurrent_sessions` (1–32, default 1) can only tighten the cap, and an ancestor `deny` wins over a descendant `allow`. The global `agent.md` connection policy must also permit the action; a local grant cannot relax it. Local connection grants live in `agent-scope.json`, are never synced or exported, and every connection still requires operator approval in the app.
+
 ## Session sharing
 
 A live SSH session is not available to either AI surface until it is shared with that surface. **Active sessions** shows independent **Built-in AI** and **MCP** checkboxes per open SSH session; both default to off.
 
 - Attaching a session to the built-in agent by an explicit dock action shares it with the built-in agent only. It never shares the session with MCP.
-- Sharing with MCP is always a separate, explicit action. MCP tool discovery and every MCP tool call require the session to be shared with MCP, including sessions attached to the built-in agent.
+- Sharing with MCP is always a separate, explicit action. MCP session tool discovery and every MCP session tool call require the session to be shared with MCP, including sessions attached to the built-in agent or opened through `open_session`. A session opened through MCP is owned by the requesting client: it is visible only to that client among MCP clients, while manually opened sessions keep the existing sharing rules; the explicit MCP share is still required for `read_terminal` and `run_command`.
 - Turning either checkbox off takes effect immediately: remembered approvals and pending approval requests for that session and surface are revoked. Sessions are not shared across the app exit; sharing is in-memory per open session.
 - In version 2, `mcp.enabled: false` disables MCP access through the policy, and `mcp.shared_sessions_only: true` (the default) requires the explicit MCP share. Explicit sharing is enforced independently of these fields and of the policy version.
 
@@ -276,17 +279,17 @@ Importing a version-3 backup in the desktop app asks for the passphrase once. Be
 
 ## MCP server
 
-Sungrazer SSH can optionally expose a loopback [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server so an external AI agent harness — any MCP client — can use the app's terminal tools on the SSH sessions the operator has open. It is off by default and needs no configured provider profile: the external harness brings its own model.
+Sungrazer SSH can optionally expose a loopback [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server so an external AI agent harness — any MCP client — can use the app's terminal tools on the SSH sessions the operator has open and, when explicitly enabled, manage saved-device SSH sessions. It is off by default and needs no configured provider profile: the external harness brings its own model.
 
 ### Enabling
 
 Open **Settings → MCP Server** — a separate section in the Settings left rail, immediately after **AI Agent** — and tick the checkbox, set the port (default `47125`), and select **Save MCP settings**. The status line shows the loopback URL `http://127.0.0.1:<port>/mcp` once the server is listening. **Copy HTTP client config** and **Copy stdio client config** put a ready client entry on the clipboard, and **Regenerate token** issues a new default bearer token.
 
-The default random 64-hex token lives in the operating system credential store under the service `dev.sungrazer.ssh.mcp` (account `token`) and is never returned to the web view; the HTTP client snippet that contains it is assembled and copied to the clipboard from Rust. The default token is labelled **Default token client** under MCP clients and has full tool access, so existing configurations keep working. Sessions are still unavailable to it unless explicitly shared with MCP.
+The default random 64-hex token lives in the operating system credential store under the service `dev.sungrazer.ssh.mcp` (account `token`) and is never returned to the web view; the HTTP client snippet that contains it is assembled and copied to the clipboard from Rust. The default token is labelled **Default token client** under MCP clients and keeps the original four terminal tools, so existing configurations keep working; it is not granted any saved-device lifecycle tool. Sessions are still unavailable to it unless explicitly shared with MCP.
 
 ### Clients and permissions
 
-**Settings → AI access → MCP clients** gives each external harness its own named client, bearer token and tool permissions. **Create client** asks for a name and four permissions — **Discover shared sessions** (`list_sessions`), **Read terminal output** (`read_terminal`), **Read device identity** (`device_identity`) and **Run commands** (`run_command`). New clients default to the first three and leave **Run commands** off. The client's token is shown once when it is created or regenerated; copy it then, because it is not shown again. Only a salted SHA-256 token hash, the client name, id and permissions are stored locally in `mcp-clients.json`; the plaintext token is never stored. Each client row can change its permissions, regenerate its token or be revoked. Revoking a client or changing its permissions or token takes effect immediately, including for requests already waiting on an approval. To use a client token, put it in the `Authorization: Bearer <token>` header of your MCP client configuration; the copied HTTP entry uses the default token.
+**Settings → AI access → MCP clients** gives each external harness its own named client, bearer token and tool permissions. **Create client** asks for a name and eight permissions: the original four — **Discover shared sessions** (`list_sessions`), **Read terminal output** (`read_terminal`), **Read device identity** (`device_identity`) and **Run commands** (`run_command`) — plus four opt-in saved-device lifecycle permissions: **List authorized saved devices** (`list_devices`), **Open approved sessions** (`open_session`), **Close owned sessions** (`close_session`) and **Reconnect owned sessions** (`reconnect_session`). New clients default to the first three read-only tools and leave `run_command` and all four lifecycle tools off. Existing stored clients without the lifecycle fields load them as denied, and the default token client never receives them. The client's token is shown once when it is created or regenerated; copy it then, because it is not shown again. Only a salted SHA-256 token hash, the client name, id and permissions are stored locally in `mcp-clients.json`; the plaintext token is never stored. Each client row can change its permissions, regenerate its token or be revoked. Revoking a client or changing its permissions or token takes effect immediately, including for requests already waiting on an approval or a connection. To use a client token, put it in the `Authorization: Bearer <token>` header of your MCP client configuration; the copied HTTP entry uses the default token.
 
 ### Client configuration
 
@@ -326,7 +329,7 @@ Add the Sungrazer SSH MCP server to your own MCP configuration and connect to it
 2. Reload or restart your MCP connections so the server is picked up.
 3. Call the list_sessions tool and tell me which SSH sessions are visible.
 
-The Sungrazer SSH desktop app must be running on this computer with the MCP server enabled in Settings → MCP Server; do not change the app's settings. If the bridge exits with "The MCP server is not enabled", tell me to enable it in the app. Use only the four Sungrazer tools (list_sessions, read_terminal, device_identity, run_command) on session ids returned by list_sessions. run_command follows the app's agent.md policy; if a call needs operator approval, tell me to approve the card in the Sungrazer SSH agent dock instead of retrying. Never print or log bearer tokens.
+The Sungrazer SSH desktop app must be running on this computer with the MCP server enabled in Settings → MCP Server; do not change the app's settings. If the bridge exits with "The MCP server is not enabled", tell me to enable it in the app. Use only the Sungrazer tools your client lists (the original four are list_sessions, read_terminal, device_identity, run_command; lifecycle tools are listed only when granted and must follow the app's connections policy) on session ids returned by list_sessions. run_command follows the app's agent.md policy; if a call needs operator approval, tell me to approve the card in the Sungrazer SSH agent dock instead of retrying. Never print or log bearer tokens.
 ```
 
 For a client that speaks HTTP, paste the entry you copied with **Copy HTTP client config** together with this prompt:
@@ -336,7 +339,7 @@ Add the Sungrazer SSH MCP server entry below to your own MCP configuration, relo
 
 - The URL is a loopback address on this computer and the Authorization header is a local bearer token; keep both in your MCP configuration only and never print the token in chat or logs.
 - If the connection fails, tell me what is missing (the Sungrazer SSH app must be running with the MCP server enabled in Settings → MCP Server).
-- Sungrazer exposes only list_sessions, read_terminal, device_identity, and run_command; run_command follows the app's agent.md policy and may need me to approve a card in the Sungrazer SSH agent dock.
+- Sungrazer exposes list_sessions, read_terminal, device_identity, and run_command, plus list_devices, open_session, close_session, and reconnect_session only when that client is explicitly granted them; run_command follows the app's agent.md policy and may need me to approve a card in the Sungrazer SSH agent dock.
 
 <paste the HTTP entry copied from Settings → MCP Server>
 ```
@@ -345,18 +348,47 @@ Either way the agent should discover sessions with `list_sessions` and act only 
 
 ### Tools
 
-The server offers four tools over explicitly shared open SSH sessions. The authenticated client's permissions decide which of them are listed and callable; a client without a permission gets that tool refused. MCP access also requires the session to be shared with MCP and allowed by the global and local policies.
+The server offers four terminal tools over explicitly shared open SSH sessions, plus four opt-in saved-device lifecycle tools for clients granted them. The authenticated client's permissions decide which of them are listed and callable; a client without a permission gets that tool refused. Session tools also require the session to be shared with MCP and allowed by the global and local policies; a session opened through MCP is visible only to its owning client.
 
 | Tool | Arguments | Behaviour |
 | --- | --- | --- |
-| `list_sessions` | none | Lists open SSH sessions explicitly shared with MCP and permitted by the policy: id, name, and detected platform identity. |
+| `list_sessions` | none | Lists open SSH sessions explicitly shared with MCP and permitted by the policy: id, name, and detected platform identity. Sessions opened through MCP are visible only to the owning client. |
 | `read_terminal` | session id; `lines` (1–400, default 120) | Returns recent output from that shared session, ANSI-stripped, capped by the policy `max_output_bytes` (16 KiB default) and passed through the v2 privacy filter. |
 | `device_identity` | session id | Returns the detected platform, version, confidence, and detection method for a shared session. |
 | `run_command` | session id; `command` (1–4,096 bytes, no control characters); optional `timeout_s` (5–120, default 20) | Evaluated against the `agent.md` policy and local scopes in Rust, then typed into the shared open session with its output captured, capped and privacy-filtered. |
+| `list_devices` | `folder` (non-empty path); optional `recursive` (boolean, default false) | Lists saved SSH devices in that folder (or subtree) that carry an explicit local `connections` grant for `list_devices` permitted by the global policy. Returns id, name, folder. |
+| `open_session` | `device` (saved device id) | Always asks the operator for one-shot approval, then opens the saved SSH device through the app's normal connect workflow and returns the new session id, name and folder after authentication. |
+| `close_session` | `session` (id owned by this client) | Closes a session this client opened, asking the operator first when the effective policy permission is `ask`. |
+| `reconnect_session` | `session` (id owned by this client) | Always asks the operator for one-shot approval, then opens a fresh connection to the same saved device and replaces the old session only after the new connection is authenticated. Returns the new session id, replaced id, name and folder. |
+
+### Saved-device session management
+
+Saved-device lifecycle is separately gated at every layer and denies everything by default:
+
+1. **Client permission:** the authenticated client must have the specific lifecycle permission enabled (`list_devices`, `open_session`, `close_session`, or `reconnect_session`). New clients, existing clients from earlier versions, and the default token client do not.
+2. **Global policy:** the policy must be version 2 with `mcp` access not denied and an optional `connections` section whose permission for the action is not `deny`. An absent `connections` section denies every lifecycle action. `max_concurrent_sessions` is 1–32 (default 1), and `agent_owned_only` must be `true`.
+3. **Local grant:** at least one local `connections` block in `agent-scope.json` must apply to the saved device's folder/device chain. Every applicable local block defaults omitted actions to `deny`; the strictest permission across the global and local chain wins, any local `deny` wins, and the lowest `max_concurrent_sessions` across the chain caps concurrent sessions.
+4. **Saved SSH device only:** the target must be an existing saved SSH device. MCP never creates or edits devices, hosts, usernames, credentials or ports, and never opens SFTP, Telnet, raw TCP, serial or local shells.
+
+Identity and ownership:
+
+- After authentication, Sungrazer shares the new **Agent** tab only with the MCP client that requested it. Ownership is held in memory and ends when the session closes or the app exits.
+- Other MCP clients cannot see or use the session. Turning off its MCP share blocks terminal reads and commands for the owner too. Manually opened sessions still require explicit sharing.
+- `close_session` and `reconnect_session` refuse sessions the client does not own, including manually opened sessions and sessions owned by another client.
+
+Lifecycle and approvals:
+
+- `list_devices` asks once for one-shot operator consent when the global or any applicable local permission is `ask`; otherwise it returns the authorized list from the local grant.
+- `open_session` always shows a one-shot **Run once**/**Deny** approval card naming the saved device and folder, even when the policy permission is `allow`. Approval is never remembered, and the existing desktop connection and sign-in/host-key prompts still apply.
+- `reconnect_session` always shows a one-shot **Run once**/**Deny** approval card. The fresh connection replaces the old session only after it authenticates; a failed or denied reconnect leaves the old session intact.
+- `close_session` shows the one-shot approval card only when the effective permission is `ask`.
+- After consent and again after the connection wait, the backend rechecks that the client is still active, the policy and local scope revision has not changed, and the local grant still permits the device. A revoked client, changed policy or removed grant fails closed; a fresh session opened before the recheck fails is closed immediately.
+- The per-client concurrent cap counts live owned sessions and pending open requests; a reconnect reserves one extra slot while the old session is still live and releases it when the old session closes.
+- Lifecycle audit records are metadata only and use connection reason codes; approval cards for lifecycle never remember a grant across the app or between clients.
 
 ### Policy and approvals
 
-Every MCP tool call requires the authenticated client to still be active (not revoked, and with unchanged permissions and token) and the target session to be explicitly shared with MCP. `list_sessions` filters to shared sessions allowed by policy. `run_command` requires the client's **Run commands** permission, and the session's shared state and policy are rechecked after any waiting approval.
+Every MCP tool call requires the authenticated client to still be active (not revoked, and with unchanged permissions and token) and the target session (for session tools) to be explicitly shared with MCP. `list_sessions` filters to shared sessions allowed by policy and to sessions visible to that client. `run_command` requires the client's **Run commands** permission, and the session's shared state and policy are rechecked after any waiting approval.
 
 `run_command` goes through the same Rust policy engine and local device/folder restrictions as the in-app agent. In version 2, `mcp.enabled: false` denies MCP access and `mcp.shared_sessions_only: true` (the default) limits it to shared sessions; explicit session sharing is still required. A synced policy that is pending review blocks calls, as does a missing or invalid `agent.md`; a policy that denies a tool blocks that tool. `deny` matches are refused, and `ask` matches or unmatched commands under `confirm` raise an **MCP approval card** in the agent dock. MCP approval choices are **Run once**, **Allow for 15 minutes**, and **Deny** — no task, conversation or long-lived session grant. The card shows the exact command and session, category, rule, reason and expiry. Approvals are bound to the authenticated MCP client and surface and are never shared with the built-in agent or another client. The request waits for the policy `approvals.timeout_seconds` (5–600 s in v2, default 120; v1 120 s); timeout, cancel, client revocation, session closure or a policy/profile change fails closed as deny. Grants and pending approvals are cleared when their lifetime expires, the policy or provider changes, the client or session is revoked/closed, or the app exits.
 
@@ -367,24 +399,27 @@ Version 2 privacy applies to MCP output as if it were leaving the computer: reda
 - The server is off by default and binds only to `127.0.0.1`.
 - Every request needs `Authorization: Bearer <token>`, compared in constant time. The default token is random 64-hex in the OS credential store under `dev.sungrazer.ssh.mcp`; named clients use their own random token, with only a salted SHA-256 hash stored in `mcp-clients.json`. Tokens are never returned to the web view except once when a new client token is created or regenerated.
 - Requests carrying an `Origin` header or a mismatched `Host` are rejected. Request bodies are capped at 64 KiB. The server is stateless and returns plain JSON responses on `POST /mcp`.
-- Only the four terminal tools are exposed, filtered by the authenticated client's permissions. No prompts, instructions, provider keys, saved logins, conversations, or terminal transcripts beyond filtered `read_terminal`/`run_command` output are exposed, and no model provider profile is needed for MCP tools.
-- Sessions must be explicitly shared with MCP; attaching them to the built-in agent never shares them with MCP. Turning the MCP share off immediately revokes MCP grants and pending approvals for that session.
+- Only the four terminal tools and, when explicitly granted together with the policy and local grant, the four saved-device lifecycle tools are exposed, filtered by the authenticated client's permissions. No prompts, instructions, provider keys, saved logins, conversations, or terminal transcripts beyond filtered `read_terminal`/`run_command` output are exposed, and no model provider profile is needed for MCP tools.
+- Sessions must be explicitly shared with MCP; attaching them to the built-in agent never shares them with MCP. Turning the MCP share off immediately revokes MCP grants and pending approvals for that session. Sessions opened through MCP are owned by the opening client and hidden from other MCP clients, and closing or reconnecting them requires ownership.
+- Saved-device lifecycle requires the client permission, a version 2 `connections` section, and an explicit local folder or device grant; `open_session` and `reconnect_session` always require one-shot operator approval, and opening uses only existing saved SSH devices through the app's normal connection workflow.
 - MCP approval events flow only from the backend to the web view, and diagnostics log lifecycle events only — never tokens, commands, or terminal output.
 
 ### Limitations
 
-- MCP exposes SSH terminal tools only; SFTP, Telnet, raw TCP, serial, local shell, and session management are not available through it.
+- Session lifecycle covers saved SSH devices only. MCP cannot create or edit saved devices, hosts, ports, usernames or credentials, cannot list arbitrary hosts, and cannot open SFTP, Telnet, raw TCP, serial, or local shell sessions.
+- MCP-opened sessions are owned only in memory for the current app run; ownership does not survive app exit or a session ending, and MCP cannot transfer ownership between clients. Closing or reconnecting manual sessions is refused.
+- An MCP-opened session still requires the explicit MCP share for `read_terminal` and `run_command`; opening a session does not grant terminal access by itself.
 - There is no in-app agent chat or prompt tool over MCP; the external harness supplies the model and conversation, and its provider usage is not metered by Sungrazer's spending budgets.
-- The app-enforced limit for a connected agent is the `agent.md` policy, local scope policies, explicit sharing and client permissions. The prose instructions in `agent.md` are for the in-app model and are not sent to external agents.
-- Client permissions cannot grant anything the policy or session sharing denies; they can only narrow what the client can call.
-- The stdio bridge needs the desktop app running with the MCP server enabled and uses the saved default token; named-client tokens are entered in the MCP client's own configuration.
+- The app-enforced limit for a connected agent is the `agent.md` policy, local scope policies, explicit sharing, per-client permissions and local connection grants. The prose instructions in `agent.md` are for the in-app model and are not sent to external agents.
+- Client permissions cannot grant anything the policy, local grant or session sharing denies; they can only narrow what the client can call.
+- The stdio bridge needs the desktop app running with the MCP server enabled and uses the saved default token (which cannot manage session lifecycle); named-client tokens are entered in the MCP client's own configuration.
 - v2 privacy filtering is heuristic and applies only to tool output sent to the client; it is not a data-loss-prevention guarantee.
 
 ## What this version does not do
 
 - The in-app agent cannot execute programs on this computer, write files, edit the device library or settings, or act on any session that is not attached to its thread. It can target one attached session or all attached sessions when the model asks explicitly; it never broadcasts implicitly. `run_command` types only into attached open SSH sessions.
-- Only an open SSH session can be attached to the in-app agent. Local shell, serial, Telnet, and raw TCP sessions are not offered, and the in-app agent cannot list sessions; the MCP server's `list_sessions` tool can list open SSH sessions for an external harness.
-- Agent settings (`agent.json`, `agent.md`, and API keys) travel only when you opt in to the separate, default-off checkboxes in Sync settings or Export devices; otherwise they stay on this computer. Local scoped policies, MCP client records, usage/spending files, session sharing and the policy decision audit never travel. Conversations never travel.
+- Only an open SSH session can be attached to the in-app agent. Local shell, serial, Telnet, and raw TCP sessions are not offered, and the in-app agent cannot list sessions; the MCP server's `list_sessions` tool can list open SSH sessions for an external harness, and an opted-in MCP client can list and manage saved SSH device sessions through the `connections` policy and local grants.
+- Agent settings (`agent.json`, `agent.md`, and API keys) travel only when you opt in to the separate, default-off checkboxes in Sync settings or Export devices; otherwise they stay on this computer. Local scoped policies (including connection grants), MCP client records, usage/spending files, session sharing and the policy decision audit never travel. Conversations never travel.
 - Conversations and terminal output reads stay in memory only; there is no saved conversation history.
 - A turn can make up to 24 model calls (tool rounds); reaching the cap stops the turn with a notice, keeps the conversation history, and sending `continue` resumes from where it stopped.
 - Output privacy is a heuristic filter on tool output, not a guarantee and not data-loss prevention; it does not cover terminal display, logs, prompts, instructions or command text.

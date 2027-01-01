@@ -30,6 +30,9 @@ const MAX_OUTPUT_BYTES: u32 = 1_048_576;
 const MAX_COST_USD: f64 = 1_000_000_000.0;
 const MAX_TOKENS_PER_TURN: u32 = 10_000_000;
 const MAX_REQUESTS_PER_TURN: u32 = 10_000;
+const MIN_CONCURRENT_SESSIONS: u32 = 1;
+const MAX_CONCURRENT_SESSIONS: u32 = 32;
+pub(crate) const DEFAULT_MAX_CONCURRENT_SESSIONS: usize = 1;
 
 // ---------------------------------------------------------------------------
 // Typed schema
@@ -430,6 +433,45 @@ impl Default for McpPolicy {
     }
 }
 
+/// Policy for agent-managed saved-device connections. Missing permissions
+/// default to deny, and the section itself being absent means no connections
+/// are allowed at all.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConnectionsPolicy {
+    pub list_devices: Permission,
+    pub open_session: Permission,
+    pub close_session: Permission,
+    pub reconnect_session: Permission,
+    pub max_concurrent_sessions: usize,
+    pub agent_owned_only: bool,
+}
+
+impl Default for ConnectionsPolicy {
+    fn default() -> Self {
+        Self {
+            list_devices: Permission::Deny,
+            open_session: Permission::Deny,
+            close_session: Permission::Deny,
+            reconnect_session: Permission::Deny,
+            max_concurrent_sessions: DEFAULT_MAX_CONCURRENT_SESSIONS,
+            agent_owned_only: true,
+        }
+    }
+}
+
+impl ConnectionsPolicy {
+    pub(crate) fn permission(&self, action: &str) -> Option<Permission> {
+        match action {
+            "list_devices" => Some(self.list_devices),
+            "open_session" => Some(self.open_session),
+            "close_session" => Some(self.close_session),
+            "reconnect_session" => Some(self.reconnect_session),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AuditPolicy {
@@ -531,6 +573,7 @@ pub(super) struct V2Policy {
     pub(super) limits: LimitsPolicy,
     pub(super) privacy: PrivacyPolicy,
     pub(super) mcp: McpPolicy,
+    pub(super) connections: Option<ConnectionsPolicy>,
     pub(super) audit: AuditPolicy,
     pub(super) usage: UsagePolicy,
 }
@@ -564,6 +607,7 @@ impl V2Policy {
             limits: LimitsPolicy::default(),
             privacy: PrivacyPolicy::default(),
             mcp: McpPolicy::default(),
+            connections: None,
             audit: AuditPolicy::default(),
             usage: UsagePolicy::default(),
         }
@@ -881,6 +925,7 @@ pub(crate) struct PolicyReport {
     pub limits: LimitsPolicy,
     pub privacy: PrivacyPolicy,
     pub mcp: McpPolicy,
+    pub connections: Option<ConnectionsPolicy>,
     pub audit: AuditPolicy,
     pub usage: UsagePolicy,
 }
@@ -1165,6 +1210,7 @@ pub(super) fn parse(lines: &[FmLine<'_>], _instructions: &str) -> Result<V2Polic
     let mut limits: Option<LimitsPolicy> = None;
     let mut privacy: Option<PrivacyPolicy> = None;
     let mut mcp: Option<McpPolicy> = None;
+    let mut connections: Option<ConnectionsPolicy> = None;
     let mut audit: Option<AuditPolicy> = None;
     let mut usage: Option<UsagePolicy> = None;
 
@@ -1230,6 +1276,9 @@ pub(super) fn parse(lines: &[FmLine<'_>], _instructions: &str) -> Result<V2Polic
             "mcp" => {
                 mcp = Some(parse_mcp(&mut parser, &line, value)?);
             }
+            "connections" => {
+                connections = Some(parse_connections(&mut parser, &line, value)?);
+            }
             "audit" => {
                 audit = Some(parse_audit(&mut parser, &line, value)?);
             }
@@ -1262,6 +1311,7 @@ pub(super) fn parse(lines: &[FmLine<'_>], _instructions: &str) -> Result<V2Polic
         limits: limits.unwrap_or_default(),
         privacy: privacy.unwrap_or_default(),
         mcp: mcp.unwrap_or_default(),
+        connections,
         audit: audit.unwrap_or_default(),
         usage: usage.unwrap_or_default(),
     })
@@ -1663,6 +1713,62 @@ fn parse_mcp(
     Ok(policy)
 }
 
+fn parse_connections(
+    parser: &mut Parser<'_, '_>,
+    key_line: &FmLine<'_>,
+    value: &str,
+) -> Result<ConnectionsPolicy, PolicyError> {
+    let key_line = *key_line;
+    parser.expect_section_empty(&key_line, value, "connections")?;
+    let entries = parser.flat_entries(key_line.indent, "connections")?;
+    require_unique(&entries, "connections")?;
+    let mut policy = ConnectionsPolicy::default();
+    for entry in entries {
+        match entry.key {
+            "list_devices" => {
+                policy.list_devices = parse_permission(entry.value, entry.line, entry.key)?;
+            }
+            "open_session" => {
+                policy.open_session = parse_permission(entry.value, entry.line, entry.key)?;
+            }
+            "close_session" => {
+                policy.close_session = parse_permission(entry.value, entry.line, entry.key)?;
+            }
+            "reconnect_session" => {
+                policy.reconnect_session = parse_permission(entry.value, entry.line, entry.key)?;
+            }
+            "max_concurrent_sessions" => {
+                policy.max_concurrent_sessions = parse_uint(
+                    entry.value,
+                    entry.line,
+                    "max_concurrent_sessions",
+                    MIN_CONCURRENT_SESSIONS,
+                    MAX_CONCURRENT_SESSIONS,
+                )? as usize;
+            }
+            "agent_owned_only" => {
+                let owned = parse_bool(entry.value, entry.line, "agent_owned_only")?;
+                if !owned {
+                    return Err(PolicyError::at(
+                        entry.line,
+                        "Agent connections must remain agent-owned; agent_owned_only must be true.",
+                    ));
+                }
+                policy.agent_owned_only = true;
+            }
+            other => {
+                return Err(PolicyError::at(
+                    entry.line,
+                    format!(
+                        "Unknown key '{other}' under 'connections'; expected 'list_devices', 'open_session', 'close_session', 'reconnect_session', 'max_concurrent_sessions', or 'agent_owned_only'."
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(policy)
+}
+
 fn parse_audit(
     parser: &mut Parser<'_, '_>,
     key_line: &FmLine<'_>,
@@ -1903,6 +2009,15 @@ impl AgentPolicy {
         self.effective_v2().mcp
     }
 
+    /// The optional `connections` policy section. `None` for version 1
+    /// policies and version 2 policies without the section, which denies all
+    /// agent-managed connections.
+    pub(crate) fn connections_policy(&self) -> Option<&ConnectionsPolicy> {
+        self.v2
+            .as_ref()
+            .and_then(|v2| v2.connections.as_ref())
+    }
+
     pub(crate) fn audit_policy(&self) -> AuditPolicy {
         self.effective_v2().audit
     }
@@ -1925,6 +2040,7 @@ impl AgentPolicy {
             limits: config.limits,
             privacy: config.privacy,
             mcp: config.mcp,
+            connections: config.connections,
             audit: config.audit,
             usage: config.usage,
         }

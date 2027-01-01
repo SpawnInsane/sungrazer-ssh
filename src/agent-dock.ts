@@ -147,9 +147,10 @@ export function clampAgentDockWidth(width: number, viewport = 1280): number {
 }
 
 /**
- * Usage confirmation and sensitive-output preview approvals are one-shot:
- * the operator can allow the next request once or deny it, never grant a
- * longer-lived allow. Other categories keep the choices supplied by the caller.
+ * Usage confirmation, sensitive-output preview and saved-device connection
+ * approvals are one-shot: the operator can allow the next request once or deny
+ * it, never grant a longer-lived allow. Other categories keep the choices
+ * supplied by the caller.
  */
 export function agentApprovalChoices(
   category: string,
@@ -157,7 +158,11 @@ export function agentApprovalChoices(
   fallback: ApprovalDecision[],
 ): ApprovalDecision[] {
   const normalized = category.trim().toLowerCase();
-  if (normalized === "usage" || normalized === "sensitive-output") {
+  if (
+    normalized === "usage" ||
+    normalized === "sensitive-output" ||
+    normalized.startsWith("connection_")
+  ) {
     return [...ONE_SHOT_APPROVAL_CHOICES];
   }
   return choices && choices.length > 0 ? [...choices] : [...fallback];

@@ -991,6 +991,17 @@ input::placeholder { color: var(--placeholder); opacity: 1; }
 .tab-close { flex: none; width: 24px; height: 24px; }
 .tab-close svg { width: 14px; height: 14px; }
 .tab-marker, .status-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dot); }
+.tab-agent-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--accent-ink);
+  background: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+}
 [data-state="open"], [data-state="ready"] { background: var(--accent); }
 [data-state="starting"], [data-state="stopping"] { background: var(--warn); }
 

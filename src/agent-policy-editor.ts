@@ -191,6 +191,14 @@ export interface AgentPolicyFormState {
     enabled: boolean;
     sharedSessionsOnly: boolean;
   };
+  connections: {
+    enabled: boolean;
+    listDevices: AgentPolicyPermission;
+    openSession: AgentPolicyPermission;
+    closeSession: AgentPolicyPermission;
+    reconnectSession: AgentPolicyPermission;
+    maxConcurrentSessions: string;
+  };
   audit: {
     enabled: boolean;
   };
@@ -264,6 +272,14 @@ export function stateFromReport(report: AgentPolicyReport): AgentPolicyFormState
       enabled: report.mcp.enabled,
       sharedSessionsOnly: report.mcp.sharedSessionsOnly,
     },
+    connections: {
+      enabled: Boolean(report.connections),
+      listDevices: report.connections?.listDevices ?? "deny",
+      openSession: report.connections?.openSession ?? "deny",
+      closeSession: report.connections?.closeSession ?? "deny",
+      reconnectSession: report.connections?.reconnectSession ?? "deny",
+      maxConcurrentSessions: String(report.connections?.maxConcurrentSessions ?? 1),
+    },
     audit: {
       enabled: report.audit.enabled,
     },
@@ -300,12 +316,14 @@ interface JsonReportExtra {
   readonly shareBetweenAgents: false;
   readonly recordOutput: false;
   readonly onBudgetExceeded: "stop";
+  readonly agentOwnedOnly: true;
 }
 
 const FIXED_FIELDS: JsonReportExtra = {
   shareBetweenAgents: false,
   recordOutput: false,
   onBudgetExceeded: "stop",
+  agentOwnedOnly: true,
 };
 
 function requiredInteger(
@@ -423,6 +441,15 @@ export function buildAgentPolicyMarkdown(
     1440,
     errors,
   );
+  const maxConcurrentSessions = state.connections.enabled
+    ? requiredInteger(
+        state.connections.maxConcurrentSessions,
+        "Maximum concurrent agent sessions",
+        1,
+        32,
+        errors,
+      )
+    : null;
   const commandsPerTurn = requiredInteger(
     state.limits.commandsPerTurn,
     "Commands per turn",
@@ -542,6 +569,16 @@ export function buildAgentPolicyMarkdown(
   out += "mcp:\n";
   out += `  enabled: ${state.mcp.enabled}\n`;
   out += `  shared_sessions_only: ${state.mcp.sharedSessionsOnly}\n`;
+
+  if (state.connections.enabled) {
+    out += "connections:\n";
+    out += `  list_devices: ${state.connections.listDevices}\n`;
+    out += `  open_session: ${state.connections.openSession}\n`;
+    out += `  close_session: ${state.connections.closeSession}\n`;
+    out += `  reconnect_session: ${state.connections.reconnectSession}\n`;
+    out += `  max_concurrent_sessions: ${maxConcurrentSessions}\n`;
+    out += `  agent_owned_only: ${FIXED_FIELDS.agentOwnedOnly}\n`;
+  }
 
   out += "audit:\n";
   out += `  enabled: ${state.audit.enabled}\n`;
@@ -744,6 +781,12 @@ export const AGENT_POLICY_EDITOR_IDS = [
   "agent-policy-privacy-anonymize",
   "agent-policy-mcp-enabled",
   "agent-policy-mcp-shared-sessions-only",
+  "agent-policy-connections-enabled",
+  "agent-policy-connections-list-devices",
+  "agent-policy-connections-open-session",
+  "agent-policy-connections-close-session",
+  "agent-policy-connections-reconnect-session",
+  "agent-policy-connections-max-concurrent",
   "agent-policy-audit-enabled",
   "agent-policy-usage-tracking",
   "agent-policy-usage-max-cost-per-turn",
@@ -823,6 +866,17 @@ export function bindAgentPolicyEditor(deps: AgentPolicyEditorDeps) {
   const privacyAnonymize = get<HTMLInputElement>("agent-policy-privacy-anonymize");
   const mcpEnabled = get<HTMLInputElement>("agent-policy-mcp-enabled");
   const mcpShared = get<HTMLInputElement>("agent-policy-mcp-shared-sessions-only");
+  const connectionsEnabled = get<HTMLInputElement>("agent-policy-connections-enabled");
+  const connectionControls: Record<
+    "listDevices" | "openSession" | "closeSession" | "reconnectSession",
+    HTMLSelectElement
+  > = {
+    listDevices: get<HTMLSelectElement>("agent-policy-connections-list-devices"),
+    openSession: get<HTMLSelectElement>("agent-policy-connections-open-session"),
+    closeSession: get<HTMLSelectElement>("agent-policy-connections-close-session"),
+    reconnectSession: get<HTMLSelectElement>("agent-policy-connections-reconnect-session"),
+  };
+  const connectionsMax = get<HTMLInputElement>("agent-policy-connections-max-concurrent");
   const auditEnabled = get<HTMLInputElement>("agent-policy-audit-enabled");
   const usageTracking = get<HTMLInputElement>("agent-policy-usage-tracking");
   const usageCostTurn = get<HTMLInputElement>("agent-policy-usage-max-cost-per-turn");
@@ -1094,6 +1148,14 @@ export function bindAgentPolicyEditor(deps: AgentPolicyEditorDeps) {
         enabled: mcpEnabled.checked,
         sharedSessionsOnly: mcpShared.checked,
       },
+      connections: {
+        enabled: connectionsEnabled.checked,
+        listDevices: connectionControls.listDevices.value as AgentPolicyPermission,
+        openSession: connectionControls.openSession.value as AgentPolicyPermission,
+        closeSession: connectionControls.closeSession.value as AgentPolicyPermission,
+        reconnectSession: connectionControls.reconnectSession.value as AgentPolicyPermission,
+        maxConcurrentSessions: connectionsMax.value,
+      },
       audit: {
         enabled: auditEnabled.checked,
       },
@@ -1143,6 +1205,11 @@ export function bindAgentPolicyEditor(deps: AgentPolicyEditorDeps) {
     privacyAnonymize.checked = state.privacy.anonymize;
     mcpEnabled.checked = state.mcp.enabled;
     mcpShared.checked = state.mcp.sharedSessionsOnly;
+    connectionsEnabled.checked = state.connections.enabled;
+    (Object.keys(connectionControls) as Array<keyof typeof connectionControls>).forEach((key) => {
+      connectionControls[key].value = state!.connections[key];
+    });
+    connectionsMax.value = state.connections.maxConcurrentSessions;
     auditEnabled.checked = state.audit.enabled;
     usageTracking.checked = state.usage.tracking;
     usageCostTurn.value = state.usage.limits.maxCostPerTurn;
@@ -1223,6 +1290,11 @@ export function bindAgentPolicyEditor(deps: AgentPolicyEditorDeps) {
     privacyAnonymize.disabled = disabled;
     mcpEnabled.disabled = disabled;
     mcpShared.disabled = disabled;
+    connectionsEnabled.disabled = disabled;
+    (Object.keys(connectionControls) as Array<keyof typeof connectionControls>).forEach((key) => {
+      connectionControls[key].disabled = disabled;
+    });
+    connectionsMax.disabled = disabled;
     auditEnabled.disabled = disabled;
     usageTracking.disabled = disabled;
     usageCostTurn.disabled = disabled;

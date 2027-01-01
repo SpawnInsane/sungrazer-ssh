@@ -34,7 +34,7 @@ Enter a new name to save, rename, or duplicate a snapshot. **Replace from curren
 
 ## Active sessions dialog
 
-The active sessions dialog lists every open session with actions: **Disconnect**, **Reconnect**, **Clone**, **Rename**, **Save**, **Edit**, etc. You can right-click a tab to perform any of these, or use keyboard shortcuts (Alt+Z to close, Alt+Shift+C to clone, Ctrl+Tab for next tab).
+The active sessions dialog lists every open session with actions: **Disconnect**, **Reconnect**, **Clone**, **Rename**, **Save**, **Edit**, etc. You can right-click a tab to perform any of these, or use keyboard shortcuts (Alt+Z to close, Alt+Shift+C to clone, Ctrl+Tab for next tab). Sessions opened for an MCP client carry an **Agent** badge and show the owning client in their title and detail; they are excluded from startup tab restore and can be closed by the operator, which ends the client's ownership, or by the owning client when its policy permits. The dialog's per-session **Built-in AI** and **MCP** share checkboxes control the AI surfaces separately, and an MCP-opened session still needs **MCP** checked before any MCP client can read its terminal or run commands in it.
 
 - **Close tab**: `Ctrl+F4`
 - **Next tab**: `Ctrl+Tab`

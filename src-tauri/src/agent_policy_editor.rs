@@ -1138,6 +1138,33 @@ fn render_v2_document(report: &PolicyReport, body: &str) -> Result<String, Strin
         "  shared_sessions_only: {}\n",
         report.mcp.shared_sessions_only
     ));
+    if let Some(connections) = &report.connections {
+        out.push_str("connections:\n");
+        out.push_str(&format!(
+            "  list_devices: {}\n",
+            connections.list_devices.as_str()
+        ));
+        out.push_str(&format!(
+            "  open_session: {}\n",
+            connections.open_session.as_str()
+        ));
+        out.push_str(&format!(
+            "  close_session: {}\n",
+            connections.close_session.as_str()
+        ));
+        out.push_str(&format!(
+            "  reconnect_session: {}\n",
+            connections.reconnect_session.as_str()
+        ));
+        out.push_str(&format!(
+            "  max_concurrent_sessions: {}\n",
+            connections.max_concurrent_sessions
+        ));
+        out.push_str(&format!(
+            "  agent_owned_only: {}\n",
+            connections.agent_owned_only
+        ));
+    }
     out.push_str("audit:\n");
     out.push_str(&format!("  enabled: {}\n", report.audit.enabled));
     out.push_str(&format!(

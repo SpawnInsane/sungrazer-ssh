@@ -6,10 +6,23 @@ export const MCP_CLIENT_PERMISSION_LABELS: ReadonlyArray<{ key: keyof McpClientP
   { key: "readTerminal", label: "Read terminal output" },
   { key: "deviceIdentity", label: "Read device identity" },
   { key: "runCommand", label: "Run commands" },
+  { key: "listDevices", label: "List authorized saved devices" },
+  { key: "openSession", label: "Open approved sessions" },
+  { key: "closeSession", label: "Close owned sessions" },
+  { key: "reconnectSession", label: "Reconnect owned sessions" },
 ];
 
 export function defaultMcpClientPermissions(): McpClientPermissions {
-  return { listSessions: true, readTerminal: true, deviceIdentity: true, runCommand: false };
+  return {
+    listSessions: true,
+    readTerminal: true,
+    deviceIdentity: true,
+    runCommand: false,
+    listDevices: false,
+    openSession: false,
+    closeSession: false,
+    reconnectSession: false,
+  };
 }
 
 export function readMcpClientPermissions(elements: {
@@ -17,12 +30,20 @@ export function readMcpClientPermissions(elements: {
   readTerminal: { checked: boolean };
   deviceIdentity: { checked: boolean };
   runCommand: { checked: boolean };
+  listDevices: { checked: boolean };
+  openSession: { checked: boolean };
+  closeSession: { checked: boolean };
+  reconnectSession: { checked: boolean };
 }): McpClientPermissions {
   return {
     listSessions: elements.listSessions.checked,
     readTerminal: elements.readTerminal.checked,
     deviceIdentity: elements.deviceIdentity.checked,
     runCommand: elements.runCommand.checked,
+    listDevices: elements.listDevices.checked,
+    openSession: elements.openSession.checked,
+    closeSession: elements.closeSession.checked,
+    reconnectSession: elements.reconnectSession.checked,
   };
 }
 
@@ -72,6 +93,10 @@ export function bindMcpClients(deps: McpClientsDeps) {
     readTerminal: required("mcp-client-perm-read-terminal"),
     deviceIdentity: required("mcp-client-perm-device-identity"),
     runCommand: required("mcp-client-perm-run-command"),
+    listDevices: required("mcp-client-perm-list-devices"),
+    openSession: required("mcp-client-perm-open-session"),
+    closeSession: required("mcp-client-perm-close-session"),
+    reconnectSession: required("mcp-client-perm-reconnect-session"),
   };
 
   let current: McpClientsStatus = { legacyTokenPresent: false, clients: [] };
@@ -165,7 +190,7 @@ export function bindMcpClients(deps: McpClientsDeps) {
         row.append(regenerate, revoke);
       } else {
         const note = document.createElement("span") as unknown as ElementLike;
-        note.textContent = "Rotate this token with Regenerate token above; it has full tool access.";
+        note.textContent = "Rotate this token with Regenerate token above; it keeps the original four tools and cannot manage session lifecycle.";
         row.append(note);
       }
       list.append(row);

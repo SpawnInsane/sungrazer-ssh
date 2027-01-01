@@ -37,6 +37,15 @@ pub(crate) struct McpClientPermissions {
     pub(crate) device_identity: bool,
     #[serde(default)]
     pub(crate) run_command: bool,
+    /// Saved-device session lifecycle tools are opt-in per client.
+    #[serde(default)]
+    pub(crate) list_devices: bool,
+    #[serde(default)]
+    pub(crate) open_session: bool,
+    #[serde(default)]
+    pub(crate) close_session: bool,
+    #[serde(default)]
+    pub(crate) reconnect_session: bool,
 }
 
 impl McpClientPermissions {
@@ -46,6 +55,22 @@ impl McpClientPermissions {
             read_terminal: true,
             device_identity: true,
             run_command: true,
+            list_devices: false,
+            open_session: false,
+            close_session: false,
+            reconnect_session: false,
+        }
+    }
+
+    /// Grant the saved-device lifecycle tools as well as the original four.
+    #[cfg(test)]
+    pub(crate) fn full_with_connections() -> Self {
+        Self {
+            list_devices: true,
+            open_session: true,
+            close_session: true,
+            reconnect_session: true,
+            ..Self::full()
         }
     }
 
@@ -56,6 +81,10 @@ impl McpClientPermissions {
             read_terminal: true,
             device_identity: true,
             run_command: false,
+            list_devices: false,
+            open_session: false,
+            close_session: false,
+            reconnect_session: false,
         }
     }
 
@@ -65,6 +94,10 @@ impl McpClientPermissions {
             "read_terminal" => self.read_terminal,
             "device_identity" => self.device_identity,
             "run_command" => self.run_command,
+            "list_devices" => self.list_devices,
+            "open_session" => self.open_session,
+            "close_session" => self.close_session,
+            "reconnect_session" => self.reconnect_session,
             _ => false,
         }
     }
@@ -615,6 +648,70 @@ mod tests {
         assert!(store.authenticate("wrong", Some(legacy)).unwrap().is_none());
         assert!(store.is_active(&client, Some(legacy)).unwrap());
         assert!(!store.is_active(&client, None).unwrap());
+        for tool in [
+            "list_devices",
+            "open_session",
+            "close_session",
+            "reconnect_session",
+        ] {
+            assert!(
+                !client.permissions.allows(tool),
+                "the default token client is excluded from {tool}"
+            );
+        }
+    }
+
+    #[test]
+    fn stored_clients_without_lifecycle_fields_default_them_to_denied() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = McpClientsStore::new(directory.path().to_owned());
+        let (client, _token) = store
+            .create("Legacy file", McpClientPermissions::full())
+            .unwrap();
+        // Simulate a clients file written before the lifecycle permissions existed.
+        let raw = fs::read_to_string(directory.path().join(CLIENTS_FILE)).unwrap();
+        let mut document: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let permissions = document["clients"][0]["permissions"].as_object_mut().unwrap();
+        for key in [
+            "listDevices",
+            "openSession",
+            "closeSession",
+            "reconnectSession",
+        ] {
+            permissions.remove(key);
+        }
+        fs::write(
+            directory.path().join(CLIENTS_FILE),
+            serde_json::to_string(&document).unwrap(),
+        )
+        .unwrap();
+        let loaded = store
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.id == client.id)
+            .unwrap();
+        for tool in [
+            "list_devices",
+            "open_session",
+            "close_session",
+            "reconnect_session",
+        ] {
+            assert!(!loaded.permissions.allows(tool));
+        }
+        assert!(loaded.permissions.allows("read_terminal"));
+
+        let granted = store
+            .update_permissions(client.id, McpClientPermissions::full_with_connections())
+            .unwrap();
+        for tool in [
+            "list_devices",
+            "open_session",
+            "close_session",
+            "reconnect_session",
+        ] {
+            assert!(granted.permissions.allows(tool));
+        }
     }
 
     #[test]

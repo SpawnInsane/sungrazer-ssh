@@ -3,10 +3,12 @@ import indexHtml from "../index.html?raw";
 import {
   bindAgentScope,
   formatScopeAssignment,
+  parseScopeConnections,
   scopeKeyForDevice,
   scopeKeyForFolder,
   scopeTargetLabel,
   toggleSessionShare,
+  writeScopeConnections,
   type AgentScopeDeps,
 } from "./agent-scope";
 import type { ScopeStatusView } from "./desktop";
@@ -72,6 +74,12 @@ const scopeIds = [
   "scope-status",
   "scope-global-status",
   "scope-assignments",
+  "scope-connections-enabled",
+  "scope-connections-list-devices",
+  "scope-connections-open-session",
+  "scope-connections-close-session",
+  "scope-connections-reconnect-session",
+  "scope-connections-max-concurrent",
 ];
 
 function installDom(omit?: string): Map<string, FakeElement> {
@@ -136,6 +144,41 @@ describe("agent scope helpers", () => {
     expect(scopeKeyForFolder("Lab//Core")).toBeNull();
     expect(scopeKeyForFolder("Lab/../Core")).toBeNull();
     expect(scopeTargetLabel("folder:Lab/Core")).toBe("Folder Lab/Core");
+  });
+
+  it("parses and rewrites an explicit local connections grant without touching other lines", () => {
+    const base = "---\nversion: 2\nautonomy: confirm\nmcp:\n  enabled: true\n---\nLocal body.\n";
+    expect(parseScopeConnections(base)).toBeNull();
+    const written = writeScopeConnections(base, {
+      listDevices: "allow",
+      openSession: "allow",
+      closeSession: "ask",
+      reconnectSession: "deny",
+      maxConcurrentSessions: "3",
+    });
+    expect(written).toContain(
+      "connections:\n  list_devices: allow\n  open_session: allow\n  close_session: ask\n  reconnect_session: deny\n  max_concurrent_sessions: 3\n  agent_owned_only: true",
+    );
+    expect(written).toContain("mcp:\n  enabled: true");
+    expect(written.endsWith("---\nLocal body.\n")).toBe(true);
+    expect(parseScopeConnections(written)).toEqual({
+      listDevices: "allow",
+      openSession: "allow",
+      closeSession: "ask",
+      reconnectSession: "deny",
+      maxConcurrentSessions: "3",
+    });
+    // Replacing an existing block updates it in place, and removing restores
+    // the original document without a connections section.
+    const replaced = writeScopeConnections(written, {
+      listDevices: "ask",
+      openSession: "deny",
+      closeSession: "deny",
+      reconnectSession: "deny",
+      maxConcurrentSessions: "1",
+    });
+    expect(parseScopeConnections(replaced)?.listDevices).toBe("ask");
+    expect(writeScopeConnections(written, null)).toBe(base);
   });
 
   it("keeps built-in and MCP sharing independent when toggling either one", () => {
@@ -207,6 +250,42 @@ describe("AI access settings UI", () => {
     expect(calls).toEqual([{ key: "device:d2", policy: "---\nversion: 2\nautonomy: confirm\n---\n" }]);
     expect(elements.get("scope-status")!.textContent).toContain("Saved the restricted policy");
     expect(elements.get("scope-assignments")!.children).toHaveLength(1);
+  });
+
+  it("adds an explicit local connection grant from the AI access settings", async () => {
+    const elements = installDom();
+    const calls: Array<{ key: string; policy: string }> = [];
+    const scope = bindAgentScope(
+      testDeps({
+        save: async (key, policy) => {
+          calls.push({ key, policy });
+          return sampleStatus({
+            assignments: [{ key, kind: "device", policy, report: sampleGlobal, error: null }],
+          });
+        },
+      }),
+    );
+    await scope.refresh();
+    elements.get("scope-device-select")!.value = "d1";
+    const policyText = elements.get("scope-policy-text")!;
+    policyText.value = "---\nversion: 2\nautonomy: confirm\n---\n";
+    await policyText.dispatch("input");
+    expect(elements.get("scope-connections-enabled")!.checked).toBe(false);
+
+    const enabled = elements.get("scope-connections-enabled")!;
+    enabled.checked = true;
+    elements.get("scope-connections-list-devices")!.value = "allow";
+    elements.get("scope-connections-open-session")!.value = "allow";
+    elements.get("scope-connections-max-concurrent")!.value = "2";
+    await enabled.dispatch("change");
+    expect(policyText.value).toContain("connections:\n  list_devices: allow\n");
+    expect(policyText.value).toContain("  max_concurrent_sessions: 2\n");
+
+    await elements.get("scope-save")!.dispatch("click");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.key).toBe("device:d1");
+    expect(calls[0]?.policy).toContain("connections:");
+    expect(calls[0]?.policy).toContain("  open_session: allow\n");
   });
 
   it("switches to folder mode, requires a valid path, and deletes saved policies", async () => {

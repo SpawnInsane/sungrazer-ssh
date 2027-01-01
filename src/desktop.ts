@@ -523,6 +523,7 @@ export async function startSession(
   loginMemory: string | null,
   size: TerminalSize,
   onEvent: (event: SessionEvent) => void,
+  agentRequest: string | null = null,
 ): Promise<string> {
   if (!isTauri()) throw new Error("Open the desktop app to start a terminal session.");
   const output = new Channel<SessionEvent>(onEvent);
@@ -530,7 +531,7 @@ export async function startSession(
   if (kind === "telnet" || kind === "raw") {
     return invoke("start_network_session", { options: { endpoint, kind }, ...size, output });
   }
-  return invoke("start_session", { endpoint, kind, useVault, profileId, loginMemory, ...size, output });
+  return invoke("start_session", { endpoint, kind, useVault, profileId, loginMemory, ...size, output, agentRequest });
 }
 
 export function listSerialPorts(): Promise<string[]> {
@@ -557,6 +558,12 @@ export function resizeSession(id: string, size: TerminalSize): Promise<void> {
 
 export function closeSession(id: string): Promise<void> {
   return invoke("close_session", { id });
+}
+
+/** Report that a visible connection request ended before startSession could run. */
+export function agentOpenFailed(requestId: string): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  return invoke("agent_connection_failed", { requestId });
 }
 
 export function setLogging(id: string, enabled: boolean, settings?: LogSettings): Promise<string | null> {
@@ -1019,6 +1026,7 @@ export interface AgentPolicyReport {
     enabled: boolean;
     sharedSessionsOnly: boolean;
   };
+  connections?: AgentPolicyConnections | null;
   audit: {
     enabled: boolean;
     recordOutput: boolean;
@@ -1040,6 +1048,16 @@ export interface AgentPolicyReport {
     onBudgetExceeded: "stop";
     onUsageUnavailable: "ask" | "stop";
   };
+}
+
+/** Optional `connections` policy section; `null` means every action is denied. */
+export interface AgentPolicyConnections {
+  listDevices: AgentPolicyPermission;
+  openSession: AgentPolicyPermission;
+  closeSession: AgentPolicyPermission;
+  reconnectSession: AgentPolicyPermission;
+  maxConcurrentSessions: number;
+  agentOwnedOnly: boolean;
 }
 
 /** A shipped policy preset with its full `agent.md` markdown. */
@@ -1380,6 +1398,15 @@ export interface McpStatus {
   error: string | null;
 }
 
+export interface AgentConnectRequest {
+  requestId: string;
+  device: string;
+  owner: string;
+  name: string;
+  folder: string;
+  replacing: string | null;
+}
+
 export interface McpPendingApproval {
   id: string;
   session: string;
@@ -1400,6 +1427,10 @@ export interface McpClientPermissions {
   readTerminal: boolean;
   deviceIdentity: boolean;
   runCommand: boolean;
+  listDevices: boolean;
+  openSession: boolean;
+  closeSession: boolean;
+  reconnectSession: boolean;
 }
 
 export interface McpClientView {

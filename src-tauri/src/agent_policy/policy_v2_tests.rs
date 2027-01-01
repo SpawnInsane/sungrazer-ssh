@@ -1269,3 +1269,85 @@ fn v1_session_and_mcp_checks_use_conservative_defaults() {
     assert_eq!(policy.evaluate_mcp(true).verdict, Verdict::Allow);
     assert_eq!(policy.evaluate_mcp(false).verdict, Verdict::Deny);
 }
+
+
+#[test]
+fn connections_section_defaults_deny_and_absent_section_is_none() {
+    // Version 1 and version 2 without the section expose no connections policy.
+    assert!(
+        parse_ok("---\nversion: 1\nautonomy: confirm\n---\nBody\n")
+            .connections_policy()
+            .is_none()
+    );
+    let without = parse_ok("---\nversion: 2\nautonomy: confirm\nmcp:\n  enabled: true\n---\nBody\n");
+    assert!(without.connections_policy().is_none());
+    assert!(without.report().connections.is_none());
+
+    // An empty section exists but denies every action with the default cap.
+    let empty = v2("connections:");
+    let connections = empty.connections_policy().expect("section present");
+    assert_eq!(connections.list_devices, Permission::Deny);
+    assert_eq!(connections.open_session, Permission::Deny);
+    assert_eq!(connections.close_session, Permission::Deny);
+    assert_eq!(connections.reconnect_session, Permission::Deny);
+    assert_eq!(connections.max_concurrent_sessions, 1);
+    assert!(connections.agent_owned_only);
+
+    let full = v2(
+        "connections:\n  list_devices: allow\n  open_session: ask\n  close_session: allow\n  reconnect_session: deny\n  max_concurrent_sessions: 4\n  agent_owned_only: true",
+    );
+    let connections = full.connections_policy().expect("section present");
+    assert_eq!(connections.list_devices, Permission::Allow);
+    assert_eq!(connections.open_session, Permission::Ask);
+    assert_eq!(connections.close_session, Permission::Allow);
+    assert_eq!(connections.reconnect_session, Permission::Deny);
+    assert_eq!(connections.max_concurrent_sessions, 4);
+    assert!(connections.agent_owned_only);
+
+    let report = full.report();
+    let value = serde_json::to_value(&report).unwrap();
+    assert_eq!(value["connections"]["listDevices"], "allow");
+    assert_eq!(value["connections"]["maxConcurrentSessions"], 4);
+    assert_eq!(value["connections"]["agentOwnedOnly"], true);
+    // Older policies serialize the absent section as null, never as allowed.
+    assert!(serde_json::to_value(without.report()).unwrap()["connections"].is_null());
+}
+
+#[test]
+fn connections_section_rejects_unknown_keys_bad_values_and_false_agent_owned() {
+    let error = assert_err_line(
+        "---\nversion: 2\nautonomy: confirm\nconnections:\n  open_session: maybe\n---\n",
+        Some(5),
+    );
+    assert!(error.message.contains("Unknown permission 'maybe'"));
+
+    let error = assert_err_line(
+        "---\nversion: 2\nautonomy: confirm\nconnections:\n  max_concurrent_sessions: 0\n---\n",
+        Some(5),
+    );
+    assert!(error.message.contains("between 1 and 32"));
+
+    let error = assert_err_line(
+        "---\nversion: 2\nautonomy: confirm\nconnections:\n  max_concurrent_sessions: 33\n---\n",
+        Some(5),
+    );
+    assert!(error.message.contains("between 1 and 32"));
+
+    let error = assert_err_line(
+        "---\nversion: 2\nautonomy: confirm\nconnections:\n  agent_owned_only: false\n---\n",
+        Some(5),
+    );
+    assert!(error.message.contains("agent_owned_only must be true"));
+
+    let error = assert_err_line(
+        "---\nversion: 2\nautonomy: confirm\nconnections:\n  list_devices: allow\n  list_devices: deny\n---\n",
+        Some(6),
+    );
+    assert!(error.message.contains("Duplicate key 'list_devices'"));
+
+    let error = assert_err_line(
+        "---\nversion: 2\nautonomy: confirm\nconnections:\n  shell: allow\n---\n",
+        Some(5),
+    );
+    assert!(error.message.contains("Unknown key 'shell' under 'connections'"));
+}

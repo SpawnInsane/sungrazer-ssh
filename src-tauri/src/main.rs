@@ -4,6 +4,8 @@
 // Settings pane and agent dock that consume it.
 #[allow(dead_code)]
 mod agent;
+#[allow(dead_code)]
+mod agent_connection;
 mod agent_audit;
 #[allow(dead_code)]
 mod agent_identity;
@@ -122,6 +124,7 @@ fn main() {
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, WindowEvent::Destroyed) {
                 window.state::<ssh::Sessions>().close_all();
+                agent_connection::window_closed();
                 window.state::<sftp::Transfers>().close_all();
             }
         })
@@ -164,6 +167,7 @@ fn main() {
             agent::agent_set_platform_override,
             agent::agent_confirm_pending_policy,
             agent::agent_discard_pending_policy,
+            agent_connection::agent_connection_failed,
             agent_policy_editor::agent_policy_presets,
             agent_policy_editor::agent_policy_inspect,
             agent_policy_editor::agent_policy_simulate,

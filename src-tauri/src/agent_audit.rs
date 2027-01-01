@@ -85,6 +85,10 @@ pub(crate) enum AuditTool {
     ReadTerminal,
     DeviceIdentity,
     RunCommand,
+    ListDevices,
+    OpenSession,
+    CloseSession,
+    ReconnectSession,
     Unknown,
 }
 
@@ -95,6 +99,10 @@ impl AuditTool {
             AuditTool::ReadTerminal => "read_terminal",
             AuditTool::DeviceIdentity => "device_identity",
             AuditTool::RunCommand => "run_command",
+            AuditTool::ListDevices => "list_devices",
+            AuditTool::OpenSession => "open_session",
+            AuditTool::CloseSession => "close_session",
+            AuditTool::ReconnectSession => "reconnect_session",
             AuditTool::Unknown => "unknown",
         }
     }
@@ -169,6 +177,17 @@ pub(crate) const ALLOWED_CODES: &[&str] = &[
     "sensitive_output",
     "tool_unavailable",
     "recheck_blocked",
+    // Saved-device connection lifecycle codes.
+    "connection_denied",
+    "connection_not_granted",
+    "connection_not_owned",
+    "connection_changed",
+    "connection_failed",
+    "connection_list",
+    "connection_open",
+    "connection_close",
+    "connection_reconnect",
+    "connection_allowed",
 ];
 
 const ALLOWED_TOOLS: &[&str] = &[
@@ -176,6 +195,10 @@ const ALLOWED_TOOLS: &[&str] = &[
     "read_terminal",
     "device_identity",
     "run_command",
+    "list_devices",
+    "open_session",
+    "close_session",
+    "reconnect_session",
     "unknown",
 ];
 
@@ -817,8 +840,13 @@ mod tests {
             "run_command"
         );
         assert_eq!(AuditTool::ListSessions.as_str(), "list_sessions");
+        assert_eq!(AuditTool::ListDevices.as_str(), "list_devices");
+        assert_eq!(AuditTool::OpenSession.as_str(), "open_session");
+        assert_eq!(AuditTool::CloseSession.as_str(), "close_session");
+        assert_eq!(AuditTool::ReconnectSession.as_str(), "reconnect_session");
         assert_eq!(AuditTool::Unknown.as_str(), "unknown");
         assert_eq!(sanitize_tool("run_command; rm -rf /"), "unknown");
         assert_eq!(sanitize_tool("list_sessions"), "list_sessions");
+        assert_eq!(sanitize_tool("open_session"), "open_session");
     }
 }
