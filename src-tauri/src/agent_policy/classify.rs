@@ -225,9 +225,7 @@ fn first_non_flag<'a>(tokens: &'a [&'a str]) -> Option<&'a str> {
 }
 
 fn contains_any(tokens: &[&str], needles: &[&str]) -> bool {
-    tokens
-        .iter()
-        .any(|token| needles.iter().any(|needle| *token == *needle))
+    tokens.iter().any(|token| needles.contains(token))
 }
 
 fn starts_any(tokens: &[&str], prefixes: &[&str]) -> bool {
@@ -238,9 +236,7 @@ fn starts_any(tokens: &[&str], prefixes: &[&str]) -> bool {
 
 fn classify_generic_danger(segment: &str) -> Option<Vec<Capability>> {
     let tokens = command_tokens(segment);
-    let Some(&first) = tokens.first() else {
-        return None;
-    };
+    let &first = tokens.first()?;
     let prog = basename(first);
     let args = &tokens[1..];
     let mut caps = Vec::new();
@@ -259,13 +255,13 @@ fn classify_generic_danger(segment: &str) -> Option<Vec<Capability>> {
         finish(&mut caps);
         return Some(caps);
     }
-    if prog == "xargs" {
-        if let Some(sub) = first_non_flag(args) {
-            let sub = basename(sub);
-            if dangerous_caps(sub, &mut caps) {
-                finish(&mut caps);
-                return Some(caps);
-            }
+    if prog == "xargs"
+        && let Some(sub) = first_non_flag(args)
+    {
+        let sub = basename(sub);
+        if dangerous_caps(sub, &mut caps) {
+            finish(&mut caps);
+            return Some(caps);
         }
     }
     None
@@ -280,9 +276,7 @@ fn classify_shell_segment(segment: &str) -> Option<Vec<Capability>> {
         return None;
     }
     let tokens = command_tokens(segment);
-    let Some(&first) = tokens.first() else {
-        return None;
-    };
+    let &first = tokens.first()?;
     let prog = basename(first);
     let args = &tokens[1..];
     let mut caps = Vec::new();
@@ -362,16 +356,12 @@ fn classify_shell_segment(segment: &str) -> Option<Vec<Capability>> {
                 push_cap(&mut caps, Capability::Diagnostics);
             } else if matches!(prog, "crontab") && contains_any(args, &["-r"]) {
                 push_cap(&mut caps, Capability::Destructive);
-            } else if matches!(prog, "hostnamectl" | "timedatectl" | "localectl")
-                && !starts_any(args, &["set-"])
-            {
-                push_cap(&mut caps, Capability::Diagnostics);
-            } else if matches!(prog, "ufw" | "firewall-cmd")
-                && contains_any(args, &["status", "--list-all", "--state"])
-            {
-                push_cap(&mut caps, Capability::Diagnostics);
-            } else if matches!(prog, "iptables" | "ip6tables")
-                && contains_any(args, &["-L", "-S", "--list", "--list-rules"])
+            } else if (matches!(prog, "hostnamectl" | "timedatectl" | "localectl")
+                && !starts_any(args, &["set-"]))
+                || (matches!(prog, "ufw" | "firewall-cmd")
+                    && contains_any(args, &["status", "--list-all", "--state"]))
+                || (matches!(prog, "iptables" | "ip6tables")
+                    && contains_any(args, &["-L", "-S", "--list", "--list-rules"]))
             {
                 push_cap(&mut caps, Capability::Diagnostics);
             } else {

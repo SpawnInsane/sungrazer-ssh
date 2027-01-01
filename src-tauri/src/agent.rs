@@ -8,15 +8,16 @@
 
 pub(crate) mod gate;
 
+use crate::agent_audit::{AuditEvent, AuditOutcome, AuditSource, AuditTarget, AuditTool};
 use crate::agent_identity::{Confidence, DetectionMethod, DeviceIdentity, Platform};
 use crate::agent_policy::{
     AgentPolicy, AgentTool, CommandVerdict, INSTRUCTIONS_TEMPLATE, Verdict, normalize_command,
 };
-use crate::agent_scope::{ScopeGate, ScopeSurface, StateScope, decision_reason};
 use crate::agent_provider::{
     self, AssistantTurn, ChatMessage, CompletionFailure, CompletionOutcome, ProviderTestOutcome,
     ToolCall, ToolSpec,
 };
+use crate::agent_scope::{ScopeGate, ScopeSurface, StateScope, decision_reason};
 use crate::agent_usage::{
     ProfileSpendGate, ProfileUsageMeter, SpendGate, SpendGateOutcome, UsageMeter, UsageTracker,
 };
@@ -1754,6 +1755,7 @@ impl AgentState {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn remember_grant(
         &self,
         session: Uuid,
@@ -1778,6 +1780,7 @@ impl AgentState {
 
     /// Remember a grant bound to one authenticated MCP client. A different
     /// MCP client can never reuse it, even on the same session and command.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn remember_client_grant(
         &self,
         session: Uuid,
@@ -2153,7 +2156,9 @@ impl AgentState {
     pub(crate) fn write_instructions(&self, text: &str) -> Result<AgentStatus, String> {
         self.store.write_instructions(text)?;
         self.revoke_all_grants_and_pending();
-        self.policy_fingerprint.lock().ok().map(|mut f| *f = None);
+        if let Ok(mut fingerprint) = self.policy_fingerprint.lock() {
+            *fingerprint = None;
+        }
         self.status()
     }
 
@@ -2597,7 +2602,8 @@ impl AgentState {
             state: self,
             sessions,
         };
-        let meter = ProfileUsageMeter::new_for_account(&self.usage, &profile, thread_id, account_tag);
+        let meter =
+            ProfileUsageMeter::new_for_account(&self.usage, &profile, thread_id, account_tag);
         let scope = StateScope {
             state: self,
             sessions,
@@ -2668,10 +2674,10 @@ impl AgentState {
         {
             thread.messages.clear();
         }
-        if let Some(thread_id) = resolved {
-            if let Err(message) = self.usage.conversation_reset(thread_id) {
-                crate::diagnostics::warn(LOG_TARGET, &message);
-            }
+        if let Some(thread_id) = resolved
+            && let Err(message) = self.usage.conversation_reset(thread_id)
+        {
+            crate::diagnostics::warn(LOG_TARGET, &message);
         }
         Ok(())
     }
@@ -3170,6 +3176,7 @@ pub(crate) trait ApprovalBroker: Send + Sync {
         conversation: Option<Uuid>,
         task: Option<Uuid>,
     ) -> bool;
+    #[allow(clippy::too_many_arguments)]
     fn remember(
         &self,
         session: Uuid,
@@ -3198,6 +3205,9 @@ pub(crate) trait ApprovalBroker: Send + Sync {
     fn reserve_command(&self, _policy: &AgentPolicy) -> Result<(), String> {
         Ok(())
     }
+    /// Record one agent decision in the local audit history. The default no-op
+    /// keeps scripted test brokers from needing a store.
+    fn audit(&self, _policy: &AgentPolicy, _event: &AuditEvent<'_>) {}
 }
 
 /// How long a pending approval waits for the operator before denying.
@@ -3382,6 +3392,10 @@ impl<'s> ApprovalBroker for StateApprover<'s> {
 
     fn reserve_command(&self, policy: &AgentPolicy) -> Result<(), String> {
         self.state.reserve_command(policy)
+    }
+
+    fn audit(&self, policy: &AgentPolicy, event: &AuditEvent<'_>) {
+        crate::agent_audit::record(self.state.store().directory(), Some(policy), event);
     }
 }
 
@@ -4219,6 +4233,45 @@ fn tool_grant_key(tool: AgentTool) -> String {
     format!("tool:{}", tool.as_str())
 }
 
+/// Record an audit decision with explicit stable codes (no free-form text).
+fn audit_codes(
+    ctx: &ToolContext<'_>,
+    tool: AuditTool,
+    outcome: AuditOutcome,
+    source: AuditSource,
+    category: &str,
+    codes: &[&str],
+    session: Option<Uuid>,
+) {
+    ctx.approver.audit(
+        ctx.policy,
+        &AuditEvent {
+            target: AuditTarget::Agent,
+            tool,
+            outcome,
+            source,
+            category,
+            codes,
+            session,
+            client: None,
+        },
+    );
+}
+
+/// Record an audit decision using only the policy decision's reason codes.
+fn audit_decision(
+    ctx: &ToolContext<'_>,
+    tool: AuditTool,
+    outcome: AuditOutcome,
+    source: AuditSource,
+    decision: &crate::agent_policy::Decision,
+    session: Option<Uuid>,
+) {
+    let category = crate::agent_audit::decision_category(decision);
+    let codes: Vec<&str> = decision.reasons.iter().map(|reason| reason.code).collect();
+    audit_codes(ctx, tool, outcome, source, &category, &codes, session);
+}
+
 /// Version 2 tool approval. An explicit operator grant is remembered under a
 /// `tool:<name>` key, scoped and lifetime-capped by the approval policy.
 async fn authorize_tool(
@@ -4237,6 +4290,14 @@ async fn authorize_tool(
         Some(ctx.thread),
         Some(ctx.task),
     ) {
+        audit_decision(
+            ctx,
+            tool.into(),
+            AuditOutcome::Auto,
+            AuditSource::Grant,
+            decision,
+            Some(target.id),
+        );
         return Ok(());
     }
     let (category, rule, reason) = gate::approval_explanation(decision);
@@ -4263,8 +4324,28 @@ async fn authorize_tool(
         )
         .await;
     match selected {
-        ApprovalDecision::Deny => Err("The operator denied this request.".into()),
-        ApprovalDecision::RunOnce => Ok(()),
+        ApprovalDecision::Deny => {
+            audit_decision(
+                ctx,
+                tool.into(),
+                AuditOutcome::Denied,
+                AuditSource::Approval,
+                decision,
+                Some(target.id),
+            );
+            Err("The operator denied this request.".into())
+        }
+        ApprovalDecision::RunOnce => {
+            audit_decision(
+                ctx,
+                tool.into(),
+                AuditOutcome::Approved,
+                AuditSource::Approval,
+                decision,
+                Some(target.id),
+            );
+            Ok(())
+        }
         ApprovalDecision::AllowForTask
         | ApprovalDecision::AllowForConversation
         | ApprovalDecision::AllowFor15Min
@@ -4278,6 +4359,14 @@ async fn authorize_tool(
                 Some(ctx.task),
                 &policy_revision,
             );
+            audit_decision(
+                ctx,
+                tool.into(),
+                AuditOutcome::Approved,
+                AuditSource::Approval,
+                decision,
+                Some(target.id),
+            );
             Ok(())
         }
     }
@@ -4290,6 +4379,7 @@ async fn filter_private_output(
     ctx: &ToolContext<'_>,
     target: &AgentSessionRef,
     raw: String,
+    tool: AuditTool,
 ) -> Result<String, String> {
     let Some(guard) = ctx.privacy else {
         return Ok(raw);
@@ -4323,8 +4413,26 @@ async fn filter_private_output(
         )
         .await;
     if matches!(decision, ApprovalDecision::Deny) {
+        audit_codes(
+            ctx,
+            tool,
+            AuditOutcome::Denied,
+            AuditSource::Privacy,
+            "sensitive_output",
+            &["sensitive_output"],
+            Some(target.id),
+        );
         Err("Sensitive output was not approved for sending.".into())
     } else {
+        audit_codes(
+            ctx,
+            tool,
+            AuditOutcome::Approved,
+            AuditSource::Privacy,
+            "sensitive_output",
+            &["sensitive_output"],
+            Some(target.id),
+        );
         Ok(prepared.text)
     }
 }
@@ -4335,6 +4443,14 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
             let ask_decision = match gate::tool_decision(ctx.policy, AgentTool::ReadTerminal) {
                 Some(decision) => match decision.verdict {
                     Verdict::Deny => {
+                        audit_decision(
+                            ctx,
+                            AuditTool::ReadTerminal,
+                            AuditOutcome::Denied,
+                            AuditSource::Policy,
+                            &decision,
+                            None,
+                        );
                         return tool_outcome("blocked", gate::denial_message(&decision));
                     }
                     Verdict::Ask => Some(decision),
@@ -4342,6 +4458,15 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                 },
                 None => {
                     if !ctx.policy.tools().contains(&AgentTool::ReadTerminal) {
+                        audit_codes(
+                            ctx,
+                            AuditTool::ReadTerminal,
+                            AuditOutcome::Denied,
+                            AuditSource::Policy,
+                            "tool_denied",
+                            &["tool_denied"],
+                            None,
+                        );
                         return tool_outcome(
                             "blocked",
                             "Blocked by policy: the read_terminal tool is not enabled in agent.md."
@@ -4368,6 +4493,17 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                 .as_deref()
                 .is_some_and(|value| value.trim().eq_ignore_ascii_case("all"));
             if let Some(message) = gate::session_denial(ctx.policy, targets.len(), broadcast) {
+                let decision = ctx
+                    .policy
+                    .evaluate_session_targets(targets.len(), broadcast);
+                audit_decision(
+                    ctx,
+                    AuditTool::ReadTerminal,
+                    AuditOutcome::Denied,
+                    AuditSource::Policy,
+                    &decision,
+                    None,
+                );
                 return tool_outcome("blocked", message);
             }
             let limit = gate::max_output_bytes(ctx.policy);
@@ -4383,7 +4519,18 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                             None,
                         ) {
                             Ok(ask) => ask,
-                            Err(message) => return tool_outcome("blocked", message),
+                            Err(message) => {
+                                audit_codes(
+                                    ctx,
+                                    AuditTool::ReadTerminal,
+                                    AuditOutcome::Denied,
+                                    AuditSource::Scope,
+                                    "scope_denied",
+                                    &["scope_denied"],
+                                    Some(target.id),
+                                );
+                                return tool_outcome("blocked", message);
+                            }
                         }
                     }
                     None => None,
@@ -4407,17 +4554,36 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                         };
                         return tool_outcome(status, message);
                     }
-                    if let Some(scope) = ctx.scope {
-                        if let Err(message) = check_target_scope(
+                    if let Some(scope) = ctx.scope
+                        && let Err(message) = check_target_scope(
                             scope,
                             ctx.policy,
                             target,
                             AgentTool::ReadTerminal,
                             None,
-                        ) {
-                            return tool_outcome("blocked", message);
-                        }
+                        )
+                    {
+                        audit_codes(
+                            ctx,
+                            AuditTool::ReadTerminal,
+                            AuditOutcome::Denied,
+                            AuditSource::Scope,
+                            "scope_denied",
+                            &["scope_denied"],
+                            Some(target.id),
+                        );
+                        return tool_outcome("blocked", message);
                     }
+                } else {
+                    audit_codes(
+                        ctx,
+                        AuditTool::ReadTerminal,
+                        AuditOutcome::Auto,
+                        AuditSource::Policy,
+                        "tool_allowed",
+                        &["tool_allowed"],
+                        Some(target.id),
+                    );
                 }
                 let snapshot = match ctx.terminal.transcript(target.id) {
                     Ok(snapshot) => snapshot,
@@ -4429,7 +4595,15 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                     lines,
                     limit,
                 );
-                let content = match filter_private_output(&call.id, ctx, target, raw).await {
+                let content = match filter_private_output(
+                    &call.id,
+                    ctx,
+                    target,
+                    raw,
+                    AuditTool::ReadTerminal,
+                )
+                .await
+                {
                     Ok(text) => text,
                     Err(message) => return tool_outcome("blocked", message),
                 };
@@ -4450,6 +4624,15 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                     ) {
                         Ok(ask) => ask,
                         Err(message) => {
+                            audit_codes(
+                                ctx,
+                                AuditTool::ReadTerminal,
+                                AuditOutcome::Denied,
+                                AuditSource::Scope,
+                                "scope_denied",
+                                &["scope_denied"],
+                                Some(target.id),
+                            );
                             any_denied = true;
                             sections.push((label, format!("{}: {message}", target.name)));
                             continue;
@@ -4479,19 +4662,38 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                         }
                         continue;
                     }
-                    if let Some(scope) = ctx.scope {
-                        if let Err(message) = check_target_scope(
+                    if let Some(scope) = ctx.scope
+                        && let Err(message) = check_target_scope(
                             scope,
                             ctx.policy,
                             target,
                             AgentTool::ReadTerminal,
                             None,
-                        ) {
-                            any_denied = true;
-                            sections.push((label, format!("{}: {message}", target.name)));
-                            continue;
-                        }
+                        )
+                    {
+                        audit_codes(
+                            ctx,
+                            AuditTool::ReadTerminal,
+                            AuditOutcome::Denied,
+                            AuditSource::Scope,
+                            "scope_denied",
+                            &["scope_denied"],
+                            Some(target.id),
+                        );
+                        any_denied = true;
+                        sections.push((label, format!("{}: {message}", target.name)));
+                        continue;
                     }
+                } else {
+                    audit_codes(
+                        ctx,
+                        AuditTool::ReadTerminal,
+                        AuditOutcome::Auto,
+                        AuditSource::Policy,
+                        "tool_allowed",
+                        &["tool_allowed"],
+                        Some(target.id),
+                    );
                 }
                 match ctx.terminal.transcript(target.id) {
                     Ok(snapshot) => {
@@ -4501,7 +4703,15 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                             lines,
                             limit,
                         );
-                        match filter_private_output(&call.id, ctx, target, raw).await {
+                        match filter_private_output(
+                            &call.id,
+                            ctx,
+                            target,
+                            raw,
+                            AuditTool::ReadTerminal,
+                        )
+                        .await
+                        {
                             Ok(text) => {
                                 any_ok = true;
                                 sections.push((label, text));
@@ -4530,9 +4740,26 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
             if v2 {
                 let tool = ctx.policy.evaluate_tool(AgentTool::RunCommand);
                 if tool.verdict == Verdict::Deny {
+                    audit_decision(
+                        ctx,
+                        AuditTool::RunCommand,
+                        AuditOutcome::Denied,
+                        AuditSource::Policy,
+                        &tool,
+                        None,
+                    );
                     return tool_outcome("blocked", gate::denial_message(&tool));
                 }
             } else if !ctx.policy.tools().contains(&AgentTool::RunCommand) {
+                audit_codes(
+                    ctx,
+                    AuditTool::RunCommand,
+                    AuditOutcome::Denied,
+                    AuditSource::Policy,
+                    "tool_denied",
+                    &["tool_denied"],
+                    None,
+                );
                 return tool_outcome(
                     "blocked",
                     "Blocked by policy: the run_command tool is not enabled in agent.md.".into(),
@@ -4557,6 +4784,16 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                 Some(ctx.policy.evaluate(&command))
             };
             if let Some(CommandVerdict::Refuse(refusal)) = &v1_verdict {
+                let code = crate::agent_audit::refusal_code(*refusal);
+                audit_codes(
+                    ctx,
+                    AuditTool::RunCommand,
+                    AuditOutcome::Denied,
+                    AuditSource::Policy,
+                    code,
+                    &[code],
+                    None,
+                );
                 return tool_outcome("blocked", refusal.reason().to_string());
             }
             let targets = match resolve_targets(requested.as_deref(), ctx.attachments) {
@@ -4567,6 +4804,17 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                 .as_deref()
                 .is_some_and(|value| value.trim().eq_ignore_ascii_case("all"));
             if let Some(message) = gate::session_denial(ctx.policy, targets.len(), broadcast) {
+                let decision = ctx
+                    .policy
+                    .evaluate_session_targets(targets.len(), broadcast);
+                audit_decision(
+                    ctx,
+                    AuditTool::RunCommand,
+                    AuditOutcome::Denied,
+                    AuditSource::Policy,
+                    &decision,
+                    None,
+                );
                 return tool_outcome("blocked", message);
             }
             let single = targets.len() == 1;
@@ -4594,11 +4842,17 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                 } else {
                     None
                 };
+                // Audit metadata from the strictest source that asked (or allowed).
+                let mut ask_category = "command_ask".to_string();
+                let mut ask_codes: Vec<&'static str> = vec!["command_ask"];
+                let mut allow_codes: Vec<&'static str> = vec!["command_allow"];
                 if v2 {
                     let tool = ctx.policy.evaluate_tool(AgentTool::RunCommand);
                     if tool.verdict == Verdict::Ask && !asks {
                         asks = true;
                         let (category, rule, reason) = gate::approval_explanation(&tool);
+                        ask_category = category.clone();
+                        ask_codes = tool.reasons.iter().map(|reason| reason.code).collect();
                         explanation = Some(ApprovalExplanation {
                             category,
                             rule,
@@ -4609,6 +4863,14 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                     let decision = gate::command_decision(ctx.policy, &command, platform);
                     match decision.verdict {
                         Verdict::Deny => {
+                            audit_decision(
+                                ctx,
+                                AuditTool::RunCommand,
+                                AuditOutcome::Denied,
+                                AuditSource::Policy,
+                                &decision,
+                                Some(target.id),
+                            );
                             results.push((
                                 target,
                                 TargetOutcome::Blocked(gate::denial_message(&decision)),
@@ -4618,13 +4880,18 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                         Verdict::Ask => {
                             asks = true;
                             let (category, rule, reason) = gate::approval_explanation(&decision);
+                            ask_category = category.clone();
+                            ask_codes = decision.reasons.iter().map(|reason| reason.code).collect();
                             explanation = Some(ApprovalExplanation {
                                 category,
                                 rule,
                                 reason,
                             });
                         }
-                        Verdict::Allow => {}
+                        Verdict::Allow => {
+                            allow_codes =
+                                decision.reasons.iter().map(|reason| reason.code).collect();
+                        }
                     }
                 }
                 if let Some(scope) = ctx.scope {
@@ -4640,6 +4907,12 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                                 asks = true;
                                 let (category, rule, reason) =
                                     gate::approval_explanation(&local_decision);
+                                ask_category = category.clone();
+                                ask_codes = local_decision
+                                    .reasons
+                                    .iter()
+                                    .map(|reason| reason.code)
+                                    .collect();
                                 explanation = Some(ApprovalExplanation {
                                     category,
                                     rule,
@@ -4649,6 +4922,15 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                         }
                         Ok(None) => {}
                         Err(message) => {
+                            audit_codes(
+                                ctx,
+                                AuditTool::RunCommand,
+                                AuditOutcome::Denied,
+                                AuditSource::Scope,
+                                "scope_denied",
+                                &["scope_denied"],
+                                Some(target.id),
+                            );
                             results.push((target, TargetOutcome::Blocked(message)));
                             continue;
                         }
@@ -4658,6 +4940,15 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                     && let Some(max_commands) = gate::commands_per_turn(ctx.policy)
                     && ctx.turn_commands.load(Ordering::Relaxed) >= max_commands
                 {
+                    audit_codes(
+                        ctx,
+                        AuditTool::RunCommand,
+                        AuditOutcome::Denied,
+                        AuditSource::Limit,
+                        "commands_per_turn",
+                        &["commands_per_turn"],
+                        Some(target.id),
+                    );
                     results.push((
                         target,
                         TargetOutcome::Blocked(format!(
@@ -4676,6 +4967,17 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                             Some(ctx.task),
                         )
                     });
+                    if pre_approved {
+                        audit_codes(
+                            ctx,
+                            AuditTool::RunCommand,
+                            AuditOutcome::Auto,
+                            AuditSource::Grant,
+                            &ask_category,
+                            &ask_codes,
+                            Some(target.id),
+                        );
+                    }
                     if !pre_approved {
                         let explanation = explanation
                             .as_ref()
@@ -4702,7 +5004,17 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                             )
                             .await;
                         match decision {
-                            ApprovalDecision::RunOnce => {}
+                            ApprovalDecision::RunOnce => {
+                                audit_codes(
+                                    ctx,
+                                    AuditTool::RunCommand,
+                                    AuditOutcome::Approved,
+                                    AuditSource::Approval,
+                                    &ask_category,
+                                    &ask_codes,
+                                    Some(target.id),
+                                );
+                            }
                             ApprovalDecision::AllowForTask
                             | ApprovalDecision::AllowForConversation
                             | ApprovalDecision::AllowFor15Min
@@ -4718,8 +5030,26 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                                         &policy_revision,
                                     );
                                 }
+                                audit_codes(
+                                    ctx,
+                                    AuditTool::RunCommand,
+                                    AuditOutcome::Approved,
+                                    AuditSource::Approval,
+                                    &ask_category,
+                                    &ask_codes,
+                                    Some(target.id),
+                                );
                             }
                             ApprovalDecision::Deny => {
+                                audit_codes(
+                                    ctx,
+                                    AuditTool::RunCommand,
+                                    AuditOutcome::Denied,
+                                    AuditSource::Approval,
+                                    &ask_category,
+                                    &ask_codes,
+                                    Some(target.id),
+                                );
                                 if ctx.cancel.load(Ordering::Relaxed) {
                                     return denied_outcome(target);
                                 }
@@ -4737,6 +5067,15 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                         ApprovalSurface::Agent,
                         Some(&policy_revision),
                     ) {
+                        audit_codes(
+                            ctx,
+                            AuditTool::RunCommand,
+                            AuditOutcome::Denied,
+                            AuditSource::Policy,
+                            "recheck_blocked",
+                            &["recheck_blocked"],
+                            Some(target.id),
+                        );
                         results.push((target, TargetOutcome::Failed(message)));
                         continue;
                     }
@@ -4744,6 +5083,15 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                     ctx.approver
                         .recheck_dispatch(target.id, &command, ApprovalSurface::Agent, None)
                 {
+                    audit_codes(
+                        ctx,
+                        AuditTool::RunCommand,
+                        AuditOutcome::Denied,
+                        AuditSource::Policy,
+                        "recheck_blocked",
+                        &["recheck_blocked"],
+                        Some(target.id),
+                    );
                     results.push((target, TargetOutcome::Failed(message)));
                     continue;
                 }
@@ -4756,10 +5104,28 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                         Some(&command),
                     ) {
                         Err(message) => {
+                            audit_codes(
+                                ctx,
+                                AuditTool::RunCommand,
+                                AuditOutcome::Denied,
+                                AuditSource::Scope,
+                                "scope_denied",
+                                &["scope_denied"],
+                                Some(target.id),
+                            );
                             results.push((target, TargetOutcome::Blocked(message)));
                             continue;
                         }
                         Ok(Some(_)) if !asks => {
+                            audit_codes(
+                                ctx,
+                                AuditTool::RunCommand,
+                                AuditOutcome::Denied,
+                                AuditSource::Scope,
+                                "scope_ask",
+                                &["scope_ask"],
+                                Some(target.id),
+                            );
                             results.push((
                                 target,
                                 TargetOutcome::Blocked(
@@ -4773,8 +5139,28 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                     }
                 }
                 if let Err(message) = ctx.approver.reserve_command(ctx.policy) {
+                    audit_codes(
+                        ctx,
+                        AuditTool::RunCommand,
+                        AuditOutcome::Denied,
+                        AuditSource::Limit,
+                        "commands_per_minute",
+                        &["commands_per_minute"],
+                        Some(target.id),
+                    );
                     results.push((target, TargetOutcome::Blocked(message)));
                     continue;
+                }
+                if !asks {
+                    audit_codes(
+                        ctx,
+                        AuditTool::RunCommand,
+                        AuditOutcome::Auto,
+                        AuditSource::Policy,
+                        "command_allow",
+                        &allow_codes,
+                        Some(target.id),
+                    );
                 }
                 if v2 {
                     ctx.turn_commands.fetch_add(1, Ordering::Relaxed);
@@ -4793,7 +5179,15 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                     Ok(outcome) => {
                         let raw = render_command_reading_with_limit(&outcome, timeout_s, limit);
                         ctx.identity.observe_command_output(target.id, &raw);
-                        match filter_private_output(&call.id, ctx, target, raw).await {
+                        match filter_private_output(
+                            &call.id,
+                            ctx,
+                            target,
+                            raw,
+                            AuditTool::RunCommand,
+                        )
+                        .await
+                        {
                             Ok(text) => results.push((target, TargetOutcome::Done(text))),
                             Err(message) => results.push((target, TargetOutcome::Blocked(message))),
                         }
@@ -4856,12 +5250,23 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
             let content = combine_labeled_sections(&sections, limit);
             tool_outcome(status, content)
         }
-        name => tool_outcome(
-            "blocked",
-            format!(
-                "Blocked: the tool \"{name}\" is not available. Only read_terminal can be used."
-            ),
-        ),
+        name => {
+            audit_codes(
+                ctx,
+                AuditTool::Unknown,
+                AuditOutcome::Denied,
+                AuditSource::Policy,
+                "tool_unavailable",
+                &["tool_unavailable"],
+                None,
+            );
+            tool_outcome(
+                "blocked",
+                format!(
+                    "Blocked: the tool \"{name}\" is not available. Only read_terminal can be used."
+                ),
+            )
+        }
     }
 }
 
@@ -8478,6 +8883,8 @@ mod loop_tests {
         allowances: Mutex<HashSet<(Uuid, String)>>,
         calls: Mutex<Vec<DecisionCall>>,
         on_decision: Option<Box<dyn Fn(&AtomicBool) + Send + Sync>>,
+        /// When set, audit events are written to this directory as production does.
+        audit_directory: Option<PathBuf>,
     }
 
     impl FakeApprover {
@@ -8487,7 +8894,13 @@ mod loop_tests {
                 allowances: Mutex::new(HashSet::new()),
                 calls: Mutex::new(Vec::new()),
                 on_decision: None,
+                audit_directory: None,
             }
+        }
+
+        fn with_audit_directory(mut self, directory: PathBuf) -> Self {
+            self.audit_directory = Some(directory);
+            self
         }
 
         fn with_hook(mut self, hook: impl Fn(&AtomicBool) + Send + Sync + 'static) -> Self {
@@ -8573,6 +8986,12 @@ mod loop_tests {
 
         fn policy_revision(&self) -> String {
             "test-revision".into()
+        }
+
+        fn audit(&self, policy: &AgentPolicy, event: &AuditEvent<'_>) {
+            if let Some(directory) = &self.audit_directory {
+                crate::agent_audit::record(directory, Some(policy), event);
+            }
         }
     }
 
@@ -9356,6 +9775,86 @@ mod loop_tests {
     }
 
     #[test]
+    fn agent_decisions_are_audited_with_metadata_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let policy = AgentPolicy::parse(
+            "---\nversion: 2\nautonomy: confirm\ntools:\n  read_terminal: ask\n  device_identity: allow\n  run_command: allow\ncommands:\n  default: allow\n---\nBody.\n",
+        )
+        .unwrap();
+        let terminal = FakeTerminal::new(b"super secret terminal output\r\n", false);
+        let cancel = AtomicBool::new(false);
+
+        let approver = FakeApprover::new(vec![ApprovalDecision::AllowForTask])
+            .with_audit_directory(directory.path().to_owned());
+        let outcome = execute(
+            &tool_call("c", "read_terminal", "{}"),
+            &policy,
+            &terminal,
+            &approver,
+            &cancel,
+            terminal.session,
+        );
+        assert_eq!(outcome.status, "done");
+
+        let approver = FakeApprover::new(vec![ApprovalDecision::Deny])
+            .with_audit_directory(directory.path().to_owned());
+        let outcome = execute(
+            &tool_call("c", "read_terminal", "{}"),
+            &policy,
+            &terminal,
+            &approver,
+            &cancel,
+            terminal.session,
+        );
+        assert_eq!(outcome.status, "denied");
+
+        let denied_policy = AgentPolicy::parse(
+            "---\nversion: 2\nautonomy: confirm\ntools:\n  read_terminal: deny\n  device_identity: allow\n  run_command: deny\ncommands:\n  default: deny\n---\nBody.\n",
+        )
+        .unwrap();
+        let approver = FakeApprover::new(vec![]).with_audit_directory(directory.path().to_owned());
+        let outcome = execute(
+            &tool_call("c", "read_terminal", "{}"),
+            &denied_policy,
+            &terminal,
+            &approver,
+            &cancel,
+            terminal.session,
+        );
+        assert_eq!(outcome.status, "blocked");
+
+        let entries = crate::agent_audit::history(directory.path());
+        assert_eq!(entries.len(), 3);
+        // Newest first: policy deny, operator deny, operator approval.
+        assert_eq!(entries[0].outcome, AuditOutcome::Denied);
+        assert_eq!(entries[0].source, AuditSource::Policy);
+        assert_eq!(entries[0].tool, "read_terminal");
+        assert!(
+            entries[0]
+                .rule_codes
+                .iter()
+                .any(|code| code == "tool_denied")
+        );
+        assert!(entries[0].session.is_none());
+        assert_eq!(entries[1].outcome, AuditOutcome::Denied);
+        assert_eq!(entries[1].source, AuditSource::Approval);
+        assert_eq!(entries[1].category, "tool_ask");
+        assert!(
+            entries[1]
+                .session
+                .as_deref()
+                .is_some_and(|id| id.starts_with("s-"))
+        );
+        assert_eq!(entries[2].outcome, AuditOutcome::Approved);
+        assert_eq!(entries[2].source, AuditSource::Approval);
+
+        let raw = fs::read_to_string(directory.path().join("agent-audit.json")).unwrap();
+        assert!(!raw.contains("super secret terminal output"));
+        assert!(!raw.contains(&terminal.session.to_string()));
+        assert!(!raw.contains("edge-1"));
+    }
+
+    #[test]
     fn execute_tool_blocks_and_fails_without_touching_the_session() {
         let allowed = make_policy("read_terminal", "read-only", "Body.");
         let terminal = FakeTerminal::new(b"output\n", false);
@@ -9658,7 +10157,7 @@ mod loop_tests {
 
     #[test]
     fn run_turn_stops_before_a_request_that_exceeds_the_turn_limit() {
-        use crate::agent_usage::{ProfileSpendGate, SpendGate, account_tag};
+        use crate::agent_usage::{ProfileSpendGate, account_tag};
 
         let dir = tempfile::tempdir().unwrap();
         let tracker = UsageTracker::new(dir.path().to_owned());
@@ -9722,14 +10221,16 @@ mod loop_tests {
             ),
             "{events:?}"
         );
-        let view = tracker.view(&profile, Some(thread), crate::agent_usage::now_epoch_ms()).unwrap();
+        let view = tracker
+            .view(&profile, Some(thread), crate::agent_usage::now_epoch_ms())
+            .unwrap();
         assert_eq!(view.turn.requests, 1);
         assert_eq!(view.turn.tools, 1);
     }
 
     #[test]
     fn run_turn_asks_before_sending_a_request_with_unavailable_usage() {
-        use crate::agent_usage::{ProfileSpendGate, SpendGate, account_tag};
+        use crate::agent_usage::{ProfileSpendGate, account_tag};
 
         let policy = AgentPolicy::parse(
             "---\nversion: 2\nautonomy: confirm\ntools: [read_terminal]\nusage:\n  limits:\n    max_cost_per_day: 1.00\n  on_usage_unavailable: ask\n---\nInspect.\n",
@@ -9804,9 +10305,9 @@ mod loop_tests {
             });
             if expect_error {
                 assert!(
-                    error
-                        .as_deref()
-                        .is_some_and(|message| message.contains("did not send the provider request")),
+                    error.as_deref().is_some_and(
+                        |message| message.contains("did not send the provider request")
+                    ),
                     "{events:?}"
                 );
             } else {
@@ -9818,7 +10319,7 @@ mod loop_tests {
     #[test]
     fn run_turn_resumes_after_an_explicit_budget_increase() {
         use crate::agent_provider::{CompletionUsage, RateLimits};
-        use crate::agent_usage::{ProfileSpendGate, SpendGate, SpendScopeKind, account_tag};
+        use crate::agent_usage::{ProfileSpendGate, SpendScopeKind, account_tag};
 
         let dir = tempfile::tempdir().unwrap();
         let tracker = UsageTracker::new(dir.path().to_owned());
@@ -9903,13 +10404,7 @@ mod loop_tests {
             )
             .unwrap();
         tracker.begin_turn(profile.id, thread).unwrap();
-        let gate = ProfileSpendGate::new(
-            &tracker,
-            &profile,
-            thread,
-            policy.usage_policy(),
-            tag,
-        );
+        let gate = ProfileSpendGate::new(&tracker, &profile, thread, policy.usage_policy(), tag);
         let model = ScriptedModel::new(vec![Ok(final_turn)]);
         let sink = CollectSink::new();
         let _ = tauri::async_runtime::block_on(run_turn(
@@ -12442,7 +12937,10 @@ mod draft_provider_tests {
             )
             .unwrap();
         let share = sessions.agent_share(session).unwrap();
-        assert!(share.builtin, "explicit attach shares with the built-in agent");
+        assert!(
+            share.builtin,
+            "explicit attach shares with the built-in agent"
+        );
         assert!(!share.mcp, "built-in attach must not share with MCP");
     }
 
@@ -12520,29 +13018,27 @@ mod draft_provider_tests {
             tool: Verdict::Allow,
             command: Verdict::Allow,
         };
-        assert!(check_scope_for_tool(
-            &unshared,
-            &policy,
-            &targets,
-            AgentTool::ReadTerminal,
-            None
-        )
-        .unwrap_err()
-        .contains("not shared"));
+        assert!(
+            check_scope_for_tool(&unshared, &policy, &targets, AgentTool::ReadTerminal, None)
+                .unwrap_err()
+                .contains("not shared")
+        );
 
         let denied_tool = FixedScope {
             session: Ok(()),
             tool: Verdict::Deny,
             command: Verdict::Allow,
         };
-        assert!(check_scope_for_tool(
-            &denied_tool,
-            &policy,
-            &targets,
-            AgentTool::ReadTerminal,
-            None
-        )
-        .is_err());
+        assert!(
+            check_scope_for_tool(
+                &denied_tool,
+                &policy,
+                &targets,
+                AgentTool::ReadTerminal,
+                None
+            )
+            .is_err()
+        );
 
         let denied_command = FixedScope {
             session: Ok(()),

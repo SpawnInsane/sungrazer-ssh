@@ -911,7 +911,7 @@ fn parse_percent(value: &Value) -> Option<u8> {
         return u8::try_from(number).ok().filter(|percent| *percent <= 100);
     }
     let number = value.as_f64()?;
-    if number.is_finite() && number >= 0.0 && number <= 100.0 && number.fract() == 0.0 {
+    if number.is_finite() && (0.0..=100.0).contains(&number) && number.fract() == 0.0 {
         Some(number as u8)
     } else {
         None
@@ -1060,6 +1060,7 @@ pub(crate) async fn complete_with_session(
 
 /// One chat completion returning response usage, cost and rate-limit metadata
 /// alongside the parsed turn. Failure still carries any captured headers.
+#[allow(clippy::result_large_err)]
 pub(crate) async fn complete_with_session_metadata(
     profile: &ProviderProfile,
     api_key: Option<&str>,

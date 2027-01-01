@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
@@ -26,7 +26,7 @@ pub(crate) fn legacy_client_id() -> Uuid {
     Uuid::from_u128(0x6c65_6761_6379_0000_0000_0000_0000_0001)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct McpClientPermissions {
     #[serde(default)]
@@ -39,18 +39,6 @@ pub(crate) struct McpClientPermissions {
     pub(crate) run_command: bool,
 }
 
-impl Default for McpClientPermissions {
-    fn default() -> Self {
-        // Missing permissions fail closed.
-        Self {
-            list_sessions: false,
-            read_terminal: false,
-            device_identity: false,
-            run_command: false,
-        }
-    }
-}
-
 impl McpClientPermissions {
     pub(crate) fn full() -> Self {
         Self {
@@ -61,6 +49,7 @@ impl McpClientPermissions {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn read_only() -> Self {
         Self {
             list_sessions: true,
@@ -257,7 +246,9 @@ impl McpClientsStore {
         permissions: McpClientPermissions,
     ) -> Result<(McpClient, String), String> {
         let name = name.trim().to_owned();
-        if name.is_empty() || name.chars().any(char::is_control) || name.chars().count() > MAX_CLIENT_NAME_CHARS
+        if name.is_empty()
+            || name.chars().any(char::is_control)
+            || name.chars().count() > MAX_CLIENT_NAME_CHARS
         {
             return Err(format!(
                 "Enter an MCP client name of up to {MAX_CLIENT_NAME_CHARS} characters without control characters."
@@ -374,7 +365,11 @@ impl McpClientsStore {
 
     /// True while the authenticated client is still allowed to make requests.
     /// Used after an approval wait so a revoked or edited client cannot act.
-    pub(crate) fn is_active(&self, client: &McpClient, legacy_token: Option<&str>) -> Result<bool, String> {
+    pub(crate) fn is_active(
+        &self,
+        client: &McpClient,
+        legacy_token: Option<&str>,
+    ) -> Result<bool, String> {
         if client.is_legacy() {
             let Some(current) = legacy_token else {
                 return Ok(false);
@@ -487,7 +482,10 @@ pub(crate) fn mcp_client_update_permissions(
     permissions: McpClientPermissions,
 ) -> Result<McpClientsStatus, String> {
     if id == legacy_client_id() {
-        return Err("The default token client keeps its permissions; revoke or rotate its token instead.".into());
+        return Err(
+            "The default token client keeps its permissions; revoke or rotate its token instead."
+                .into(),
+        );
     }
     store_for(&app).update_permissions(id, permissions)?;
     crate::mcp::cancel_client_pending(&app, id);
@@ -500,7 +498,9 @@ pub(crate) fn mcp_client_regenerate_token(
     id: Uuid,
 ) -> Result<McpClientCreated, String> {
     if id == legacy_client_id() {
-        return Err("Use Regenerate token on the MCP server settings for the default client.".into());
+        return Err(
+            "Use Regenerate token on the MCP server settings for the default client.".into(),
+        );
     }
     let (client, token) = store_for(&app).regenerate_token(id)?;
     crate::mcp::cancel_client_pending(&app, id);
@@ -513,7 +513,9 @@ pub(crate) fn mcp_client_regenerate_token(
 #[tauri::command]
 pub(crate) fn mcp_client_revoke(app: AppHandle, id: Uuid) -> Result<McpClientsStatus, String> {
     if id == legacy_client_id() {
-        return Err("Use Regenerate token on the MCP server settings to revoke the default client.".into());
+        return Err(
+            "Use Regenerate token on the MCP server settings to revoke the default client.".into(),
+        );
     }
     if !store_for(&app).revoke(id)? {
         return Err("That MCP client no longer exists.".into());
@@ -559,18 +561,22 @@ mod tests {
         );
         assert!(store.authenticate("wrong", None).unwrap().is_none());
         assert!(store.authenticate("", None).unwrap().is_none());
-        assert!(store
-            .authenticate(&read_token, None)
-            .unwrap()
-            .unwrap()
-            .permissions
-            .allows("read_terminal"));
-        assert!(!store
-            .authenticate(&read_token, None)
-            .unwrap()
-            .unwrap()
-            .permissions
-            .allows("run_command"));
+        assert!(
+            store
+                .authenticate(&read_token, None)
+                .unwrap()
+                .unwrap()
+                .permissions
+                .allows("read_terminal")
+        );
+        assert!(
+            !store
+                .authenticate(&read_token, None)
+                .unwrap()
+                .unwrap()
+                .permissions
+                .allows("run_command")
+        );
     }
 
     #[test]
@@ -615,16 +621,27 @@ mod tests {
     fn malformed_client_files_fail_closed_and_names_are_validated() {
         let directory = tempfile::tempdir().unwrap();
         let store = McpClientsStore::new(directory.path().to_owned());
-        assert!(store.create("  ", McpClientPermissions::read_only()).is_err());
-        assert!(store
-            .create(&"x".repeat(MAX_CLIENT_NAME_CHARS + 1), McpClientPermissions::read_only())
-            .is_err());
+        assert!(
+            store
+                .create("  ", McpClientPermissions::read_only())
+                .is_err()
+        );
+        assert!(
+            store
+                .create(
+                    &"x".repeat(MAX_CLIENT_NAME_CHARS + 1),
+                    McpClientPermissions::read_only()
+                )
+                .is_err()
+        );
         store
             .create("Good", McpClientPermissions::read_only())
             .unwrap();
-        assert!(store
-            .create("good", McpClientPermissions::read_only())
-            .is_err());
+        assert!(
+            store
+                .create("good", McpClientPermissions::read_only())
+                .is_err()
+        );
 
         fs::write(directory.path().join(CLIENTS_FILE), "not json").unwrap();
         assert!(store.list().is_err());

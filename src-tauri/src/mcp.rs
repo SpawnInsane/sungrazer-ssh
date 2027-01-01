@@ -12,10 +12,11 @@ use crate::agent::{
     MCP_APPROVAL_CHOICES, PendingApprovalEntry, explain_ask, gate, now_ms,
     render_command_reading_with_limit, render_terminal_reading_with_limit, tool_preview,
 };
+use crate::agent_audit::{AuditEvent, AuditOutcome, AuditSource, AuditTarget, AuditTool};
 use crate::agent_policy::{AgentPolicy, AgentTool, CommandVerdict, Verdict, normalize_command};
 use crate::agent_scope::{ScopeGate, ScopeSurface, StateScope, decision_reason};
-use crate::mcp_clients::{McpClient, McpClientPermissions, McpClientsStore};
 use crate::diagnostics;
+use crate::mcp_clients::{McpClient, McpClientPermissions, McpClientsStore};
 use crate::ssh::Sessions;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -248,6 +249,7 @@ fn regenerate_token() -> Result<(), String> {
 }
 
 /// Compare two byte strings without short-circuiting on content or length.
+#[cfg(test)]
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     let longest = if left.len() >= right.len() {
         left
@@ -1140,12 +1142,16 @@ impl<'a> McpSurface<'a> {
     fn ensure_client_active(&self) -> Result<(), String> {
         let store = McpClientsStore::new(self.manager.directory().to_owned());
         let legacy = read_token().ok();
-        if store.is_active(&self.client, legacy.as_deref()).map_err(|_| {
-            "The MCP client configuration could not be read.".to_string()
-        })? {
+        if store
+            .is_active(&self.client, legacy.as_deref())
+            .map_err(|_| "The MCP client configuration could not be read.".to_string())?
+        {
             Ok(())
         } else {
-            Err("This MCP client has been revoked or changed. Reconnect with its current token.".into())
+            Err(
+                "This MCP client has been revoked or changed. Reconnect with its current token."
+                    .into(),
+            )
         }
     }
 
@@ -1158,6 +1164,110 @@ impl<'a> McpSurface<'a> {
             Ok(())
         } else {
             Err("This session is not shared with MCP.".into())
+        }
+    }
+
+    /// Record one MCP decision in the local audit history. `client` is always
+    /// the authenticated client's pseudonym; no names or arguments are stored.
+    fn audit_codes(
+        &self,
+        policy: Option<&AgentPolicy>,
+        tool: AuditTool,
+        outcome: AuditOutcome,
+        source: AuditSource,
+        category: &str,
+        codes: &[&str],
+        session: Option<Uuid>,
+    ) {
+        crate::agent_audit::record(
+            self.agent.store().directory(),
+            policy,
+            &AuditEvent {
+                target: AuditTarget::Mcp,
+                tool,
+                outcome,
+                source,
+                category,
+                codes,
+                session,
+                client: Some(self.client.id),
+            },
+        );
+    }
+
+    /// Record a policy decision using only its stable reason codes.
+    fn audit_decision(
+        &self,
+        policy: Option<&AgentPolicy>,
+        tool: AuditTool,
+        outcome: AuditOutcome,
+        source: AuditSource,
+        decision: &crate::agent_policy::Decision,
+        session: Option<Uuid>,
+    ) {
+        let category = crate::agent_audit::decision_category(decision);
+        let codes: Vec<&str> = decision.reasons.iter().map(|reason| reason.code).collect();
+        self.audit_codes(policy, tool, outcome, source, &category, &codes, session);
+    }
+
+    /// Access gate for the authenticated client and explicit sharing. Denials
+    /// are recorded when the effective policy allows auditing.
+    fn access_check(&self, tool: AuditTool, session: Option<Uuid>) -> Result<(), String> {
+        if let Err(message) = self.ensure_client_active() {
+            let policy = self.load_policy(false).ok().flatten();
+            self.audit_codes(
+                policy.as_ref(),
+                tool,
+                AuditOutcome::Denied,
+                AuditSource::Access,
+                "client_revoked",
+                &["client_revoked"],
+                session,
+            );
+            return Err(message);
+        }
+        if let Some(session) = session {
+            if let Err(message) = self.ensure_shared(session) {
+                let policy = self.load_policy(false).ok().flatten();
+                self.audit_codes(
+                    policy.as_ref(),
+                    tool,
+                    AuditOutcome::Denied,
+                    AuditSource::Access,
+                    "session_not_shared",
+                    &["session_not_shared"],
+                    Some(session),
+                );
+                return Err(message);
+            }
+        }
+        Ok(())
+    }
+
+    /// Version 2 MCP access gate with an audit record for denials.
+    fn mcp_gate_or_audit(
+        &self,
+        policy: &AgentPolicy,
+        session: Option<Uuid>,
+        tool: AuditTool,
+    ) -> Result<(), String> {
+        match self.mcp_gate(policy, session) {
+            Ok(()) => Ok(()),
+            Err(message) => {
+                let shared = session
+                    .map(|id| gate::mcp_session_shared(self.sessions, id))
+                    .unwrap_or(true);
+                let decision = policy.evaluate_mcp(shared);
+                self.audit_decision(
+                    Some(policy),
+                    tool,
+                    AuditOutcome::Denied,
+                    AuditSource::Policy,
+                    &decision,
+                    session,
+                );
+                Err(message)
+            }
         }
     }
 
@@ -1174,18 +1284,62 @@ impl<'a> McpSurface<'a> {
             && let Some(decision) = gate::tool_decision(policy, tool)
         {
             match decision.verdict {
-                Verdict::Deny => return Err(gate::denial_message(&decision)),
+                Verdict::Deny => {
+                    self.audit_decision(
+                        Some(policy),
+                        AuditTool::from(tool),
+                        AuditOutcome::Denied,
+                        AuditSource::Policy,
+                        &decision,
+                        Some(session),
+                    );
+                    return Err(gate::denial_message(&decision));
+                }
                 Verdict::Ask => ask = Some(decision),
                 Verdict::Allow => {}
             }
         }
         if let Some(scope) = self.scope {
-            scope.check_session(session, ScopeSurface::Mcp)?;
-            let local = scope
-                .tool_decision(None, session, tool)
-                .map_err(|reason| format!("Blocked by a device or folder policy: {reason}"))?;
+            if let Err(reason) = scope.check_session(session, ScopeSurface::Mcp) {
+                self.audit_codes(
+                    policy,
+                    AuditTool::from(tool),
+                    AuditOutcome::Denied,
+                    AuditSource::Access,
+                    "session_not_shared",
+                    &["session_not_shared"],
+                    Some(session),
+                );
+                return Err(reason);
+            }
+            let local = match scope.tool_decision(None, session, tool) {
+                Ok(decision) => decision,
+                Err(reason) => {
+                    self.audit_codes(
+                        policy,
+                        AuditTool::from(tool),
+                        AuditOutcome::Denied,
+                        AuditSource::Scope,
+                        "scope_denied",
+                        &["scope_denied"],
+                        Some(session),
+                    );
+                    return Err(format!("Blocked by a device or folder policy: {reason}"));
+                }
+            };
             match local.verdict {
                 Verdict::Deny => {
+                    let category = crate::agent_audit::decision_category(&local);
+                    let codes: Vec<&str> = local.reasons.iter().map(|reason| reason.code).collect();
+                    self.audit_codes(
+                        policy,
+                        AuditTool::from(tool),
+                        AuditOutcome::Denied,
+                        AuditSource::Scope,
+                        &category,
+                        &codes,
+                        Some(session),
+                    );
                     return Err(format!(
                         "Blocked by a device or folder policy: {}",
                         decision_reason(&local)
@@ -1210,7 +1364,17 @@ impl<'a> McpSurface<'a> {
             let platform = self.agent.device_identity(self.sessions, session).platform;
             let global = gate::command_decision(policy, command, platform);
             match global.verdict {
-                Verdict::Deny => return Err(gate::denial_message(&global)),
+                Verdict::Deny => {
+                    self.audit_decision(
+                        Some(policy),
+                        AuditTool::RunCommand,
+                        AuditOutcome::Denied,
+                        AuditSource::Policy,
+                        &global,
+                        Some(session),
+                    );
+                    return Err(gate::denial_message(&global));
+                }
                 Verdict::Ask => {
                     let (category, rule, reason) = gate::approval_explanation(&global);
                     Some(ApprovalExplanation {
@@ -1223,18 +1387,64 @@ impl<'a> McpSurface<'a> {
             }
         } else {
             match policy.evaluate(command) {
-                CommandVerdict::Refuse(refusal) => return Err(refusal.reason().to_string()),
+                CommandVerdict::Refuse(refusal) => {
+                    let code = crate::agent_audit::refusal_code(refusal);
+                    self.audit_codes(
+                        Some(policy),
+                        AuditTool::RunCommand,
+                        AuditOutcome::Denied,
+                        AuditSource::Policy,
+                        code,
+                        &[code],
+                        Some(session),
+                    );
+                    return Err(refusal.reason().to_string());
+                }
                 CommandVerdict::Ask => Some(explain_ask(policy, command)),
                 CommandVerdict::Allow => None,
             }
         };
         if let Some(scope) = self.scope {
-            scope.check_session(session, ScopeSurface::Mcp)?;
-            let local = scope
-                .command_decision(None, session, command)
-                .map_err(|reason| format!("Blocked by a device or folder policy: {reason}"))?;
+            if let Err(reason) = scope.check_session(session, ScopeSurface::Mcp) {
+                self.audit_codes(
+                    Some(policy),
+                    AuditTool::RunCommand,
+                    AuditOutcome::Denied,
+                    AuditSource::Access,
+                    "session_not_shared",
+                    &["session_not_shared"],
+                    Some(session),
+                );
+                return Err(reason);
+            }
+            let local = match scope.command_decision(None, session, command) {
+                Ok(decision) => decision,
+                Err(reason) => {
+                    self.audit_codes(
+                        Some(policy),
+                        AuditTool::RunCommand,
+                        AuditOutcome::Denied,
+                        AuditSource::Scope,
+                        "scope_denied",
+                        &["scope_denied"],
+                        Some(session),
+                    );
+                    return Err(format!("Blocked by a device or folder policy: {reason}"));
+                }
+            };
             match local.verdict {
                 Verdict::Deny => {
+                    let category = crate::agent_audit::decision_category(&local);
+                    let codes: Vec<&str> = local.reasons.iter().map(|reason| reason.code).collect();
+                    self.audit_codes(
+                        Some(policy),
+                        AuditTool::RunCommand,
+                        AuditOutcome::Denied,
+                        AuditSource::Scope,
+                        &category,
+                        &codes,
+                        Some(session),
+                    );
                     return Err(format!(
                         "Blocked by a device or folder policy: {}",
                         decision_reason(&local)
@@ -1261,8 +1471,7 @@ impl<'a> McpSurface<'a> {
         expected_policy_revision: &str,
         approved_ask: bool,
     ) -> Result<(), String> {
-        self.ensure_client_active()?;
-        self.ensure_shared(session)?;
+        self.access_check(AuditTool::from(tool), Some(session))?;
         let policy = self.load_policy(false)?;
         if self.agent.policy_revision() != expected_policy_revision {
             return Err(
@@ -1271,7 +1480,7 @@ impl<'a> McpSurface<'a> {
             );
         }
         if let Some(policy) = &policy {
-            self.mcp_gate(policy, Some(session))?;
+            self.mcp_gate_or_audit(policy, Some(session), AuditTool::from(tool))?;
         }
         if self
             .combined_tool_ask(policy.as_ref(), session, tool)?
@@ -1337,26 +1546,9 @@ impl McpSurface<'_> {
         }
     }
 
-    /// Version 2 per-tool permission. Returns `Some(decision)` only for `ask`;
-    /// `deny` is returned as an error and `allow` as `None`. Version 1 keeps
-    /// its historical path (only `run_command` is policy-gated there).
-    fn tool_ask(
-        &self,
-        policy: &AgentPolicy,
-        tool: AgentTool,
-    ) -> Result<Option<crate::agent_policy::Decision>, String> {
-        let Some(decision) = gate::tool_decision(policy, tool) else {
-            return Ok(None);
-        };
-        match decision.verdict {
-            Verdict::Deny => Err(gate::denial_message(&decision)),
-            Verdict::Ask => Ok(Some(decision)),
-            Verdict::Allow => Ok(None),
-        }
-    }
-
     async fn authorize_tool(
         &self,
+        policy: Option<&AgentPolicy>,
         policy_revision: &str,
         session: Uuid,
         tool: AgentTool,
@@ -1372,6 +1564,14 @@ impl McpSurface<'_> {
             None,
             None,
         ) {
+            self.audit_decision(
+                policy,
+                AuditTool::from(tool),
+                AuditOutcome::Auto,
+                AuditSource::Grant,
+                decision,
+                Some(session),
+            );
             return Ok(());
         }
         let (category, rule, reason) = gate::approval_explanation(decision);
@@ -1390,7 +1590,17 @@ impl McpSurface<'_> {
             )
             .await?
         {
-            ApprovalDecision::RunOnce => Ok(()),
+            ApprovalDecision::RunOnce => {
+                self.audit_decision(
+                    policy,
+                    AuditTool::from(tool),
+                    AuditOutcome::Approved,
+                    AuditSource::Approval,
+                    decision,
+                    Some(session),
+                );
+                Ok(())
+            }
             ApprovalDecision::AllowFor15Min => {
                 self.agent.remember_client_grant(
                     session,
@@ -1402,9 +1612,27 @@ impl McpSurface<'_> {
                     Some(policy_revision),
                     self.client.id,
                 );
+                self.audit_decision(
+                    policy,
+                    AuditTool::from(tool),
+                    AuditOutcome::Approved,
+                    AuditSource::Approval,
+                    decision,
+                    Some(session),
+                );
                 Ok(())
             }
-            _ => Err("The operator denied this request.".into()),
+            _ => {
+                self.audit_decision(
+                    policy,
+                    AuditTool::from(tool),
+                    AuditOutcome::Denied,
+                    AuditSource::Approval,
+                    decision,
+                    Some(session),
+                );
+                Err("The operator denied this request.".into())
+            }
         }
     }
 
@@ -1417,6 +1645,7 @@ impl McpSurface<'_> {
         session: Uuid,
         policy_revision: &str,
         raw: String,
+        tool: AuditTool,
     ) -> Result<String, String> {
         let Some(guard) = gate::PrivacyGuard::for_mcp(policy) else {
             return Ok(raw);
@@ -1450,17 +1679,48 @@ impl McpSurface<'_> {
             );
         }
         match decision {
-            ApprovalDecision::Deny => Err("Sensitive output was not approved for sending.".into()),
-            _ => Ok(prepared.text),
+            ApprovalDecision::Deny => {
+                self.audit_codes(
+                    Some(policy),
+                    tool,
+                    AuditOutcome::Denied,
+                    AuditSource::Privacy,
+                    "sensitive_output",
+                    &["sensitive_output"],
+                    Some(session),
+                );
+                Err("Sensitive output was not approved for sending.".into())
+            }
+            _ => {
+                self.audit_codes(
+                    Some(policy),
+                    tool,
+                    AuditOutcome::Approved,
+                    AuditSource::Privacy,
+                    "sensitive_output",
+                    &["sensitive_output"],
+                    Some(session),
+                );
+                Ok(prepared.text)
+            }
         }
     }
 
     fn list_sessions(&self) -> Result<String, String> {
-        self.ensure_client_active()?;
+        self.access_check(AuditTool::ListSessions, None)?;
         let policy = self.load_policy(false)?;
         if let Some(policy) = &policy {
-            self.mcp_gate(policy, None)?;
+            self.mcp_gate_or_audit(policy, None, AuditTool::ListSessions)?;
         }
+        self.audit_codes(
+            policy.as_ref(),
+            AuditTool::ListSessions,
+            AuditOutcome::Auto,
+            AuditSource::Policy,
+            "mcp_allowed",
+            &["mcp_allowed"],
+            None,
+        );
         let open = self.sessions.agent_open_sessions()?;
         let mut visible = Vec::new();
         for (id, host) in open {
@@ -1535,18 +1795,18 @@ impl McpSurface<'_> {
                 }
             }
         }
-        self.ensure_client_active()?;
-        self.ensure_shared(session)?;
+        self.access_check(AuditTool::ReadTerminal, Some(session))?;
         let policy = self.load_policy(false)?;
         let policy_revision = self.agent.policy_revision();
         if let Some(policy) = &policy {
-            self.mcp_gate(policy, Some(session))?;
+            self.mcp_gate_or_audit(policy, Some(session), AuditTool::ReadTerminal)?;
         }
         if let Some(decision) =
             self.combined_tool_ask(policy.as_ref(), session, AgentTool::ReadTerminal)?
         {
             let label = format!("read_terminal(session={session}, lines={lines})");
             self.authorize_tool(
+                policy.as_ref(),
                 &policy_revision,
                 session,
                 AgentTool::ReadTerminal,
@@ -1560,6 +1820,16 @@ impl McpSurface<'_> {
                 &policy_revision,
                 true,
             )?;
+        } else {
+            self.audit_codes(
+                policy.as_ref(),
+                AuditTool::ReadTerminal,
+                AuditOutcome::Auto,
+                AuditSource::Policy,
+                "tool_allowed",
+                &["tool_allowed"],
+                Some(session),
+            );
         }
         let snapshot = self.sessions.agent_transcript(session)?;
         let limit = policy
@@ -1570,8 +1840,14 @@ impl McpSurface<'_> {
             render_terminal_reading_with_limit(&snapshot.bytes, snapshot.dropped, lines, limit);
         match &policy {
             Some(policy) => {
-                self.filter_output(policy, session, &policy_revision, raw)
-                    .await
+                self.filter_output(
+                    policy,
+                    session,
+                    &policy_revision,
+                    raw,
+                    AuditTool::ReadTerminal,
+                )
+                .await
             }
             None => Ok(raw),
         }
@@ -1591,18 +1867,18 @@ impl McpSurface<'_> {
             }
         }
         let session = parse_session_uuid(object.get("session"), "Invalid session id.")?;
-        self.ensure_client_active()?;
-        self.ensure_shared(session)?;
+        self.access_check(AuditTool::DeviceIdentity, Some(session))?;
         let policy = self.load_policy(false)?;
         let policy_revision = self.agent.policy_revision();
         if let Some(policy) = &policy {
-            self.mcp_gate(policy, Some(session))?;
+            self.mcp_gate_or_audit(policy, Some(session), AuditTool::DeviceIdentity)?;
         }
         if let Some(decision) =
             self.combined_tool_ask(policy.as_ref(), session, AgentTool::DeviceIdentity)?
         {
             let label = format!("device_identity(session={session})");
             self.authorize_tool(
+                policy.as_ref(),
                 &policy_revision,
                 session,
                 AgentTool::DeviceIdentity,
@@ -1616,6 +1892,16 @@ impl McpSurface<'_> {
                 &policy_revision,
                 true,
             )?;
+        } else {
+            self.audit_codes(
+                policy.as_ref(),
+                AuditTool::DeviceIdentity,
+                AuditOutcome::Auto,
+                AuditSource::Policy,
+                "tool_allowed",
+                &["tool_allowed"],
+                Some(session),
+            );
         }
         let view = DeviceIdentityView::from(&self.agent.device_identity(self.sessions, session));
         serde_json::to_string_pretty(&view)
@@ -1681,9 +1967,26 @@ impl McpSurface<'_> {
         if v2 {
             let tool = policy.evaluate_tool(AgentTool::RunCommand);
             if tool.verdict == Verdict::Deny {
+                self.audit_decision(
+                    Some(&policy),
+                    AuditTool::RunCommand,
+                    AuditOutcome::Denied,
+                    AuditSource::Policy,
+                    &tool,
+                    None,
+                );
                 return Err(gate::denial_message(&tool));
             }
         } else if !policy.tools().contains(&AgentTool::RunCommand) {
+            self.audit_codes(
+                Some(&policy),
+                AuditTool::RunCommand,
+                AuditOutcome::Denied,
+                AuditSource::Policy,
+                "tool_denied",
+                &["tool_denied"],
+                None,
+            );
             return Err(
                 "Blocked by policy: the run_command tool is not enabled in agent.md.".into(),
             );
@@ -1696,13 +1999,21 @@ impl McpSurface<'_> {
         let (session, command, timeout_s) = self
             .parse_run_command(object)
             .map_err(|reason| format!("Invalid run_command arguments: {reason}"))?;
-        self.ensure_client_active()?;
-        self.ensure_shared(session)?;
+        self.access_check(AuditTool::RunCommand, Some(session))?;
         let normalized = normalize_command(&command);
         let policy_revision = self.agent.policy_revision();
         if v2 {
-            self.mcp_gate(&policy, Some(session))?;
+            self.mcp_gate_or_audit(&policy, Some(session), AuditTool::RunCommand)?;
             if let Some(message) = gate::session_denial(&policy, 1, false) {
+                let decision = policy.evaluate_session_targets(1, false);
+                self.audit_decision(
+                    Some(&policy),
+                    AuditTool::RunCommand,
+                    AuditOutcome::Denied,
+                    AuditSource::Policy,
+                    &decision,
+                    Some(session),
+                );
                 return Err(message);
             }
         }
@@ -1733,7 +2044,18 @@ impl McpSurface<'_> {
                     None,
                 )
             });
-            if !pre_approved {
+            if pre_approved {
+                let code = explanation.category.as_str();
+                self.audit_codes(
+                    Some(&policy),
+                    AuditTool::RunCommand,
+                    AuditOutcome::Auto,
+                    AuditSource::Grant,
+                    code,
+                    &[code],
+                    Some(session),
+                );
+            } else {
                 match self
                     .request_approval_with(
                         session,
@@ -1744,7 +2066,18 @@ impl McpSurface<'_> {
                     )
                     .await?
                 {
-                    ApprovalDecision::RunOnce => {}
+                    ApprovalDecision::RunOnce => {
+                        let code = explanation.category.as_str();
+                        self.audit_codes(
+                            Some(&policy),
+                            AuditTool::RunCommand,
+                            AuditOutcome::Approved,
+                            AuditSource::Approval,
+                            code,
+                            &[code],
+                            Some(session),
+                        );
+                    }
                     ApprovalDecision::AllowFor15Min => {
                         if let Some(norm) = &normalized {
                             self.agent.remember_client_grant(
@@ -1758,35 +2091,64 @@ impl McpSurface<'_> {
                                 self.client.id,
                             );
                         }
+                        let code = explanation.category.as_str();
+                        self.audit_codes(
+                            Some(&policy),
+                            AuditTool::RunCommand,
+                            AuditOutcome::Approved,
+                            AuditSource::Approval,
+                            code,
+                            &[code],
+                            Some(session),
+                        );
                     }
                     ApprovalDecision::Deny => {
+                        let code = explanation.category.as_str();
+                        self.audit_codes(
+                            Some(&policy),
+                            AuditTool::RunCommand,
+                            AuditOutcome::Denied,
+                            AuditSource::Approval,
+                            code,
+                            &[code],
+                            Some(session),
+                        );
                         return Err("The operator denied this command.".into());
                     }
-                    _ => return Err("The operator denied this command.".into()),
+                    _ => {
+                        let code = explanation.category.as_str();
+                        self.audit_codes(
+                            Some(&policy),
+                            AuditTool::RunCommand,
+                            AuditOutcome::Denied,
+                            AuditSource::Approval,
+                            code,
+                            &[code],
+                            Some(session),
+                        );
+                        return Err("The operator denied this command.".into());
+                    }
                 }
             }
-            if let Err(message) = self.agent.recheck_dispatch(
+            self.agent.recheck_dispatch(
                 Some(self.sessions),
                 session,
                 &command,
                 ApprovalSurface::Mcp,
                 Some(&policy_revision),
-            ) {
-                return Err(message);
-            }
-        } else if let Err(message) = self.agent.recheck_dispatch(
-            Some(self.sessions),
-            session,
-            &command,
-            ApprovalSurface::Mcp,
-            None,
-        ) {
-            return Err(message);
+            )?;
+        } else {
+            self.agent.recheck_dispatch(
+                Some(self.sessions),
+                session,
+                &command,
+                ApprovalSurface::Mcp,
+                None,
+            )?;
         }
         // Revocation, sharing, policy and local scope are checked immediately
         // before the command reaches the terminal, including after a long wait.
-        self.ensure_client_active()?;
-        self.ensure_shared(session)?;
+        self.access_check(AuditTool::RunCommand, Some(session))?;
         let fresh_policy = self.load_policy(true)?.ok_or_else(|| {
             "Create the agent instructions file in Settings → AI Agent.".to_string()
         })?;
@@ -1798,8 +2160,17 @@ impl McpSurface<'_> {
             );
         }
         if gate::is_v2(&fresh_policy) {
-            self.mcp_gate(&fresh_policy, Some(session))?;
+            self.mcp_gate_or_audit(&fresh_policy, Some(session), AuditTool::RunCommand)?;
             if let Some(message) = gate::session_denial(&fresh_policy, 1, false) {
+                let decision = fresh_policy.evaluate_session_targets(1, false);
+                self.audit_decision(
+                    Some(&fresh_policy),
+                    AuditTool::RunCommand,
+                    AuditOutcome::Denied,
+                    AuditSource::Policy,
+                    &decision,
+                    Some(session),
+                );
                 return Err(message);
             }
         } else if !fresh_policy.tools().contains(&AgentTool::RunCommand) {
@@ -1811,13 +2182,46 @@ impl McpSurface<'_> {
             self.combined_tool_ask(Some(&fresh_policy), session, AgentTool::RunCommand)?;
         let fresh_command_ask = self.combined_command_ask(&fresh_policy, session, &command)?;
         if (fresh_tool_ask.is_some() || fresh_command_ask.is_some()) && !asks {
+            self.audit_codes(
+                Some(&fresh_policy),
+                AuditTool::RunCommand,
+                AuditOutcome::Denied,
+                AuditSource::Scope,
+                "scope_ask",
+                &["scope_ask"],
+                Some(session),
+            );
             return Err(
                 "The local device or folder policy now requires approval. Run the command again."
                     .into(),
             );
         }
         if let Err(message) = self.agent.reserve_command(&fresh_policy) {
+            self.audit_codes(
+                Some(&fresh_policy),
+                AuditTool::RunCommand,
+                AuditOutcome::Denied,
+                AuditSource::Limit,
+                "commands_per_minute",
+                &["commands_per_minute"],
+                Some(session),
+            );
             return Err(message);
+        }
+        if !asks {
+            let code = explanation
+                .as_ref()
+                .map(|entry| entry.category.as_str())
+                .unwrap_or("command_allow");
+            self.audit_codes(
+                Some(&fresh_policy),
+                AuditTool::RunCommand,
+                AuditOutcome::Auto,
+                AuditSource::Policy,
+                code,
+                &[code],
+                Some(session),
+            );
         }
         let limit = gate::max_output_bytes(&fresh_policy);
         let cancel = AtomicBool::new(false);
@@ -1829,8 +2233,14 @@ impl McpSurface<'_> {
             Err(message) => Err(message),
             Ok(outcome) => {
                 let raw = render_command_reading_with_limit(&outcome, timeout_s, limit);
-                self.filter_output(&fresh_policy, session, &fresh_revision, raw)
-                    .await
+                self.filter_output(
+                    &fresh_policy,
+                    session,
+                    &fresh_revision,
+                    raw,
+                    AuditTool::RunCommand,
+                )
+                .await
             }
         }
     }
@@ -2080,6 +2490,23 @@ async fn tools_call(surface: &McpSurface<'_>, id: Value, params: &Value) -> Valu
         return error_response(id, -32602, "Unknown tool.");
     }
     if !surface.client.permissions.allows(name) {
+        let policy = surface.load_policy(false).ok().flatten();
+        let tool = match name {
+            "list_sessions" => AuditTool::ListSessions,
+            "read_terminal" => AuditTool::ReadTerminal,
+            "device_identity" => AuditTool::DeviceIdentity,
+            "run_command" => AuditTool::RunCommand,
+            _ => AuditTool::Unknown,
+        };
+        surface.audit_codes(
+            policy.as_ref(),
+            tool,
+            AuditOutcome::Denied,
+            AuditSource::Access,
+            "client_permission",
+            &["client_permission"],
+            None,
+        );
         return error_response(id, -32001, "Tool is not permitted for this MCP client.");
     }
     let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
@@ -3707,7 +4134,10 @@ Test policy body.
             .iter()
             .filter_map(|tool| tool["name"].as_str())
             .collect();
-        assert_eq!(names, vec!["list_sessions", "read_terminal", "device_identity"]);
+        assert_eq!(
+            names,
+            vec!["list_sessions", "read_terminal", "device_identity"]
+        );
 
         let call = tauri::async_runtime::block_on(handle_payload(
             &surface,
@@ -3722,10 +4152,12 @@ Test policy body.
         ))
         .unwrap();
         assert_eq!(call["error"]["code"], -32001);
-        assert!(call["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("not permitted"));
+        assert!(
+            call["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("not permitted")
+        );
 
         surface.client.permissions = McpClientPermissions::default();
         let list = tauri::async_runtime::block_on(handle_payload(
@@ -3910,5 +4342,100 @@ Lab folder policy.
             .revoke(fixture.client.id)
             .unwrap();
         assert!(surface.ensure_client_active().is_err());
+    }
+
+    #[test]
+    fn mcp_decisions_are_audited_with_pseudonymous_ids_only() {
+        let fixture = Fixture::new();
+        let session = Uuid::new_v4();
+        fixture.session_transcript(session, SessionKind::Ssh, b"super secret output\r\n");
+
+        // Automatic allow.
+        fixture.write_instructions(
+            "---\nversion: 2\nautonomy: confirm\ntools:\n  read_terminal: allow\n  device_identity: allow\n  run_command: allow\ncommands:\n  default: ask\n---\nBody.\n",
+        );
+        let allowed = fixture.call_tool("read_terminal", json!({ "session": session.to_string() }));
+        assert!(!is_error(&allowed), "{}", result_text(&allowed));
+
+        // Policy deny.
+        fixture.write_instructions(
+            "---\nversion: 2\nautonomy: confirm\ntools:\n  read_terminal: deny\n  device_identity: allow\n  run_command: allow\ncommands:\n  default: ask\n---\nBody.\n",
+        );
+        let denied = fixture.call_tool("read_terminal", json!({ "session": session.to_string() }));
+        assert!(is_error(&denied));
+
+        // Tool ask: operator denial, then approval.
+        fixture.write_instructions(
+            "---\nversion: 2\nautonomy: confirm\ntools:\n  read_terminal: ask\n  device_identity: allow\n  run_command: allow\ncommands:\n  default: allow\n---\nBody.\n",
+        );
+        let (operator_denied, _) = call_tool_with_approval(
+            &fixture,
+            "read_terminal",
+            json!({ "session": session.to_string() }),
+            ApprovalDecision::Deny,
+        );
+        assert!(is_error(&operator_denied));
+        let (operator_approved, _) = call_tool_with_approval(
+            &fixture,
+            "read_terminal",
+            json!({ "session": session.to_string() }),
+            ApprovalDecision::RunOnce,
+        );
+        assert!(
+            !is_error(&operator_approved),
+            "{}",
+            result_text(&operator_approved)
+        );
+
+        let directory = fixture.agent.store().directory();
+        let entries = crate::agent_audit::history(directory);
+        assert_eq!(entries.len(), 4);
+        // Newest first: approval, operator denial, policy deny, automatic allow.
+        assert_eq!(entries[0].outcome, AuditOutcome::Approved);
+        assert_eq!(entries[0].source, AuditSource::Approval);
+        assert_eq!(entries[0].category, "tool_ask");
+        assert_eq!(entries[1].outcome, AuditOutcome::Denied);
+        assert_eq!(entries[1].source, AuditSource::Approval);
+        assert_eq!(entries[2].outcome, AuditOutcome::Denied);
+        assert_eq!(entries[2].source, AuditSource::Policy);
+        assert!(
+            entries[2]
+                .rule_codes
+                .iter()
+                .any(|code| code == "tool_denied")
+        );
+        assert_eq!(entries[3].outcome, AuditOutcome::Auto);
+        assert_eq!(entries[3].source, AuditSource::Policy);
+        assert!(
+            entries[3]
+                .rule_codes
+                .iter()
+                .any(|code| code == "tool_allowed")
+        );
+
+        for entry in &entries {
+            assert_eq!(entry.target, AuditTarget::Mcp);
+            assert_eq!(entry.tool, "read_terminal");
+            assert!(
+                entry
+                    .session
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("s-"))
+            );
+            assert!(
+                entry
+                    .client
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("c-"))
+            );
+        }
+        assert_eq!(entries[0].session, entries[3].session);
+        assert_eq!(entries[0].client, entries[3].client);
+
+        let raw = fs::read_to_string(directory.join("agent-audit.json")).unwrap();
+        assert!(!raw.contains(&session.to_string()));
+        assert!(!raw.contains(&fixture.client.id.to_string()));
+        assert!(!raw.contains("Test MCP client"));
+        assert!(!raw.contains("super secret output"));
     }
 }

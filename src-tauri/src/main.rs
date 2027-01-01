@@ -4,15 +4,16 @@
 // Settings pane and agent dock that consume it.
 #[allow(dead_code)]
 mod agent;
+mod agent_audit;
 #[allow(dead_code)]
 mod agent_identity;
 #[allow(dead_code)]
 mod agent_policy;
-mod agent_scope;
 #[allow(dead_code)]
 mod agent_policy_editor;
 #[allow(dead_code)]
 mod agent_provider;
+mod agent_scope;
 #[allow(dead_code)]
 mod agent_usage;
 mod askpass;
@@ -188,6 +189,8 @@ fn main() {
             agent_scope::scope_delete_assignment,
             agent_scope::scope_session_shares,
             agent_scope::scope_set_session_share,
+            agent_audit::agent_audit_history,
+            agent_audit::agent_audit_clear,
             sync::sync_status,
             sync::sync_setup,
             sync_mfa::sync_mfa,

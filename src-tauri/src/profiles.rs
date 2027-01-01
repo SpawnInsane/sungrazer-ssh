@@ -227,14 +227,16 @@ impl Profiles {
             .lock
             .lock()
             .map_err(|_| "Could not load the saved device.")?;
-        Ok(self.read()?.into_iter().find(|profile| profile.id == id).map(
-            |profile| {
+        Ok(self
+            .read()?
+            .into_iter()
+            .find(|profile| profile.id == id)
+            .map(|profile| {
                 (
                     profile.fields.name.clone(),
                     profile.fields.endpoint.credential_id,
                 )
-            },
-        ))
+            }))
     }
 
     /// Bind a device to a saved login and return the updated library.
@@ -394,7 +396,10 @@ impl Profiles {
         self.write(&profiles)?;
         crate::diagnostics::debug(
             "profiles",
-            format!("bulk edit: {matched} device(s) updated, {} stored", profiles.len()),
+            format!(
+                "bulk edit: {matched} device(s) updated, {} stored",
+                profiles.len()
+            ),
         );
         Ok(profiles)
     }
@@ -544,11 +549,7 @@ impl Profiles {
             .map_err(|err| format!("Could not write the export: {err}"))?;
         crate::diagnostics::debug(
             "profiles",
-            format!(
-                "backup export: {} device(s) to {}",
-                count,
-                path.display()
-            ),
+            format!("backup export: {} device(s) to {}", count, path.display()),
         );
         Ok(count)
     }
@@ -590,7 +591,10 @@ impl Profiles {
         let (_, added) = self.import_entries(backup.devices, &HashSet::new())?;
         crate::diagnostics::debug(
             "profiles",
-            format!("backup import result: {added} added, {} skipped", total - added),
+            format!(
+                "backup import result: {added} added, {} skipped",
+                total - added
+            ),
         );
         Ok((added, total - added))
     }

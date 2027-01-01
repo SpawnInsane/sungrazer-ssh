@@ -62,6 +62,7 @@ import { bindAgentSettings } from "./agent-settings";
 import { bindAgentPolicyEditor } from "./agent-policy-editor";
 import { bindMcpSettings } from "./mcp-settings";
 import { bindAgentScope, toggleSessionShare, type ShareSurface } from "./agent-scope";
+import { bindAgentAuditHistory } from "./agent-audit";
 import { bindMcpClients } from "./mcp-clients";
 import { bindAgentDock } from "./agent-dock";
 import { bindAgentBudgetControls } from "./agent-budget-controls";
@@ -3710,6 +3711,7 @@ const syncSettings = bindSyncSettings({
 
 let agentUsageFooter: ReturnType<typeof bindAgentUsageFooter> | null = null;
 let agentBudgetControls: ReturnType<typeof bindAgentBudgetControls> | null = null;
+let activeAgentProviderId: string | null = null;
 
 const agentSettings = bindAgentSettings({
   status: () => desktop.agentStatus(),
@@ -3726,6 +3728,7 @@ const agentSettings = bindAgentSettings({
   confirmPendingPolicy: () => desktop.agentConfirmPendingPolicy(),
   discardPendingPolicy: () => desktop.agentDiscardPendingPolicy(),
   onStatusChanged: (status) => {
+    activeAgentProviderId = status.active;
     agentUsageFooter?.providerChanged(status.active);
     agentBudgetControls?.providerChanged(status.active);
   },
@@ -3756,6 +3759,11 @@ const agentScopeSettings = bindAgentScope({
   status: () => desktop.agentScopeStatus(),
   save: (key, policy) => desktop.saveAgentScopeAssignment(key, policy),
   remove: (key) => desktop.deleteAgentScopeAssignment(key),
+});
+
+const agentAuditSettings = bindAgentAuditHistory({
+  history: () => desktop.agentAuditHistory(),
+  clear: () => desktop.clearAgentAuditHistory(),
 });
 
 const mcpClientSettings = bindMcpClients({
@@ -3813,6 +3821,7 @@ const agentDock = bindAgentDock({
       agentBudgetControls?.turnEnded();
     },
     statusChanged: (providerId) => {
+      activeAgentProviderId = providerId;
       agentUsageFooter?.providerChanged(providerId);
       agentBudgetControls?.providerChanged(providerId);
     },
@@ -3822,6 +3831,7 @@ const agentDock = bindAgentDock({
 agentUsageFooter = bindAgentUsageFooter({
   usage: (sessionId, refresh) => desktop.agentUsage(sessionId, refresh),
   visible: () => readAgentUsageVisible(),
+  activeProviderId: () => activeAgentProviderId,
   activeSessionId: () => {
     if (active && active.state === "open" && active.id && active.kind === "ssh") {
       return active.id;
@@ -3979,6 +3989,7 @@ const settingsHandle = bindSettingsWindow({
     else if (sectionId === "mcp") void mcpSettings.refresh();
     else if (sectionId === "access") {
       void agentScopeSettings.refresh();
+      void agentAuditSettings.refresh();
       void mcpClientSettings.refresh();
     }
     else if (sectionId === "diagnostics") void refreshDiagnostics();

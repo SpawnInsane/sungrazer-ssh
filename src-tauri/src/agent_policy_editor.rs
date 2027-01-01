@@ -12,7 +12,7 @@ use crate::agent_policy::{
     AgentPolicy, AgentTool, ClassificationStatus, CommandVerdict, Decision, DecisionReason,
     EvaluationContext, INSTRUCTIONS_TEMPLATE, PolicyReport, Verdict,
 };
-use crate::agent_scope::{restrict_decision, ScopedPolicyStore};
+use crate::agent_scope::{ScopedPolicyStore, restrict_decision};
 use crate::profiles::Profiles;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -836,28 +836,23 @@ pub(crate) fn simulate_policy_with_scope(
 
     match request.target {
         SimulatorChannel::Agent => {
-            if !standalone {
-                if let Some(policy) = policy {
-                    // A simulated agent turn always has the attached primary
-                    // session and never broadcasts. Local scope does not add a
-                    // session-target layer, but a broken local store fails
-                    // closed for the call.
-                    let decision = policy.evaluate_session_targets(1, false);
-                    response.session = Some(match scope_error {
-                        Some(error) => fail_closed_decision(decision, error),
-                        None => decision,
-                    });
-                }
+            if !standalone && let Some(policy) = policy {
+                // A simulated agent turn always has the attached primary
+                // session and never broadcasts. Local scope does not add a
+                // session-target layer, but a broken local store fails
+                // closed for the call.
+                let decision = policy.evaluate_session_targets(1, false);
+                response.session = Some(match scope_error {
+                    Some(error) => fail_closed_decision(decision, error),
+                    None => decision,
+                });
             }
         }
         SimulatorChannel::Mcp => {
             // `shared_session` means the request targets a session that is
             // shared with MCP; the default is shared.
-            let decision = restricted_mcp_decision(
-                policy,
-                chain,
-                request.shared_session.unwrap_or(true),
-            );
+            let decision =
+                restricted_mcp_decision(policy, chain, request.shared_session.unwrap_or(true));
             response.mcp = Some(match scope_error {
                 Some(error) => fail_closed_decision(decision, error),
                 None => decision,

@@ -667,7 +667,11 @@ impl Endpoint {
                 .join(" ");
             crate::diagnostics::debug(
                 "ssh",
-                format!("{} client {program} for {}; argv: {argv}", kind.label(), self.host),
+                format!(
+                    "{} client {program} for {}; argv: {argv}",
+                    kind.label(),
+                    self.host
+                ),
             );
         }
         command
@@ -1453,7 +1457,11 @@ impl Sessions {
 
     /// Replace the sharing flags for a live SSH session. Non-SSH transports
     /// cannot be shared with either agent surface.
-    pub(crate) fn set_agent_share(&self, id: Uuid, share: AgentShare) -> Result<AgentShare, String> {
+    pub(crate) fn set_agent_share(
+        &self,
+        id: Uuid,
+        share: AgentShare,
+    ) -> Result<AgentShare, String> {
         let mut sessions = self.0.lock().map_err(|err| err.to_string())?;
         let session = sessions.get_mut(&id).ok_or("This session has ended.")?;
         if session.kind != SessionKind::Ssh {
@@ -1475,7 +1483,9 @@ impl Sessions {
     }
 
     /// Live SSH sessions, used to enumerate sharing controls.
-    pub(crate) fn agent_live_ssh_sessions(&self) -> Result<Vec<(Uuid, String, AgentShare)>, String> {
+    pub(crate) fn agent_live_ssh_sessions(
+        &self,
+    ) -> Result<Vec<(Uuid, String, AgentShare)>, String> {
         let sessions = self.0.lock().map_err(|err| err.to_string())?;
         Ok(sessions
             .iter()
@@ -4095,13 +4105,14 @@ mod tests {
             .borrow_mut()
             .take()
             .expect("the destination must be probed");
-        assert!(args.windows(2).any(|pair| pair == ["-i", "/keys/id_ed25519"]));
-        assert!(args.windows(2).any(|pair| {
-            pair == [
-                "-o",
-                "CertificateFile=\"/keys/id_ed25519-cert.pub\"",
-            ]
-        }));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-i", "/keys/id_ed25519"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| { pair == ["-o", "CertificateFile=\"/keys/id_ed25519-cert.pub\"",] })
+        );
         assert!(args.windows(2).any(|pair| pair == ["-J", "jump@bastion"]));
         assert!(args.windows(2).any(|pair| pair == ["-p", "2222"]));
         assert!(args.windows(2).any(|pair| pair == ["-o", "User=operator"]));
@@ -5258,9 +5269,7 @@ mod transcript_tests {
             ..SshCapabilities::default()
         };
         endpoint.options.host_key_policy = HostKeyPolicy::PostQuantumOnly;
-        let error = endpoint
-            .resolve_host_key_capabilities(&legacy)
-            .unwrap_err();
+        let error = endpoint.resolve_host_key_capabilities(&legacy).unwrap_err();
         assert!(error.contains("OpenSSH 9.5p2"), "{error}");
         assert!(error.contains("OpenSSH 10.0"), "{error}");
     }
@@ -5374,16 +5383,21 @@ mod transcript_tests {
             assert!(argv.iter().any(|arg| {
                 arg == "HostKeyAlgorithms=ssh-mldsa44-ed25519-cert-v01@openssh.com,ssh-mldsa44-ed25519"
             }));
-            assert!(argv
-                .iter()
-                .any(|arg| arg == "KexAlgorithms=mlkem768x25519-sha256"));
-            assert!(argv.iter().any(|arg| arg == "StrictHostKeyChecking=ask"));
-            assert!(argv.windows(2).any(|pair| pair == ["-o", "ControlMaster=no"]));
-            assert!(argv.windows(2).any(|pair| pair == ["-o", "ControlPath=none"]));
             assert!(
-                !argv
-                    .iter()
-                    .any(|arg| arg == "HostKeyAlgorithms=+ssh-rsa"),
+                argv.iter()
+                    .any(|arg| arg == "KexAlgorithms=mlkem768x25519-sha256")
+            );
+            assert!(argv.iter().any(|arg| arg == "StrictHostKeyChecking=ask"));
+            assert!(
+                argv.windows(2)
+                    .any(|pair| pair == ["-o", "ControlMaster=no"])
+            );
+            assert!(
+                argv.windows(2)
+                    .any(|pair| pair == ["-o", "ControlPath=none"])
+            );
+            assert!(
+                !argv.iter().any(|arg| arg == "HostKeyAlgorithms=+ssh-rsa"),
                 "a host key override must not be bypassed by the legacy retry: {argv:?}"
             );
         }
@@ -5394,12 +5408,16 @@ mod transcript_tests {
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect::<Vec<_>>();
-        assert!(!vault_arguments
-            .iter()
-            .any(|arg| arg == "HostKeyAlgorithms=+ssh-rsa"));
-        assert!(vault_arguments
-            .iter()
-            .any(|arg| arg.starts_with("HostKeyAlgorithms=ssh-mldsa")));
+        assert!(
+            !vault_arguments
+                .iter()
+                .any(|arg| arg == "HostKeyAlgorithms=+ssh-rsa")
+        );
+        assert!(
+            vault_arguments
+                .iter()
+                .any(|arg| arg.starts_with("HostKeyAlgorithms=ssh-mldsa"))
+        );
 
         let default_arguments = endpoint
             .command_with_vault(SessionKind::Ssh, false, false, None, None)
@@ -5407,8 +5425,10 @@ mod transcript_tests {
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect::<Vec<_>>();
-        assert!(!default_arguments
-            .iter()
-            .any(|arg| arg.starts_with("HostKeyAlgorithms=")));
+        assert!(
+            !default_arguments
+                .iter()
+                .any(|arg| arg.starts_with("HostKeyAlgorithms="))
+        );
     }
 }

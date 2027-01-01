@@ -259,7 +259,7 @@ fn restricted_production_preset_requires_approval_for_every_command() {
     assert_eq!(report.tools.run_command.as_str(), "ask");
     assert_eq!(report.capabilities.filesystem_read.as_str(), "deny");
     assert_eq!(report.capabilities.configuration_write.as_str(), "deny");
-    assert_eq!(report.mcp.enabled, false);
+    assert!(!report.mcp.enabled);
     assert_eq!(report.limits.max_output_bytes, 8192);
     // MCP access is disabled outright.
     assert_eq!(policy.evaluate_mcp(true).verdict, Verdict::Deny);
@@ -296,7 +296,7 @@ fn lab_automation_preset_runs_changes_but_denies_destructive_commands() {
     assert_eq!(report.commands.default.as_str(), "allow");
     assert_eq!(report.capabilities.configuration_write.as_str(), "allow");
     assert_eq!(report.capabilities.destructive.as_str(), "deny");
-    assert_eq!(report.sessions.allow_broadcast, true);
+    assert!(report.sessions.allow_broadcast);
     assert_eq!(report.sessions.max_targets, 8);
 }
 
@@ -563,10 +563,7 @@ fn simulator_layers_inherited_folder_and_device_policies_over_the_draft_global()
     let branch = "folder:Lab/Edge".to_string();
     let device_key = format!("device:{device}");
     let scope = local_scope(vec![
-        (
-            folder.clone(),
-            local_policy("  deny:\n    - \"ping *\""),
-        ),
+        (folder.clone(), local_policy("  deny:\n    - \"ping *\"")),
         (
             branch.clone(),
             local_policy("  ask:\n    - \"show version\""),
@@ -596,8 +593,7 @@ fn simulator_layers_inherited_folder_and_device_policies_over_the_draft_global()
     assert_eq!(denied.verdict, Verdict::Deny);
     assert!(
         denied.reasons.iter().any(|reason| {
-            reason.code == "scope_restriction"
-                && reason.detail.contains(&format!("{folder}: "))
+            reason.code == "scope_restriction" && reason.detail.contains(&format!("{folder}: "))
         }),
         "reasons: {:?}",
         denied.reasons
@@ -611,8 +607,7 @@ fn simulator_layers_inherited_folder_and_device_policies_over_the_draft_global()
     assert_eq!(asked.verdict, Verdict::Ask);
     assert!(
         asked.reasons.iter().any(|reason| {
-            reason.code == "scope_restriction"
-                && reason.detail.contains(&format!("{branch}: "))
+            reason.code == "scope_restriction" && reason.detail.contains(&format!("{branch}: "))
         }),
         "reasons: {:?}",
         asked.reasons
@@ -685,8 +680,7 @@ Restricted device.
     assert_eq!(tool_denied.verdict, Verdict::Deny);
     assert!(
         tool_denied.reasons.iter().any(|reason| {
-            reason.code == "scope_restriction"
-                && reason.detail.contains(&format!("{device_key}: "))
+            reason.code == "scope_restriction" && reason.detail.contains(&format!("{device_key}: "))
         }),
         "reasons: {:?}",
         tool_denied.reasons
@@ -694,8 +688,10 @@ Restricted device.
     assert_eq!(tool.effective, Some(Verdict::Deny));
 
     request.tool = Some("read_terminal".to_string());
-    let read =
-        simulate_policy_with_scope(&request, Some(&scope)).unwrap().tool.expect("read decision");
+    let read = simulate_policy_with_scope(&request, Some(&scope))
+        .unwrap()
+        .tool
+        .expect("read decision");
     assert_eq!(read.verdict, Verdict::Deny);
 
     let mut mcp = simulate_request(&global, SimulatorChannel::Mcp);
@@ -809,7 +805,9 @@ fn simulator_broken_local_scope_fails_closed() {
                 .reasons
                 .iter()
                 .any(|reason| reason.code == "scope_restriction"
-                    && reason.detail.contains("The scoped policy for folder:Lab is invalid")),
+                    && reason
+                        .detail
+                        .contains("The scoped policy for folder:Lab is invalid")),
             "reasons: {:?}",
             decision.reasons
         );
@@ -864,7 +862,11 @@ fn simulator_reads_real_saved_device_and_inherited_folders_from_local_store() {
     assert_eq!(scope.folder.as_deref(), Some("Lab/Edge"));
     assert!(scope.error.is_none());
     assert_eq!(
-        scope.chain.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(),
+        scope
+            .chain
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect::<Vec<_>>(),
         vec![
             "folder:Lab",
             "folder:Lab/Edge",
@@ -904,17 +906,20 @@ fn simulator_scope_resolution_rejects_unknown_devices_and_invalid_local_policies
     let directory = tempfile::tempdir().unwrap();
     let device = local_scope_device();
     let error = resolve_simulator_scope(directory.path(), "not-a-device").unwrap_err();
-    assert!(error.contains("not a valid saved device id"), "error: {error}");
+    assert!(
+        error.contains("not a valid saved device id"),
+        "error: {error}"
+    );
     let error = resolve_simulator_scope(directory.path(), &Uuid::new_v4().to_string()).unwrap_err();
-    assert!(error.contains("not found in the device library"), "error: {error}");
+    assert!(
+        error.contains("not found in the device library"),
+        "error: {error}"
+    );
 
     write_saved_device(directory.path(), device, "Lab/Edge");
     let store = ScopedPolicyStore::new(directory.path().to_path_buf());
     store
-        .save(
-            &format!("device:{device}"),
-            &local_instructions_policy(""),
-        )
+        .save(&format!("device:{device}"), &local_instructions_policy(""))
         .unwrap();
     // Simulate an external edit that breaks strict syntax.
     let path = directory.path().join("agent-scope.json");

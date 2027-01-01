@@ -183,7 +183,7 @@ export const settingsSections: SettingsSection[] = [
     group: "App preferences",
     icon: "shield",
     hint: "Restrict the agent per device or folder, and give each MCP client its own identity and permissions.",
-    terms: ["ai access", "share", "sharing", "mcp client", "client", "token", "permission", "scope", "device policy", "folder policy", "agent.md", "revoke", "inheritance", "restrict"],
+    terms: ["ai access", "share", "sharing", "mcp client", "client", "token", "permission", "scope", "device policy", "folder policy", "agent.md", "revoke", "inheritance", "restrict", "audit", "history", "decision history"],
     items: [
       { anchor: "scope-global-status", label: "Global policy status", terms: ["agent.md", "global", "policy"] },
       { anchor: "scope-target-kind", label: "Scope target type", terms: ["device", "folder", "scope"] },
@@ -197,6 +197,9 @@ export const settingsSections: SettingsSection[] = [
       { anchor: "mcp-client-create", label: "Create MCP client", terms: ["mcp", "client", "token", "new"] },
       { anchor: "mcp-clients-list", label: "MCP clients", terms: ["mcp", "client", "revoke", "regenerate", "token"] },
       { anchor: "mcp-client-secret", label: "MCP client token", terms: ["token", "secret", "bearer", "copy"] },
+      { anchor: "agent-audit-refresh", label: "Audit history refresh", terms: ["audit", "history", "decisions", "log", "refresh"] },
+      { anchor: "agent-audit-clear", label: "Audit history clear", terms: ["audit", "history", "decisions", "clear", "delete"] },
+      { anchor: "agent-audit-list", label: "Decision history", terms: ["audit", "history", "approved", "denied", "auto", "pseudonymous"] },
     ],
   },
   {

@@ -1448,6 +1448,19 @@ export interface SessionShareView {
   mcp: boolean;
 }
 
+/** One local, metadata-only audit record from the AI access history list. */
+export interface AgentAuditEntryView {
+  timeMs: number;
+  target: "agent" | "mcp";
+  tool: string;
+  outcome: "auto" | "approved" | "denied";
+  source: string;
+  category: string;
+  ruleCodes: string[];
+  session: string | null;
+  client: string | null;
+}
+
 export function mcpClientsStatus(): Promise<McpClientsStatus> {
   return isTauri()
     ? invoke<McpClientsStatus>("mcp_clients_status")
@@ -1490,6 +1503,15 @@ export function saveAgentScopeAssignment(key: string, policy: string): Promise<S
 export function deleteAgentScopeAssignment(key: string): Promise<ScopeStatusView> {
   if (!isTauri()) return Promise.reject(new Error("Open the desktop app to edit device and folder policies."));
   return invoke<ScopeStatusView>("scope_delete_assignment", { key });
+}
+
+export function agentAuditHistory(): Promise<AgentAuditEntryView[]> {
+  return isTauri() ? invoke<AgentAuditEntryView[]>("agent_audit_history") : Promise.resolve([]);
+}
+
+export function clearAgentAuditHistory(): Promise<AgentAuditEntryView[]> {
+  if (!isTauri()) return Promise.resolve([]);
+  return invoke<AgentAuditEntryView[]>("agent_audit_clear");
 }
 
 export function agentSessionShares(): Promise<SessionShareView[]> {

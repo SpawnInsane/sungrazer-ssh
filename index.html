@@ -1568,6 +1568,15 @@
                 </form>
                 <p id="mcp-client-secret" class="settings-note" role="status" hidden></p>
                 <p id="mcp-client-status" class="settings-note" role="status"></p>
+
+                <h4 class="agent-section-title">Decision history</h4>
+                <p class="settings-note">Recent automatic, approved and denied decisions for the built-in agent and MCP clients, stored only in a local file on this computer. Entries keep fixed rule and category codes, the decision source and time, and pseudonymous session or client IDs only — never commands, arguments, output, device or client names, or secrets. The newest 200 decisions are kept, and nothing is recorded while <code>audit.enabled</code> is false in <code>agent.md</code>.</p>
+                <div class="inline-controls">
+                  <button type="button" class="button small secondary" id="agent-audit-refresh">Refresh history</button>
+                  <button type="button" class="button small secondary" id="agent-audit-clear">Clear history</button>
+                </div>
+                <p id="agent-audit-status" class="settings-note" role="status"></p>
+                <div id="agent-audit-list" class="agent-audit-list"></div>
               </div>
             </section>
             <section class="settings-pane" id="settings-pane-transfer" data-settings-pane="transfer" aria-labelledby="settings-pane-transfer-title">

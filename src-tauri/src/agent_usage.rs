@@ -399,10 +399,11 @@ impl UsageTracker {
             if let (Ok(id), Some(tag)) = (Uuid::parse_str(key), stored.account_tag.clone()) {
                 account_tags.insert(id, tag);
             }
-            if let (Ok(id), Some(cost)) = (Uuid::parse_str(key), stored.max_request_cost_usd) {
-                if cost.is_finite() && cost >= 0.0 {
-                    max_request_cost.insert(id, cost);
-                }
+            if let (Ok(id), Some(cost)) = (Uuid::parse_str(key), stored.max_request_cost_usd)
+                && cost.is_finite()
+                && cost >= 0.0
+            {
+                max_request_cost.insert(id, cost);
             }
         }
         Self {
@@ -543,6 +544,7 @@ impl UsageTracker {
 
     /// Complete a reserved provider request: record its usage and release the
     /// reservation in one critical section.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn complete_reserved(
         &self,
         reservation: Uuid,
@@ -1372,17 +1374,17 @@ fn ensure_account_locked(state: &mut UsageState, profile: Uuid, tag: &str) -> Ac
             .retain(|increase| increase.profile_id != profile);
     }
     state.account_tags.insert(profile, tag.to_owned());
-    if let Some(stored) = state.document.profiles.get_mut(&key) {
-        if stored.account_tag.as_deref() != Some(tag) {
-            if stored.account_tag.is_some() && changed {
-                stored.day_totals = UsageTotals::default();
-                stored.month_totals = UsageTotals::default();
-                stored.max_request_cost_usd = None;
-                stored.updated_at_ms = None;
-            }
-            stored.account_tag = Some(tag.to_owned());
-            change.usage_changed = true;
+    if let Some(stored) = state.document.profiles.get_mut(&key)
+        && stored.account_tag.as_deref() != Some(tag)
+    {
+        if stored.account_tag.is_some() && changed {
+            stored.day_totals = UsageTotals::default();
+            stored.month_totals = UsageTotals::default();
+            stored.max_request_cost_usd = None;
+            stored.updated_at_ms = None;
         }
+        stored.account_tag = Some(tag.to_owned());
+        change.usage_changed = true;
     }
     change
 }
@@ -1488,7 +1490,7 @@ fn load_spend_document(path: &Path) -> SpendDocument {
         Err(error) => {
             crate::diagnostics::warn(
                 LOG_TARGET,
-                &format!("Could not read the AI agent budget settings: {error}"),
+                format!("Could not read the AI agent budget settings: {error}"),
             );
             return SpendDocument::default();
         }
@@ -1505,7 +1507,7 @@ fn load_spend_document(path: &Path) -> SpendDocument {
         Err(error) => {
             crate::diagnostics::warn(
                 LOG_TARGET,
-                &format!("Could not read the AI agent budget settings: {error}"),
+                format!("Could not read the AI agent budget settings: {error}"),
             );
             return SpendDocument::default();
         }
@@ -1515,7 +1517,7 @@ fn load_spend_document(path: &Path) -> SpendDocument {
         Err(error) => {
             crate::diagnostics::warn(
                 LOG_TARGET,
-                &format!("Could not read the AI agent budget settings: {error}"),
+                format!("Could not read the AI agent budget settings: {error}"),
             );
             return SpendDocument::default();
         }
@@ -2218,7 +2220,7 @@ fn load_document(path: &Path) -> UsageDocument {
         Err(error) => {
             crate::diagnostics::warn(
                 LOG_TARGET,
-                &format!("Could not read the AI agent usage totals: {error}"),
+                format!("Could not read the AI agent usage totals: {error}"),
             );
             return UsageDocument::default();
         }
@@ -2235,7 +2237,7 @@ fn load_document(path: &Path) -> UsageDocument {
         Err(error) => {
             crate::diagnostics::warn(
                 LOG_TARGET,
-                &format!("Could not read the AI agent usage totals: {error}"),
+                format!("Could not read the AI agent usage totals: {error}"),
             );
             return UsageDocument::default();
         }
@@ -2245,7 +2247,7 @@ fn load_document(path: &Path) -> UsageDocument {
         Err(error) => {
             crate::diagnostics::warn(
                 LOG_TARGET,
-                &format!("Could not read the AI agent usage totals: {error}"),
+                format!("Could not read the AI agent usage totals: {error}"),
             );
             return UsageDocument::default();
         }
@@ -2287,42 +2289,32 @@ pub(crate) async fn agent_usage(
     let tracker = state.usage();
     let now_ms = now_epoch_ms();
     let key_result = state.store().api_key(profile.id);
-    let tag = account_tag(
-        &profile,
-        key_result
-            .as_ref()
-            .ok()
-            .and_then(|key| key.as_deref())
-            .map(String::as_str),
-    );
-    if let Err(message) = tracker.observe_account(profile.id, &tag, now_ms) {
-        crate::diagnostics::warn(LOG_TARGET, &message);
+    match &key_result {
+        Ok(key) => {
+            let tag = account_tag(&profile, key.as_ref().map(|value| value.as_str()));
+            if let Err(message) = tracker.observe_account(profile.id, &tag, now_ms) {
+                crate::diagnostics::warn(LOG_TARGET, &message);
+            }
+        }
+        Err(message) => crate::diagnostics::warn(LOG_TARGET, message),
     }
     if tracker.needs_budget_refresh(&profile, refresh, now_ms)
         && agent_provider::key_budget_url(&profile).is_some()
     {
-        match key_result {
-            Ok(Some(key)) => {
-                match agent_provider::fetch_key_budget(&profile, Some(key.as_str())).await {
-                    Ok(budget) => {
-                        if let Err(message) =
-                            tracker.record_budget(profile.id, budget, now_epoch_ms())
-                        {
-                            crate::diagnostics::warn(LOG_TARGET, &message);
-                        }
-                    }
-                    Err(message) => {
-                        let _ = tracker.note_budget_attempt(profile.id, now_epoch_ms());
+        // Claim the attempt before awaiting the provider so concurrent
+        // automatic usage reads reuse the cache instead of fetching twice.
+        if let Err(message) = tracker.note_budget_attempt(profile.id, now_ms) {
+            crate::diagnostics::warn(LOG_TARGET, &message);
+        }
+        if let Ok(Some(key)) = key_result {
+            match agent_provider::fetch_key_budget(&profile, Some(key.as_str())).await {
+                Ok(budget) => {
+                    if let Err(message) = tracker.record_budget(profile.id, budget, now_epoch_ms())
+                    {
                         crate::diagnostics::warn(LOG_TARGET, &message);
                     }
                 }
-            }
-            Ok(None) => {
-                let _ = tracker.note_budget_attempt(profile.id, now_epoch_ms());
-            }
-            Err(message) => {
-                let _ = tracker.note_budget_attempt(profile.id, now_epoch_ms());
-                crate::diagnostics::warn(LOG_TARGET, &message);
+                Err(message) => crate::diagnostics::warn(LOG_TARGET, &message),
             }
         }
     }
@@ -3004,8 +2996,10 @@ mod tests {
         let p = profile(id);
         tracker.begin_turn(id, thread).unwrap();
 
-        let mut limits = crate::agent_policy::UsageLimits::default();
-        limits.max_requests_per_turn = Some(1);
+        let mut limits = crate::agent_policy::UsageLimits {
+            max_requests_per_turn: Some(1),
+            ..Default::default()
+        };
         let requests_policy = spend_policy(limits.clone());
         let first = allowance(authorize(
             &tracker,
@@ -3105,11 +3099,13 @@ mod tests {
         let thread = Uuid::new_v4();
         let other_thread = Uuid::new_v4();
         let p = profile(id);
-        let mut limits = crate::agent_policy::UsageLimits::default();
-        limits.max_cost_per_turn = Some(1.0);
-        limits.max_cost_per_conversation = Some(1.0);
-        limits.max_cost_per_day = Some(1.0);
-        limits.max_cost_per_month = Some(1.0);
+        let limits = crate::agent_policy::UsageLimits {
+            max_cost_per_turn: Some(1.0),
+            max_cost_per_conversation: Some(1.0),
+            max_cost_per_day: Some(1.0),
+            max_cost_per_month: Some(1.0),
+            ..Default::default()
+        };
         let policy = spend_policy(limits);
 
         tracker.begin_turn(id, thread).unwrap();
@@ -3182,12 +3178,13 @@ mod tests {
         let tracker = tracker_at(dir.path(), day1());
         let id = Uuid::new_v4();
         let thread = Uuid::new_v4();
-        let other = Uuid::new_v4();
         let p = profile(id);
 
         // Token reservation: a pending request reserves its reply allowance.
-        let mut limits = crate::agent_policy::UsageLimits::default();
-        limits.max_tokens_per_turn = Some(100);
+        let limits = crate::agent_policy::UsageLimits {
+            max_tokens_per_turn: Some(100),
+            ..Default::default()
+        };
         let tokens_policy = spend_policy(limits.clone());
         tracker.begin_turn(id, thread).unwrap();
         let held = allowance(authorize(
@@ -3231,8 +3228,10 @@ mod tests {
         let other = Uuid::new_v4();
         tracker.begin_turn(p2.id, thread2).unwrap();
         tracker.begin_turn(p2.id, other).unwrap();
-        let mut cost_limits = crate::agent_policy::UsageLimits::default();
-        cost_limits.max_cost_per_day = Some(0.10);
+        let cost_limits = crate::agent_policy::UsageLimits {
+            max_cost_per_day: Some(0.10),
+            ..Default::default()
+        };
         let cost_policy = spend_policy(cost_limits);
         let seed = allowance(authorize(
             &tracker,
@@ -3296,9 +3295,11 @@ mod tests {
         let id = Uuid::new_v4();
         let thread = Uuid::new_v4();
         let p = profile(id);
-        let mut limits = crate::agent_policy::UsageLimits::default();
-        limits.max_cost_per_day = Some(1.0);
-        limits.max_tokens_per_turn = Some(1000);
+        let limits = crate::agent_policy::UsageLimits {
+            max_cost_per_day: Some(1.0),
+            max_tokens_per_turn: Some(1000),
+            ..Default::default()
+        };
 
         // Stop policy: the first request is admitted before any usage is
         // known; once the response omits cost/tokens the next one stops.
@@ -3364,9 +3365,11 @@ mod tests {
         let p2 = profile(Uuid::new_v4());
         let thread2 = Uuid::new_v4();
         tracker.begin_turn(p2.id, thread2).unwrap();
-        let mut estimated = crate::agent_policy::UsageLimits::default();
-        estimated.max_cost_per_day = Some(1.0);
-        estimated.max_cost_per_turn = Some(0.5);
+        let estimated = crate::agent_policy::UsageLimits {
+            max_cost_per_day: Some(1.0),
+            max_cost_per_turn: Some(0.5),
+            ..Default::default()
+        };
         let estimated_policy = spend_policy(estimated);
         let first = allowance(authorize(
             &tracker,
@@ -3404,8 +3407,10 @@ mod tests {
         let id = Uuid::new_v4();
         let thread = Uuid::new_v4();
         let p = profile(id);
-        let mut limits = crate::agent_policy::UsageLimits::default();
-        limits.max_cost_per_day = Some(1.0);
+        let limits = crate::agent_policy::UsageLimits {
+            max_cost_per_day: Some(1.0),
+            ..Default::default()
+        };
         let mut policy = spend_policy(limits);
         policy.warnings = crate::agent_policy::UsageWarnings {
             remaining_percent: Some(25),
@@ -3602,9 +3607,11 @@ mod tests {
         let id = Uuid::new_v4();
         let thread = Uuid::new_v4();
         let p = profile(id);
-        let mut limits = crate::agent_policy::UsageLimits::default();
-        limits.max_cost_per_day = Some(1.0);
-        limits.max_cost_per_conversation = Some(1.0);
+        let limits = crate::agent_policy::UsageLimits {
+            max_cost_per_day: Some(1.0),
+            max_cost_per_conversation: Some(1.0),
+            ..Default::default()
+        };
         let policy = spend_policy(limits);
 
         {
@@ -3619,11 +3626,8 @@ mod tests {
                 }
                 other => panic!("expected paused stop, got {other:?}"),
             }
-            assert!(tracker.set_paused(false).unwrap().paused == false);
-            assert_eq!(
-                tracker.set_critical_confirm(true).unwrap().critical_confirm,
-                true
-            );
+            assert!(!tracker.set_paused(false).unwrap().paused);
+            assert!(tracker.set_critical_confirm(true).unwrap().critical_confirm);
 
             // Invalid and unconfirmed increases are rejected.
             assert!(
@@ -3719,7 +3723,7 @@ mod tests {
         // while the conversation increase remains.
         let next_day = day1() + 86_400_000;
         let tracker = tracker_at(dir.path(), next_day);
-        assert!(tracker.lock().unwrap().spend.paused == false);
+        assert!(!tracker.lock().unwrap().spend.paused);
         assert!(tracker.lock().unwrap().spend.critical_confirm);
         let view = tracker
             .spend_view(&p, Some(thread), &policy, "account-a", next_day, 2048)

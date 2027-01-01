@@ -132,6 +132,7 @@ export function bindMcpClients(deps: McpClientsDeps) {
         }
         const regenerate = document.createElement("button") as unknown as ElementLike;
         regenerate.type = "button";
+        regenerate.className = "button small secondary";
         regenerate.textContent = "Regenerate token";
         regenerate.addEventListener("click", async () => {
           regenerate.disabled = true;
@@ -148,6 +149,7 @@ export function bindMcpClients(deps: McpClientsDeps) {
         });
         const revoke = document.createElement("button") as unknown as ElementLike;
         revoke.type = "button";
+        revoke.className = "button small danger";
         revoke.textContent = "Revoke";
         revoke.addEventListener("click", async () => {
           revoke.disabled = true;

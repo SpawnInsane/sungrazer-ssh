@@ -130,8 +130,9 @@ impl ScopedPolicyStore {
             ));
         }
         for (key, policy) in &file.assignments {
-            let canonical = normalize_scope_key(key)
-                .map_err(|reason| format!("The local scoped policy file has an invalid key: {reason}"))?;
+            let canonical = normalize_scope_key(key).map_err(|reason| {
+                format!("The local scoped policy file has an invalid key: {reason}")
+            })?;
             if &canonical != key {
                 return Err(format!(
                     "The local scoped policy file has a non-canonical key '{key}'."
@@ -193,10 +194,6 @@ impl ScopedPolicyStore {
         self.write_unlocked(&file)
     }
 
-    pub(crate) fn assignment_text(&self, key: &str) -> Result<Option<String>, String> {
-        Ok(self.load()?.assignments.get(key).cloned())
-    }
-
     /// Applicable policies from outermost folder folder to the device. Every
     /// layer is returned so evaluation can take the strictest verdict; an
     /// invalid policy is an error that callers must turn into a denial.
@@ -207,12 +204,12 @@ impl ScopedPolicyStore {
     ) -> Result<Vec<(String, AgentPolicy)>, String> {
         let file = self.load()?;
         let mut keys = Vec::new();
-        if let Some(folder) = folder {
-            if let Ok(path) = normalize_folder_path(folder) {
-                let parts: Vec<&str> = path.split('/').collect();
-                for depth in 1..=parts.len() {
-                    keys.push(format!("folder:{}", parts[..depth].join("/")));
-                }
+        if let Some(folder) = folder
+            && let Ok(path) = normalize_folder_path(folder)
+        {
+            let parts: Vec<&str> = path.split('/').collect();
+            for depth in 1..=parts.len() {
+                keys.push(format!("folder:{}", parts[..depth].join("/")));
             }
         }
         if let Some(profile_id) = profile_id {
@@ -283,11 +280,7 @@ fn allow_decision() -> Decision {
 /// Combines a base decision with an additional restrictive decision. Only the
 /// verdict can become stricter; every restriction reason is retained with the
 /// policy key that produced it.
-pub(crate) fn restrict_decision(
-    mut base: Decision,
-    label: &str,
-    extra: &Decision,
-) -> Decision {
+pub(crate) fn restrict_decision(mut base: Decision, label: &str, extra: &Decision) -> Decision {
     if severity(extra.verdict) > severity(base.verdict) {
         base.verdict = extra.verdict;
     }
@@ -815,16 +808,18 @@ Folder instructions.
         let directory = tempfile::tempdir().unwrap();
         let store = ScopedPolicyStore::new(directory.path().to_owned());
         let device = Uuid::new_v4();
-        store
-            .save("folder:Lab", &folder_policy(""))
-            .unwrap();
+        store.save("folder:Lab", &folder_policy("")).unwrap();
         store
             .save(&format!("device:{device}"), &folder_policy(""))
             .unwrap();
         let chain = store.chain_for(Some(device), Some("Lab")).unwrap();
         let global = policy(GLOBAL);
-        let decision =
-            evaluate_command_chain(Some(&global), &chain, "rm -rf /", &EvaluationContext::default());
+        let decision = evaluate_command_chain(
+            Some(&global),
+            &chain,
+            "rm -rf /",
+            &EvaluationContext::default(),
+        );
         assert_eq!(decision.verdict, Verdict::Deny);
     }
 
@@ -833,9 +828,7 @@ Folder instructions.
         let directory = tempfile::tempdir().unwrap();
         let store = ScopedPolicyStore::new(directory.path().to_owned());
         let device = Uuid::new_v4();
-        store
-            .save("folder:Lab", &folder_policy(""))
-            .unwrap();
+        store.save("folder:Lab", &folder_policy("")).unwrap();
         store
             .save(
                 &format!("device:{device}"),
@@ -862,7 +855,8 @@ Restricted device.
         let mcp = evaluate_mcp_chain(Some(&global), &chain, true);
         assert_eq!(mcp.verdict, Verdict::Deny);
         // A local allow cannot re-enable an MCP policy the global denies.
-        let disabled_global = policy("---\nversion: 2\nautonomy: confirm\nmcp:\n  enabled: false\n---\n");
+        let disabled_global =
+            policy("---\nversion: 2\nautonomy: confirm\nmcp:\n  enabled: false\n---\n");
         let permissive_chain = vec![("folder:Lab".to_string(), policy(&folder_policy("")))];
         assert_eq!(
             evaluate_mcp_chain(Some(&disabled_global), &permissive_chain, true).verdict,
@@ -901,10 +895,11 @@ Restricted device.
     fn sessions_start_unshared_and_sharing_is_independent_and_revocable() {
         let sessions = Sessions::default();
         let id = Uuid::new_v4();
-        sessions.insert_for_test(id, crate::ssh::SessionKind::Ssh, {
-            let transcript = std::sync::Arc::new(Mutex::new(crate::ssh::Transcript::new()));
-            transcript
-        });
+        sessions.insert_for_test(
+            id,
+            crate::ssh::SessionKind::Ssh,
+            std::sync::Arc::new(Mutex::new(crate::ssh::Transcript::new())),
+        );
         let default_share = sessions.agent_share(id).unwrap();
         assert!(!default_share.builtin);
         assert!(!default_share.mcp);
@@ -963,7 +958,17 @@ Restricted device.
             crate::ssh::SessionKind::Local,
             std::sync::Arc::new(Mutex::new(crate::ssh::Transcript::new())),
         );
-        assert!(sessions.set_agent_share(id, AgentShare { builtin: true, mcp: true }).is_err());
+        assert!(
+            sessions
+                .set_agent_share(
+                    id,
+                    AgentShare {
+                        builtin: true,
+                        mcp: true
+                    }
+                )
+                .is_err()
+        );
         assert!(sessions.share_with_builtin(id).is_err());
     }
 }

@@ -180,7 +180,7 @@ Body
     assert_eq!(report.commands.default, Permission::Ask);
     assert_eq!(report.commands.allow, vec!["show *"]);
     assert_eq!(report.capabilities.configuration_write, Permission::Ask);
-    assert_eq!(report.usage.tracking, true);
+    assert!(report.usage.tracking);
     assert_eq!(report.usage.limits.max_cost_per_turn, None);
 }
 

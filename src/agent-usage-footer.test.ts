@@ -434,6 +434,32 @@ describe("agent usage footer binding", () => {
     expect(calls).toBe(2);
   });
 
+  it("starts hidden without requesting usage when the bar is disabled", async () => {
+    const elements = installUsageDom();
+    let visible = false;
+    let calls = 0;
+    const handle = bindAgentUsageFooter({
+      usage: async () => {
+        calls += 1;
+        return usage();
+      },
+      visible: () => visible,
+      activeSessionId: () => "s1",
+      now: () => NOW,
+    });
+    const footer = elements.get("agent-usage-footer")!;
+    expect(footer.hidden).toBe(true);
+    handle.dockOpened();
+    await flush();
+    expect(calls).toBe(0);
+    expect(footer.hidden).toBe(true);
+    visible = true;
+    handle.setVisible(true);
+    await flush();
+    expect(calls).toBe(1);
+    expect(footer.hidden).toBe(false);
+  });
+
   it("expands all periods with tool counts, quota, rate windows, and estimate labels", async () => {
     const elements = installUsageDom();
     const handle = bindAgentUsageFooter({
@@ -602,6 +628,37 @@ describe("agent usage footer binding", () => {
     requests[4].result.resolve(usage({ provider: "After turn", model: "m2", profileId: "p2" }));
     await flush();
     expect(elements.get("agent-usage-summary")!.textContent).toContain("After turn");
+  });
+
+  it("discards a reply for a provider that is no longer selected", async () => {
+    const elements = installUsageDom();
+    const pending: Array<ReturnType<typeof deferred<AgentUsage | null>>> = [];
+    let selected: string | null = "p2";
+    const handle = bindAgentUsageFooter({
+      usage: () => {
+        const result = deferred<AgentUsage | null>();
+        pending.push(result);
+        return result.promise;
+      },
+      visible: () => true,
+      activeProviderId: () => selected,
+      activeSessionId: () => "s1",
+      now: () => NOW,
+    });
+    handle.dockOpened();
+    await flush();
+    pending[0].resolve(usage({ profileId: "p1", provider: "Old provider", model: "old" }));
+    await flush();
+    expect(elements.get("agent-usage-summary")!.textContent).not.toContain("Old provider");
+    expect(handle.currentUsage()).toBeNull();
+
+    const refreshed = handle.refresh();
+    await flush();
+    expect(pending).toHaveLength(2);
+    pending[1].resolve(usage({ profileId: "p2", provider: "Selected provider", model: "new" }));
+    await refreshed;
+    expect(elements.get("agent-usage-summary")!.textContent).toContain("Selected provider");
+    expect(handle.currentUsage()?.profileId).toBe("p2");
   });
 
   it("does not poll while the dock is closed and stops the countdown timer", async () => {

@@ -609,6 +609,11 @@ export function bindAgentUsageFooter(deps: AgentUsageFooterDeps): AgentUsageFoot
       if (token !== seq) return;
       if (requestSession !== sessionId || requestEpoch !== turnEpoch) return;
       if (requestProvider !== null && result !== null && result.profileId !== requestProvider) return;
+      if (result !== null) {
+        const activeProvider = deps.activeProviderId ? deps.activeProviderId() : null;
+        if (activeProvider !== null && result.profileId !== activeProvider) return;
+        if (providerKnown && providerId === null) return;
+      }
       if (!shouldFetch()) return;
       usage = result;
       loaded = true;

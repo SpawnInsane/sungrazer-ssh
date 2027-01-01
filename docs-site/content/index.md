@@ -26,11 +26,11 @@ It is built with [Tauri 2](https://v2.tauri.app/), a Rust backend, and an [xterm
   </a>
   <a class="doc-card" href="security">
     <strong>Security model</strong>
-    <span>Credential vault, export encryption, host keys, ML-DSA host signatures, post-quantum key exchange, Cryptographic readiness dashboard, signed updates.</span>
+    <span>Credential vault, export encryption, host keys, ML-DSA host signatures, post-quantum key exchange, Cryptographic readiness dashboard, signed updates, and AI agent policy, privacy, spending and audit boundaries.</span>
   </a>
   <a class="doc-card" href="agent">
     <strong>AI agent</strong>
-    <span>Provider profiles (OpenAI, Anthropic, OpenRouter, OpenCode Go, or custom), the agent.md policy and instructions file, device identification, autonomy modes, approval cards, the agent dock, and the optional loopback MCP server with client setup prompts.</span>
+    <span>Provider profiles, the layered agent.md policy (version 1 and 2), visual editor and simulator, device and folder restrictions, explicit session sharing, approval cards, output privacy, spending budgets and usage bar, policy decision audit, and the optional loopback MCP server with per-client tokens.</span>
   </a>
   <a class="doc-card" href="architecture">
     <strong>Architecture</strong>

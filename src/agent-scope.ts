@@ -149,10 +149,12 @@ export function bindAgentScope(deps: AgentScopeDeps) {
       if (assignment.error) summary.classList.add("form-error");
       const edit = document.createElement("button") as unknown as ElementLike;
       edit.type = "button";
+      edit.className = "button small secondary";
       edit.textContent = "Edit";
       edit.addEventListener("click", () => selectAssignment(assignment));
       const remove = document.createElement("button") as unknown as ElementLike;
       remove.type = "button";
+      remove.className = "button small danger";
       remove.textContent = "Delete";
       remove.addEventListener("click", async () => {
         remove.disabled = true;

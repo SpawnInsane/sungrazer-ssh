@@ -1111,10 +1111,10 @@ fn parse_money(raw: &str, line: usize, field: &str) -> Result<f64, PolicyError> 
     if whole.is_empty() || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(invalid());
     }
-    if let Some(frac) = parts.next() {
-        if frac.is_empty() || !frac.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Err(invalid());
-        }
+    if let Some(frac) = parts.next()
+        && (frac.is_empty() || !frac.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return Err(invalid());
     }
     if parts.next().is_some() {
         return Err(invalid());
