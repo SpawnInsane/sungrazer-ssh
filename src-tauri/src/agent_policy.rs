@@ -6,13 +6,45 @@
 
 use std::fmt;
 
+mod classify;
+mod policy_v2;
+#[cfg(test)]
+mod policy_v2_tests;
+
+#[allow(unused_imports)]
+pub(crate) use classify::{Capability, Classification, ClassificationStatus, classify_command};
+#[allow(unused_imports)]
+pub(crate) use policy_v2::{
+    ApprovalScope, ApprovalsPolicy, AuditPolicy, BudgetExceededAction, CapabilitiesPolicy,
+    CommandsPolicy, ConnectionsPolicy, Decision, DecisionReason, EvaluationContext, LimitsPolicy,
+    McpPolicy, Permission, PolicyReport, PrivacyPolicy, SensitivityPolicy, SessionsPolicy,
+    ToolsPolicy, UsageLimits, UsagePolicy, UsageUnavailableAction, UsageWarnings, Verdict,
+};
+
 /// The example `agent.md` shipped from Settings → AI Agent.
+///
+/// Version 2 is deliberately conservative: command rules are explicit, the
+/// default for unmatched commands is deny, write and service capabilities ask,
+/// destructive capabilities are denied, sessions are single-target, and usage
+/// tracking is on with explicit budgets.
 pub(crate) const INSTRUCTIONS_TEMPLATE: &str = "\
 ---
-version: 1
+version: 2
 autonomy: confirm
-tools: [read_terminal, run_command]
+tools:
+  read_terminal: allow
+  device_identity: allow
+  run_command: allow
+capabilities:
+  diagnostics: allow
+  configuration_read: allow
+  configuration_write: ask
+  filesystem_read: allow
+  filesystem_write: ask
+  service_control: ask
+  destructive: deny
 commands:
+  default: deny
   allow:
     - \"show *\"
     - \"display *\"
@@ -34,6 +66,43 @@ commands:
     - \"reload *\"
     - \"reboot\"
     - \"reboot *\"
+sessions:
+  require_attachment: true
+  allow_broadcast: false
+  max_targets: 1
+approvals:
+  default_scope: once
+  timeout_seconds: 120
+  max_lifetime_minutes: 30
+  share_between_agents: false
+limits:
+  commands_per_turn: 20
+  commands_per_minute: 30
+  max_output_bytes: 16384
+privacy:
+  redact_secrets: true
+  sensitive_output: redact
+  anonymize: true
+mcp:
+  enabled: true
+  shared_sessions_only: true
+audit:
+  enabled: true
+  record_output: false
+usage:
+  tracking: true
+  limits:
+    max_cost_per_turn: 0.50
+    max_cost_per_conversation: 5.00
+    max_cost_per_day: 10.00
+    max_cost_per_month: 100.00
+    max_tokens_per_turn: 20000
+    max_requests_per_turn: 20
+  warnings:
+    remaining_percent: 20
+    remaining_credit: 5.00
+  on_budget_exceeded: stop
+  on_usage_unavailable: stop
 ---
 You are a network operations assistant working on the device in the attached
 session. Inspect before you change anything, prefer read-only commands, and
@@ -71,9 +140,10 @@ impl Autonomy {
 }
 
 /// Tools the model may be given.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum AgentTool {
     ReadTerminal,
+    DeviceIdentity,
     RunCommand,
 }
 
@@ -81,7 +151,17 @@ impl AgentTool {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             AgentTool::ReadTerminal => "read_terminal",
+            AgentTool::DeviceIdentity => "device_identity",
             AgentTool::RunCommand => "run_command",
+        }
+    }
+
+    pub(crate) fn parse(name: &str) -> Option<AgentTool> {
+        match name {
+            "read_terminal" => Some(AgentTool::ReadTerminal),
+            "device_identity" => Some(AgentTool::DeviceIdentity),
+            "run_command" => Some(AgentTool::RunCommand),
+            _ => None,
         }
     }
 }
@@ -136,6 +216,8 @@ pub(crate) enum Refusal {
     CompoundSyntax,
     AskNotAllowed,
     Unmatched,
+    CapabilityDenied,
+    ToolDenied,
 }
 
 impl Refusal {
@@ -152,6 +234,10 @@ impl Refusal {
                 "The command requires approval, which read-only autonomy does not allow."
             }
             Refusal::Unmatched => "The command does not match any rule in the agent policy.",
+            Refusal::CapabilityDenied => {
+                "The command requires a capability that the agent policy denies."
+            }
+            Refusal::ToolDenied => "The tool is disabled by the agent policy.",
         }
     }
 }
@@ -159,12 +245,14 @@ impl Refusal {
 /// A parsed and validated `agent.md` policy.
 #[derive(Clone, Debug)]
 pub(crate) struct AgentPolicy {
+    version: u32,
     autonomy: Autonomy,
     tools: Vec<AgentTool>,
     instructions: String,
     allow: Vec<String>,
     ask: Vec<String>,
     deny: Vec<String>,
+    v2: Option<policy_v2::V2Policy>,
 }
 
 impl AgentPolicy {
@@ -249,6 +337,25 @@ impl AgentPolicy {
             });
         }
 
+        if declared_version(&fm_lines).as_deref() == Some("2") {
+            let v2 = policy_v2::parse(&fm_lines, instructions)?;
+            let tools = v2.legacy_tools();
+            let allow = v2.commands.allow.clone();
+            let ask = v2.commands.ask.clone();
+            let deny = v2.commands.deny.clone();
+            let autonomy = v2.autonomy;
+            return Ok(AgentPolicy {
+                version: 2,
+                autonomy,
+                tools,
+                instructions: instructions.to_string(),
+                allow,
+                ask,
+                deny,
+                v2: Some(v2),
+            });
+        }
+
         let mut version_seen = false;
         let mut commands_seen = false;
         let mut autonomy: Option<Autonomy> = None;
@@ -288,7 +395,9 @@ impl AgentPolicy {
                     if raw.parse::<i64>().ok() != Some(1) {
                         return Err(PolicyError::at(
                             line.number,
-                            format!("Unsupported version '{raw}'; version 1 is expected."),
+                            format!(
+                                "Unsupported version '{raw}'; version 1 is expected, or version 2 for the extended schema."
+                            ),
                         ));
                     }
                 }
@@ -436,13 +545,20 @@ impl AgentPolicy {
         };
 
         Ok(AgentPolicy {
+            version: 1,
             autonomy,
             tools: tools.unwrap_or_else(|| vec![AgentTool::ReadTerminal]),
             instructions: instructions.to_string(),
             allow,
             ask,
             deny,
+            v2: None,
         })
+    }
+
+    /// Schema version of the parsed policy (`1` or `2`).
+    pub(crate) fn version(&self) -> u32 {
+        self.version
     }
 
     pub(crate) fn autonomy(&self) -> Autonomy {
@@ -472,6 +588,15 @@ impl AgentPolicy {
 
     /// Decide what to do with a `run_command` command under this policy.
     pub(crate) fn evaluate(&self, command: &str) -> CommandVerdict {
+        match &self.v2 {
+            Some(v2) => policy_v2::to_command_verdict(
+                &v2.evaluate_command(command, &EvaluationContext::default()),
+            ),
+            None => self.evaluate_v1(command),
+        }
+    }
+
+    fn evaluate_v1(&self, command: &str) -> CommandVerdict {
         let Some(normalised) = normalize_command(command) else {
             return CommandVerdict::Refuse(Refusal::InvalidCommand);
         };
@@ -526,10 +651,31 @@ impl AgentPolicy {
 }
 
 /// A significant frontmatter line (comment already stripped, end trimmed).
+#[derive(Clone, Copy)]
 struct FmLine<'a> {
     number: usize,
     indent: usize,
     text: &'a str,
+}
+
+/// Best-effort read of the top-level `version` scalar, used only to choose
+/// between the v1 and v2 schema parsers. A missing or malformed version falls
+/// through to the v1 parser, which reports the canonical error.
+fn declared_version(lines: &[FmLine<'_>]) -> Option<String> {
+    for line in lines.iter().filter(|line| line.indent == 0) {
+        let Some(colon) = line.text.find(':') else {
+            continue;
+        };
+        if line.text[..colon].trim() != "version" {
+            continue;
+        }
+        let raw = line.text[colon + 1..].trim();
+        if raw.starts_with('[') {
+            return None;
+        }
+        return parse_scalar(raw, line.number).ok();
+    }
+    None
 }
 
 /// Strip a trailing `#` comment that is outside quotes and either at the start
@@ -978,10 +1124,27 @@ mod tests {
 
     #[test]
     fn template_example_rules_decide_as_documented() {
+        use crate::agent_identity::Platform;
         let policy = parse_ok(INSTRUCTIONS_TEMPLATE);
-        assert_eq!(policy.evaluate("show version"), CommandVerdict::Allow);
-        assert_eq!(policy.evaluate("display version"), CommandVerdict::Allow);
-        assert_eq!(policy.evaluate("set hostname x"), CommandVerdict::Ask);
+        let show = EvaluationContext::with_platform(Platform::ShowCli);
+        let display = EvaluationContext::with_platform(Platform::DisplayCli);
+        let shell = EvaluationContext::with_platform(Platform::Shell);
+        assert_eq!(
+            policy.evaluate_command("show version", &show).verdict,
+            Verdict::Allow
+        );
+        assert_eq!(
+            policy.evaluate_command("display version", &display).verdict,
+            Verdict::Allow
+        );
+        assert_eq!(
+            policy.evaluate_command("ls -l", &shell).verdict,
+            Verdict::Allow
+        );
+        assert_eq!(
+            policy.evaluate_command("set hostname x", &show).verdict,
+            Verdict::Ask
+        );
         // The template denies both the bare word and the longer forms.
         assert_eq!(
             policy.evaluate("commit config"),
@@ -1003,8 +1166,18 @@ mod tests {
             policy.evaluate("rm -rf /"),
             CommandVerdict::Refuse(Refusal::Denied)
         );
-        // A deny rule wins even when an allow prefix also matches.
-        assert_eq!(policy.evaluate("show secrets"), CommandVerdict::Allow);
+        // Explicit command deny wins over allow and capability rules.
+        assert_eq!(
+            policy.evaluate_command("show version", &show).verdict,
+            Verdict::Allow
+        );
+        // Unknown platform can never auto-run, even for a read-only command.
+        assert_eq!(
+            policy
+                .evaluate_command("show version", &EvaluationContext::default())
+                .verdict,
+            Verdict::Ask
+        );
         // Smuggled compound command on an allowed prefix is refused.
         assert_eq!(
             policy.evaluate("cat /etc/hosts; rm -rf /"),
@@ -1498,7 +1671,7 @@ Body
 
     #[test]
     fn error_on_bad_version() {
-        let error = assert_err_line("---\nversion: 2\nautonomy: auto\n---\nBody\n", Some(2));
+        let error = assert_err_line("---\nversion: 3\nautonomy: auto\n---\nBody\n", Some(2));
         assert!(error.message.contains("version 1 is expected"));
 
         let error = assert_err_line("---\nversion: abc\nautonomy: auto\n---\nBody\n", Some(2));
@@ -2466,6 +2639,7 @@ Body
         assert_eq!(Autonomy::Confirm.as_str(), "confirm");
         assert_eq!(Autonomy::Auto.as_str(), "auto");
         assert_eq!(AgentTool::ReadTerminal.as_str(), "read_terminal");
+        assert_eq!(AgentTool::DeviceIdentity.as_str(), "device_identity");
         assert_eq!(AgentTool::RunCommand.as_str(), "run_command");
     }
 

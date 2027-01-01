@@ -1,0 +1,162 @@
+name: PR CI
+
+# Regression checks for every pull request into the three protected branches.
+#
+# This workflow runs the pull request's own code, so it uses `pull_request`
+# (never `pull_request_target`), requests only read access, and consumes no
+# repository secrets. Pull requests from forks therefore run the same checks
+# with a read-only token, and nothing here can publish a release or deploy.
+on:
+  pull_request:
+    branches:
+      - develop
+      - pre-release
+      - main
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workflow:
+    name: Workflow checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Validate the PR CI workflow
+        run: node .github/scripts/pr-ci-workflow.test.cjs
+
+  frontend:
+    name: Frontend tests and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run frontend unit tests
+        run: npm test
+
+      # `npm run build` runs the TypeScript type check (`npm run check`) and the
+      # production Vite build, matching the checks CONTRIBUTING asks for.
+      - name: Type-check and build the frontend
+        run: npm run build
+
+  rust-sync:
+    name: Rust sync tests
+    # The desktop crate depends on Windows APIs (`windows-sys`) and the Tauri
+    # native toolchain. Running on the Windows native build matches the primary
+    # installer target and avoids needing WebKitGTK packages on Linux.
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Set up Rust stable
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+
+      # `tauri::generate_context!()` reads the frontendDist directory at compile
+      # time, so the frontend must exist before `cargo test` builds the crate.
+      - name: Build the frontend assets
+        run: npm run build
+
+      # The sync suites touch the Windows credential store. Parallel test
+      # threads race there (see `keyring_test_lock` in main.rs), so run the
+      # filtered tests serially for a deterministic result.
+      - name: Run Rust sync tests
+        working-directory: src-tauri
+        run: cargo test --locked sync -- --test-threads=1
+
+  sync-server:
+    name: Sync server tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+
+      # `npm test` runs `node --test test/`, which includes the MFA migration
+      # parity tests. The Worker is plain ES modules with no dependencies, so
+      # there is no lockfile to install from.
+      - name: Run sync server tests
+        working-directory: sync-server
+        run: npm test
+
+  docs:
+    name: Docs tests and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: docs-site/package-lock.json
+
+      - name: Install docs dependencies
+        run: npm --prefix docs-site ci --no-audit --no-fund
+
+      - name: Run docs tests
+        run: npm --prefix docs-site test
+
+      - name: Build the documentation site
+        run: npm --prefix docs-site run build
+
+      - name: Check the website and docs output
+        run: node .github/scripts/check-website.mjs

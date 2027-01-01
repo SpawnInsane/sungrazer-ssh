@@ -3,6 +3,8 @@ import { InMemoryStorage } from './storage.js';
 import { createStripeClient } from './stripe.js';
 import { createD1Storage } from './d1storage.js';
 import { createEmailClient } from './email.js';
+import { createMfaService, MfaError } from './mfa.js';
+import { createActivityService } from './activity.js';
 
 const MAX_BODY_SIZE = 1024 * 1024; // 1 MiB
 const DEFAULT_RECOVERY_TTL_MINUTES = 30;
@@ -62,11 +64,11 @@ const PAGE_STYLE = `
     background: linear-gradient(180deg, rgba(17, 26, 38, 0.86), rgba(10, 16, 25, 0.92));
   }
   label { display: grid; gap: 8px; flex: 1 1 260px; font-size: 13px; color: #93a8c0; }
-  input {
+  input, select {
     width: 100%; padding: 11px 13px; border-radius: 10px; border: 1px solid #2d3f57;
     background: #0b111a; color: #f2f8ff; font: inherit;
   }
-  input:focus { outline: 2px solid rgba(107, 230, 183, 0.5); outline-offset: 1px; border-color: #6be6b7; }
+  input:focus, select:focus { outline: 2px solid rgba(107, 230, 183, 0.5); outline-offset: 1px; border-color: #6be6b7; }
   button {
     min-height: 44px; padding: 0 20px; border: 0; border-radius: 10px;
     background: linear-gradient(135deg, #8ff0cc, #6be6b7 55%, #4fd3a1); color: #06251a;
@@ -87,6 +89,7 @@ function recoveryEmailText(link, ttlMinutes) {
     'Someone asked to recover the Sungrazer Sync account key for this address.\n\n' +
     'Open this link within ' + ttlMinutes + ' minutes to generate a new key. The link works once, and the old key stops working after the reset:\n' +
     link + '\n\n' +
+    'If multi-factor authentication is enabled, the reset page also asks for a fresh authenticator code or one of your MFA recovery codes; your old account key is not needed.\n\n' +
     'If you did not ask for this, ignore this email and your current key stays the same.\n\n' +
     'Sungrazer Sync is $5/month and only covers the relay\'s operating costs; cloud-folder and WebDAV sync in Sungrazer SSH are free.\n' +
     '— Sungrazer · https://sungrazer.dev\n'
@@ -159,7 +162,7 @@ function recoveryEmailHtml(link, ttlMinutes) {
           <tr>
             <td style="padding:0 30px 6px 30px;font-family:${font};">
               <h1 style="margin:0 0 14px 0;font-size:26px;line-height:1.2;letter-spacing:-0.02em;color:#f2f8ff;font-weight:700;">Reset your account key</h1>
-              <p style="margin:0 0 16px 0;font-size:15px;line-height:1.65;color:#93a8c0;">Someone asked to recover the Sungrazer Sync account key for this email address. If that was you, use the button below to generate a new key. The old key stops working immediately after the reset.</p>
+              <p style="margin:0 0 16px 0;font-size:15px;line-height:1.65;color:#93a8c0;">Someone asked to recover the Sungrazer Sync account key for this email address. If that was you, use the button below to generate a new key. The old key stops working immediately after the reset. If multi-factor authentication is enabled, the reset page also asks for a fresh authenticator code or one of your MFA recovery codes; your old account key is not needed.</p>
             </td>
           </tr>
           <tr>
@@ -245,6 +248,7 @@ const RECOVER_HTML = `<!doctype html>
 <body>
   <h1>Recover your Sungrazer Sync account key</h1>
   <p>Enter the email address you used at checkout. If an account exists for it, we will email a one-time link that issues a new account key. The old key stops working after the reset.</p>
+  <p>If multi-factor authentication (MFA) is on, the reset page also asks for a fresh authenticator code or one of your MFA recovery codes; your old account key is not needed. Email alone cannot reset an MFA-protected account. This recovers the account key only; it does not restore your encrypted sync file, and MFA recovery codes are different from account key recovery.</p>
   <p>The $5/month price only covers the cost of running this relay; cloud-folder and WebDAV sync in the app are free.</p>
   <form id="recover">
     <label>Email <input id="email" type="email" autocomplete="email" required></label>
@@ -286,16 +290,22 @@ const RESET_HTML = `<!doctype html>
 <body>
   <h1>Reset your Sungrazer Sync account key</h1>
   <p>This issues a new account key and stops the old one from working. Your encrypted sync file is not changed.</p>
+  <p>If multi-factor authentication (MFA) is on for this account, enter a fresh authenticator code or one of your MFA recovery codes together with this emailed link. The link alone is not enough, and your old account key is not needed. A wrong or missing code does not use up the link.</p>
   <p id="status">Checking the recovery link...</p>
-  <button type="button" id="reset" disabled>Generate a new account key</button>
+  <form id="reset-form">
+    <label>Authenticator or MFA recovery code (required with MFA) <input id="code" type="password" autocomplete="off" spellcheck="false" maxlength="64"></label>
+    <label>Code type <select id="kind"><option value="totp">Authenticator code</option><option value="recovery">MFA recovery code</option></select></label>
+    <button type="submit" id="reset" disabled>Generate a new account key</button>
+  </form>
   <pre id="key"></pre>
-  <p id="next" hidden>Paste this key into Sungrazer SSH under Settings &rarr; Sync &rarr; Sungrazer Sync &rarr; Account key. Keep it safe; it is shown only once.</p>
+  <p id="next" hidden>Paste this key into Sungrazer SSH under Settings &rarr; Sync &rarr; Sungrazer Sync &rarr; Account key. Keep it safe; it is shown only once. Multi-factor authentication stays on after this reset, so every device must sign in again with the new account key and a fresh code.</p>
   <script>
     (async () => {
       const status = document.getElementById('status');
       const key = document.getElementById('key');
       const next = document.getElementById('next');
       const button = document.getElementById('reset');
+      const form = document.getElementById('reset-form');
       const token = new URLSearchParams(location.search).get('token') || '';
       if (!token) {
         status.textContent = 'This page needs the recovery link from your email.';
@@ -303,26 +313,42 @@ const RESET_HTML = `<!doctype html>
       }
       status.textContent = 'Select the button to replace your account key.';
       button.disabled = false;
-      button.addEventListener('click', async () => {
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
         button.disabled = true;
         status.textContent = 'Generating a new key...';
+        const code = document.getElementById('code').value.trim();
+        const kind = document.getElementById('kind').value;
+        const payload = { token: token };
+        if (code) {
+          payload.code = code;
+          payload.kind = kind;
+        }
         try {
           const res = await fetch('/v1/account/reset', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ token: token })
+            body: JSON.stringify(payload)
           });
           const data = await res.json().catch(() => ({}));
           if (res.ok && data.accountKey) {
             key.textContent = data.accountKey;
             next.hidden = false;
             status.textContent = 'Your new account key (shown only once):';
-          } else {
-            status.textContent = (data && data.error) || ('Could not reset the key (' + res.status + ').');
+            return;
           }
+          const messages = {
+            mfa_code_required: 'Enter a fresh authenticator code or an MFA recovery code.',
+            invalid_code: 'The authenticator or recovery code was not accepted.',
+            code_replayed: 'That code was already used. Wait for a new authenticator code or use an MFA recovery code.',
+            rate_limited: 'Too many attempts. Try again later.',
+            mfa_disabled: 'Multi-factor authentication is disabled on this server.'
+          };
+          status.textContent = messages[data.error] || data.error || ('Could not reset the key (' + res.status + ').');
         } catch (err) {
           status.textContent = 'Could not reach the server.';
         }
+        button.disabled = false;
       });
     })();
   </script>
@@ -341,12 +367,15 @@ const BILLING_HTML = `<!doctype html>
   <h1>Billing for Sungrazer Sync</h1>
   <p>Manage or cancel your subscription, update your payment method, and view invoices in Stripe's secure customer portal.</p>
   <p>Enter the account key from Sungrazer SSH (Settings &rarr; Sync &rarr; Sungrazer Sync &rarr; Account key). Lost it? <a href="/recover.html">Recover it by email</a>.</p>
+  <p>If multi-factor authentication (MFA) is on, also enter a fresh authenticator code or one of your MFA recovery codes. Account-key recovery by email is separate from MFA recovery codes.</p>
   <form id="billing-form">
     <label>Account key <input id="account-key" type="password" autocomplete="off" spellcheck="false" required></label>
+    <label>Authenticator or MFA recovery code (only if MFA is on) <input id="mfa-code" type="password" autocomplete="off" spellcheck="false" maxlength="64"></label>
+    <label>Code type <select id="mfa-kind"><option value="totp">Authenticator code</option><option value="recovery">MFA recovery code</option></select></label>
     <button type="submit" id="open-portal">Open billing portal</button>
   </form>
   <p id="status" role="status"></p>
-  <p>Prefer to sign in with your checkout email instead? <a href="${BILLING_LOGIN_URL}">Use Stripe's billing login link</a> and Stripe will email you a one-time sign-in link.</p>
+  <p>Prefer to sign in with your checkout email instead? <a href="${BILLING_LOGIN_URL}">Use Stripe's billing login link</a> and Stripe will email you a one-time sign-in link. Stripe's own billing pages and that email sign-in are operated by Stripe and are not protected by Sungrazer Sync multi-factor authentication.</p>
   <p>Sungrazer Sync is $5/month and only covers the relay's operating costs; cloud-folder and WebDAV sync in the app are <a href="https://sungrazer.dev/#sync">free</a>.</p>
   <script>
     (async () => {
@@ -356,12 +385,23 @@ const BILLING_HTML = `<!doctype html>
         event.preventDefault();
         const key = document.getElementById('account-key').value.trim();
         if (!key) return;
+        const code = document.getElementById('mfa-code').value.trim();
+        const kind = document.getElementById('mfa-kind').value;
+        const payload = {};
+        if (code) {
+          payload.code = code;
+          payload.kind = kind;
+        }
         button.disabled = true;
         status.textContent = 'Opening Stripe billing portal...';
         try {
           const res = await fetch('/v1/billing/portal', {
             method: 'POST',
-            headers: { Authorization: 'Bearer ' + key }
+            headers: {
+              Authorization: 'Bearer ' + key,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(payload)
           });
           const data = await res.json().catch(() => ({}));
           if (res.ok && typeof data.url === 'string' && data.url.startsWith('https://')) {
@@ -369,7 +409,15 @@ const BILLING_HTML = `<!doctype html>
             window.location.assign(data.url);
             return;
           }
-          status.textContent = (data && data.error) || ('Could not open billing (' + res.status + ').');
+          const messages = {
+            invalid_account_key: 'The account key was not accepted.',
+            mfa_code_required: 'Enter a fresh authenticator code or an MFA recovery code.',
+            invalid_code: 'The authenticator or recovery code was not accepted.',
+            code_replayed: 'That code was already used. Wait for a new authenticator code or use an MFA recovery code.',
+            rate_limited: 'Too many attempts. Try again later.',
+            mfa_disabled: 'Multi-factor authentication is disabled on this server.'
+          };
+          status.textContent = messages[data.error] || (data && data.error) || ('Could not open billing (' + res.status + ').');
         } catch (err) {
           status.textContent = 'Could not reach the server.';
         }
@@ -415,14 +463,37 @@ export function createWorker(config = {}) {
     env = {},
     storage = new InMemoryStorage(),
     stripe = createStripeClient(env),
-    email = createEmailClient(env)
+    email = createEmailClient(env),
+    now: clock = Date.now
   } = config;
+  const activity = createActivityService({ env, storage, email, now: clock });
+  const mfa = createMfaService({ env, storage, email, now: clock, activity });
 
   const jsonResponse = (status, obj, headers = {}) =>
     new Response(JSON.stringify(obj), {
       status,
       headers: { 'Content-Type': 'application/json', ...headers }
     });
+
+  const jsonNoStore = (status, obj, headers = {}) =>
+    jsonResponse(status, obj, { 'Cache-Control': 'no-store', ...headers });
+
+  function clientIp(request) {
+    const raw = request.headers.get('CF-Connecting-IP');
+    return typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, 128) : 'unknown';
+  }
+
+  function accountKeyGeneration(account) {
+    const value = account && account.keyGeneration;
+    return Number.isInteger(value) && value >= 0 ? value : 0;
+  }
+
+  function mfaErrorResponse(error) {
+    if (error instanceof MfaError) {
+      return jsonNoStore(error.status, { error: error.code });
+    }
+    throw error;
+  }
 
   const textResponse = (status, text, headers = {}) =>
     new Response(text, {
@@ -447,14 +518,58 @@ export function createWorker(config = {}) {
     return { account };
   }
 
+  async function authenticateDevice(request) {
+    const auth = request.headers.get('Authorization');
+    if (!auth || !auth.startsWith('Bearer ')) return { error: 'unauthorized', status: 401 };
+    const token = auth.slice(7).trim();
+    if (!token) return { error: 'unauthorized', status: 401 };
+    const device = await storage.findDeviceByTokenHash(sha256hex(token));
+    if (!device) return { error: 'unauthorized', status: 401 };
+    if (device.revokedAt !== null && device.revokedAt !== undefined) {
+      return { error: 'unauthorized', status: 401 };
+    }
+    if (!(device.expiresAt > clock())) return { error: 'unauthorized', status: 401 };
+    const account = await storage.findAccountById(device.accountId);
+    if (!account) return { error: 'unauthorized', status: 401 };
+    if (device.keyGeneration !== accountKeyGeneration(account)) {
+      return { error: 'unauthorized', status: 401 };
+    }
+    // Device credentials only exist for accounts with an active MFA factor.
+    // Disabling MFA removes the factor first, so any racing device row can
+    // never authenticate after the disable commits.
+    if (!(await storage.findActiveMfaFactor(account.id))) {
+      return { error: 'unauthorized', status: 401 };
+    }
+    return { device, account };
+  }
+
+  async function authenticateDoc(request) {
+    // An MFA-enabled account can never fall back to its account key, even when
+    // MFA_ENABLED is off: only an authorized device token is accepted.
+    const keyAuth = await authenticateAccount(request);
+    if (keyAuth.account) {
+      if (await storage.findActiveMfaFactor(keyAuth.account.id)) {
+        return { error: 'mfa device token required', status: 401 };
+      }
+      return { account: keyAuth.account };
+    }
+    const deviceAuth = await authenticateDevice(request);
+    if (deviceAuth.error) return deviceAuth;
+    if (!(await storage.findActiveMfaFactor(deviceAuth.account.id))) {
+      return { error: 'unauthorized', status: 401 };
+    }
+    await storage.touchDevice(deviceAuth.device.id, deviceAuth.account.id, clock());
+    return { account: deviceAuth.account, device: deviceAuth.device };
+  }
+
   async function readBody(request) {
     const data = await request.arrayBuffer();
     return { data, size: data.byteLength };
   }
 
   async function handleDoc(request) {
-    const auth = await authenticateAccount(request);
-    if (auth.error) return jsonResponse(401, { error: 'unauthorized' });
+    const auth = await authenticateDoc(request);
+    if (auth.error) return jsonResponse(auth.status || 401, { error: auth.error });
     const account = auth.account;
     if (account.status !== 'active') {
       return jsonResponse(402, { error: 'subscription not active' });
@@ -955,6 +1070,18 @@ export function createWorker(config = {}) {
     const account = await storage.findAccountByEmail(emailAddress);
     if (!account) return jsonResponse(200, generic);
     if (account.status !== 'active') return jsonResponse(200, generic);
+    // MFA accounts can still request a reset link, but the reset itself also
+    // requires a fresh authenticator code or unused recovery code together
+    // with the emailed one-time link; the old account key is not needed. If
+    // MFA is disabled or misconfigured, do not email a link that cannot be
+    // completed.
+    if (await storage.findActiveMfaFactor(account.id)) {
+      try {
+        mfa.assertEnabled();
+      } catch {
+        return jsonResponse(200, generic);
+      }
+    }
     const configuredCooldown = Number(env.RECOVERY_COOLDOWN_SECONDS);
     const cooldownSeconds = Number.isFinite(configuredCooldown) && configuredCooldown > 0
       ? configuredCooldown
@@ -1001,44 +1128,100 @@ export function createWorker(config = {}) {
   }
 
   async function handleReset(request) {
-    if (request.method !== 'POST') return jsonResponse(405, { error: 'method not allowed' });
+    if (request.method !== 'POST') return jsonNoStore(405, { error: 'method not allowed' });
     if (request.headers.get('Content-Length') && Number(request.headers.get('Content-Length')) > 4096) {
-      return jsonResponse(413, { error: 'payload too large' });
+      return jsonNoStore(413, { error: 'payload too large' });
     }
     let body;
     try {
       body = await request.json();
     } catch {
-      return jsonResponse(400, { error: 'invalid JSON' });
+      return jsonNoStore(400, { error: 'invalid JSON' });
     }
     const token = body && typeof body.token === 'string' ? body.token.trim() : '';
     if (!token || token.length > 256) {
-      return jsonResponse(400, { error: 'This recovery link is invalid or has expired.' });
+      return jsonNoStore(400, { error: 'This recovery link is invalid or has expired.' });
     }
-    const accountId = await storage.consumeRecoveryToken(sha256hex(token), Date.now());
+    const now = clock();
+    const tokenHash = sha256hex(token);
+    const record = await storage.findRecoveryToken(tokenHash);
+    if (!record || record.used || !(record.expiresAt > now)) {
+      return jsonNoStore(400, { error: 'This recovery link is invalid or has expired.' });
+    }
+    const existingAccount = await storage.findAccountById(record.accountId);
+    if (!existingAccount || existingAccount.status !== 'active') {
+      return jsonNoStore(400, { error: 'This recovery link is invalid or has expired.' });
+    }
+    // Legacy email-only reset would bypass MFA. For an account with an active
+    // factor, verify a fresh TOTP or unused recovery code for the account
+    // resolved from the emailed token before consuming the link. The old
+    // account key is not required and a supplied accountKey is ignored; wrong
+    // or replayed factor input must leave the one-time link usable.
+    let verifiedReset = null;
+    if (await storage.findActiveMfaFactor(existingAccount.id)) {
+      try {
+        verifiedReset = await mfa.verifyResetFactor({
+          account: existingAccount,
+          code: body && body.code,
+          kind: body && body.kind,
+          ip: clientIp(request)
+        });
+      } catch (error) {
+        return mfaErrorResponse(error);
+      }
+    }
+    const accountId = await storage.consumeRecoveryToken(tokenHash, now);
     if (!accountId) {
-      return jsonResponse(400, { error: 'This recovery link is invalid or has expired.' });
+      return jsonNoStore(400, { error: 'This recovery link is invalid or has expired.' });
     }
     const account = await storage.findAccountById(accountId);
     if (!account) {
-      return jsonResponse(400, { error: 'This recovery link is invalid or has expired.' });
+      return jsonNoStore(400, { error: 'This recovery link is invalid or has expired.' });
     }
     const accountKey = generateAccountKey();
-    await storage.updateAccount(account.id, { keyHash: sha256hex(accountKey) });
-    await storage.invalidateRecoveryTokens(account.id);
-    return jsonResponse(200, { accountKey });
+    // Rotation bumps the key generation and invalidates authorized devices,
+    // outstanding device-login challenges, pending MFA enrollments and other
+    // recovery links. An active MFA factor and its unused recovery codes are
+    // retained.
+    const rotated = await storage.rotateAccountKey(account.id, sha256hex(accountKey), now, 'reset');
+    if (rotated && verifiedReset) {
+      const resetEvents = ['account_key_reset'];
+      if (verifiedReset.method === 'recovery') resetEvents.push('recovery_code_used');
+      await activity.record(existingAccount, resetEvents, now);
+    }
+    return jsonNoStore(200, { accountKey });
   }
 
   async function handleBillingPortal(request) {
-    if (request.method !== 'POST') return jsonResponse(405, { error: 'method not allowed' });
+    if (request.method !== 'POST') return jsonNoStore(405, { error: 'method not allowed' });
     const auth = request.headers.get('Authorization') || '';
     const accountKey = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-    if (!accountKey) return jsonResponse(401, { error: 'account key required' });
+    if (!accountKey) return jsonNoStore(401, { error: 'account key required' });
     const account = await storage.findAccountByKeyHash(sha256hex(accountKey));
-    if (!account) return jsonResponse(401, { error: 'account key was not accepted' });
+    if (!account) return jsonNoStore(401, { error: 'account key was not accepted' });
+    // Accounts with an active MFA factor must step up with the account key plus
+    // a fresh TOTP or recovery code. Inactive accounts may still open the
+    // portal to fix a lapsed subscription, so step-up allows inactive status.
+    let stepUp = null;
+    if (await storage.findActiveMfaFactor(account.id)) {
+      const parsed = await readSmallJsonBody(request, { allowEmpty: true });
+      if (parsed.error) return parsed.error;
+      try {
+        stepUp = await mfa.verifyStepUp({
+          account,
+          accountKey,
+          code: parsed.body.code,
+          kind: parsed.body.kind,
+          ip: clientIp(request),
+          allowInactive: true
+        });
+      } catch (error) {
+        return mfaErrorResponse(error);
+      }
+    }
     const customerId = await storage.findStripeCustomerId(account.id);
     if (!customerId) {
-      return jsonResponse(404, { error: 'No Stripe billing account is linked to this account key yet.' });
+      return jsonNoStore(404, { error: 'No Stripe billing account is linked to this account key yet.' });
     }
     const params = {
       customer: customerId,
@@ -1051,12 +1234,277 @@ export function createWorker(config = {}) {
     try {
       session = await stripe.billingPortal.sessions.create(params);
     } catch {
-      return jsonResponse(502, { error: 'stripe error' });
+      return jsonNoStore(502, { error: 'stripe error' });
     }
     if (!session || typeof session.url !== 'string' || !session.url.startsWith('https://')) {
-      return jsonResponse(502, { error: 'stripe error' });
+      return jsonNoStore(502, { error: 'stripe error' });
     }
-    return jsonResponse(200, { url: session.url });
+    if (stepUp) {
+      const billingEvents = ['billing_accessed'];
+      if (stepUp.method === 'recovery') billingEvents.push('recovery_code_used');
+      await activity.record(account, billingEvents, clock());
+    }
+    return jsonNoStore(200, { url: session.url });
+  }
+
+  async function readSmallJsonBody(request, { allowEmpty = false } = {}) {
+    const declared = request.headers.get('Content-Length');
+    if (declared && Number(declared) > 4096) {
+      return { error: jsonNoStore(413, { error: 'payload too large' }) };
+    }
+    let text;
+    try {
+      text = await request.text();
+    } catch {
+      return { error: jsonNoStore(400, { error: 'invalid body' }) };
+    }
+    if (text.length > 4096) {
+      return { error: jsonNoStore(413, { error: 'payload too large' }) };
+    }
+    if (allowEmpty && text.trim() === '') return { body: {} };
+    let body;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      return { error: jsonNoStore(400, { error: 'invalid JSON' }) };
+    }
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+      return { error: jsonNoStore(400, { error: 'invalid body' }) };
+    }
+    return { body };
+  }
+
+  async function handleAuthLogin(request) {
+    if (request.method !== 'POST') return jsonNoStore(405, { error: 'method not allowed' });
+    const auth = await authenticateAccount(request);
+    if (auth.error) return jsonNoStore(401, { error: 'unauthorized' });
+    try {
+      const result = await mfa.startLogin({ account: auth.account, ip: clientIp(request) });
+      return jsonNoStore(200, result);
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+  }
+
+  async function handleAuthVerify(request) {
+    if (request.method !== 'POST') return jsonNoStore(405, { error: 'method not allowed' });
+    const parsed = await readSmallJsonBody(request);
+    if (parsed.error) return parsed.error;
+    const { body } = parsed;
+    try {
+      const result = await mfa.completeLogin({
+        challenge: body.challenge,
+        code: body.code,
+        kind: body.kind,
+        name: body.name,
+        ip: clientIp(request)
+      });
+      return jsonNoStore(200, result);
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+  }
+
+  async function handleAuthDevices(request) {
+    if (request.method !== 'GET') return jsonNoStore(405, { error: 'method not allowed' });
+    const auth = await authenticateDevice(request);
+    if (auth.error) return jsonNoStore(auth.status || 401, { error: auth.error });
+    try {
+      const result = await mfa.listDevices({
+        account: auth.account,
+        currentDeviceId: auth.device.id
+      });
+      return jsonNoStore(200, result);
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+  }
+
+  async function handleAuthActivity(request) {
+    try {
+      if (request.method !== 'GET') return jsonNoStore(405, { error: 'method not allowed' });
+      const auth = await authenticateDevice(request);
+      if (auth.error) return jsonNoStore(auth.status || 401, { error: auth.error });
+      const result = await mfa.listActivity({ account: auth.account });
+      return jsonNoStore(200, { events: result.events });
+    } catch {
+      console.error('activity request failed');
+      return jsonNoStore(500, { error: 'internal error' });
+    }
+  }
+
+  async function handleAuthRevoke(request) {
+    if (request.method !== 'POST') return jsonNoStore(405, { error: 'method not allowed' });
+    const auth = await authenticateDevice(request);
+    if (auth.error) return jsonNoStore(auth.status || 401, { error: auth.error });
+    const parsed = await readSmallJsonBody(request);
+    if (parsed.error) return parsed.error;
+    try {
+      const result = await mfa.revokeDevice({
+        account: auth.account,
+        deviceId: parsed.body.deviceId
+      });
+      return jsonNoStore(200, result);
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+  }
+
+  async function handleAuthRevokeOthers(request) {
+    if (request.method !== 'POST') return jsonNoStore(405, { error: 'method not allowed' });
+    const auth = await authenticateDevice(request);
+    if (auth.error) return jsonNoStore(auth.status || 401, { error: auth.error });
+    const parsed = await readSmallJsonBody(request, { allowEmpty: true });
+    if (parsed.error) return parsed.error;
+    try {
+      const result = await mfa.revokeOtherDevices({
+        account: auth.account,
+        deviceId: auth.device.id
+      });
+      return jsonNoStore(200, { revoked: result.revoked });
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+  }
+
+  async function handleAuthMfaRecoveryCodes(request) {
+    if (request.method !== 'POST') return jsonNoStore(405, { error: 'method not allowed' });
+    const auth = await authenticateDevice(request);
+    if (auth.error) return jsonNoStore(auth.status || 401, { error: auth.error });
+    // Check MFA flags before reading the body so a closed deployment answers
+    // 403 deterministically without touching codes or rate-limit state.
+    try {
+      mfa.assertEnabled();
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+    const parsed = await readSmallJsonBody(request);
+    if (parsed.error) return parsed.error;
+    try {
+      const result = await mfa.regenerateRecoveryCodes({
+        account: auth.account,
+        accountKey: parsed.body.accountKey,
+        code: parsed.body.code,
+        kind: parsed.body.kind,
+        ip: clientIp(request)
+      });
+      return jsonNoStore(200, { recoveryCodes: result.recoveryCodes });
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+  }
+
+  async function handleAuthMfaDisable(request) {
+    if (request.method !== 'POST') return jsonNoStore(405, { error: 'method not allowed' });
+    const auth = await authenticateDevice(request);
+    if (auth.error) return jsonNoStore(auth.status || 401, { error: auth.error });
+    try {
+      mfa.assertEnabled();
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+    const parsed = await readSmallJsonBody(request);
+    if (parsed.error) return parsed.error;
+    try {
+      const result = await mfa.disableMfa({
+        account: auth.account,
+        accountKey: parsed.body.accountKey,
+        code: parsed.body.code,
+        kind: parsed.body.kind,
+        ip: clientIp(request)
+      });
+      return jsonNoStore(200, { ok: result.ok });
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+  }
+
+  async function handleAuthLogout(request) {
+    if (request.method !== 'POST') return jsonNoStore(405, { error: 'method not allowed' });
+    const auth = await authenticateDevice(request);
+    if (auth.error) return jsonNoStore(auth.status || 401, { error: auth.error });
+    try {
+      const result = await mfa.logoutDevice({
+        account: auth.account,
+        deviceId: auth.device.id
+      });
+      return jsonNoStore(200, result);
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+  }
+
+  // Enrollment requests are authenticated with the account key only. The
+  // feature flags are checked before any body is parsed, so a closed
+  // deployment answers 403 deterministically and never touches pending state.
+  async function authenticateEnrollment(request) {
+    const auth = await authenticateAccount(request);
+    if (auth.error) return { error: jsonNoStore(401, { error: 'unauthorized' }) };
+    try {
+      mfa.assertEnrollmentEnabled();
+    } catch (error) {
+      return { error: mfaErrorResponse(error) };
+    }
+    return { account: auth.account };
+  }
+
+  async function handleAuthEnrollStart(request) {
+    if (request.method !== 'POST') return jsonNoStore(405, { error: 'method not allowed' });
+    const auth = await authenticateEnrollment(request);
+    if (auth.error) return auth.error;
+    const parsed = await readSmallJsonBody(request, { allowEmpty: true });
+    if (parsed.error) return parsed.error;
+    try {
+      const result = await mfa.beginEnrollment({
+        account: auth.account,
+        ip: clientIp(request)
+      });
+      // The authenticator secret is only released by /v1/auth/enroll/email
+      // after the emailed confirmation code is exchanged.
+      return jsonNoStore(200, { enrollmentId: result.enrollmentId });
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+  }
+
+  async function handleAuthEnrollEmail(request) {
+    if (request.method !== 'POST') return jsonNoStore(405, { error: 'method not allowed' });
+    const auth = await authenticateEnrollment(request);
+    if (auth.error) return auth.error;
+    const parsed = await readSmallJsonBody(request);
+    if (parsed.error) return parsed.error;
+    try {
+      const result = await mfa.verifyEmailChallenge({
+        account: auth.account,
+        enrollmentId: parsed.body.enrollmentId,
+        token: parsed.body.token,
+        ip: clientIp(request)
+      });
+      return jsonNoStore(200, { secret: result.secret });
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
+  }
+
+  async function handleAuthEnrollConfirm(request) {
+    if (request.method !== 'POST') return jsonNoStore(405, { error: 'method not allowed' });
+    const auth = await authenticateEnrollment(request);
+    if (auth.error) return auth.error;
+    const parsed = await readSmallJsonBody(request);
+    if (parsed.error) return parsed.error;
+    try {
+      const result = await mfa.confirmEnrollment({
+        account: auth.account,
+        enrollmentId: parsed.body.enrollmentId,
+        code: parsed.body.code,
+        ip: clientIp(request)
+      });
+      // Confirmation never signs the caller in; the response only carries the
+      // one-time recovery codes.
+      return jsonNoStore(200, { recoveryCodes: result.recoveryCodes });
+    } catch (error) {
+      return mfaErrorResponse(error);
+    }
   }
 
   async function route(request, url) {
@@ -1064,6 +1512,18 @@ export function createWorker(config = {}) {
 
     if (path === '/health') return textResponse(200, 'ok');
     if (path === '/v1/doc') return handleDoc(request);
+    if (path === '/v1/auth/login') return handleAuthLogin(request);
+    if (path === '/v1/auth/login/verify') return handleAuthVerify(request);
+    if (path === '/v1/auth/enroll/start') return handleAuthEnrollStart(request);
+    if (path === '/v1/auth/enroll/email') return handleAuthEnrollEmail(request);
+    if (path === '/v1/auth/enroll/confirm') return handleAuthEnrollConfirm(request);
+    if (path === '/v1/auth/devices') return handleAuthDevices(request);
+    if (path === '/v1/auth/activity') return handleAuthActivity(request);
+    if (path === '/v1/auth/devices/revoke') return handleAuthRevoke(request);
+    if (path === '/v1/auth/devices/revoke-others') return handleAuthRevokeOthers(request);
+    if (path === '/v1/auth/mfa/recovery-codes') return handleAuthMfaRecoveryCodes(request);
+    if (path === '/v1/auth/mfa/disable') return handleAuthMfaDisable(request);
+    if (path === '/v1/auth/logout') return handleAuthLogout(request);
     if (path === '/v1/admin/accounts') return handleAdminAccounts(request);
     if (path === '/v1/checkout' && request.method === 'OPTIONS') return handleCheckoutPreflight(request);
     if (path === '/v1/checkout') return handleCheckout(request);
@@ -1131,5 +1591,16 @@ export default {
       email: createEmailClient(env)
     });
     return worker(request);
+  },
+  async scheduled(event, env, ctx) {
+    if (!env || !env.DB || typeof env.DB.prepare !== 'function') return;
+    const now = event && Number.isFinite(event.scheduledTime) ? event.scheduledTime : Date.now();
+    const storage = createD1Storage(env.DB);
+    const task = (async () => {
+      await storage.pruneActivity(now);
+      await storage.pruneExpired(now);
+    })();
+    if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(task);
+    await task;
   }
 };

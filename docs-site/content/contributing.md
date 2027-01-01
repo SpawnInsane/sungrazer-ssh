@@ -103,6 +103,12 @@ Blocking findings arrive as **changes requested**, and every new commit triggers
 | **Website** (`website.yml`) | Builds `docs-site/` and runs `.github/scripts/check-website.mjs` when `site/`, `docs-site/`, or the checker changes, so broken links or build failures surface on the pull request. |
 | **Deploy website** (`deploy-website.yml`) | On merge to `main` for `site/` or `docs-site/` changes, when the stable release job dispatches it after publishing a release, and on a hand-published stable release, deploys both Cloudflare Pages projects with Wrangler using `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The docs build also regenerates the changelog page from the GitHub Releases feed. |
 
+## Roadmap updates
+
+The public roadmap is generated from [`roadmap.json`](https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/roadmap.json) into `ROADMAP.md` on GitHub and the [Roadmap](roadmap.md) page on this site. Edit only `roadmap.json`, then run `node scripts/roadmap.mjs` to regenerate both files; do not edit the generated Markdown by hand. `node scripts/roadmap.mjs --check` validates the JSON contract and verifies both generated files are current, and `node --test scripts/roadmap.test.mjs` runs the generator tests.
+
+Roadmap items use the exact statuses `Under consideration`, `Researching`, `Planned`, `In development`, `Testing`, `Release candidate`, `Released`, or `Deferred`. Keep entries free of promises or delivery dates, sensitive information, vendor names, and invented issue numbers; an `issue` is allowed only as a positive integer for a real issue.
+
 ## Reporting issues
 
 - Search the open and closed issues before opening a new one, and use the issue templates (`bug-report.yml`, `feature-request.yml`) so a report includes the app version, platform, and connection type.

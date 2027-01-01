@@ -176,7 +176,12 @@ export function formatAgentPolicyStatus(
   policyError: string | null,
 ): AgentFormattedPolicyStatus {
   if (policyError) return { text: policyError, error: true };
-  if (!policy) return { text: "", error: false };
+  if (!policy) {
+    return {
+      text: "No policy file yet. Create the agent instructions file to enable the AI agent.",
+      error: false,
+    };
+  }
   return {
     text: `Policy: ${policy.autonomy} · ${policy.tools.length} tools · ${policy.allow.length} allow, ${policy.ask.length} ask, ${policy.deny.length} deny patterns`,
     error: false,
@@ -198,6 +203,8 @@ export interface AgentSettingsDeps {
   confirmPendingPolicy: () => Promise<AgentStatus>;
   discardPendingPolicy: () => Promise<AgentStatus>;
   confirm?: (message: string) => boolean;
+  /** Called whenever a fresh status arrives, so dependent UI can follow provider changes. */
+  onStatusChanged?: (status: AgentStatus) => void;
 }
 
 export function bindAgentSettings(deps: AgentSettingsDeps) {
@@ -412,6 +419,7 @@ export function bindAgentSettings(deps: AgentSettingsDeps) {
     loadSelection(status, target);
     showPolicyStatus(formatAgentPolicyStatus(status.policy, status.policyError));
     applyPendingPolicy(status);
+    deps.onStatusChanged?.(status);
   }
 
   function applyInstructions(instructions: AgentInstructions): void {

@@ -1,6 +1,6 @@
 ---
 title: Sessions & Tabs
-description: Managing multiple terminal sessions — tabs, columns/rows layouts, active sessions dialog, snapshots, command windows, logging, keyword highlighting, known hosts, logon automation, and terminal emulations.
+description: Managing multiple terminal sessions — tabs, columns/rows layouts, active sessions dialog, snapshots, command windows, logging, Cryptographic readiness, keyword highlighting, known hosts, logon automation, and terminal emulations.
 order: 30
 section: Guide
 ---
@@ -34,7 +34,7 @@ Enter a new name to save, rename, or duplicate a snapshot. **Replace from curren
 
 ## Active sessions dialog
 
-The active sessions dialog lists every open session with actions: **Disconnect**, **Reconnect**, **Clone**, **Rename**, **Save**, **Edit**, etc. You can right-click a tab to perform any of these, or use keyboard shortcuts (Alt+Z to close, Alt+Shift+C to clone, Ctrl+Tab for next tab).
+The active sessions dialog lists every open session with actions: **Disconnect**, **Reconnect**, **Clone**, **Rename**, **Save**, **Edit**, etc. You can right-click a tab to perform any of these, or use keyboard shortcuts (Alt+Z to close, Alt+Shift+C to clone, Ctrl+Tab for next tab). Sessions opened for an MCP client carry an **Agent** badge and show the owning client in their title and detail; they are excluded from startup tab restore and can be closed by the operator, which ends the client's ownership, or by the owning client when its policy permits. The dialog's per-session **Built-in AI** and **MCP** share checkboxes control the AI surfaces separately, and an MCP-opened session still needs **MCP** checked before any MCP client can read its terminal or run commands in it.
 
 - **Close tab**: `Ctrl+F4`
 - **Next tab**: `Ctrl+Tab`
@@ -83,6 +83,12 @@ Click the **Commands** rail on the right edge (or press `Alt+J`) to open the **C
 - **Tools → Start session log** records terminal output on demand. Select **Log file** in the status bar to see its path. Logs may contain commands or sensitive values echoed by the remote terminal.
 - **Tools → Print transcript** opens the active transcript as a printable page in your default viewer. The page is written to a private file in the app's cache folder, removed about ten minutes after it opens, and any earlier print pages are cleared the next time you print.
 - **Settings → Diagnostics** shows the application log and can reveal startup, connection attempts and errors, update checks, and crashes. Credential-shaped values (`password=`, `passphrase:`, `secret=`, `token=`) are replaced with `[redacted]` before writing. The log lives in `logs/sungrazer.log` inside the app data directory and rolls older records aside.
+
+## Cryptographic readiness dashboard
+
+**Tools → Cryptographic readiness** opens a passive, in-memory dashboard of this run's last observations. It summarizes the local OpenSSH client, then lists saved SSH and SFTP devices with the displayed key exchange, server-authentication host-key algorithm, observation and rekey counts, explicit jump hops marked unverified, and user authentication always marked unverified. Saved SSH/SFTP devices with no observation from this run appear as **Unseen** rather than inferred from their configured policies; active SSH/SFTP sessions are shown separately. The displayed values come from OpenSSH `debug1:` telemetry read through the session PTY — display-only, not trustworthy attestation, because remote output can imitate those lines.
+
+The dashboard opens no connections and runs no probes; it uses only the OpenSSH telemetry the app already received during SSH/SFTP sessions. Observations stay in memory until the app exits and are not written to logs, backups, or sync. Rekey observations are best-effort, and explicit jump hops are listed as unverified and not independently observed. **Export CSV** and **Export JSON** write the filtered rows shown (which can include unseen devices) to a file you choose; exports carry device names, groups, protocols, findings, statuses, jump-hop statuses, counts, and timestamps, and omit host addresses, usernames, jump-host names, descriptions, credentials, identity paths, and session labels. The dashboard reports algorithms and migration guidance, not a signature verification or compliance report; see [Cryptographic readiness dashboard](crypto-transition.md#cryptographic-readiness-dashboard).
 
 ## Keyword highlighting and known hosts
 

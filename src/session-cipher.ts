@@ -1,4 +1,5 @@
 import type { SessionCipher, SessionKind, SshCapabilities } from "./desktop";
+import { assessCrypto, type ComponentReadiness, type CryptoReadiness } from "./crypto-readiness";
 
 export interface CipherDisplay {
   /** Short name for the status bar chip. */
@@ -6,9 +7,11 @@ export interface CipherDisplay {
   /** Tooltip with every algorithm the connection negotiated. */
   detail: string;
   /** `none` means the transport is not encrypted at all. */
-  state: "secure" | "weak" | "none";
+  state: "secure" | "weak" | "unverified" | "none";
   /** The key exchange is a post-quantum hybrid. */
   postQuantum: boolean;
+  /** Separate transport findings; user authentication is always unverified. */
+  readiness?: CryptoReadiness;
 }
 
 const TOKEN_LABELS: Record<string, string> = {
@@ -108,6 +111,23 @@ function authentication(cipher: SessionCipher): string {
   return "AEAD";
 }
 
+function componentStatus(cipher: SessionCipher, component: ComponentReadiness): string {
+  switch (component.status) {
+    case "post-quantum":
+      return cipher.postQuantumHostKey && component.name === cipher.hostKey
+        ? "post-quantum"
+        : component.family === "ML-DSA"
+          ? "post-quantum"
+          : "post-quantum hybrid";
+    case "classical":
+      return "classical";
+    case "legacy":
+      return "legacy, weak";
+    default:
+      return "unverified";
+  }
+}
+
 function sshDetail(cipher: SessionCipher): string {
   const forward = cipherName(cipher.clientToServer);
   const reverse = cipherName(cipher.serverToClient);
@@ -117,14 +137,26 @@ function sshDetail(cipher: SessionCipher): string {
       : `Encryption: ${forward} client to server, ${reverse} server to client`,
     `Authentication: ${authentication(cipher)}`,
   ];
+  const readiness = assessCrypto(cipher.kex, cipher.hostKey);
   if (cipher.kex) {
-    const kind = cipher.postQuantum ? " (post-quantum hybrid)" : "";
-    lines.push(`Key exchange: ${cipherName(cipher.kex)}${kind}`);
+    lines.push(
+      `Key exchange: ${cipherName(cipher.kex)} (${componentStatus(cipher, readiness.keyExchange)})`,
+    );
+    if (readiness.keyExchange.advisory) {
+      lines.push(`Advisory: ${readiness.keyExchange.advisory.text}`);
+    }
   }
   if (cipher.hostKey) {
-    const kind = cipher.postQuantumHostKey ? " (post-quantum)" : "";
-    lines.push(`Host key: ${cipherName(cipher.hostKey)}${kind}`);
+    lines.push(
+      `Server authentication: ${cipherName(cipher.hostKey)} (${componentStatus(cipher, readiness.serverAuthentication)})`,
+    );
+    if (readiness.serverAuthentication.advisory) {
+      lines.push(`Advisory: ${readiness.serverAuthentication.advisory.text}`);
+    }
   }
+  lines.push(
+    "User authentication: Unverified — this view does not inspect how you logged in to the server.",
+  );
   return lines.join("\n");
 }
 
@@ -142,7 +174,7 @@ export interface KeyExchangeHint {
 export function describeKeyExchange(capabilities: SshCapabilities | null): KeyExchangeHint {
   if (!capabilities) {
     return {
-      text: "Post-quantum key exchange is available in the desktop app.",
+      text: "This editor hint is not definitive: the browser build cannot inspect the local OpenSSH client. In the desktop app, key exchange is negotiated per destination; use the Key exchange option above to override the preference for this destination.",
       offered: false,
     };
   }
@@ -151,8 +183,8 @@ export function describeKeyExchange(capabilities: SshCapabilities | null): KeyEx
   return {
     offered,
     text: offered
-      ? `${client} supports ${capabilities.postQuantumKex.join(", ")}. OpenSSH already prefers these by default; pick an option above to pin them for this device.`
-      : `${client} offers no post-quantum key exchange. Install OpenSSH 9.9 or newer to negotiate ML-KEM-768 with devices that support it.`,
+      ? `${client} supports ${capabilities.postQuantumKex.join(", ")}. This editor hint reflects only the local client, not the destination server: what negotiates depends on the host you connect to. Use the Key exchange option above to override the preference for this destination.`
+      : `${client} offers no post-quantum key exchange. Install OpenSSH 9.9 or newer to negotiate ML-KEM-768 with devices that support it. This editor hint reflects only the local client, not the destination server; the Key exchange option above remains available as a per-destination override, but this client cannot negotiate post-quantum methods.`,
   };
 }
 
@@ -165,11 +197,17 @@ export function describeCipher(kind: SessionKind, cipher: SessionCipher | null):
   if (kind === "ssh" || kind === "sftp") {
     if (!cipher) return null;
     const hash = hashAlgorithm(cipher);
+    const readiness = assessCrypto(cipher.kex, cipher.hostKey);
     return {
       label: hash,
       detail: sshDetail(cipher),
-      state: cipher.weak ? "weak" : "secure",
+      state: cipher.weak || readiness.legacy
+        ? "weak"
+        : readiness.unverified
+          ? "unverified"
+          : "secure",
       postQuantum: cipher.postQuantum,
+      readiness,
     };
   }
   if (kind === "telnet") {

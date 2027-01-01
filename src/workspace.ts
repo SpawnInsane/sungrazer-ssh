@@ -3,6 +3,7 @@ import { parseSettingsExport } from "./settings-export";
 import type { DeviceImport } from "./settings-export";
 import type { ExportedAppearance } from "./appearance-export";
 import { parseExportedAppearance } from "./appearance-export";
+import { readBackupOptions } from "./profile-options";
 
 export type Layout = "tabs" | "columns" | "rows";
 export type Theme = TerminalTheme;
@@ -303,12 +304,7 @@ function readBackupDevice(entry: unknown): ProfileFields {
   if (fields.options == null) return device;
   if (typeof fields.options !== "object" || Array.isArray(fields.options)) throw new Error("Invalid SSH options.");
   const options = fields.options as Partial<SshOptions>;
-  return { ...device, options: {
-    identityFile: options.identityFile ?? "", certificateFile: options.certificateFile ?? "",
-    jumpHost: options.jumpHost ?? "", keepAlive: options.keepAlive ?? null, socksPort: options.socksPort ?? null,
-    compression: options.compression ?? false, forwardAgent: options.forwardAgent ?? false, forwardX11: options.forwardX11 ?? false,
-    tcpForward: options.tcpForward ?? null,
-  } };
+  return { ...device, options: readBackupOptions(options) };
 }
 
 export function buildDeviceBackup(profiles: readonly Profile[], redact = false, appearance?: ExportedAppearance): string {

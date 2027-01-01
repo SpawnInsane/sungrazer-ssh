@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
+// @ts-ignore -- no @types/node in this project; readFileSync exists at test time.
+import { readFileSync } from "node:fs";
 import indexHtml from "../index.html?raw";
 import {
+  AGENT_DOCK_MAX_WIDTH,
+  AGENT_DOCK_MIN_WIDTH,
+  agentApprovalChoices,
   agentDockAutonomyBadge,
   agentDockChipText,
   agentDockComposerState,
@@ -9,10 +14,13 @@ import {
   agentDockStatusNotice,
   agentDockToolStatusLabel,
   bindAgentDock,
+  clampAgentDockWidth,
   reduceAgentDockEvent,
   type AgentDockAttachment,
   type AgentDockDeps,
 } from "./agent-dock";
+
+const styleCss: string = readFileSync(new URL("./style.css", import.meta.url), "utf8");
 import type {
   AgentDeviceIdentity,
   AgentEvent,
@@ -98,6 +106,12 @@ function mcpInfo(overrides: Partial<McpPendingApproval> = {}): McpPendingApprova
     session: "s9",
     sessionName: "edge-9",
     command: "rm -rf /tmp/x",
+    source: "mcp",
+    category: "ask-rule",
+    rule: "set *",
+    reason: 'Matches the ask rule "set *".',
+    expiresAtMs: 1_700_000_120_000,
+    choices: ["once", "15min", "deny"],
     ...overrides,
   };
 }
@@ -112,6 +126,12 @@ function approvalEvent(
     command: "ls",
     sessionId: "s1",
     sessionName: "edge-1",
+    source: "agent",
+    category: "ask-rule",
+    rule: "set *",
+    reason: 'Matches the ask rule "set *".',
+    expiresAtMs: 1_700_000_120_000,
+    choices: ["once", "task", "conversation", "15min", "session", "deny"],
     ...overrides,
   };
 }
@@ -211,6 +231,46 @@ describe("agent dock pure helpers", () => {
     expect(agentDockToolStatusLabel("queued")).toBe("queued");
   });
 
+  it("narrows usage, sensitive-output and connection approvals to run once or deny only", () => {
+    const all: ApprovalDecision[] = ["once", "task", "conversation", "15min", "session", "deny"];
+    const mcp: ApprovalDecision[] = ["once", "15min", "deny"];
+    expect(agentApprovalChoices("usage", all, all)).toEqual(["once", "deny"]);
+    expect(agentApprovalChoices("sensitive-output", all, all)).toEqual(["once", "deny"]);
+    expect(agentApprovalChoices(" Sensitive-Output ", mcp, mcp)).toEqual(["once", "deny"]);
+    expect(agentApprovalChoices("usage", undefined, all)).toEqual(["once", "deny"]);
+    for (const category of [
+      "connection_list",
+      "connection_open",
+      "connection_close",
+      "connection_reconnect",
+      " Connection_Open ",
+    ]) {
+      expect(agentApprovalChoices(category, all, all)).toEqual(["once", "deny"]);
+      expect(agentApprovalChoices(category, mcp, mcp)).toEqual(["once", "deny"]);
+      expect(agentApprovalChoices(category, undefined, all)).toEqual(["once", "deny"]);
+    }
+    expect(agentApprovalChoices("ask-rule", mcp, all)).toEqual(mcp);
+    expect(agentApprovalChoices("ask-rule", undefined, all)).toEqual(all);
+  });
+
+  it("reduces one-shot approval event categories to once and deny", () => {
+    const all: ApprovalDecision[] = ["once", "task", "conversation", "15min", "session", "deny"];
+    for (const category of [
+      "usage",
+      "sensitive-output",
+      "connection_list",
+      "connection_open",
+      "connection_close",
+      "connection_reconnect",
+    ]) {
+      const op = reduceAgentDockEvent(
+        approvalEvent({ id: "a1", category, choices: all }),
+      );
+      expect(op.kind).toBe("approvalRequest");
+      if (op.kind === "approvalRequest") expect(op.choices).toEqual(["once", "deny"]);
+    }
+  });
+
   it("labels the device identity from the detected platform, version, and method", () => {
     const unknown: AgentDeviceIdentity = { platform: null, version: null, confidence: null, method: null };
     expect(agentDockIdentityLabel(null)).toBe("Platform: unknown");
@@ -281,6 +341,12 @@ describe("agent dock pure helpers", () => {
       command: "rm -rf /tmp/x",
       sessionId: "s1",
       sessionName: "edge-1",
+      source: "agent",
+      category: "",
+      rule: null,
+      reason: "",
+      expiresAtMs: 0,
+      choices: ["once", "task", "conversation", "15min", "session", "deny"],
     });
     expect(reduceAgentDockEvent({ type: "turnComplete", cancelled: true })).toEqual({
       kind: "turnComplete",
@@ -315,6 +381,7 @@ const dockElementIds = [
   "agent-dock-input",
   "agent-dock-send",
   "agent-dock-stop",
+  "agent-dock-resizer",
 ];
 
 class FakeElement {
@@ -330,13 +397,32 @@ class FakeElement {
   scrollHeight = 0;
   focused = false;
   parent: FakeElement | null = null;
+  innerWidth = 1440;
   readonly dataset: Record<string, string> = {};
   readonly children: FakeElement[] = [];
   readonly attributes = new Map<string, string>();
   readonly listeners = new Map<string, Array<(event: unknown) => unknown>>();
   private classes = new Set<string>();
+  readonly style = {
+    properties: new Map<string, string>(),
+    setProperty: (name: string, value: string): void => {
+      this.style.properties.set(name, value);
+    },
+    removeProperty: (name: string): void => {
+      this.style.properties.delete(name);
+    },
+    getPropertyValue: (name: string): string => this.style.properties.get(name) ?? "",
+  };
 
   constructor(readonly tagOrId: string) {}
+
+  getBoundingClientRect(): { width: number; height: number; left: number; right: number; top: number; bottom: number; x: number; y: number } {
+    const configured = Number.parseFloat(
+      (globalThis as unknown as { __fakeWidth?: string }).__fakeWidth ?? "",
+    );
+    const width = Number.isFinite(configured) ? configured : 440;
+    return { width, height: 700, left: 1000, right: 1000 + width, top: 0, bottom: 700, x: 1000, y: 0 };
+  }
 
   readonly classList = {
     toggle: (name: string, force?: boolean): boolean => {
@@ -344,6 +430,12 @@ class FakeElement {
       if (on) this.classes.add(name);
       else this.classes.delete(name);
       return on;
+    },
+    add: (name: string): void => {
+      this.classes.add(name);
+    },
+    remove: (name: string): void => {
+      this.classes.delete(name);
     },
     contains: (name: string): boolean => this.classes.has(name),
   };
@@ -385,6 +477,10 @@ class FakeElement {
     this.attributes.set(name, value);
   }
 
+  removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
   getAttribute(name: string): string | null {
     return this.attributes.get(name) ?? null;
   }
@@ -406,11 +502,16 @@ function installAgentDom(omitId?: string): Map<string, FakeElement> {
   elements.get("agent-dock-stop")!.hidden = true;
   elements.get("agent-dock-extra-identities")!.hidden = true;
   elements.get("agent-dock-toggle")?.setAttribute("aria-pressed", "false");
+  const surface = new FakeElement("terminal-surface");
+  elements.set("terminal-surface", surface);
   const documentLike = {
     getElementById: (id: string) => elements.get(id) ?? null,
     createElement: (tag: string) => new FakeElement(tag),
+    querySelector: (selector: string) => (selector === ".terminal-surface" ? surface : null),
   };
   (globalThis as unknown as { document: unknown }).document = documentLike;
+  const fakeWindow = new FakeElement("window");
+  (globalThis as unknown as { window: unknown }).window = fakeWindow;
   return elements;
 }
 
@@ -479,6 +580,85 @@ describe("agent dock markup contract", () => {
     for (const id of dockElementIds) {
       expect(ids.filter((candidate) => candidate === id)).toHaveLength(1);
     }
+  });
+});
+
+describe("agent dock layout", () => {
+  it("clamps the dock width to the readable range", () => {
+    expect(clampAgentDockWidth(100, 1440)).toBe(AGENT_DOCK_MIN_WIDTH);
+    expect(clampAgentDockWidth(380, 1440)).toBe(380);
+    expect(clampAgentDockWidth(900, 1440)).toBe(AGENT_DOCK_MAX_WIDTH);
+    expect(clampAgentDockWidth(Number.NaN, 1440)).toBe(AGENT_DOCK_MIN_WIDTH);
+  });
+
+  it("follows a narrow viewport", () => {
+    expect(clampAgentDockWidth(500, 900)).toBe(405);
+    expect(clampAgentDockWidth(400, 400)).toBe(AGENT_DOCK_MIN_WIDTH);
+  });
+
+  it("reserves a grid column instead of overlaying the terminal", () => {
+    expect(styleCss).toMatch(/\.terminal-surface\s*\{[^}]*display:\s*grid/);
+    expect(styleCss).toMatch(/\.terminal-surface\.agent-dock-open\s*\{[^}]*grid-template-columns:[^;]*--agent-dock-width/);
+    const rule = styleCss.match(/(?:^|\n)\.agent-dock\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(rule).not.toContain("position: absolute");
+    expect(rule).toContain("min-width: 0");
+  });
+
+  it("opens and closes with the surface class and resets width on double-click", async () => {
+    const elements = installAgentDom();
+    const surface = elements.get("terminal-surface")!;
+    const handle = bindAgentDock(testDeps());
+    expect(surface.classList.contains("agent-dock-open")).toBe(false);
+
+    await elements.get("agent-dock-toggle")!.dispatch("click");
+    expect(surface.classList.contains("agent-dock-open")).toBe(true);
+
+    await elements.get("agent-dock-minimize")!.dispatch("click");
+    expect(surface.classList.contains("agent-dock-open")).toBe(false);
+
+    handle.open();
+    expect(surface.classList.contains("agent-dock-open")).toBe(true);
+  });
+
+  it("drags and resizes the dock width, clamps on window resize, and resets", async () => {
+    const elements = installAgentDom();
+    const surface = elements.get("terminal-surface")!;
+    const resizer = elements.get("agent-dock-resizer")!;
+    bindAgentDock(testDeps());
+    await elements.get("agent-dock-toggle")!.dispatch("click");
+
+    await resizer.dispatch("pointerdown", { button: 0, pointerId: 1, clientX: 1000 });
+    await resizer.dispatch("pointermove", { pointerId: 1, clientX: 900 });
+    expect(surface.style.getPropertyValue("--agent-dock-width")).toBe("540px");
+    expect(surface.classList.contains("agent-dock-resizing")).toBe(true);
+    expect(resizer.getAttribute("aria-valuenow")).toBe("540");
+    await resizer.dispatch("pointerup", { pointerId: 1, clientX: 900 });
+    expect(surface.classList.contains("agent-dock-resizing")).toBe(false);
+
+    const fakeWindow = (globalThis as unknown as { window: FakeElement }).window;
+    fakeWindow.innerWidth = 1000;
+    await fakeWindow.dispatch("resize");
+    expect(surface.style.getPropertyValue("--agent-dock-width")).toBe("450px");
+
+    await resizer.dispatch("dblclick");
+    expect(surface.style.getPropertyValue("--agent-dock-width")).toBe("");
+  });
+
+  it("supports keyboard resizing and reset on the dock separator", async () => {
+    const elements = installAgentDom();
+    const surface = elements.get("terminal-surface")!;
+    const resizer = elements.get("agent-dock-resizer")!;
+    bindAgentDock(testDeps());
+    await elements.get("agent-dock-toggle")!.dispatch("click");
+
+    await resizer.dispatch("keydown", { key: "ArrowLeft" });
+    expect(surface.style.getPropertyValue("--agent-dock-width")).toBe("456px");
+    await resizer.dispatch("keydown", { key: "Home" });
+    expect(surface.style.getPropertyValue("--agent-dock-width")).toBe(`${AGENT_DOCK_MIN_WIDTH}px`);
+    await resizer.dispatch("keydown", { key: "End" });
+    expect(surface.style.getPropertyValue("--agent-dock-width")).toBe(`${AGENT_DOCK_MAX_WIDTH}px`);
+    await resizer.dispatch("keydown", { key: "Enter" });
+    expect(surface.style.getPropertyValue("--agent-dock-width")).toBe("");
   });
 });
 
@@ -1384,8 +1564,8 @@ describe("agent dock binding", () => {
     const firstCard = messages.children.at(-1)!;
     turn.onEvent(approvalEvent({ id: "a2", callId: "t1", command: "ls", sessionId: "s2", sessionName: "edge-2" }));
     const secondCard = messages.children.at(-1)!;
-    const firstButtons = firstCard.children[3].children;
-    const secondButtons = secondCard.children[3].children;
+    const firstButtons = firstCard.children[8].children;
+    const secondButtons = secondCard.children[8].children;
     expect(firstCard.children[2].textContent).toBe("Session: edge-1");
     expect(secondCard.children[2].textContent).toBe("Session: edge-2");
 
@@ -1405,7 +1585,7 @@ describe("agent dock binding", () => {
 
     await secondButtons[0].dispatch("click");
     await flush();
-    expect(approvals).toEqual([["a2", "runOnce"]]);
+    expect(approvals).toEqual([["a2", "once"]]);
     turn.resolve();
     await flush();
   });
@@ -1438,15 +1618,53 @@ describe("agent dock binding", () => {
     expect(card.children[1].textContent).toBe(command);
     expect(card.children[2].className).toBe("agent-approval-device");
     expect(card.children[2].textContent).toBe("Session: edge-1");
-    const actions = card.children[3];
-    expect(actions.children).toHaveLength(3);
+    expect(card.children[3].textContent).toBe("Source: AI Agent");
+    expect(card.children[4].textContent).toBe("Category: ask-rule");
+    expect(card.children[5].textContent).toBe("Rule: set *");
+    expect(card.children[6].textContent).toBe('Reason: Matches the ask rule "set *".');
+    expect(card.children[7].textContent).toBe(
+      `Expires: ${new Date(1_700_000_120_000).toISOString()}`,
+    );
+    const actions = card.children[8];
+    expect(actions.children).toHaveLength(6);
     expect(actions.children[0].className).toBe("button small primary");
     expect(actions.children[0].textContent).toBe("Run once");
     expect(actions.children[1].className).toBe("button small secondary");
-    expect(actions.children[1].textContent).toBe("Allow for this run");
-    expect(actions.children[2].className).toBe("button small danger");
-    expect(actions.children[2].textContent).toBe("Deny");
+    expect(actions.children[1].textContent).toBe("Allow for this task");
+    expect(actions.children[2].textContent).toBe("Allow for this conversation");
+    expect(actions.children[3].textContent).toBe("Allow for 15 minutes");
+    expect(actions.children[4].textContent).toBe("Allow for this session");
+    expect(actions.children[5].className).toBe("button small danger");
+    expect(actions.children[5].textContent).toBe("Deny");
     expect(messages.scrollTop).toBe(messages.scrollHeight);
+  });
+
+  it("renders only once and deny buttons for usage and sensitive-preview approvals", async () => {
+    for (const category of ["usage", "sensitive-output"]) {
+      const elements = installAgentDom();
+      const harness = chatHarness();
+      const handle = bindAgentDock(testDeps({ chat: harness.chat }));
+      const turn = await startTurn(elements, harness, handle);
+      const messages = elements.get("agent-dock-messages")!;
+      const all: ApprovalDecision[] = ["once", "task", "conversation", "15min", "session", "deny"];
+      turn.onEvent(
+        approvalEvent({
+          id: "a1",
+          callId: "usage",
+          category,
+          command: "Current usage summary",
+          choices: all,
+        }),
+      );
+      const card = messages.children.at(-1)!;
+      expect(card.className).toBe("agent-approval-card");
+      expect(card.children[4].textContent).toBe(`Category: ${category}`);
+      const actions = card.children[8];
+      expect(actions.children.map((button) => button.textContent)).toEqual(["Run once", "Deny"]);
+      expect(actions.children.map((button) => button.dataset.decision)).toEqual(["once", "deny"]);
+      turn.resolve();
+      await flush();
+    }
   });
 
   it("uses the approval event's sessionName for a second attached session", async () => {
@@ -1507,17 +1725,17 @@ describe("agent dock binding", () => {
     expect(cards[0].children[2].textContent).toBe("Session: edge-1");
     expect(cards[1].children[2].textContent).toBe("Session: edge-2");
 
-    await cards[0].children[3].children[2].dispatch("click");
+    await cards[0].children[8].children[5].dispatch("click");
     await flush();
     expect(approvals).toEqual([["a1", "deny"]]);
-    for (const button of cards[0].children[3].children) expect(button.disabled).toBe(true);
-    for (const button of cards[1].children[3].children) expect(button.disabled).toBe(false);
+    for (const button of cards[0].children[8].children) expect(button.disabled).toBe(true);
+    for (const button of cards[1].children[8].children) expect(button.disabled).toBe(false);
 
-    await cards[1].children[3].children[0].dispatch("click");
+    await cards[1].children[8].children[0].dispatch("click");
     await flush();
     expect(approvals).toEqual([
       ["a1", "deny"],
-      ["a2", "runOnce"],
+      ["a2", "once"],
     ]);
     turn.resolve();
     await flush();
@@ -1525,9 +1743,12 @@ describe("agent dock binding", () => {
 
   it("sends each approval decision, disables the buttons, and updates the tool card", async () => {
     const cases: Array<{ index: number; decision: ApprovalDecision; state: string }> = [
-      { index: 0, decision: "runOnce", state: "Approved…" },
-      { index: 1, decision: "allowForRun", state: "Approved…" },
-      { index: 2, decision: "deny", state: "Denied" },
+      { index: 0, decision: "once", state: "Approved…" },
+      { index: 1, decision: "task", state: "Approved…" },
+      { index: 2, decision: "conversation", state: "Approved…" },
+      { index: 3, decision: "15min", state: "Approved…" },
+      { index: 4, decision: "session", state: "Approved…" },
+      { index: 5, decision: "deny", state: "Denied" },
     ];
     for (const { index, decision, state } of cases) {
       const elements = installAgentDom();
@@ -1552,7 +1773,7 @@ describe("agent dock binding", () => {
       const toolCard = messages.children.at(-1)!;
       turn.onEvent(approvalEvent({ id: "a1", callId: "t1", command: "ls" }));
       const card = messages.children.at(-1)!;
-      const buttons = card.children[3].children;
+      const buttons = card.children[8].children;
 
       await buttons[index].dispatch("click");
       await flush();
@@ -1585,7 +1806,7 @@ describe("agent dock binding", () => {
     const toolCard = messages.children.at(-1)!;
     turn.onEvent(approvalEvent({ id: "a1", callId: "t1", command: "ls" }));
     const card = messages.children.at(-1)!;
-    const buttons = card.children[3].children;
+    const buttons = card.children[8].children;
 
     await buttons[0].dispatch("click");
     await flush();
@@ -1704,10 +1925,10 @@ describe("agent dock binding", () => {
     handle.tabChanged();
     await flush();
     expect(messages.children.includes(card)).toBe(true);
-    const buttons = card.children[3].children;
+    const buttons = card.children[8].children;
     await buttons[1].dispatch("click");
     await flush();
-    expect(approvals).toEqual([["a1", "allowForRun"]]);
+    expect(approvals).toEqual([["a1", "task"]]);
     turn.resolve();
     await flush();
   });
@@ -1947,18 +2168,50 @@ describe("agent dock binding", () => {
     expect(card.children[1].textContent).toBe(command);
     expect(card.children[2].className).toBe("agent-approval-device");
     expect(card.children[2].textContent).toBe("Session: edge-9");
-    expect(card.children[3].className).toBe("agent-approval-state");
-    expect(card.children[3].hidden).toBe(true);
-    const actions = card.children[4];
+    expect(card.children[3].className).toBe("agent-approval-source");
+    expect(card.children[3].textContent).toBe("Source: MCP client");
+    expect(card.children[4].className).toBe("agent-approval-category");
+    expect(card.children[4].textContent).toBe("Category: ask-rule");
+    expect(card.children[5].className).toBe("agent-approval-rule");
+    expect(card.children[5].textContent).toBe("Rule: set *");
+    expect(card.children[6].className).toBe("agent-approval-reason");
+    expect(card.children[6].textContent).toBe('Reason: Matches the ask rule "set *".');
+    expect(card.children[7].className).toBe("agent-approval-expiry");
+    expect(card.children[7].textContent).toContain("Expires: ");
+    expect(card.children[8].className).toBe("agent-approval-state");
+    expect(card.children[8].hidden).toBe(true);
+    const actions = card.children[9];
     expect(actions.className).toBe("agent-approval-actions");
     expect(actions.children).toHaveLength(3);
     expect(actions.children[0].className).toBe("button small primary");
     expect(actions.children[0].textContent).toBe("Run once");
     expect(actions.children[1].className).toBe("button small secondary");
-    expect(actions.children[1].textContent).toBe("Allow for this run");
+    expect(actions.children[1].textContent).toBe("Allow for 15 minutes");
     expect(actions.children[2].className).toBe("button small danger");
     expect(actions.children[2].textContent).toBe("Deny");
     expect(messages.scrollTop).toBe(messages.scrollHeight);
+  });
+
+  it("renders only once and deny buttons for MCP sensitive-preview and connection approvals", () => {
+    for (const category of ["sensitive-output", "connection_list", "connection_open", "connection_close", "connection_reconnect"]) {
+      const elements = installAgentDom();
+      const handle = bindAgentDock(testDeps());
+      const messages = elements.get("agent-dock-messages")!;
+
+      handle.mcpApprovalRequested(
+        mcpInfo({
+          category,
+          choices: ["once", "15min", "deny"],
+          command: "Filtered preview",
+        }),
+      );
+
+      const card = messages.children.at(-1)!;
+      expect(card.children[4].textContent).toBe(`Category: ${category}`);
+      const actions = card.children[9];
+      expect(actions.children.map((button) => button.textContent)).toEqual(["Run once", "Deny"]);
+      expect(actions.children.map((button) => button.dataset.decision)).toEqual(["once", "deny"]);
+    }
   });
 
   it("does not append a second MCP card for an id already shown", () => {
@@ -1975,8 +2228,8 @@ describe("agent dock binding", () => {
 
   it("dispatches each MCP approval decision, disables the buttons, and sets the state label", async () => {
     const cases: Array<{ index: number; decision: ApprovalDecision; state: string }> = [
-      { index: 0, decision: "runOnce", state: "Approved…" },
-      { index: 1, decision: "allowForRun", state: "Approved…" },
+      { index: 0, decision: "once", state: "Approved…" },
+      { index: 1, decision: "15min", state: "Approved…" },
       { index: 2, decision: "deny", state: "Denied" },
     ];
     for (const { index, decision, state } of cases) {
@@ -1992,7 +2245,7 @@ describe("agent dock binding", () => {
       const messages = elements.get("agent-dock-messages")!;
       handle.mcpApprovalRequested(mcpInfo());
       const card = messages.children.at(-1)!;
-      const buttons = card.children[4].children;
+      const buttons = card.children[9].children;
 
       await buttons[index].dispatch("click");
       await flush();
@@ -2000,8 +2253,8 @@ describe("agent dock binding", () => {
       expect(approvals).toEqual([["m1", decision]]);
       for (const button of buttons) expect(button.disabled).toBe(true);
       expect(messages.children.includes(card)).toBe(true);
-      expect(card.children[3].hidden).toBe(false);
-      expect(card.children[3].textContent).toBe(state);
+      expect(card.children[8].hidden).toBe(false);
+      expect(card.children[8].textContent).toBe(state);
     }
   });
 
@@ -2020,17 +2273,17 @@ describe("agent dock binding", () => {
     const messages = elements.get("agent-dock-messages")!;
     handle.mcpApprovalRequested(mcpInfo());
     const card = messages.children.at(-1)!;
-    const buttons = card.children[4].children;
+    const buttons = card.children[9].children;
 
     const click = buttons[0].dispatch("click");
     for (const button of buttons) expect(button.disabled).toBe(true);
-    expect(card.children[3].hidden).toBe(true);
+    expect(card.children[8].hidden).toBe(true);
     release!();
     await click;
     await flush();
 
     for (const button of buttons) expect(button.disabled).toBe(true);
-    expect(card.children[3].textContent).toBe("Approved…");
+    expect(card.children[8].textContent).toBe("Approved…");
   });
 
   it("re-enables the MCP approval buttons and shows a notice when the decision is rejected", async () => {
@@ -2045,7 +2298,7 @@ describe("agent dock binding", () => {
     const messages = elements.get("agent-dock-messages")!;
     handle.mcpApprovalRequested(mcpInfo());
     const card = messages.children.at(-1)!;
-    const buttons = card.children[4].children;
+    const buttons = card.children[9].children;
 
     await buttons[0].dispatch("click");
     await flush();
@@ -2055,8 +2308,8 @@ describe("agent dock binding", () => {
     expect(notice.hidden).toBe(false);
     for (const button of buttons) expect(button.disabled).toBe(false);
     expect(messages.children.includes(card)).toBe(true);
-    expect(card.children[3].hidden).toBe(true);
-    expect(card.children[3].textContent).toBe("");
+    expect(card.children[8].hidden).toBe(true);
+    expect(card.children[8].textContent).toBe("");
   });
 
   it("removes an MCP approval card when it is resolved", () => {
@@ -2181,6 +2434,72 @@ describe("agent dock binding", () => {
     expect(messages.children.includes(mcpCard)).toBe(true);
   });
 
+  it("notifies the usage lifecycle hooks on open, close, session, provider, and turn changes", async () => {
+    const elements = installAgentDom();
+    const harness = chatHarness();
+    const events: string[] = [];
+    let active: AgentDockAttachment | null = edgeOne;
+    const handle = bindAgentDock(
+      testDeps({
+        chat: harness.chat,
+        activeSession: () => active,
+        threadForSession: async () => null,
+        usage: {
+          opened: () => events.push("opened"),
+          closed: () => events.push("closed"),
+          sessionChanged: (id) => events.push(`session:${id ?? "none"}`),
+          turnStarted: () => events.push("turnStarted"),
+          turnEnded: () => events.push("turnEnded"),
+          statusChanged: (id) => events.push(`provider:${id ?? "none"}`),
+        },
+      }),
+    );
+
+    handle.open();
+    await flush();
+    expect(events).toContain("opened");
+    expect(events).toContain("provider:p1");
+    expect(events).toContain("session:s1");
+
+    handle.close();
+    expect(events).toContain("closed");
+
+    const turn = await startTurn(elements, harness, handle);
+    expect(events).toContain("turnStarted");
+    active = edgeTwo;
+    handle.tabChanged();
+    await flush();
+    expect(events).toContain("session:s2");
+
+    const endedBefore = events.filter((event) => event === "turnEnded").length;
+    turn.onEvent({ type: "turnComplete", cancelled: false });
+    expect(events.filter((event) => event === "turnEnded").length).toBe(endedBefore + 1);
+    turn.resolve();
+    await flush();
+  });
+
+  it("notifies usage hooks when a turn fails before turnComplete", async () => {
+    const elements = installAgentDom();
+    const events: string[] = [];
+    const handle = bindAgentDock(
+      testDeps({
+        chat: async () => {
+          throw "provider offline";
+        },
+        activeSession: () => edgeOne,
+        usage: {
+          turnStarted: () => events.push("turnStarted"),
+          turnEnded: () => events.push("turnEnded"),
+        },
+      }),
+    );
+    await handle.refreshStatus();
+    elements.get("agent-dock-input")!.value = "run";
+    await elements.get("agent-dock-form")!.dispatch("submit");
+    await flush();
+    expect(events).toEqual(["turnStarted", "turnEnded"]);
+  });
+
   it("does not disable pending MCP approval buttons when the attached session ends", async () => {
     const elements = installAgentDom();
     const handle = bindAgentDock(testDeps());
@@ -2189,7 +2508,7 @@ describe("agent dock binding", () => {
     await flush();
     handle.mcpApprovalRequested(mcpInfo());
     const card = elements.get("agent-dock-messages")!.children.at(-1)!;
-    const buttons = card.children[4].children;
+    const buttons = card.children[9].children;
 
     handle.sessionEnded("s1");
 

@@ -192,6 +192,16 @@ impl ProfileEdit {
     }
 }
 
+/// Immutable snapshot of one saved SSH device resolved for an authorized
+/// agent connection. Approvals and the visible connect flow both bind to the
+/// same snapshot so editing the device library cannot redirect them.
+#[derive(Clone, PartialEq)]
+pub(crate) struct SavedSshDevice {
+    pub(crate) name: String,
+    pub(crate) folder: String,
+    pub(crate) endpoint: Endpoint,
+}
+
 pub struct Profiles {
     file: PathBuf,
     lock: Mutex<()>,
@@ -217,6 +227,38 @@ impl Profiles {
             .ok_or_else(|| "The saved device could not be found.".into())
     }
 
+    /// Current saved SSH device snapshot. Rejects a missing device and any
+    /// non-SSH device so agent-opened connections only reuse the saved SSH
+    /// connection path.
+    pub(crate) fn saved_ssh_device(&self, id: Uuid) -> Result<SavedSshDevice, String> {
+        let _lock = self
+            .lock
+            .lock()
+            .map_err(|_| "Could not load the saved device.".to_string())?;
+        let profile = self
+            .read()?
+            .into_iter()
+            .find(|profile| profile.id == id)
+            .ok_or_else(|| "The saved device could not be found.".to_string())?;
+        if profile.fields.protocol != SessionKind::Ssh {
+            return Err("This saved device is not an SSH device.".into());
+        }
+        Ok(SavedSshDevice {
+            name: profile.fields.name,
+            folder: profile.fields.group.trim().to_owned(),
+            endpoint: profile.fields.endpoint,
+        })
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn saved_ssh_endpoint(
+        &self,
+        id: Uuid,
+    ) -> Result<(String, String, Endpoint), String> {
+        let saved = self.saved_ssh_device(id)?;
+        Ok((saved.name, saved.folder, saved.endpoint))
+    }
+
     /// A device's name and its current saved-login binding, or `None` when the
     /// device no longer exists.
     pub(crate) fn login_reference(
@@ -227,14 +269,16 @@ impl Profiles {
             .lock
             .lock()
             .map_err(|_| "Could not load the saved device.")?;
-        Ok(self.read()?.into_iter().find(|profile| profile.id == id).map(
-            |profile| {
+        Ok(self
+            .read()?
+            .into_iter()
+            .find(|profile| profile.id == id)
+            .map(|profile| {
                 (
                     profile.fields.name.clone(),
                     profile.fields.endpoint.credential_id,
                 )
-            },
-        ))
+            }))
     }
 
     /// Bind a device to a saved login and return the updated library.
@@ -256,6 +300,49 @@ impl Profiles {
             format!("device {id}: saved login {credential_id} attached"),
         );
         Ok(profiles)
+    }
+
+    /// Folder (group path) of a saved device, used to resolve inherited
+    /// per-folder agent policies. Returns `None` when the device no longer
+    /// exists; the device's own assignment can still apply by id.
+    pub(crate) fn device_folder(&self, id: Uuid) -> Result<Option<String>, String> {
+        let _lock = self
+            .lock
+            .lock()
+            .map_err(|_| "Could not load the saved device.".to_string())?;
+        Ok(self
+            .read()?
+            .into_iter()
+            .find(|profile| profile.id == id)
+            .map(|profile| profile.fields.group))
+    }
+
+    /// Id, name and folder for every saved device, for the AI access settings.
+    pub(crate) fn device_directory(&self) -> Result<Vec<(Uuid, String, String)>, String> {
+        let _lock = self
+            .lock
+            .lock()
+            .map_err(|_| "Could not load the saved devices.".to_string())?;
+        Ok(self
+            .read()?
+            .into_iter()
+            .map(|profile| (profile.id, profile.fields.name, profile.fields.group))
+            .collect())
+    }
+
+    /// Id, name and folder for every saved SSH device only, for agent-managed
+    /// connection grants. SFTP, Telnet, Raw and Local devices are excluded.
+    pub(crate) fn ssh_device_directory(&self) -> Result<Vec<(Uuid, String, String)>, String> {
+        let _lock = self
+            .lock
+            .lock()
+            .map_err(|_| "Could not load the saved devices.".to_string())?;
+        Ok(self
+            .read()?
+            .into_iter()
+            .filter(|profile| profile.fields.protocol == SessionKind::Ssh)
+            .map(|profile| (profile.id, profile.fields.name, profile.fields.group))
+            .collect())
     }
 
     /// Every stored device, read under the library lock.
@@ -366,7 +453,10 @@ impl Profiles {
         self.write(&profiles)?;
         crate::diagnostics::debug(
             "profiles",
-            format!("bulk edit: {matched} device(s) updated, {} stored", profiles.len()),
+            format!(
+                "bulk edit: {matched} device(s) updated, {} stored",
+                profiles.len()
+            ),
         );
         Ok(profiles)
     }
@@ -516,11 +606,7 @@ impl Profiles {
             .map_err(|err| format!("Could not write the export: {err}"))?;
         crate::diagnostics::debug(
             "profiles",
-            format!(
-                "backup export: {} device(s) to {}",
-                count,
-                path.display()
-            ),
+            format!("backup export: {} device(s) to {}", count, path.display()),
         );
         Ok(count)
     }
@@ -562,7 +648,10 @@ impl Profiles {
         let (_, added) = self.import_entries(backup.devices, &HashSet::new())?;
         crate::diagnostics::debug(
             "profiles",
-            format!("backup import result: {added} added, {} skipped", total - added),
+            format!(
+                "backup import result: {added} added, {} skipped",
+                total - added
+            ),
         );
         Ok((added, total - added))
     }
@@ -1766,5 +1855,80 @@ mod tests {
         );
         fs::write(&path, "not json").unwrap();
         assert!(store.import_backup(&path).is_err());
+    }
+
+    #[test]
+    fn profile_round_trip_preserves_host_key_policy_across_library_sync_and_export() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let id = Uuid::new_v4();
+        let profile: Profile = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "name": "Core switch",
+            "group": "Lab",
+            "host": "core.example",
+            "username": "admin",
+            "port": 2222,
+            "options": {
+                "identityFile": "/keys/id_ed25519",
+                "keyExchange": "post-quantum",
+                "hostKeyPolicy": "post-quantum-only",
+                "compression": true
+            }
+        }))
+        .unwrap();
+        store.write(&[profile]).unwrap();
+
+        let reopened = Profiles::new(directory.path().to_owned())
+            .read()
+            .unwrap();
+        let saved: serde_json::Value = serde_json::to_value(&reopened[0]).unwrap();
+        assert_eq!(saved["options"]["hostKeyPolicy"], "post-quantum-only");
+        assert_eq!(saved["options"]["keyExchange"], "post-quantum");
+
+        // Sync carries the policy in its canonical payload and applies it.
+        let snapshot = store.sync_snapshot().unwrap();
+        let outgoing: serde_json::Value = serde_json::from_slice(&snapshot[0].1).unwrap();
+        assert_eq!(outgoing["options"]["hostKeyPolicy"], "post-quantum-only");
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = Profiles::new(other_dir.path().to_owned());
+        other.apply_sync(snapshot, vec![]).unwrap();
+        let synced: serde_json::Value = serde_json::to_value(&other.read().unwrap()[0]).unwrap();
+        assert_eq!(synced["options"]["hostKeyPolicy"], "post-quantum-only");
+
+        // Backups keep the policy, including when redacted.
+        let exported = store.export_devices(None, false).unwrap();
+        assert_eq!(
+            exported[0].fields["options"]["hostKeyPolicy"],
+            "post-quantum-only"
+        );
+        let redacted = store.export_devices(None, true).unwrap();
+        assert_eq!(
+            redacted[0].fields["options"]["hostKeyPolicy"],
+            "post-quantum-only"
+        );
+
+        // A device without the option defaults it to "default".
+        let legacy: Profile = serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(),
+            "name": "Legacy",
+            "group": "",
+            "host": "legacy.example",
+            "username": "admin",
+            "port": null
+        }))
+        .unwrap();
+        let legacy_value = serde_json::to_value(&legacy).unwrap();
+        assert_eq!(legacy_value["options"]["hostKeyPolicy"], "default");
+
+        let invalid = serde_json::from_value::<ProfileFields>(serde_json::json!({
+            "name": "Bad",
+            "group": "",
+            "host": "bad.example",
+            "username": "admin",
+            "port": null,
+            "options": { "hostKeyPolicy": "quantum" }
+        }));
+        assert!(invalid.is_err(), "unknown host key policies must be rejected");
     }
 }

@@ -428,16 +428,16 @@
   const BADGE_STATES = {
     pq: {
       label: "(AEAD) SHA2-256",
-      desc: "Teal glow and a PQ Safe line when the negotiated key exchange is a post-quantum hybrid such as mlkem768x25519-sha256.",
+      desc: "Teal glow and a PQ Key Exchange line when OpenSSH debug telemetry displays a post-quantum hybrid such as mlkem768x25519-sha256 or sntrup761x25519-sha512. That telemetry is display-only, not trustworthy attestation — remote output can imitate the lines. It reports key exchange only — the host signature is not verified and user authentication is marked unverified.",
       kex: [
         ["Key exchange", "mlkem768x25519-sha256"],
         ["Cipher", "chacha20-poly1305"],
-        ["Host key", "ssh-ed25519 · ML-DSA ready"],
+        ["Host key", "ssh-ed25519 · algorithm only"],
       ],
     },
     legacy: {
       label: "(CBC) hmac-sha1",
-      desc: "The badge turns amber whenever a legacy cipher or MAC is in use — CBC, 3DES, RC4, MD5, or SHA-1 — so old devices stand out.",
+      desc: "The badge turns amber whenever a legacy cipher or MAC is in use — CBC, 3DES, RC4, MD5, or SHA-1 — so old devices stand out. This legacy warning is separate from classical migration guidance such as the tooltip's NIST advisory for standalone Ed25519 and P-256 host signatures and P-256 ECDH.",
       kex: [
         ["Key exchange", "curve25519-sha256"],
         ["Cipher", "aes128-cbc · hmac-sha1"],

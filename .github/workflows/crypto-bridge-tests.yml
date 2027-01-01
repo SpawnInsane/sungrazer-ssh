@@ -1,0 +1,83 @@
+name: Crypto bridge tests
+
+# Exercises the Node 26 ML-DSA-65 test signer against the Rust updater
+# verifier on pull requests and on demand. Test-only: no secrets, no release
+# artifacts, no publication.
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crypto-bridge-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  interop:
+    name: ML-DSA-65 interop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
+      UPDATE_BRIDGE_INTEROP: '1'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26'
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libdbus-1-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+
+      - name: Set up Rust stable
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            src-tauri -> target
+
+      - name: Build frontend for the Tauri test binary
+        run: |
+          npm ci
+          npm run build
+
+      - name: Verify Node 26 ML-DSA-65 support
+        run: node .github/scripts/interop-ml-dsa.cjs probe
+
+      - name: Check signer and legacy manifest generation
+        run: |
+          node .github/scripts/build-update-manifest.test.cjs
+          node .github/scripts/update-manifest-bridge.test.cjs
+
+      - name: Check update selection and SSH policy
+        working-directory: src-tauri
+        run: cargo test --locked --bin sungrazer-ssh -- updates::tests update_bridge::tests post_quantum::tests ssh::tests sftp::tests
+
+      - name: Run updater bridge interop tests
+        working-directory: src-tauri
+        run: cargo test --locked --test update_bridge_interop -- --nocapture

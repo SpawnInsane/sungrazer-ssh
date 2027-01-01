@@ -41,6 +41,11 @@ export function hmacHex(secret, data) {
 
 export const DEFAULT_PUBLIC_URL = 'https://sync.sungrazer.dev';
 
+// Terminal MFA/device rows are kept for one day after they become unusable so
+// recent sign-out/revocation history and in-flight requests can finish cleanly
+// before the daily scheduled cleanup removes them.
+export const TERMINAL_CLEANUP_GRACE_MS = 24 * 60 * 60 * 1000;
+
 // Trim trailing slashes in linear time. A regular expression such as /\/+$/
 // backtracks quadratically on a long run of slashes followed by a non-slash,
 // so walk the string from the end instead.

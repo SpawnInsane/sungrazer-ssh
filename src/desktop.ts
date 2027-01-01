@@ -310,6 +310,8 @@ export interface SshOptions {
   certificateFile: string;
   jumpHost: string;
   keyExchange?: KeyExchangePolicy;
+  /** How a device chooses its host signature (server authentication) algorithms. */
+  hostKeyPolicy?: KeyExchangePolicy;
   keepAlive: number | null;
   socksPort: number | null;
   compression: boolean;
@@ -521,6 +523,7 @@ export async function startSession(
   loginMemory: string | null,
   size: TerminalSize,
   onEvent: (event: SessionEvent) => void,
+  agentRequest: string | null = null,
 ): Promise<string> {
   if (!isTauri()) throw new Error("Open the desktop app to start a terminal session.");
   const output = new Channel<SessionEvent>(onEvent);
@@ -528,7 +531,7 @@ export async function startSession(
   if (kind === "telnet" || kind === "raw") {
     return invoke("start_network_session", { options: { endpoint, kind }, ...size, output });
   }
-  return invoke("start_session", { endpoint, kind, useVault, profileId, loginMemory, ...size, output });
+  return invoke("start_session", { endpoint, kind, useVault, profileId, loginMemory, ...size, output, agentRequest });
 }
 
 export function listSerialPorts(): Promise<string[]> {
@@ -555,6 +558,12 @@ export function resizeSession(id: string, size: TerminalSize): Promise<void> {
 
 export function closeSession(id: string): Promise<void> {
   return invoke("close_session", { id });
+}
+
+/** Report that a visible connection request ended before startSession could run. */
+export function agentOpenFailed(requestId: string): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  return invoke("agent_connection_failed", { requestId });
 }
 
 export function setLogging(id: string, enabled: boolean, settings?: LogSettings): Promise<string | null> {
@@ -669,6 +678,8 @@ export interface SyncStatus {
   deviceName: string;
   includeCredentials: boolean;
   includeAgent: boolean;
+  /** True only when this computer is authorized with an MFA device token. */
+  mfaDeviceToken: boolean;
   lastSyncAt: string | null;
   lastResult: string | null;
 }
@@ -680,6 +691,7 @@ export interface SyncSetup {
   webdavUrl?: string | null;
   username?: string | null;
   secret?: string | null;
+  authorizationId?: string;
   relayUrl?: string | null;
   passphrase: string;
   useRecoveryCode: boolean;
@@ -687,6 +699,119 @@ export interface SyncSetup {
   includeAgent: boolean;
   deviceName?: string | null;
 }
+
+export type SyncMfaAction = 'start' | 'email' | 'confirm' | 'login' | 'verify';
+
+export interface SyncMfaRequest {
+  action: SyncMfaAction;
+  accountKey?: string;
+  enrollmentId?: string;
+  token?: string;
+  code?: string;
+  challenge?: string;
+  kind?: 'totp' | 'recovery';
+  name?: string;
+}
+
+export interface SyncMfaStartResult {
+  enrollmentId: string;
+}
+
+export interface SyncMfaEmailResult {
+  secret: string;
+}
+
+export interface SyncMfaConfirmResult {
+  recoveryCodes: string[];
+}
+
+export interface SyncMfaLoginResult {
+  challenge: string;
+  expiresAt: number;
+}
+
+export interface SyncMfaVerifyResult {
+  authorizationId: string;
+}
+
+export type SyncMfaResponse =
+  | SyncMfaStartResult
+  | SyncMfaEmailResult
+  | SyncMfaConfirmResult
+  | SyncMfaLoginResult
+  | SyncMfaVerifyResult;
+
+export type SyncDevicesAction =
+  | 'list'
+  | 'activity'
+  | 'revoke'
+  | 'revokeOthers'
+  | 'logout'
+  | 'regenerate'
+  | 'disable';
+
+export interface SyncDevicesRequest {
+  action: SyncDevicesAction;
+  deviceId?: string;
+  accountKey?: string;
+  code?: string;
+  kind?: 'totp' | 'recovery';
+}
+
+export interface SyncDevice {
+  deviceId: string;
+  name: string;
+  current: boolean;
+  /** Epoch milliseconds when the device was authorized. */
+  createdAt: number;
+  /** Epoch milliseconds when the device authorization expires. */
+  expiresAt: number;
+}
+
+export type SyncActivityEventType =
+  | 'mfa_enabled'
+  | 'device_authorized'
+  | 'device_revoked'
+  | 'other_devices_revoked'
+  | 'device_signed_out'
+  | 'recovery_codes_regenerated'
+  | 'recovery_code_used'
+  | 'mfa_disabled'
+  | 'account_key_reset'
+  | 'billing_accessed';
+
+export interface SyncActivityEvent {
+  type: SyncActivityEventType;
+  /** Epoch milliseconds when the event happened. */
+  createdAt: number;
+}
+
+export interface SyncActivityResult {
+  events: SyncActivityEvent[];
+}
+
+export interface SyncDeviceListResult {
+  devices: SyncDevice[];
+}
+
+export interface SyncDeviceMutationResult {
+  ok: true;
+}
+
+export interface SyncDeviceRevokeOthersResult {
+  revoked: number;
+}
+
+export interface SyncRecoveryCodesResult {
+  recoveryCodes: string[];
+}
+
+export type SyncDevicesResponse =
+  | SyncDeviceListResult
+  | SyncActivityResult
+  | SyncDeviceMutationResult
+  | SyncDeviceRevokeOthersResult
+  | SyncRecoveryCodesResult;
 
 export interface SyncRunResult {
   status: SyncStatus;
@@ -707,6 +832,16 @@ export function syncStatus(): Promise<SyncStatus> {
 export function syncSetup(request: SyncSetup): Promise<SyncSetupResult> {
   if (!isTauri()) throw new Error("Open the desktop app to set up sync.");
   return invoke("sync_setup", { request });
+}
+
+export function syncMfa(request: SyncMfaRequest): Promise<SyncMfaResponse> {
+  if (!isTauri()) throw new Error("Open the desktop app to set up multi-factor authentication.");
+  return invoke("sync_mfa", { request });
+}
+
+export function syncDevices(request: SyncDevicesRequest): Promise<SyncDevicesResponse> {
+  if (!isTauri()) throw new Error("Open the desktop app to manage sync devices and MFA.");
+  return invoke("sync_devices", { request });
 }
 
 export function syncNow(): Promise<SyncRunResult> {
@@ -788,10 +923,229 @@ export interface AgentStatus {
   pendingPolicyChanges?: string[];
 }
 
+/** Local agent activity totals for one scope. Costs marked estimated are local estimates. */
+export interface AgentUsageTotals {
+  requests: number;
+  tools: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cachedTokens: number | null;
+  costUsd: number | null;
+  estimated: boolean;
+}
+
+/** A provider-reported usage window (rate limit or subscription) with remaining capacity and absolute reset time. */
+export interface AgentUsageWindow {
+  label: string;
+  remainingPercent: number;
+  resetMs: number | null;
+}
+
+/**
+ * Active provider usage snapshot. Every provider-reported limit or balance is
+ * nullable: null means the provider did not report it, never zero.
+ */
+export interface AgentUsage {
+  profileId: string;
+  provider: string;
+  model: string;
+  updatedAtMs: number | null;
+  remainingUsd: number | null;
+  limitUsd: number | null;
+  requestsRemaining: number | null;
+  requestsLimit: number | null;
+  tokensRemaining: number | null;
+  tokensLimit: number | null;
+  requestsResetMs: number | null;
+  tokensResetMs: number | null;
+  turn: AgentUsageTotals;
+  conversation: AgentUsageTotals;
+  session: AgentUsageTotals;
+  day: AgentUsageTotals;
+  month: AgentUsageTotals;
+  windows: AgentUsageWindow[];
+}
+
 export interface AgentInstructions {
   path: string;
   exists: boolean;
   text: string;
+}
+
+/** Per-action permission in an agent policy. */
+export type AgentPolicyPermission = "allow" | "ask" | "deny";
+/** Global ceiling for unattended actions. */
+export type AgentPolicyAutonomy = "read-only" | "confirm" | "auto";
+
+/** Structured version 2 policy as reported by the backend parser. */
+export interface AgentPolicyReport {
+  version: number;
+  autonomy: AgentPolicyAutonomy;
+  tools: {
+    readTerminal: AgentPolicyPermission;
+    deviceIdentity: AgentPolicyPermission;
+    runCommand: AgentPolicyPermission;
+  };
+  capabilities: {
+    diagnostics: AgentPolicyPermission;
+    configurationRead: AgentPolicyPermission;
+    configurationWrite: AgentPolicyPermission;
+    filesystemRead: AgentPolicyPermission;
+    filesystemWrite: AgentPolicyPermission;
+    serviceControl: AgentPolicyPermission;
+    destructive: AgentPolicyPermission;
+  };
+  commands: {
+    default: AgentPolicyPermission;
+    allow: string[];
+    ask: string[];
+    deny: string[];
+  };
+  sessions: {
+    requireAttachment: boolean;
+    allowBroadcast: boolean;
+    maxTargets: number;
+  };
+  approvals: {
+    defaultScope: "once" | "session";
+    timeoutSeconds: number;
+    maxLifetimeMinutes: number;
+    shareBetweenAgents: boolean;
+  };
+  limits: {
+    commandsPerTurn: number;
+    commandsPerMinute: number;
+    maxOutputBytes: number;
+  };
+  privacy: {
+    redactSecrets: boolean;
+    sensitiveOutput: "allow" | "ask" | "redact";
+    anonymize: boolean;
+  };
+  mcp: {
+    enabled: boolean;
+    sharedSessionsOnly: boolean;
+  };
+  connections?: AgentPolicyConnections | null;
+  audit: {
+    enabled: boolean;
+    recordOutput: boolean;
+  };
+  usage: {
+    tracking: boolean;
+    limits: {
+      maxCostPerTurn: number | null;
+      maxCostPerConversation: number | null;
+      maxCostPerDay: number | null;
+      maxCostPerMonth: number | null;
+      maxTokensPerTurn: number | null;
+      maxRequestsPerTurn: number | null;
+    };
+    warnings: {
+      remainingPercent: number | null;
+      remainingCredit: number | null;
+    };
+    onBudgetExceeded: "stop";
+    onUsageUnavailable: "ask" | "stop";
+  };
+}
+
+/** Optional `connections` policy section; `null` means every action is denied. */
+export interface AgentPolicyConnections {
+  listDevices: AgentPolicyPermission;
+  openSession: AgentPolicyPermission;
+  closeSession: AgentPolicyPermission;
+  reconnectSession: AgentPolicyPermission;
+  maxConcurrentSessions: number;
+  agentOwnedOnly: boolean;
+}
+
+/** A shipped policy preset with its full `agent.md` markdown. */
+export interface AgentPolicyPreset {
+  id: string;
+  label: string;
+  summary: string;
+  markdown: string;
+}
+
+/** Parse result for the visual editor; `body` is the Markdown after the closing `---`. */
+export interface AgentPolicyInspect {
+  ok: boolean;
+  error: string | null;
+  report: AgentPolicyReport | null;
+  body: string;
+}
+
+/** Preview of a version 1 to version 2 conversion. Never applied automatically. */
+export interface AgentPolicyMigrationPreview {
+  applicable: boolean;
+  fromVersion: number;
+  toVersion: number;
+  markdown: string | null;
+  changes: string[];
+  error: string | null;
+}
+
+/** Which entry point a simulated call comes from. */
+export type AgentPolicySimulatorChannel = "agent" | "mcp";
+/** Which tool gate a simulated call passes through. */
+export type AgentPolicySimulatorTool = "read_terminal" | "device_identity" | "run_command";
+
+/** Draft policy and call to evaluate in the command simulator. Nothing is executed. */
+export interface AgentPolicySimulateRequest {
+  text: string;
+  target: AgentPolicySimulatorChannel;
+  command: string | null;
+  platform: AgentPlatform | null;
+  tool: AgentPolicySimulatorTool | null;
+  sharedSession: boolean;
+  /** Optional real saved device whose inherited folder and device restrictions apply. */
+  device?: string | null;
+  /** Evaluate only the saved device's local restrictions and ignore the draft policy. */
+  standalone?: boolean;
+}
+
+export interface AgentPolicyDecisionReason {
+  code: string;
+  detail: string;
+}
+
+/** Explainable evaluator decision for one check. */
+export interface AgentPolicyDecision {
+  verdict: AgentPolicyPermission;
+  reasons: AgentPolicyDecisionReason[];
+  capabilities: string[];
+  classification: "known" | "unknown_platform" | "unknown_command";
+  platform: AgentPlatform | null;
+  tool: string | null;
+  command: string | null;
+}
+
+/** Saved device and inherited folder restrictions applied to a simulation. */
+export interface AgentPolicySimulatedScope {
+  device: string;
+  folder: string | null;
+  /** Local policy keys applied, outermost folder first. */
+  keys: string[];
+  /** True when only the saved local restrictions were evaluated. */
+  standalone: boolean;
+  /** A broken local policy or store error; the checks fail closed when present. */
+  error: string | null;
+}
+
+export interface AgentPolicySimulateResponse {
+  ok: boolean;
+  policyError: string | null;
+  version: number | null;
+  channel: AgentPolicySimulatorChannel;
+  platform: AgentPlatform | null;
+  command: AgentPolicyDecision | null;
+  tool: AgentPolicyDecision | null;
+  session: AgentPolicyDecision | null;
+  mcp: AgentPolicyDecision | null;
+  /** Present when a real saved device was included in the simulation. */
+  scope?: AgentPolicySimulatedScope | null;
+  effective: AgentPolicyPermission | null;
 }
 
 export interface AgentTestResult {
@@ -801,6 +1155,15 @@ export interface AgentTestResult {
 export function agentStatus(): Promise<AgentStatus> {
   if (!isTauri()) throw new Error("Open the desktop app to configure the AI agent.");
   return invoke("agent_status");
+}
+
+/**
+ * Read the active provider's usage snapshot. Pass refresh=true for the manual
+ * Refresh action; otherwise the backend may use its cached provider report.
+ */
+export function agentUsage(sessionId: string | null, refresh: boolean): Promise<AgentUsage | null> {
+  if (!isTauri()) throw new Error("Open the desktop app to view AI agent usage.");
+  return invoke<AgentUsage | null>("agent_usage", { sessionId, refresh });
 }
 
 export function saveAgentProvider(profile: AgentProviderInput, key: string | null): Promise<AgentStatus> {
@@ -871,6 +1234,30 @@ export function writeAgentInstructions(text: string): Promise<AgentStatus> {
   return invoke("agent_write_instructions", { text });
 }
 
+/** Shipped visual-editor presets with their full agent.md markdown. */
+export function agentPolicyPresets(): Promise<AgentPolicyPreset[]> {
+  if (!isTauri()) throw new Error("Open the desktop app to edit the agent policy.");
+  return invoke<AgentPolicyPreset[]>("agent_policy_presets");
+}
+
+/** Parse a draft or saved policy with the real backend parser. Writes nothing. */
+export function inspectAgentPolicy(text: string): Promise<AgentPolicyInspect> {
+  if (!isTauri()) throw new Error("Open the desktop app to edit the agent policy.");
+  return invoke<AgentPolicyInspect>("agent_policy_inspect", { text });
+}
+
+/** Evaluate a draft policy for one call with the real backend evaluator. Executes nothing. */
+export function simulateAgentPolicy(request: AgentPolicySimulateRequest): Promise<AgentPolicySimulateResponse> {
+  if (!isTauri()) throw new Error("Open the desktop app to use the policy simulator.");
+  return invoke<AgentPolicySimulateResponse>("agent_policy_simulate", { request });
+}
+
+/** Preview converting a version 1 policy to version 2. Writes nothing. */
+export function previewAgentPolicyMigration(text: string): Promise<AgentPolicyMigrationPreview> {
+  if (!isTauri()) throw new Error("Open the desktop app to migrate the agent policy.");
+  return invoke<AgentPolicyMigrationPreview>("agent_policy_migration_preview", { text });
+}
+
 export function createAgentInstructionsTemplate(): Promise<AgentStatus> {
   if (!isTauri()) throw new Error("Open the desktop app to create the agent instructions template.");
   return invoke("agent_create_instructions_template");
@@ -891,7 +1278,15 @@ export function agentDiscardPendingPolicy(): Promise<AgentStatus> {
   return invoke("agent_discard_pending_policy");
 }
 
-export type ApprovalDecision = "runOnce" | "allowForRun" | "deny";
+export type ApprovalDecision =
+  | "once"
+  | "task"
+  | "conversation"
+  | "15min"
+  | "session"
+  | "deny"
+  | "runOnce"
+  | "allowForRun";
 
 export type AgentEvent =
   | { type: "text"; text: string }
@@ -903,6 +1298,12 @@ export type AgentEvent =
       command: string;
       sessionId: string;
       sessionName: string;
+      source?: "agent" | "mcp";
+      category?: string;
+      rule?: string | null;
+      reason?: string;
+      expiresAtMs?: number;
+      choices?: ApprovalDecision[];
     }
   | { type: "toolEnd"; id: string; status: string; output: string | null }
   | { type: "turnComplete"; cancelled: boolean }
@@ -997,11 +1398,164 @@ export interface McpStatus {
   error: string | null;
 }
 
+export interface AgentConnectRequest {
+  requestId: string;
+  device: string;
+  owner: string;
+  name: string;
+  folder: string;
+  replacing: string | null;
+}
+
 export interface McpPendingApproval {
   id: string;
   session: string;
   sessionName: string;
   command: string;
+  source?: "agent" | "mcp";
+  category?: string;
+  rule?: string | null;
+  reason?: string;
+  expiresAtMs?: number;
+  choices?: ApprovalDecision[];
+  clientId?: string;
+  clientName?: string;
+}
+
+export interface McpClientPermissions {
+  listSessions: boolean;
+  readTerminal: boolean;
+  deviceIdentity: boolean;
+  runCommand: boolean;
+  listDevices: boolean;
+  openSession: boolean;
+  closeSession: boolean;
+  reconnectSession: boolean;
+}
+
+export interface McpClientView {
+  id: string;
+  name: string;
+  permissions: McpClientPermissions;
+  legacy: boolean;
+}
+
+export interface McpClientsStatus {
+  legacyTokenPresent: boolean;
+  clients: McpClientView[];
+}
+
+export interface McpClientCreated {
+  client: McpClientView;
+  token: string;
+}
+
+export interface ScopeAssignmentView {
+  key: string;
+  kind: "device" | "folder";
+  policy: string;
+  report: unknown | null;
+  error: string | null;
+}
+
+export interface ScopeDeviceView {
+  id: string;
+  name: string;
+  folder: string;
+}
+
+export interface ScopeStatusView {
+  global: unknown | null;
+  globalError: string | null;
+  assignments: ScopeAssignmentView[];
+  devices: ScopeDeviceView[];
+  folders: string[];
+}
+
+export interface SessionShareView {
+  id: string;
+  name: string;
+  builtin: boolean;
+  mcp: boolean;
+}
+
+/** One local, metadata-only audit record from the AI access history list. */
+export interface AgentAuditEntryView {
+  timeMs: number;
+  target: "agent" | "mcp";
+  tool: string;
+  outcome: "auto" | "approved" | "denied";
+  source: string;
+  category: string;
+  ruleCodes: string[];
+  session: string | null;
+  client: string | null;
+}
+
+export function mcpClientsStatus(): Promise<McpClientsStatus> {
+  return isTauri()
+    ? invoke<McpClientsStatus>("mcp_clients_status")
+    : Promise.resolve({ legacyTokenPresent: false, clients: [] });
+}
+
+export function createMcpClient(name: string, permissions: McpClientPermissions): Promise<McpClientCreated> {
+  if (!isTauri()) return Promise.reject(new Error("Open the desktop app to manage MCP clients."));
+  return invoke<McpClientCreated>("mcp_client_create", { name, permissions });
+}
+
+export function updateMcpClientPermissions(id: string, permissions: McpClientPermissions): Promise<McpClientsStatus> {
+  if (!isTauri()) return Promise.reject(new Error("Open the desktop app to manage MCP clients."));
+  return invoke<McpClientsStatus>("mcp_client_update_permissions", { id, permissions });
+}
+
+export function regenerateMcpClientToken(id: string): Promise<McpClientCreated> {
+  if (!isTauri()) return Promise.reject(new Error("Open the desktop app to manage MCP clients."));
+  return invoke<McpClientCreated>("mcp_client_regenerate_token", { id });
+}
+
+export function revokeMcpClient(id: string): Promise<McpClientsStatus> {
+  if (!isTauri()) return Promise.reject(new Error("Open the desktop app to manage MCP clients."));
+  return invoke<McpClientsStatus>("mcp_client_revoke", { id });
+}
+
+function emptyScopeStatus(): ScopeStatusView {
+  return { global: null, globalError: null, assignments: [], devices: [], folders: [] };
+}
+
+export function agentScopeStatus(): Promise<ScopeStatusView> {
+  return isTauri() ? invoke<ScopeStatusView>("scope_status") : Promise.resolve(emptyScopeStatus());
+}
+
+export function saveAgentScopeAssignment(key: string, policy: string): Promise<ScopeStatusView> {
+  if (!isTauri()) return Promise.reject(new Error("Open the desktop app to edit device and folder policies."));
+  return invoke<ScopeStatusView>("scope_save_assignment", { key, policy });
+}
+
+export function deleteAgentScopeAssignment(key: string): Promise<ScopeStatusView> {
+  if (!isTauri()) return Promise.reject(new Error("Open the desktop app to edit device and folder policies."));
+  return invoke<ScopeStatusView>("scope_delete_assignment", { key });
+}
+
+export function agentAuditHistory(): Promise<AgentAuditEntryView[]> {
+  return isTauri() ? invoke<AgentAuditEntryView[]>("agent_audit_history") : Promise.resolve([]);
+}
+
+export function clearAgentAuditHistory(): Promise<AgentAuditEntryView[]> {
+  if (!isTauri()) return Promise.resolve([]);
+  return invoke<AgentAuditEntryView[]>("agent_audit_clear");
+}
+
+export function agentSessionShares(): Promise<SessionShareView[]> {
+  return isTauri() ? invoke<SessionShareView[]>("scope_session_shares") : Promise.resolve([]);
+}
+
+export function setAgentSessionShare(
+  session: string,
+  builtin: boolean,
+  mcp: boolean,
+): Promise<SessionShareView> {
+  if (!isTauri()) return Promise.reject(new Error("Open the desktop app to share a session with AI."));
+  return invoke<SessionShareView>("scope_set_session_share", { session, builtin, mcp });
 }
 
 export type McpConfigKind = "http" | "stdio";

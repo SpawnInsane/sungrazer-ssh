@@ -1,22 +1,25 @@
 ---
 title: AI agent
-description: Configure model provider profiles, write the agent.md instructions and policy file, use the agent dock to read terminal output and run policy-checked commands with approval cards, optionally expose the terminal tools to external harnesses over a loopback MCP server, and optionally include agent settings in sync and encrypted backups.
+description: Configure model provider profiles, write the agent.md policy and instructions, use the policy editor, presets and simulator, control device and folder restrictions, set spending limits and output privacy, review local decision audits, run policy-checked commands with approval cards, and optionally expose terminal tools and saved-device session management to external harnesses over MCP with explicit session sharing, policy grants and per-client tokens.
 order: 36
 section: Guide
 ---
 
 The AI agent is an optional assistant that sits in a dock in the workspace and works alongside one or more open SSH sessions. You ask questions in the dock and the agent reads recent terminal output from the attached sessions and can run commands through the policy. Nothing is sent anywhere until you save a provider profile and send a message.
 
+Agent access is layered. The global `agent.md` policy controls tools, commands, capabilities, sessions, approvals, limits, privacy, MCP access, optional saved-device connection grants (`connections`), audit and usage budgets. Local device and folder policies under **Settings → AI access** can only add restrictions and can carry explicit local connection grants, and sessions must be explicitly shared with each surface (built-in agent or MCP). A version 2 policy adds these controls; version 1 files keep their original behaviour. The **Policy editor** includes presets, a version 1 migration preview and an offline simulator so changes can be checked before saving.
+
 ## Tools
 
-The `tools` list in `agent.md` decides which tools the model may request. Any other tool request is refused in the Rust backend before anything can be typed into the session.
+The `tools` section in `agent.md` decides which tools the model may request. Any other tool request is refused in the Rust backend before anything can be typed into the session. In version 2 each tool takes `allow`, `ask`, or `deny`; version 1 keeps its tool-name list.
 
 | Tool | Arguments | Behaviour |
 | --- | --- | --- |
-| `read_terminal` | `lines` (1–400, default 120), optional `session` | Returns the most recent complete lines of the target session's transcript, ANSI-stripped, capped at 16 KiB with a truncation marker when capped. |
+| `read_terminal` | `lines` (1–400, default 120), optional `session` | Returns the most recent complete lines of the target session's transcript, ANSI-stripped, capped by `limits.max_output_bytes` in version 2 (16 KiB default) or 16 KiB in version 1, with a truncation marker when capped. |
+| `device_identity` | MCP tool permission only (in-app model is not offered this tool) | The MCP `device_identity` tool takes a shared session id and returns the controlled platform identity. |
 | `run_command` | `command` (up to 4,096 characters), optional `timeout_s` (5–120, default 20), optional `session` | Evaluated against the policy in Rust, then typed into each target session and its output captured. |
 
-The optional `session` argument accepts an attached session's name or id, or `"all"` for every attached session. When one session is attached it can be omitted; when several are attached it is required, so the model can target one session or all of them only when asked — it never broadcasts implicitly. Multi-session output is split into labelled sections and capped at 16 KiB overall, keeping every session heading visible. There is no raw shell, no file access, no session management, and no local action. `run_command` writes only into attached open SSH sessions' existing session writers, never runs a program on this computer, and never opens another connection.
+The optional `session` argument accepts an attached session's name or id, or `"all"` for every attached session. When one session is attached it can be omitted; when several are attached it is required, so the model can target one session or all of them only when asked — it never broadcasts implicitly. Multi-session output is split into labelled sections and capped overall, keeping every session heading visible. The built-in agent has no raw shell, no file access, no session management, and no local action. `run_command` writes only into attached open SSH sessions' existing session writers, never runs a program on this computer, and never opens another connection. The four MCP-only saved-device lifecycle tools (`list_devices`, `open_session`, `close_session`, `reconnect_session`) are not offered to the in-app model; they have their own `connections` policy section, local grants and per-client permissions described under [MCP server](#saved-device-session-management).
 
 ## Configure a provider
 
@@ -33,35 +36,68 @@ Open **Settings → AI Agent**. The **Provider** dropdown lists four built-in pr
 
 The instructions file `agent.md` lives in the app config directory beside `agent.json`. **Settings → AI Agent** shows its path and can create a template, open the file, reload it, and save edits. A missing or invalid file blocks the agent rather than falling back to a default; validation errors include the line number.
 
-The file is a Markdown document with an optional YAML-style frontmatter block. The frontmatter is the **policy** parsed and enforced in Rust; the Markdown after the closing `---` is **guidance** for the model.
+The file is a Markdown document with an optional YAML-style frontmatter block. The frontmatter is the **policy** parsed and enforced in Rust; the Markdown after the closing `---` is **guidance** for the model. Version 1 files keep their original parser and behaviour; version 2 is the conservative template created for new files and adds capabilities, session limits, approval scope, privacy, MCP, audit and spending fields. Every v2 field is validated strictly: unknown keys, wrong value types, out-of-range numbers and unsafe values are parse errors. The file is capped at 64 KiB and the frontmatter at 16 KiB; command lists hold at most 200 patterns of up to 200 characters.
+
+A version 2 policy looks like this (the shipped template):
 
 ```markdown
 ---
-version: 1
+version: 2
 autonomy: confirm
-tools: [read_terminal, run_command]
+tools:
+  read_terminal: allow
+  device_identity: allow
+  run_command: allow
+capabilities:
+  diagnostics: allow
+  configuration_read: allow
+  configuration_write: ask
+  filesystem_read: allow
+  filesystem_write: ask
+  service_control: ask
+  destructive: deny
 commands:
-  allow:
-    - "show *"
-    - "display *"
-    - "get *"
-    - "ping *"
-    - "traceroute *"
-    - "ls *"
-    - "cat *"
-  ask:
-    - "set *"
-    - "edit *"
-    - "delete *"
-  deny:
-    - "commit *"
-    - "commit"
-    - "write memory"
-    - "rm *"
-    - "format *"
-    - "reload *"
-    - "reboot"
-    - "reboot *"
+  default: deny
+  allow: ["show *", "display *", "get *", "ping *", "traceroute *", "ls *", "cat *"]
+  ask: ["set *", "edit *", "delete *"]
+  deny: ["commit *", "commit", "write memory", "rm *", "format *", "reload *", "reboot", "reboot *"]
+sessions:
+  require_attachment: true
+  allow_broadcast: false
+  max_targets: 1
+approvals:
+  default_scope: once
+  timeout_seconds: 120
+  max_lifetime_minutes: 30
+  share_between_agents: false
+limits:
+  commands_per_turn: 20
+  commands_per_minute: 30
+  max_output_bytes: 16384
+privacy:
+  redact_secrets: true
+  sensitive_output: redact
+  anonymize: true
+mcp:
+  enabled: true
+  shared_sessions_only: true
+audit:
+  enabled: true
+  record_output: false
+usage:
+  tracking: true
+  limits:
+    max_cost_per_turn: 0.50
+    max_cost_per_conversation: 5.00
+    max_cost_per_day: 10.00
+    max_cost_per_month: 100.00
+    max_tokens_per_turn: 20000
+    max_requests_per_turn: 20
+  warnings:
+    remaining_percent: 20
+    remaining_credit: 5.00
+  on_budget_exceeded: stop
+  on_usage_unavailable: stop
 ---
 You are a network operations assistant working on the device in the attached
 session. Inspect before you change anything, prefer read-only commands, and
@@ -69,18 +105,36 @@ explain each proposed change before running it. Do not commit or save
 configuration; the operator does that.
 ```
 
-| Field | Meaning |
-| --- | --- |
-| `version` | Required; must be `1`. |
-| `autonomy` | Required; `read-only`, `confirm`, or `auto`. The ceiling for what may run unattended. |
-| `tools` | Optional list of tool names; defaults to `[read_terminal]`. Unknown names are errors. |
-| `commands.allow` / `commands.ask` / `commands.deny` | Optional lists of glob patterns for `run_command`. |
+Only `version` and `autonomy` are required in version 2; omitted sections use the conservative defaults shown above (for example `tools.run_command` defaults to `deny`, `commands.default` to `deny`, `share_between_agents` to `false` and `record_output` to `false`).
 
-Command patterns are matched against the whole normalised command, case-insensitively, where `*` matches any run of characters and `?` matches one character. Precedence is **deny → ask → allow → unmatched**: a command matching any `deny` pattern is refused even when an `allow` pattern also matches. Empty lists are allowed. The file is capped at 64 KiB, the frontmatter at 16 KiB, with at most 200 patterns per list and 200 characters per pattern.
+| Section | Keys and values |
+| --- | --- |
+| `version`, `autonomy` | Required. `version: 2`; autonomy is `read-only`, `confirm`, or `auto`. |
+| `tools` | `read_terminal`, `device_identity`, `run_command`, each `allow`, `ask`, or `deny`. A version 1 list of tool names is also accepted for compatibility. |
+| `capabilities` | `diagnostics`, `configuration_read`, `configuration_write`, `filesystem_read`, `filesystem_write`, `service_control`, `destructive`, each `allow`, `ask`, or `deny`. |
+| `commands` | `default` permission for unmatched commands plus `allow`, `ask`, and `deny` glob lists. |
+| `sessions` | `require_attachment` (default `true`), `allow_broadcast` (default `false`), `max_targets` (1–32, default 1). |
+| `approvals` | `default_scope` (`once` or `session`, default `once`), `timeout_seconds` (5–600, default 120), `max_lifetime_minutes` (1–1440, default 30), `share_between_agents` (only `false` is accepted). |
+| `limits` | `commands_per_turn` (1–500, default 20), `commands_per_minute` (1–600, default 30), `max_output_bytes` (256–1,048,576, default 16384). |
+| `privacy` | `redact_secrets` (default `true`), `sensitive_output` (`allow`, `ask`, or `redact`, default `redact`), `anonymize` (default `true`). |
+| `mcp` | `enabled` (default `true`), `shared_sessions_only` (default `true`). Requiring explicit MCP session sharing is always enforced independently. |
+| `connections` | Optional saved-device lifecycle section; absent means every lifecycle action is denied. `list_devices`, `open_session`, `close_session`, `reconnect_session`, each `allow`, `ask`, or `deny` (default `deny`); `max_concurrent_sessions` (1–32, default 1); `agent_owned_only` (only `true` is accepted). Requires the global `mcp` gate and an explicit local folder or device grant per device. |
+| `audit` | `enabled` (default `true`), `record_output` (only `false` is accepted). |
+| `usage` | `tracking` (default `true`), optional cost/token/request limits, optional warning thresholds, `on_budget_exceeded` (only `stop`), `on_usage_unavailable` (`ask` or `stop`, default `stop`). |
+
+Version 1 files remain accepted with `version: 1`, `autonomy`, an optional `tools` name list (default `[read_terminal]`), and optional `commands.allow` / `commands.ask` / `commands.deny` glob lists. Command patterns are matched against the whole normalised command, case-insensitively, where `*` matches any run of characters and `?` matches one character. A command containing compound-command characters (`;`, `&`, `|`, `$`, `` ` ``, `>`, `<`, `(`, `)`) is refused unless the matching rule itself contains that character. In both versions an explicit `deny` pattern wins even when `allow` also matches, and empty lists are allowed.
+
+### Policy editor, presets and simulator
+
+**Settings → AI Agent → Policy editor** edits the version 2 settings visually while preserving the Markdown instructions after the closing `---` exactly. It offers presets — **Observer** (read-only inspection, no approvals), **Diagnostics** (read-only checks run, changes ask), **Network operator** (reads run, changes ask per session, saves/commits/reloads denied), **Restricted production** (every command asks, writes denied, MCP off, tight limits), **Lab automation** (configuration and service changes run, destructive actions denied), and **Custom** (the conservative starting point). Applying a preset only changes the editor; nothing is written until you save and confirm the policy. The **Agent device connections** group optionally includes a `connections` section with its four action permissions and maximum concurrent sessions; the section is omitted unless you tick its include checkbox. The editor always writes `agent_owned_only: true`.
+
+A version 1 file opens read-only in the visual editor until you preview its migration. **Preview migration** shows the proposed version 2 settings and the new Markdown; **Use preview in editor** places it in the editor for review, and it still requires saving. The editor always writes `share_between_agents: false`, `record_output: false` and `on_budget_exceeded: stop`.
+
+The **simulator** evaluates a draft or saved policy without writing a file, opening a session or running anything. Choose the target (built-in agent or MCP client), platform (auto/unknown or a specific CLI style), tool and—for commands—the command text, and whether an MCP request targets a session explicitly shared with MCP. It reports the resulting verdict, classified capabilities, classification status and every deciding reason with its stable code. If saved devices exist, you can optionally include one saved device's inherited folder and device restrictions; the **standalone** option evaluates only those local restrictions against the device/folder chain. The simulator uses the same Rust parser and evaluator as real calls, but a simulated ``allow`` does not execute a command and does not guarantee future provider or platform state.
 
 ## Autonomy modes
 
-Every `run_command` request is evaluated in Rust against the policy before anything is written to the session. A command containing a control character or longer than 4,096 characters is rejected, whitespace is collapsed, and the result is matched against the lists:
+Every `run_command` request is evaluated in Rust against the policy before anything is written to the session. A command containing a control character or longer than 4,096 characters is rejected, whitespace is collapsed, and the result is matched against the lists and, in version 2, command classification and the chosen platform.
 
 | Match | `read-only` | `confirm` | `auto` |
 | --- | --- | --- | --- |
@@ -89,24 +143,29 @@ Every `run_command` request is evaluated in Rust against the policy before anyth
 | `allow` | run | run | run |
 | unmatched | refuse | approval card | refuse |
 
-- **Refuse** means the backend returns `blocked by policy` (naming the matching list) to the model as the tool result and the dock card shows it; no input reaches the session.
-- `read-only` is the strictest form: only commands matching an `allow` pattern ever run, and a typo in the allow list fails closed.
-- `confirm` lets `allow` matches run and pauses for your decision on `ask` matches and unmatched commands.
-- `auto` runs `allow` matches and pauses for `ask` matches; both unmatched and `deny` matches are refused. Switching to `auto` is a visible change in the policy file, not a hidden setting.
+- **Refuse** means the backend returns `blocked by policy` (naming the matching reason) to the model as the tool result and the dock card shows it; no input reaches the session.
+- `read-only` is the strictest form: only inspection commands can run, approval prompts are refused, and commands classified with write, service, or destructive capabilities are refused even if an `allow` pattern matches.
+- `confirm` lets `allow` matches run and pauses for your decision on `ask` matches and unmatched commands when the default permits asking.
+- `auto` runs `allow` matches and pauses for `ask` matches; unmatched and `deny` matches are refused. Switching to `auto` is a visible change in the policy file, not a hidden setting.
+
+In version 2, a command is classified locally into capabilities (`diagnostics`, `configuration_read`, `configuration_write`, `filesystem_read`, `filesystem_write`, `service_control`, `destructive`). Every matching permission and the command-list verdict are combined and the strictest verdict wins; an unclassified command or a command evaluated for an unknown platform can never run automatically and becomes an approval prompt (or a refusal under `read-only`). The classification is conservative, not a proof that a command is safe; keep explicit allow lists narrow.
 
 ## Approval cards
 
-In `confirm` and `auto` autonomy, a command that needs your decision pauses the turn and raises an approval card. The card shows the exact command and its target session; it never shows a summary or a "similar command". When `run_command` targets several attached sessions (or `"all"`), each target gets its own approval card and decision — approving one device never approves another.
+In `confirm` and `auto` autonomy, a command that needs your decision pauses the turn and raises an approval card. The card shows the exact command (or tool call) and its target session, plus the source, category, matching rule, reason and expiry; it never shows a summary or a "similar command". When `run_command` targets several attached sessions (or `"all"`), each target gets its own approval card and decision — approving one device never approves another.
 
-The three actions are **Run once**, **Allow for this run**, and **Deny**. **Allow for this run** adds the exact normalised command for that target session to an in-memory set: it is never written to disk, never shared with another attached session, and is cleared when `agent.md` is saved or reloaded, the active provider changes, the session closes, or the app exits. A 120 s timeout, **Stop**, a cancelled turn, or a closed session counts as **Deny**. The model is told only the final decision.
+For the built-in agent, the choices are **Run once**, **Allow for this task**, **Allow for this conversation**, **Allow for 15 minutes**, **Allow for this session**, and **Deny**. MCP clients get a narrower set: **Run once**, **Allow for 15 minutes**, and **Deny**. Usage-limit confirmations and sensitive-output preview approvals are one-shot: **Run once** or **Deny** only.
+
+Approvals are bound to the surface that requested them and are never shared between the built-in agent and MCP, or between different authenticated MCP clients. Each grant is also bound to the exact command (or tool call), target session, policy/profile revision, conversation or task where applicable, and the policy's lifetime cap. Grants live in memory only, are never written to disk, and are cleared when the policy or active provider changes, the session closes, the relevant surface or client is revoked, or the app exits. A pending approval waits for the policy's `approvals.timeout_seconds` (5–600 s, default 120 s; version 1 stays at 120 s); a timeout, **Stop**, a cancelled turn, or a closed session counts as **Deny**. `approvals.max_lifetime_minutes` (1–1440, default 30) caps every non-once grant, including **Allow for 15 minutes**. `approvals.default_scope` (`once` or `session`, default `once`) is used only for an unscoped grant path; an explicit choice on the card supplies its own scope. The model is told only the final decision.
 
 ## Running a command
 
-1. The backend confirms every target session is still open and is an SSH session that belongs to this conversation.
-2. It waits for the session to be idle first; if the session is still receiving output it refuses with "session is busy" and returns that to the model instead of injecting input.
-3. It writes `<command>` with a carriage return through the existing session writer. Commands containing control characters are rejected.
-4. It waits until output has arrived and gone quiet, the session exits, the operator cancels, or the timeout elapses. Each command has a timeout of 5–120 s, default 20 s, from the tool's optional `timeout_s`.
-5. The output is read back from the in-memory transcript tap, ANSI-stripped, and capped at 16 KiB. A timeout returns the partial output with a `timed out` note; a closed session returns the output with a `session closed` note. The result is returned to the model and shown in the dock tool card.
+1. The backend confirms every target session is still open, is an SSH session that belongs to this conversation, and (for the built-in agent) is shared with the built-in agent.
+2. It applies version 2 `sessions` limits (by default one target and no broadcast), `limits.commands_per_turn` and `limits.commands_per_minute` before dispatch, and refuses with a `blocked by policy` reason when a target or limit is exceeded.
+3. It waits for the session to be idle first; if the session is still receiving output it refuses with "session is busy" and returns that to the model instead of injecting input.
+4. It writes `<command>` with a carriage return through the existing session writer. Commands containing control characters are rejected.
+5. It waits until output has arrived and gone quiet, the session exits, the operator cancels, or the timeout elapses. Each command has a timeout of 5–120 s, default 20 s, from the tool's optional `timeout_s`.
+6. The output is read back from the in-memory transcript tap, ANSI-stripped, capped by `limits.max_output_bytes` in version 2 (16 KiB default; version 1 stays at 16 KiB), and passed through the version 2 privacy filter before it enters the model conversation or leaves to an MCP client. A timeout returns the partial output with a `timed out` note; a closed session returns the output with a `session closed` note. The result is returned to the model and shown in the dock tool card.
 
 Interactive programs, pagers, and prompts that never print a newline will hit the timeout and return partial output, devices that redraw the screen with cursor control produce messy text after ANSI stripping, and your own typing during a pending command interleaves with its output. Prefer non-interactive forms (disable paging first, use `show` or `display` commands) and escalate to the operator when a command needs an interactive session; the approval card remains the backstop for anything that changes state.
 
@@ -116,10 +175,10 @@ The dock header shows an autonomy badge for the loaded policy: `read-only` and `
 
 ## Using the dock
 
-1. Open the agent dock from the workspace header.
+1. Open the agent dock from the workspace header. The dock sits beside the terminal instead of covering it: opening it reflows every visible pane to the remaining width, closing restores it, and window resizes or split columns and rows follow. Drag the dock's left edge to resize it, or focus the separator and use the arrow keys; double-click or press Enter resets the width. Each pane's terminal columns and remote session resize through the normal fit path.
 2. Attach it to an open SSH tab, or use **Attach to all open** or the session picker to attach several SSH tabs at once. Attachment happens only on an explicit operator action: sending the first message in an unattached tab, choosing **Attach to active tab**, or selecting sessions. Attaching a single tab resumes that tab's existing thread; attaching several tabs shares one thread across them (or resumes it if they are all already in the same thread).
 3. Ask a question in the composer. The agent can call `read_terminal` to read recent output from the attached session (or several when it passes `session: "all"`), and when `run_command` is listed in `tools`, propose a command that is checked against the policy and shown as an approval card per target session when your decision is needed.
-4. Select **Stop** to cancel the current turn. A cancelled turn is discarded and is never stored in the conversation; a pending approval card is denied by **Stop**, a closed session, or its 120 s timeout. **New conversation** clears the current thread while keeping its attached sessions.
+4. Select **Stop** to cancel the current turn. A cancelled turn is discarded and is never stored in the conversation; a pending approval card is denied by **Stop**, a closed session, or its approval timeout (120 s default; configurable in v2). **New conversation** clears the current thread while keeping its attached sessions.
 
 Each SSH tab keeps its own chat thread: switching tabs shows that tab's history, and switching back restores that thread's messages, tool cards, and pending approvals. Attaching a tab that already has a thread resumes it instead of clearing it. When several tabs are attached to one shared thread, switching to any of those tabs shows the shared conversation. Closing a tab removes only that session's attachment; the thread and its history survive while another attached session remains, and the thread ends when its last session closes. Attaching tabs together snapshots the selected sessions — a tab opened later does not silently join. The dock shows an identity line and platform override for each attached session, and the composer and **Stop** apply to the active thread. Conversations, pending approvals, and the per-session transcript tap live in memory only, are never written to disk, logs, exports, or sync, and are cleared when the app exits.
 
@@ -127,9 +186,59 @@ Agent replies render common Markdown: headings, paragraphs with line breaks, bol
 
 ## What leaves your computer
 
-When you send a message, the operator messages, the `agent.md` instructions, terminal output returned by `read_terminal`, and command output returned by `run_command` are sent from the Rust backend to the provider endpoint you configured. Provider requests go directly from the backend to that endpoint, with redirects disabled so a key cannot be forwarded to another host; there is no relay or vendor-hosted middle layer. The settings page shows the egress notice, and nothing is sent until you send a message or choose **Test connection**. Diagnostics record only lifecycle outcomes and never prompts, instructions text, model output, command text, command output, or keys.
+When you send a message, the operator messages, the `agent.md` instructions, terminal output returned by `read_terminal`, and command output returned by `run_command` are sent from the Rust backend to the provider endpoint you configured. Provider requests go directly from the backend to that endpoint, with redirects disabled so a key cannot be forwarded to another host; there is no relay or vendor-hosted middle layer. The settings page shows the egress notice, and nothing is sent until you send a message or choose **Test connection**. Version 2 policies pass tool output through the privacy filter described above before it enters the model conversation; the filter transforms tool output only, not messages, instructions or command text. Diagnostics record only lifecycle outcomes and never prompts, instructions text, model output, command text, command output, or keys.
 
 `agent.md` is operator-authored configuration and is stored unencrypted on this computer, like logon automation text; when you opt in to sync or a device backup it is encrypted with the rest of the agent block. It is not a secret; do not put credentials in it.
+
+## Device and folder policies
+
+**Settings → AI access** applies a separate `agent.md` policy to one saved device or to a folder path (and everything inside it). These policies are stored locally in `agent-scope.json` and are never synced, exported or backed up. They are additional restriction layers on the global `agent.md`: applicable folder layers are evaluated from the outermost parent folder down to the device, and the strictest verdict across the global policy and every layer wins. A local policy cannot relax the global policy or a parent-folder policy.
+
+The pane lists the global policy status, every saved device and known folder, existing assignments with edit/delete actions, and validation errors. A scoped policy is parsed with the same strict parser as `agent.md`; an invalid local policy fails closed instead of being ignored. Policies apply to the built-in agent and to MCP. The policy simulator can include one saved device's inherited folder and device restrictions, or evaluate those local restrictions on their own with the standalone option.
+
+A local policy may also include an optional **Connection grant** (`connections` block), edited in the same pane. It grants agent-managed session lifecycle for that device or folder only; no grant exists until a local `connections` block is saved. Every applicable local `connections` block defaults omitted actions to `deny`, its `max_concurrent_sessions` (1–32, default 1) can only tighten the cap, and an ancestor `deny` wins over a descendant `allow`. The global `agent.md` connection policy must also permit the action; a local grant cannot relax it. Local connection grants live in `agent-scope.json`, are never synced or exported, and every connection still requires operator approval in the app.
+
+## Session sharing
+
+A live SSH session is not available to either AI surface until it is shared with that surface. **Active sessions** shows independent **Built-in AI** and **MCP** checkboxes per open SSH session; both default to off.
+
+- Attaching a session to the built-in agent by an explicit dock action shares it with the built-in agent only. It never shares the session with MCP.
+- Sharing with MCP is always a separate, explicit action. MCP session tool discovery and every MCP session tool call require the session to be shared with MCP, including sessions attached to the built-in agent or opened through `open_session`. A session opened through MCP is owned by the requesting client: it is visible only to that client among MCP clients, while manually opened sessions keep the existing sharing rules; the explicit MCP share is still required for `read_terminal` and `run_command`.
+- Turning either checkbox off takes effect immediately: remembered approvals and pending approval requests for that session and surface are revoked. Sessions are not shared across the app exit; sharing is in-memory per open session.
+- In version 2, `mcp.enabled: false` disables MCP access through the policy, and `mcp.shared_sessions_only: true` (the default) requires the explicit MCP share. Explicit sharing is enforced independently of these fields and of the policy version.
+
+## Output privacy
+
+Version 2 policies filter tool output (terminal reads and command output) before it reaches the model or an MCP client. Version 1 policies do not apply this filter.
+
+| Field | Effect |
+| --- | --- |
+| `privacy.redact_secrets` (default `true`) | Replaces secret-looking values with `[REDACTED]`: credential keywords such as password, pre-shared key, community, secret, bearer, token and private-key blocks, plus recognisable token shapes such as common API-key prefixes, JWTs and long hex strings. `sensitive_output: redact` performs this redaction even when the toggle is off. |
+| `privacy.anonymize` (default `true`) | Replaces IPv4/IPv6 addresses, MAC addresses, email addresses and hostname/sysname assignment values with stable placeholders such as `<ip>`, `<ipv6>`, `<mac>`, `<email>` and `<host>`. |
+| `privacy.sensitive_output` | `redact` (default) masks sensitive-looking output before sending; `allow` skips the sensitivity approval; `ask` pauses for one-shot operator approval of the filtered preview before output is sent to a hosted provider or to MCP. |
+
+A destination counts as local only when the provider base URL is loopback (`localhost`, `127.*` or `::1`); LAN addresses still leave the computer and count as hosted. MCP output is always treated as leaving the computer. On a loopback provider, `ask` still applies the configured redaction/anonymisation but does not raise a preview approval; MCP always does. Sensitive-output approvals are one-shot (**Run once** or **Deny**); if approval is denied, the tool result is withheld from the model or MCP client (the command itself has already run).
+
+These filters are pattern-based heuristics, not a guarantee. They can miss unusual secret formats, non-Latin or encoded values, and secrets split across lines, and they can over-redact harmless text. They apply only to tool output sent to the model or MCP client; they do not redact the terminal display, session logs, diagnostics, operator messages, `agent.md`, command text, or content already in the conversation. Do not rely on them as the only control for regulated or highly sensitive data.
+
+## Usage, spending controls and the usage bar
+
+If a refresh fails, the compact bar marks the cached reading as **refresh failed**. A temporary credential-store error does not reset spending history.
+
+With an active provider profile, the dock shows a usage bar above the composer. It summarises the lowest reported provider limit — key balance, request/token rate, or subscription window — and a warning badge at low remaining levels; after five minutes without new data the summary is marked stale. **Show usage details** expands key limits, request/token rates with reset countdowns, provider subscription windows with reset countdowns, and local totals for the current turn, conversation, app session, UTC day and UTC month (requests, tool calls, input/output/cached tokens and cost). **Refresh usage** updates the view; collapse hides the details. **Settings → AI Agent** has a **Show the usage bar above the AI Agent composer** checkbox that hides only the dock display — local totals continue to be recorded.
+
+- **Provider-reported data:** token counts, costs and rate limits come from provider responses. Missing values show as **Not reported**, not zero. Provider estimates are labelled. For the messages protocol, total input includes cache reads and writes. The chat profiles support project token limits, effective dollar budgets and five-hour, weekly and monthly subscription windows where available. A budget is not an account balance. The backend queries only supported built-in budget endpoints, without redirects, and reuses snapshots for five minutes unless you press **Refresh**.
+- **Local totals:** turn, conversation and session totals live in memory and are lost when the app exits. UTC day and month totals live in the local `agent-usage.json` file. `agent-spend.json` holds the pause switch, the critical-warning confirmation switch and explicit budget increases. These files are local, non-secret and are not synced, exported or backed up. Changing the provider account (detected through a one-way fingerprint) resets that profile's cached totals so accounts are not mixed.
+- **Budgets (version 2):** `usage.limits` sets optional cost limits per turn, per conversation, per UTC day and per UTC month, plus token and request limits per turn. `usage.warnings` sets optional remaining-percent and remaining-credit warning thresholds. `remaining_credit` compares remaining local budget dollars only for scopes whose limit is above the threshold, so a limit at or below it never warns before any spend. Subscription-only providers (reported usage windows, no dollar balance) never raise dollar low-credit alerts or critical confirmations; their windows warn by remaining percent with the reset countdown, while configured local hard limits still stop requests. `on_budget_exceeded` accepts only `stop`: a reached limit blocks the next provider request. `on_usage_unavailable` (`ask` or `stop`, default `stop`) controls what happens when the provider omits the usage needed to verify an applicable limit. In-flight requests reserve against shared limits. A provider-reported exhausted balance, request/token rate or subscription window also stops new requests. The `usage.tracking` field defaults to `true`; local metering remains active for the active provider.
+- **Pause and explicit increases:** **Pause agent** in the dock (and **Pause the AI agent** in Settings → AI Agent → Usage & budget) blocks new provider requests until resumed. **Ask for confirmation when a budget warning becomes critical** makes critical warnings pause for confirmation; warning confirmations are remembered for the rest of that turn. An explicit **Increase budget…** adds a one-time allowance to one counter for the current window after confirmation, and expires when that turn, day or month window rolls over. It does not raise the policy limit in `agent.md`, top up a provider account, relax provider quotas, or continue spending if a provider-reported balance is exhausted.
+
+Spending controls gate local requests made by the in-app agent. They cannot stop spending that happens outside Sungrazer, and local accounting can differ from provider billing because it depends on what the provider reports. MCP calls are made by the external harness and are not metered by Sungrazer's provider usage budgets.
+
+## Policy decision audit
+
+**Settings → AI access** includes a bounded local **Policy decision audit**. When a version 2 policy has `audit.enabled: true` (the default), recent policy decisions are recorded as metadata only — time, source surface, tool or action category, verdict and reason codes, and applicable scope information. The audit never records command text or command/terminal output; `audit.record_output: true` is rejected by the parser. **Refresh** reloads the bounded list and **Clear** removes its entries. Version 1 policies are not audited.
+
+The audit is local-only and is never synced, exported, or sent to a provider. It is a short, bounded diagnostic aid that can be cleared and overwritten, not a tamper-evident log, complete activity record, or compliance audit.
 
 ## Device identification
 
@@ -160,11 +269,11 @@ Agent settings are off in sync and device backups by default. They travel only w
 - **Sync:** the Sync settings pane adds a second default-off checkbox, **Sync AI agent settings and API keys**, beside **Sync saved logins and passwords** in both create and join modes. The choice is fixed when the sync is created and authenticated into the sync key; a joining computer must tick the same box, and the join is refused with the same style of message as a saved-login mismatch. In the sync file the agent data is encrypted, and when you opt in the data travels as sealed `agent` records under the sync data key: one record for the provider profiles from `agent.json`, one for the `agent.md` text, and one record per provider profile for its API key.
 - **Export devices:** the export dialog adds a second default-off checkbox, **Include AI agent settings and API keys**, under **Include passwords and saved logins**. Ticking either checkbox reveals the passphrase fields and encrypts the backup, so API keys never appear in a plain version-1 backup. An agent block is encrypted with the same passphrase construction as saved logins (bcrypt-pbkdf, AES-256-CBC, HMAC-SHA256, its own export id and nonce); a backup that carries an agent block is version 3 and may also carry a saved-logins block.
 
-What travels is the provider profiles, the `agent.md` text, and the API keys; each key is written straight to each computer's operating system credential store and is never shown in the app or written to `agent.json`. Conversations and terminal transcripts never travel in sync or backups.
+What travels is the provider profiles, the `agent.md` text, and the API keys; each key is written straight to each computer's operating system credential store and is never shown in the app or written to `agent.json`. Conversations and terminal transcripts never travel in sync or backups. Local scoped policies (`agent-scope.json`), MCP client records (`mcp-clients.json`), usage and spending data (`agent-usage.json`, `agent-spend.json`), session sharing state and the policy decision audit stay on this computer and are never synced or exported.
 
 ### Pending policy review
 
-A synced `agent.md` policy block never arms itself. The policy block is the frontmatter — `version`, `autonomy`, `tools`, and the command lists. When an incoming policy block differs from the policy you approved on this computer, the synced file is stored as pending instead of being applied: the agent refuses to run, and **Settings → AI Agent** shows a review banner listing the differences with **Confirm policy** and **Discard** buttons. Confirm policy adopts the incoming policy; Discard keeps the local approved policy. A change to the prose body with the same policy block applies normally. API keys pulled from sync are used only under the locally approved policy.
+A synced `agent.md` policy block never arms itself. The policy block is the whole frontmatter — `version`, `autonomy`, tools, capabilities, command lists and every v2 section such as privacy, MCP, audit and usage. When an incoming policy block differs from the policy you approved on this computer, the synced file is stored as pending instead of being applied: the agent refuses to run, and **Settings → AI Agent** shows a review banner listing the differences with **Confirm policy** and **Discard** buttons. Confirm policy adopts the incoming policy; Discard keeps the local approved policy. A change to the prose body with the same policy block applies normally. API keys pulled from sync are used only under the locally approved policy.
 
 ### Restoring a backup
 
@@ -172,13 +281,17 @@ Importing a version-3 backup in the desktop app asks for the passphrase once. Be
 
 ## MCP server
 
-Sungrazer SSH can optionally expose a loopback [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server so an external AI agent harness — any MCP client — can use the app's terminal tools on the SSH sessions the operator has open. It is off by default and needs no configured provider profile: the external harness brings its own model.
+Sungrazer SSH can optionally expose a loopback [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server so an external AI agent harness — any MCP client — can use the app's terminal tools on the SSH sessions the operator has open and, when explicitly enabled, manage saved-device SSH sessions. It is off by default and needs no configured provider profile: the external harness brings its own model.
 
 ### Enabling
 
-Open **Settings → MCP Server** — a separate section in the Settings left rail, immediately after **AI Agent** — and tick the checkbox, set the port (default `47125`), and select **Save MCP settings**. The status line shows the loopback URL `http://127.0.0.1:<port>/mcp` once the server is listening. **Copy HTTP client config** and **Copy stdio client config** put a ready client entry on the clipboard, and **Regenerate token** issues a new bearer token.
+Open **Settings → MCP Server** — a separate section in the Settings left rail, immediately after **AI Agent** — and tick the checkbox, set the port (default `47125`), and select **Save MCP settings**. The status line shows the loopback URL `http://127.0.0.1:<port>/mcp` once the server is listening. **Copy HTTP client config** and **Copy stdio client config** put a ready client entry on the clipboard, and **Regenerate token** issues a new default bearer token.
 
-The random 64-hex token lives in the operating system credential store under the service `dev.sungrazer.ssh.mcp` (account `token`) and is never returned to the web view; the HTTP client snippet that contains it is assembled and copied to the clipboard from Rust.
+The default random 64-hex token lives in the operating system credential store under the service `dev.sungrazer.ssh.mcp` (account `token`) and is never returned to the web view; the HTTP client snippet that contains it is assembled and copied to the clipboard from Rust. The default token is labelled **Default token client** under MCP clients and keeps the original four terminal tools, so existing configurations keep working; it is not granted any saved-device lifecycle tool. Sessions are still unavailable to it unless explicitly shared with MCP.
+
+### Clients and permissions
+
+**Settings → AI access → MCP clients** gives each external harness its own named client, bearer token and tool permissions. **Create client** asks for a name and eight permissions: the original four — **Discover shared sessions** (`list_sessions`), **Read terminal output** (`read_terminal`), **Read device identity** (`device_identity`) and **Run commands** (`run_command`) — plus four opt-in saved-device lifecycle permissions: **List authorized saved devices** (`list_devices`), **Open approved sessions** (`open_session`), **Close owned sessions** (`close_session`) and **Reconnect owned sessions** (`reconnect_session`). New clients default to the first three read-only tools and leave `run_command` and all four lifecycle tools off. Existing stored clients without the lifecycle fields load them as denied, and the default token client never receives them. The client's token is shown once when it is created or regenerated; copy it then, because it is not shown again. Only a salted SHA-256 token hash, the client name, id and permissions are stored locally in `mcp-clients.json`; the plaintext token is never stored. Each client row can change its permissions, regenerate its token or be revoked. Revoking a client or changing its permissions or token takes effect immediately, including for requests already waiting on an approval or a connection. To use a client token, put it in the `Authorization: Bearer <token>` header of your MCP client configuration; the copied HTTP entry uses the default token.
 
 ### Client configuration
 
@@ -218,7 +331,7 @@ Add the Sungrazer SSH MCP server to your own MCP configuration and connect to it
 2. Reload or restart your MCP connections so the server is picked up.
 3. Call the list_sessions tool and tell me which SSH sessions are visible.
 
-The Sungrazer SSH desktop app must be running on this computer with the MCP server enabled in Settings → MCP Server; do not change the app's settings. If the bridge exits with "The MCP server is not enabled", tell me to enable it in the app. Use only the four Sungrazer tools (list_sessions, read_terminal, device_identity, run_command) on session ids returned by list_sessions. run_command follows the app's agent.md policy; if a call needs operator approval, tell me to approve the card in the Sungrazer SSH agent dock instead of retrying. Never print or log bearer tokens.
+The Sungrazer SSH desktop app must be running on this computer with the MCP server enabled in Settings → MCP Server; do not change the app's settings. If the bridge exits with "The MCP server is not enabled", tell me to enable it in the app. Use only the Sungrazer tools your client lists (the original four are list_sessions, read_terminal, device_identity, run_command; lifecycle tools are listed only when granted and must follow the app's connections policy) on session ids returned by list_sessions. run_command follows the app's agent.md policy; if a call needs operator approval, tell me to approve the card in the Sungrazer SSH agent dock instead of retrying. Never print or log bearer tokens.
 ```
 
 For a client that speaks HTTP, paste the entry you copied with **Copy HTTP client config** together with this prompt:
@@ -228,49 +341,92 @@ Add the Sungrazer SSH MCP server entry below to your own MCP configuration, relo
 
 - The URL is a loopback address on this computer and the Authorization header is a local bearer token; keep both in your MCP configuration only and never print the token in chat or logs.
 - If the connection fails, tell me what is missing (the Sungrazer SSH app must be running with the MCP server enabled in Settings → MCP Server).
-- Sungrazer exposes only list_sessions, read_terminal, device_identity, and run_command; run_command follows the app's agent.md policy and may need me to approve a card in the Sungrazer SSH agent dock.
+- Sungrazer exposes list_sessions, read_terminal, device_identity, and run_command, plus list_devices, open_session, close_session, and reconnect_session only when that client is explicitly granted them; run_command follows the app's agent.md policy and may need me to approve a card in the Sungrazer SSH agent dock.
 
 <paste the HTTP entry copied from Settings → MCP Server>
 ```
 
-Either way the agent should discover sessions with `list_sessions` and act only on the ids it returns; a call that needs approval waits in the agent dock for up to 120 seconds before it is denied.
+Either way the agent should discover sessions with `list_sessions` and act only on the ids it returns; a call that needs approval waits in the agent dock for the approval timeout (120 seconds by default; a version 2 policy can set 5–600 seconds) before it is denied.
 
 ### Tools
 
-The server exposes four tools over the open SSH sessions and offers no others.
+The server offers four terminal tools over explicitly shared open SSH sessions, plus four opt-in saved-device lifecycle tools for clients granted them. The authenticated client's permissions decide which of them are listed and callable; a client without a permission gets that tool refused. Session tools also require the session to be shared with MCP and allowed by the global and local policies; a session opened through MCP is visible only to its owning client.
 
 | Tool | Arguments | Behaviour |
 | --- | --- | --- |
-| `list_sessions` | none | Lists the open SSH sessions: id, name, and detected platform identity. |
-| `read_terminal` | session id; `lines` (1–400, default 120) | Returns recent output from that session, ANSI-stripped, capped at 16 KiB. |
-| `device_identity` | session id | Returns the detected platform, version, confidence, and detection method. |
-| `run_command` | session id; `command` (1–4,096 bytes, no control characters); optional `timeout_s` (5–120, default 20) | Evaluated against the `agent.md` policy in Rust, then typed into the open session with its output captured. |
+| `list_sessions` | none | Lists open SSH sessions explicitly shared with MCP and permitted by the policy: id, name, and detected platform identity. Sessions opened through MCP are visible only to the owning client. |
+| `read_terminal` | session id; `lines` (1–400, default 120) | Returns recent output from that shared session, ANSI-stripped, capped by the policy `max_output_bytes` (16 KiB default) and passed through the v2 privacy filter. |
+| `device_identity` | session id | Returns the detected platform, version, confidence, and detection method for a shared session. |
+| `run_command` | session id; `command` (1–4,096 bytes, no control characters); optional `timeout_s` (5–120, default 20) | Evaluated against the `agent.md` policy and local scopes in Rust, then typed into the shared open session with its output captured, capped and privacy-filtered. |
+| `list_devices` | `folder` (non-empty path); optional `recursive` (boolean, default false) | Lists saved SSH devices in that folder (or subtree) that carry an explicit local `connections` grant for `list_devices` permitted by the global policy. Returns id, name, folder. |
+| `open_session` | `device` (saved device id) | Always asks the operator for one-shot approval, then opens the saved SSH device through the app's normal connect workflow and returns the new session id, name and folder after authentication. |
+| `close_session` | `session` (id owned by this client) | Closes a session this client opened, asking the operator first when the effective policy permission is `ask`. |
+| `reconnect_session` | `session` (id owned by this client) | Always asks the operator for one-shot approval, then opens a fresh connection to the same saved device and replaces the old session only after the new connection is authenticated. Returns the new session id, replaced id, name and folder. |
+
+### Saved-device session management
+
+Saved-device lifecycle is separately gated at every layer and denies everything by default:
+
+1. **Client permission:** the authenticated client must have the specific lifecycle permission enabled (`list_devices`, `open_session`, `close_session`, or `reconnect_session`). New clients, existing clients from earlier versions, and the default token client do not.
+2. **Global policy:** the policy must be version 2 with `mcp` access not denied and an optional `connections` section whose permission for the action is not `deny`. An absent `connections` section denies every lifecycle action. `max_concurrent_sessions` is 1–32 (default 1), and `agent_owned_only` must be `true`.
+3. **Local grant:** at least one local `connections` block in `agent-scope.json` must apply to the saved device's folder/device chain. Every applicable local block defaults omitted actions to `deny`; the strictest permission across the global and local chain wins, any local `deny` wins, and the lowest `max_concurrent_sessions` across the chain caps concurrent sessions.
+4. **Saved SSH device only:** the target must be an existing saved SSH device. MCP never creates or edits devices, hosts, usernames, credentials or ports, and never opens SFTP, Telnet, raw TCP, serial or local shells.
+
+Identity and ownership:
+
+- After authentication, Sungrazer shares the new **Agent** tab only with the MCP client that requested it. Ownership is held in memory and ends when the session closes or the app exits.
+- Other MCP clients cannot see or use the session. Turning off its MCP share blocks terminal reads and commands for the owner too. Manually opened sessions still require explicit sharing.
+- `close_session` and `reconnect_session` refuse sessions the client does not own, including manually opened sessions and sessions owned by another client.
+
+Lifecycle and approvals:
+
+- `list_devices` asks once for one-shot operator consent when the global or any applicable local permission is `ask`; otherwise it returns the authorized list from the local grant.
+- `open_session` always shows a one-shot **Run once**/**Deny** approval card naming the saved device and folder, even when the policy permission is `allow`. Approval is never remembered, and the existing desktop connection and sign-in/host-key prompts still apply.
+- `reconnect_session` always shows a one-shot **Run once**/**Deny** approval card. The fresh connection replaces the old session only after it authenticates; a failed or denied reconnect leaves the old session intact.
+- `close_session` shows the one-shot approval card only when the effective permission is `ask`.
+- After consent and again after the connection wait, the backend rechecks that the client is still active, the policy and local scope revision has not changed, and the local grant still permits the device. A revoked client, changed policy or removed grant fails closed; a fresh session opened before the recheck fails is closed immediately.
+- The per-client concurrent cap counts live owned sessions and pending open requests; a reconnect reserves one extra slot while the old session is still live and releases it when the old session closes.
+- Lifecycle audit records are metadata only and use connection reason codes; approval cards for lifecycle never remember a grant across the app or between clients.
 
 ### Policy and approvals
 
-`run_command` goes through the same Rust `agent.md` policy as the in-app agent. A synced policy that is pending review blocks it, as does a missing or invalid `agent.md` or one whose `tools` list does not name `run_command`. A command matching any `deny` pattern is refused, and `deny` and unmatched refusals follow the autonomy mode exactly as in the [autonomy table](#autonomy-modes). `ask` matches, and unmatched commands in `confirm` mode, create an approval request that is surfaced in the app's agent dock as an **MCP approval card** showing the exact command and session, with **Run once**, **Allow for this run**, and **Deny**. The request times out after 120 s; a timeout, a cancel, or a closed session counts as deny. **Allow for this run** reuses the in-memory per-session allowance shared with the in-app agent, with the same lifetime: it is cleared when `agent.md` is saved or reloaded, the active provider changes, the session closes, or the app exits.
+Every MCP tool call requires the authenticated client to still be active (not revoked, and with unchanged permissions and token) and the target session (for session tools) to be explicitly shared with MCP. `list_sessions` filters to shared sessions allowed by policy and to sessions visible to that client. `run_command` requires the client's **Run commands** permission, and the session's shared state and policy are rechecked after any waiting approval.
+
+`run_command` goes through the same Rust policy engine and local device/folder restrictions as the in-app agent. In version 2, `mcp.enabled: false` denies MCP access and `mcp.shared_sessions_only: true` (the default) limits it to shared sessions; explicit session sharing is still required. A synced policy that is pending review blocks calls, as does a missing or invalid `agent.md`; a policy that denies a tool blocks that tool. `deny` matches are refused, and `ask` matches or unmatched commands under `confirm` raise an **MCP approval card** in the agent dock. MCP approval choices are **Run once**, **Allow for 15 minutes**, and **Deny** — no task, conversation or long-lived session grant. The card shows the exact command and session, category, rule, reason and expiry. Approvals are bound to the authenticated MCP client and surface and are never shared with the built-in agent or another client. The request waits for the policy `approvals.timeout_seconds` (5–600 s in v2, default 120; v1 120 s); timeout, cancel, client revocation, session closure or a policy/profile change fails closed as deny. Grants and pending approvals are cleared when their lifetime expires, the policy or provider changes, the client or session is revoked/closed, or the app exits.
+
+Version 2 privacy applies to MCP output as if it were leaving the computer: redaction/anonymisation are applied, and `sensitive_output: ask` raises a one-shot **Run once**/**Deny** preview approval. MCP never shares a previous allowance with the built-in agent.
 
 ### Security notes
 
 - The server is off by default and binds only to `127.0.0.1`.
-- Every request needs `Authorization: Bearer <token>`, compared in constant time. The token is random 64-hex and stored in the OS credential store under `dev.sungrazer.ssh.mcp`; it is never shown in the web view.
+- Every request needs `Authorization: Bearer <token>`, compared in constant time. The default token is random 64-hex in the OS credential store under `dev.sungrazer.ssh.mcp`; named clients use their own random token, with only a salted SHA-256 hash stored in `mcp-clients.json`. Tokens are never returned to the web view except once when a new client token is created or regenerated.
 - Requests carrying an `Origin` header or a mismatched `Host` are rejected. Request bodies are capped at 64 KiB. The server is stateless and returns plain JSON responses on `POST /mcp`.
-- Only the four terminal tools are exposed. No prompts, instructions, provider keys, saved logins, conversations, or terminal transcripts beyond `read_terminal` output are exposed, and no model provider profile is needed for MCP tools.
+- Only the four terminal tools and, when explicitly granted together with the policy and local grant, the four saved-device lifecycle tools are exposed, filtered by the authenticated client's permissions. No prompts, instructions, provider keys, saved logins, conversations, or terminal transcripts beyond filtered `read_terminal`/`run_command` output are exposed, and no model provider profile is needed for MCP tools.
+- Sessions must be explicitly shared with MCP; attaching them to the built-in agent never shares them with MCP. Turning the MCP share off immediately revokes MCP grants and pending approvals for that session. Sessions opened through MCP are owned by the opening client and hidden from other MCP clients, and closing or reconnecting them requires ownership.
+- Saved-device lifecycle requires the client permission, a version 2 `connections` section, and an explicit local folder or device grant; `open_session` and `reconnect_session` always require one-shot operator approval, and opening uses only existing saved SSH devices through the app's normal connection workflow.
 - MCP approval events flow only from the backend to the web view, and diagnostics log lifecycle events only — never tokens, commands, or terminal output.
 
 ### Limitations
 
-- MCP exposes SSH terminal tools only; SFTP, Telnet, raw TCP, serial, local shell, and session management are not available through it.
-- There is no in-app agent chat or prompt tool over MCP; the external harness supplies the model and conversation.
-- The app-enforced limit for a connected agent is the `agent.md` command policy. The prose instructions in `agent.md` are for the in-app model and are not sent to external agents.
-- The stdio bridge needs the desktop app running with the MCP server enabled.
+- Session lifecycle covers saved SSH devices only. MCP cannot create or edit saved devices, hosts, ports, usernames or credentials, cannot list arbitrary hosts, and cannot open SFTP, Telnet, raw TCP, serial, or local shell sessions.
+- MCP-opened sessions are owned only in memory for the current app run; ownership does not survive app exit or a session ending, and MCP cannot transfer ownership between clients. Closing or reconnecting manual sessions is refused.
+- An MCP-opened session still requires the explicit MCP share for `read_terminal` and `run_command`; opening a session does not grant terminal access by itself.
+- There is no in-app agent chat or prompt tool over MCP; the external harness supplies the model and conversation, and its provider usage is not metered by Sungrazer's spending budgets.
+- The app-enforced limit for a connected agent is the `agent.md` policy, local scope policies, explicit sharing, per-client permissions and local connection grants. The prose instructions in `agent.md` are for the in-app model and are not sent to external agents.
+- Client permissions cannot grant anything the policy, local grant or session sharing denies; they can only narrow what the client can call.
+- The stdio bridge needs the desktop app running with the MCP server enabled and uses the saved default token (which cannot manage session lifecycle); named-client tokens are entered in the MCP client's own configuration.
+- v2 privacy filtering is heuristic and applies only to tool output sent to the client; it is not a data-loss-prevention guarantee.
 
 ## What this version does not do
 
 - The in-app agent cannot execute programs on this computer, write files, edit the device library or settings, or act on any session that is not attached to its thread. It can target one attached session or all attached sessions when the model asks explicitly; it never broadcasts implicitly. `run_command` types only into attached open SSH sessions.
-- Only an open SSH session can be attached to the in-app agent. Local shell, serial, Telnet, and raw TCP sessions are not offered, and the in-app agent cannot list sessions; the MCP server's `list_sessions` tool can list open SSH sessions for an external harness.
-- Agent settings (`agent.json`, `agent.md`, and API keys) travel only when you opt in to the separate, default-off checkboxes in Sync settings or Export devices; otherwise they stay on this computer. Conversations never travel.
+- Only an open SSH session can be attached to the in-app agent. Local shell, serial, Telnet, and raw TCP sessions are not offered, and the in-app agent cannot list sessions; the MCP server's `list_sessions` tool can list open SSH sessions for an external harness, and an opted-in MCP client can list and manage saved SSH device sessions through the `connections` policy and local grants.
+- Agent settings (`agent.json`, `agent.md`, and API keys) travel only when you opt in to the separate, default-off checkboxes in Sync settings or Export devices; otherwise they stay on this computer. Local scoped policies (including connection grants), MCP client records, usage/spending files, session sharing and the policy decision audit never travel. Conversations never travel.
 - Conversations and terminal output reads stay in memory only; there is no saved conversation history.
 - A turn can make up to 24 model calls (tool rounds); reaching the cap stops the turn with a notice, keeps the conversation history, and sending `continue` resumes from where it stopped.
+- Output privacy is a heuristic filter on tool output, not a guarantee and not data-loss prevention; it does not cover terminal display, logs, prompts, instructions or command text.
+- Spending controls depend on provider-reported usage and local accounting; they cannot cap spending that happens outside Sungrazer, do not top up provider accounts, and do not meter MCP traffic from external harnesses.
+- The policy decision audit is bounded, local metadata that can be cleared; it is not a tamper-evident or compliance-grade log.
+- Version 2 policy evaluation is platform-aware. Commands classified as unclassified or evaluated for an unknown platform never run automatically and require explicit approval (and are refused under `read-only`); the classifier is conservative, not proof of safety.
 
 See the [Security model](security.md) for how keys and policy checks are handled, [Sessions & Tabs](sessions.md) for the workspace and Command Dock, [Sync across computers](sync.md) for what sync carries and the AI agent checkbox, and [Device library](devices.md) for the export dialog and restore confirmation.
