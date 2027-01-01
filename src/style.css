@@ -996,12 +996,18 @@ input::placeholder { color: var(--placeholder); opacity: 1; }
 
 .terminal-surface {
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   flex: 1;
   min-height: 0;
   position: relative;
   overflow: hidden;
 }
+.terminal-surface.agent-dock-open {
+  grid-template-columns: minmax(0, 1fr) var(--agent-dock-width, clamp(320px, 32vw, 440px));
+}
 .welcome {
+  grid-column: 1;
+  grid-row: 1;
   z-index: 1;
   place-self: center;
   display: grid;
@@ -1022,8 +1028,12 @@ input::placeholder { color: var(--placeholder); opacity: 1; }
 .welcome p { max-width: 340px; color: var(--muted); }
 .welcome .button { margin-top: 7px; }
 .session-panes {
-  position: absolute;
-  inset: 10px 10px 8px;
+  grid-column: 1;
+  grid-row: 1;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  margin: 10px 10px 8px;
   display: grid;
   gap: 8px;
   overflow: auto;
@@ -1964,23 +1974,38 @@ dialog::backdrop { background: var(--backdrop); }
 .scheme-row input[type="color"] { width: 44px; height: 28px; padding: 0; margin: 0; background: none; border: 1px solid var(--line-strong); border-radius: 6px; }
 .scheme-row code { color: var(--text-soft); font: 11px ui-monospace, monospace; }
 
-/* AI agent dock: right-side drawer over the terminal surface. */
+/* AI agent dock: a grid column beside the terminal surface. */
 .agent-dock {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 5;
-  width: clamp(320px, 32vw, 440px);
-  max-width: 100%;
+  grid-column: 2;
+  grid-row: 1;
+  position: relative;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--panel);
   border-left: 1px solid var(--line);
-  box-shadow: -18px 0 40px var(--shadow-soft);
 }
 .agent-dock[hidden] { display: none; }
+.agent-dock-resizer {
+  position: absolute;
+  top: 0;
+  left: -3px;
+  bottom: 0;
+  width: 7px;
+  z-index: 6;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+}
+.agent-dock-resizer:hover,
+.agent-dock-resizer:focus-visible,
+.terminal-surface.agent-dock-resizing .agent-dock-resizer {
+  background: var(--accent);
+  opacity: .5;
+  outline: none;
+}
+.terminal-surface.agent-dock-resizing { cursor: col-resize; user-select: none; }
 .agent-dock-header {
   display: flex;
   align-items: center;

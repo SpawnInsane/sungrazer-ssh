@@ -136,6 +136,16 @@ const AGENT_APPROVAL_CHOICES: ApprovalDecision[] = [
 const MCP_APPROVAL_CHOICES: ApprovalDecision[] = ["once", "15min", "deny"];
 const ONE_SHOT_APPROVAL_CHOICES: ApprovalDecision[] = ["once", "deny"];
 
+export const AGENT_DOCK_MIN_WIDTH = 280;
+export const AGENT_DOCK_MAX_WIDTH = 560;
+
+/** Keeps the dock wide enough to read while leaving terminal columns on screen. */
+export function clampAgentDockWidth(width: number, viewport = 1280): number {
+  const maximum = Math.max(AGENT_DOCK_MIN_WIDTH, Math.min(AGENT_DOCK_MAX_WIDTH, Math.round(viewport * 0.45)));
+  const value = Number.isFinite(width) ? Math.round(width) : AGENT_DOCK_MIN_WIDTH;
+  return Math.min(Math.max(value, AGENT_DOCK_MIN_WIDTH), maximum);
+}
+
 /**
  * Usage confirmation and sensitive-output preview approvals are one-shot:
  * the operator can allow the next request once or deny it, never grant a
@@ -362,6 +372,8 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
 
   const toggleButton = get<HTMLButtonElement>("agent-dock-toggle");
   const panel = get("agent-dock");
+  const resizer = get("agent-dock-resizer");
+  const surface = document.querySelector<HTMLElement>(".terminal-surface");
   const badge = get("agent-dock-badge");
   const minimizeButton = get<HTMLButtonElement>("agent-dock-minimize");
   const chip = get("agent-dock-chip");
@@ -385,6 +397,8 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
   let status: AgentStatus | null = null;
   let flashNotice: string | null = null;
   let activeThreadId: string | null = null;
+  let customWidth: number | null = null;
+  let drag: { pointerId: number; startX: number; startWidth: number } | null = null;
   let syncToken = 0;
   let usageSessionId: string | null | undefined = undefined;
   const threads = new Map<string, ThreadUi>();
@@ -1228,9 +1242,29 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     }
   }
 
+  function applyWidth(): void {
+    if (surface) {
+      if (customWidth === null) surface.style.removeProperty("--agent-dock-width");
+      else surface.style.setProperty("--agent-dock-width", `${clampAgentDockWidth(customWidth, window.innerWidth)}px`);
+    }
+    if (!panel.hidden) {
+      const width = customWidth ?? Math.round(panel.getBoundingClientRect().width);
+      if (width > 0) resizer.setAttribute("aria-valuenow", String(width));
+    } else {
+      resizer.removeAttribute("aria-valuenow");
+    }
+  }
+
+  function applyOpen(): void {
+    const open = !panel.hidden;
+    toggleButton.setAttribute("aria-pressed", String(open));
+    surface?.classList.toggle("agent-dock-open", open);
+    applyWidth();
+  }
+
   function open(): void {
     panel.hidden = false;
-    toggleButton.setAttribute("aria-pressed", "true");
+    applyOpen();
     deps.usage?.opened?.();
     const pending = refreshStatus();
     void refreshMcpPending();
@@ -1244,9 +1278,80 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
 
   function close(): void {
     panel.hidden = true;
-    toggleButton.setAttribute("aria-pressed", "false");
+    applyOpen();
     deps.usage?.closed?.();
   }
+
+  resizer.addEventListener("pointerdown", (event) => {
+    const pointer = event as PointerEvent;
+    if (pointer.button !== 0 || panel.hidden) return;
+    drag = {
+      pointerId: pointer.pointerId,
+      startX: pointer.clientX,
+      startWidth: panel.getBoundingClientRect().width,
+    };
+    try {
+      resizer.setPointerCapture(pointer.pointerId);
+    } catch {
+      // Pointer capture is best effort; dragging still tracks outside the handle.
+    }
+    surface?.classList.add("agent-dock-resizing");
+    pointer.preventDefault();
+  });
+  resizer.addEventListener("pointermove", (event) => {
+    const pointer = event as PointerEvent;
+    if (!drag || pointer.pointerId !== drag.pointerId) return;
+    customWidth = clampAgentDockWidth(
+      drag.startWidth + drag.startX - pointer.clientX,
+      window.innerWidth,
+    );
+    applyWidth();
+  });
+  function endDrag(event: PointerEvent): void {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    drag = null;
+    try {
+      resizer.releasePointerCapture(event.pointerId);
+    } catch {
+      // The capture may already be gone when the pointer is cancelled.
+    }
+    surface?.classList.remove("agent-dock-resizing");
+  }
+  resizer.addEventListener("pointerup", endDrag);
+  resizer.addEventListener("pointercancel", endDrag);
+  resizer.addEventListener("dblclick", () => {
+    customWidth = null;
+    applyWidth();
+  });
+  resizer.addEventListener("keydown", (event) => {
+    const key = event as KeyboardEvent;
+    const current = customWidth ?? Math.round(panel.getBoundingClientRect().width);
+    const step = key.shiftKey ? 48 : 16;
+    let width = current;
+    if (key.key === "ArrowLeft") width = current + step;
+    else if (key.key === "ArrowRight") width = current - step;
+    else if (key.key === "Home") width = AGENT_DOCK_MIN_WIDTH;
+    else if (key.key === "End") width = AGENT_DOCK_MAX_WIDTH;
+    else if (key.key === "Enter") {
+      key.preventDefault();
+      customWidth = null;
+      applyWidth();
+      return;
+    } else {
+      return;
+    }
+    key.preventDefault();
+    customWidth = clampAgentDockWidth(width, window.innerWidth);
+    applyWidth();
+  });
+  window.addEventListener("resize", () => {
+    if (customWidth === null) return;
+    const next = clampAgentDockWidth(customWidth, window.innerWidth);
+    if (next !== customWidth) {
+      customWidth = next;
+      applyWidth();
+    }
+  });
 
   function toggle(): void {
     if (panel.hidden) open();
@@ -1418,7 +1523,7 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
 
   renderPicker();
   render();
-  toggleButton.setAttribute("aria-pressed", panel.hidden ? "false" : "true");
+  applyOpen();
 
   return {
     open,

@@ -174,7 +174,7 @@ The dock header shows an autonomy badge for the loaded policy: `read-only` and `
 
 ## Using the dock
 
-1. Open the agent dock from the workspace header.
+1. Open the agent dock from the workspace header. The dock sits beside the terminal instead of covering it: opening it reflows every visible pane to the remaining width, closing restores it, and window resizes or split columns and rows follow. Drag the dock's left edge to resize it, or focus the separator and use the arrow keys; double-click or press Enter resets the width. Each pane's terminal columns and remote session resize through the normal fit path.
 2. Attach it to an open SSH tab, or use **Attach to all open** or the session picker to attach several SSH tabs at once. Attachment happens only on an explicit operator action: sending the first message in an unattached tab, choosing **Attach to active tab**, or selecting sessions. Attaching a single tab resumes that tab's existing thread; attaching several tabs shares one thread across them (or resumes it if they are all already in the same thread).
 3. Ask a question in the composer. The agent can call `read_terminal` to read recent output from the attached session (or several when it passes `session: "all"`), and when `run_command` is listed in `tools`, propose a command that is checked against the policy and shown as an approval card per target session when your decision is needed.
 4. Select **Stop** to cancel the current turn. A cancelled turn is discarded and is never stored in the conversation; a pending approval card is denied by **Stop**, a closed session, or its approval timeout (120 s default; configurable in v2). **New conversation** clears the current thread while keeping its attached sessions.

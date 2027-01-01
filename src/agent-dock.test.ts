@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
+// @ts-ignore -- no @types/node in this project; readFileSync exists at test time.
+import { readFileSync } from "node:fs";
 import indexHtml from "../index.html?raw";
 import {
+  AGENT_DOCK_MAX_WIDTH,
+  AGENT_DOCK_MIN_WIDTH,
   agentApprovalChoices,
   agentDockAutonomyBadge,
   agentDockChipText,
@@ -10,10 +14,13 @@ import {
   agentDockStatusNotice,
   agentDockToolStatusLabel,
   bindAgentDock,
+  clampAgentDockWidth,
   reduceAgentDockEvent,
   type AgentDockAttachment,
   type AgentDockDeps,
 } from "./agent-dock";
+
+const styleCss: string = readFileSync(new URL("./style.css", import.meta.url), "utf8");
 import type {
   AgentDeviceIdentity,
   AgentEvent,
@@ -356,6 +363,7 @@ const dockElementIds = [
   "agent-dock-input",
   "agent-dock-send",
   "agent-dock-stop",
+  "agent-dock-resizer",
 ];
 
 class FakeElement {
@@ -371,13 +379,32 @@ class FakeElement {
   scrollHeight = 0;
   focused = false;
   parent: FakeElement | null = null;
+  innerWidth = 1440;
   readonly dataset: Record<string, string> = {};
   readonly children: FakeElement[] = [];
   readonly attributes = new Map<string, string>();
   readonly listeners = new Map<string, Array<(event: unknown) => unknown>>();
   private classes = new Set<string>();
+  readonly style = {
+    properties: new Map<string, string>(),
+    setProperty: (name: string, value: string): void => {
+      this.style.properties.set(name, value);
+    },
+    removeProperty: (name: string): void => {
+      this.style.properties.delete(name);
+    },
+    getPropertyValue: (name: string): string => this.style.properties.get(name) ?? "",
+  };
 
   constructor(readonly tagOrId: string) {}
+
+  getBoundingClientRect(): { width: number; height: number; left: number; right: number; top: number; bottom: number; x: number; y: number } {
+    const configured = Number.parseFloat(
+      (globalThis as unknown as { __fakeWidth?: string }).__fakeWidth ?? "",
+    );
+    const width = Number.isFinite(configured) ? configured : 440;
+    return { width, height: 700, left: 1000, right: 1000 + width, top: 0, bottom: 700, x: 1000, y: 0 };
+  }
 
   readonly classList = {
     toggle: (name: string, force?: boolean): boolean => {
@@ -385,6 +412,12 @@ class FakeElement {
       if (on) this.classes.add(name);
       else this.classes.delete(name);
       return on;
+    },
+    add: (name: string): void => {
+      this.classes.add(name);
+    },
+    remove: (name: string): void => {
+      this.classes.delete(name);
     },
     contains: (name: string): boolean => this.classes.has(name),
   };
@@ -426,6 +459,10 @@ class FakeElement {
     this.attributes.set(name, value);
   }
 
+  removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
   getAttribute(name: string): string | null {
     return this.attributes.get(name) ?? null;
   }
@@ -447,11 +484,16 @@ function installAgentDom(omitId?: string): Map<string, FakeElement> {
   elements.get("agent-dock-stop")!.hidden = true;
   elements.get("agent-dock-extra-identities")!.hidden = true;
   elements.get("agent-dock-toggle")?.setAttribute("aria-pressed", "false");
+  const surface = new FakeElement("terminal-surface");
+  elements.set("terminal-surface", surface);
   const documentLike = {
     getElementById: (id: string) => elements.get(id) ?? null,
     createElement: (tag: string) => new FakeElement(tag),
+    querySelector: (selector: string) => (selector === ".terminal-surface" ? surface : null),
   };
   (globalThis as unknown as { document: unknown }).document = documentLike;
+  const fakeWindow = new FakeElement("window");
+  (globalThis as unknown as { window: unknown }).window = fakeWindow;
   return elements;
 }
 
@@ -520,6 +562,85 @@ describe("agent dock markup contract", () => {
     for (const id of dockElementIds) {
       expect(ids.filter((candidate) => candidate === id)).toHaveLength(1);
     }
+  });
+});
+
+describe("agent dock layout", () => {
+  it("clamps the dock width to the readable range", () => {
+    expect(clampAgentDockWidth(100, 1440)).toBe(AGENT_DOCK_MIN_WIDTH);
+    expect(clampAgentDockWidth(380, 1440)).toBe(380);
+    expect(clampAgentDockWidth(900, 1440)).toBe(AGENT_DOCK_MAX_WIDTH);
+    expect(clampAgentDockWidth(Number.NaN, 1440)).toBe(AGENT_DOCK_MIN_WIDTH);
+  });
+
+  it("follows a narrow viewport", () => {
+    expect(clampAgentDockWidth(500, 900)).toBe(405);
+    expect(clampAgentDockWidth(400, 400)).toBe(AGENT_DOCK_MIN_WIDTH);
+  });
+
+  it("reserves a grid column instead of overlaying the terminal", () => {
+    expect(styleCss).toMatch(/\.terminal-surface\s*\{[^}]*display:\s*grid/);
+    expect(styleCss).toMatch(/\.terminal-surface\.agent-dock-open\s*\{[^}]*grid-template-columns:[^;]*--agent-dock-width/);
+    const rule = styleCss.match(/(?:^|\n)\.agent-dock\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(rule).not.toContain("position: absolute");
+    expect(rule).toContain("min-width: 0");
+  });
+
+  it("opens and closes with the surface class and resets width on double-click", async () => {
+    const elements = installAgentDom();
+    const surface = elements.get("terminal-surface")!;
+    const handle = bindAgentDock(testDeps());
+    expect(surface.classList.contains("agent-dock-open")).toBe(false);
+
+    await elements.get("agent-dock-toggle")!.dispatch("click");
+    expect(surface.classList.contains("agent-dock-open")).toBe(true);
+
+    await elements.get("agent-dock-minimize")!.dispatch("click");
+    expect(surface.classList.contains("agent-dock-open")).toBe(false);
+
+    handle.open();
+    expect(surface.classList.contains("agent-dock-open")).toBe(true);
+  });
+
+  it("drags and resizes the dock width, clamps on window resize, and resets", async () => {
+    const elements = installAgentDom();
+    const surface = elements.get("terminal-surface")!;
+    const resizer = elements.get("agent-dock-resizer")!;
+    bindAgentDock(testDeps());
+    await elements.get("agent-dock-toggle")!.dispatch("click");
+
+    await resizer.dispatch("pointerdown", { button: 0, pointerId: 1, clientX: 1000 });
+    await resizer.dispatch("pointermove", { pointerId: 1, clientX: 900 });
+    expect(surface.style.getPropertyValue("--agent-dock-width")).toBe("540px");
+    expect(surface.classList.contains("agent-dock-resizing")).toBe(true);
+    expect(resizer.getAttribute("aria-valuenow")).toBe("540");
+    await resizer.dispatch("pointerup", { pointerId: 1, clientX: 900 });
+    expect(surface.classList.contains("agent-dock-resizing")).toBe(false);
+
+    const fakeWindow = (globalThis as unknown as { window: FakeElement }).window;
+    fakeWindow.innerWidth = 1000;
+    await fakeWindow.dispatch("resize");
+    expect(surface.style.getPropertyValue("--agent-dock-width")).toBe("450px");
+
+    await resizer.dispatch("dblclick");
+    expect(surface.style.getPropertyValue("--agent-dock-width")).toBe("");
+  });
+
+  it("supports keyboard resizing and reset on the dock separator", async () => {
+    const elements = installAgentDom();
+    const surface = elements.get("terminal-surface")!;
+    const resizer = elements.get("agent-dock-resizer")!;
+    bindAgentDock(testDeps());
+    await elements.get("agent-dock-toggle")!.dispatch("click");
+
+    await resizer.dispatch("keydown", { key: "ArrowLeft" });
+    expect(surface.style.getPropertyValue("--agent-dock-width")).toBe("456px");
+    await resizer.dispatch("keydown", { key: "Home" });
+    expect(surface.style.getPropertyValue("--agent-dock-width")).toBe(`${AGENT_DOCK_MIN_WIDTH}px`);
+    await resizer.dispatch("keydown", { key: "End" });
+    expect(surface.style.getPropertyValue("--agent-dock-width")).toBe(`${AGENT_DOCK_MAX_WIDTH}px`);
+    await resizer.dispatch("keydown", { key: "Enter" });
+    expect(surface.style.getPropertyValue("--agent-dock-width")).toBe("");
   });
 });
 

@@ -204,7 +204,12 @@ open SSH sessions. Nothing is sent until you save a profile and send a message.
   treated as zero; local totals persist only day/month values in local
   `agent-usage.json` and never sync. Spending controls cannot cap usage
   outside Sungrazer or meter MCP harness traffic.
-- **The dock.** Open it from the workspace header. Each SSH tab keeps its own
+- **The dock.** Open it from the workspace header. The dock sits beside the
+  terminals rather than covering them: opening it reflows every visible pane,
+  including split columns and rows, and closing it restores their width. Drag
+  its left edge to resize it, or focus the separator and use the arrow keys;
+  double-click or press Enter resets the width, and the terminal's columns and
+  remote session size follow the pane. Each SSH tab keeps its own
   chat thread, so switching tabs shows that tab's history and attaching to a
   tab that already has a thread resumes it; **New conversation** resets the
   current thread. **Attach to active tab**, **Attach to all open**, or the
