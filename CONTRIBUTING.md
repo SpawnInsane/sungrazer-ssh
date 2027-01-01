@@ -33,8 +33,10 @@ npm ci
 npm run tauri dev
 ```
 
-Follow the platform guidance in the README when a second development server is
-already running on the default port.
+`npm run tauri dev` uses port 1420 when it is free and otherwise picks the next
+free loopback port, starting Vite and the app on that port. Set
+`SUNGRAZER_DEV_PORT` to require a specific port. `npm run dev` starts only the
+Vite frontend and accepts the same variable or `--port`.
 
 ## Checks before you push
 

@@ -142,7 +142,7 @@ npm run build          # check + vite build
 cd src-tauri && cargo test   # unit + integration tests; tests requiring a running Secret Service (dbus) may need to be skipped on headless Linux
 
 npm run tauri build      # produces dist/
-npm run dev             # vite --host 127.0.0.1:1420 --strictPort
+npm run dev             # Vite on 127.0.0.1:1420 (or SUNGRAZER_DEV_PORT)
 ```
 
 
