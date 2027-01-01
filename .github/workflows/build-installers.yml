@@ -118,7 +118,8 @@ jobs:
           config_args=()
           if [[ -n "$RELEASE_TAG" ]]; then
             # Installer metadata and the updater both use the full release version,
-            # including any -rc.N suffix, so update comparisons match the release tags.
+            # including a -pre or legacy -rc.N suffix, so update comparisons match
+            # the release tags.
             node -e '
               const [, output, tag] = process.argv;
               const version = tag.replace(/^v/, "");

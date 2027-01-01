@@ -19,6 +19,7 @@ assert.throws(() => stampIndexHtml("<p>no version slots</p>", "v0.11.0"), /no ve
 assert.throws(() => stampIndexHtml(sample, 'v0.11.0"><script>'), /unexpected release version/i);
 assert.throws(() => stampIndexHtml(sample, "0.11.0"), /unexpected release version/i);
 assert.match("v0.11.1", RELEASE_TAG);
+assert.match("v0.12.0-pre", RELEASE_TAG);
 assert.doesNotMatch("nightly", RELEASE_TAG);
 
 function fakeResponse(status, payload) {
@@ -48,6 +49,14 @@ function fakeResponse(status, payload) {
       fetchLatestStableRelease({
         token: "",
         fetchImpl: async () => fakeResponse(200, { tag_name: "v0.12.0-rc.1", draft: false, prerelease: true }),
+      }),
+    /not a published stable release/,
+  );
+  await assert.rejects(
+    () =>
+      fetchLatestStableRelease({
+        token: "",
+        fetchImpl: async () => fakeResponse(200, { tag_name: "v0.12.0-pre", draft: false, prerelease: true }),
       }),
     /not a published stable release/,
   );

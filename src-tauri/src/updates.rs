@@ -723,6 +723,15 @@ mod tests {
     }
 
     #[test]
+    fn upgrades_legacy_candidate_to_newer_preview_then_stable() {
+        let preview = [release("v0.2.1-pre", true, false)];
+        assert_eq!(select_update(&preview, "v0.2.0-rc.1", true).unwrap().tag_name, "v0.2.1-pre");
+        assert!(select_update(&preview, "v0.2.0", false).is_none());
+        let stable = [release("v0.2.1", false, false)];
+        assert!(select_update(&stable, "v0.2.1-pre", true).is_some());
+    }
+
+    #[test]
     fn builds_manifest_addresses_per_channel() {
         assert_eq!(manifest_endpoint(None).unwrap().as_str(), STABLE_MANIFEST);
         assert_eq!(

@@ -43,6 +43,16 @@ assert.ok(
   "stable aliases must not be used as updater payloads",
 );
 
+// The non-numbered `-pre` prerelease tag uses the same manifest contract.
+const preOutput = path.join(workspace, "latest-pre.json");
+execFileSync(process.execPath, [script, "v0.2.0-pre", artifacts, preOutput], { stdio: "pipe" });
+const preManifest = JSON.parse(fs.readFileSync(preOutput, "utf8"));
+assert.equal(preManifest.version, "0.2.0-pre");
+assert.match(
+  preManifest.platforms["windows-x86_64"].url,
+  /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\/v0\.2\.0-pre\/Sungrazer%20SSH_0\.2\.0_x64-setup\.exe$/,
+);
+
 // A missing signature must stop the release instead of publishing an unverifiable update.
 fs.rmSync(path.join(artifacts, "Sungrazer SSH_0.2.0_amd64.AppImage.sig"));
 assert.throws(() => execFileSync(process.execPath, [script, "v0.2.0", artifacts, output], { stdio: "pipe" }));
