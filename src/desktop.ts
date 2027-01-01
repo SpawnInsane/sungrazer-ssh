@@ -927,7 +927,7 @@ export interface AgentUsageTotals {
   estimated: boolean;
 }
 
-/** A provider-reported rate window with remaining capacity and absolute reset time. */
+/** A provider-reported usage window (rate limit or subscription) with remaining capacity and absolute reset time. */
 export interface AgentUsageWindow {
   label: string;
   remainingPercent: number;

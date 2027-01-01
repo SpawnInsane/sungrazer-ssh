@@ -11,6 +11,7 @@ import {
   formatUsageAge,
   formatUsageCost,
   formatUsageCount,
+  formatUsageProvider,
   formatUsageSummary,
   formatUsageUsd,
   isUsageStale,
@@ -118,12 +119,12 @@ describe("agent usage formatting", () => {
       formatUsageSummary(
         bareUsage({ requestsRemaining: 7, requestsLimit: 10 }),
       ),
-    ).toBe("OpenAI · gpt-4.1 · Requests quota: 7 of 10 left");
+    ).toBe("OpenAI · gpt-4.1 · Requests rate: 7 of 10 left");
     expect(
       formatUsageSummary(
         bareUsage({ tokensRemaining: 500 }),
       ),
-    ).toBe("OpenAI · gpt-4.1 · Tokens quota: 500 left");
+    ).toBe("OpenAI · gpt-4.1 · Tokens rate: 500 left");
     expect(
       formatUsageSummary(
         bareUsage({
@@ -133,7 +134,7 @@ describe("agent usage formatting", () => {
           ],
         }),
       ),
-    ).toBe("OpenAI · gpt-4.1 · Lowest rate window: 22% (Requests per minute)");
+    ).toBe("OpenAI · gpt-4.1 · Lowest subscription window: 22% (Requests per minute)");
     expect(formatUsageSummary(bareUsage())).toBe(
       "OpenAI · gpt-4.1 · No provider limits reported",
     );
@@ -178,14 +179,14 @@ describe("agent usage warnings", () => {
     expect(percent(0)).toMatchObject({ threshold: 0, severity: "exhausted", assertive: true });
     expect(agentUsageWarning(bareUsage({ requestsRemaining: 0, requestsLimit: 10 }))).toMatchObject({
       source: "quota",
-      label: "Requests quota",
+      label: "Requests rate",
       remainingPercent: 0,
       threshold: 0,
-      message: "Requests quota exhausted (0% remaining).",
+      message: "Requests rate exhausted (0% remaining).",
     });
   });
 
-  it("picks the lowest reported limit across key, quota, and rate windows", () => {
+  it("picks the lowest reported limit across key, request/token rates, and subscription windows", () => {
     const warning = agentUsageWarning(
       usage({
         remainingUsd: 80,
@@ -199,11 +200,11 @@ describe("agent usage warnings", () => {
     );
     expect(warning).toMatchObject({
       source: "quota",
-      label: "Tokens quota",
+      label: "Tokens rate",
       remainingPercent: 5,
       threshold: 5,
       severity: "critical",
-      message: "Tokens quota critically low: 5% remaining.",
+      message: "Tokens rate critically low: 5% remaining.",
     });
     const rate = agentUsageWarning(
       usage({
@@ -223,7 +224,7 @@ describe("agent usage warnings", () => {
       severity: "caution",
       message: "Requests per hour warning: 24% remaining.",
     });
-    expect(agentUsageWarningKey(warning)).toBe("quota|Tokens quota|5");
+    expect(agentUsageWarningKey(warning)).toBe("quota|Tokens rate|5");
     expect(agentUsageWarningKey(null)).toBe("");
   });
 });
@@ -484,11 +485,11 @@ describe("agent usage footer binding", () => {
       "Key limit (provider-reported)",
       "$4.20",
       "$10.00",
-      "Quota (provider-reported)",
+      "Request and token rates (provider-reported)",
       "18 of 20",
       "9,000 of 10,000",
       "resets in 1m 30s",
-      "Rate windows (provider-reported)",
+      "Subscription windows (provider-reported)",
       "Requests per minute",
       "80%",
       "resets in 1m",
@@ -764,5 +765,321 @@ describe("agent usage footer binding", () => {
     await handle.refresh();
     expect(elements.get("agent-usage-summary")!.textContent).toBe("Usage unavailable");
     expect(textOf(elements.get("agent-usage-details")!)).toContain("Could not load usage: usage endpoint offline");
+  });
+});
+
+
+describe("built-in provider usage shapes", () => {
+  const baseTotals = totals();
+
+  function providerUsage(overrides: Partial<AgentUsage>): AgentUsage {
+    return {
+      profileId: "profile-1",
+      provider: "openai",
+      model: "model-1",
+      updatedAtMs: NOW - 5_000,
+      remainingUsd: null,
+      limitUsd: null,
+      requestsRemaining: null,
+      requestsLimit: null,
+      tokensRemaining: null,
+      tokensLimit: null,
+      requestsResetMs: null,
+      tokensResetMs: null,
+      turn: baseTotals,
+      conversation: baseTotals,
+      session: baseTotals,
+      day: baseTotals,
+      month: baseTotals,
+      windows: [],
+      ...overrides,
+    };
+  }
+
+  it("maps canonical built-in provider slugs to display labels without rewriting custom names", () => {
+    expect(formatUsageProvider("openai")).toBe("OpenAI");
+    expect(formatUsageProvider("OPENAI")).toBe("OpenAI");
+    expect(formatUsageProvider("anthropic")).toBe("Anthropic");
+    expect(formatUsageProvider("openrouter")).toBe("OpenRouter");
+    expect(formatUsageProvider("opencode-go")).toBe("OpenCode Go");
+    expect(formatUsageProvider("custom")).toBe("Custom provider");
+    expect(formatUsageProvider("Lab gateway")).toBe("Lab gateway");
+    expect(formatUsageProvider("  ")).toBe("");
+  });
+
+  it("summarises OpenAI request and token rate headers and resets", () => {
+    const openai = providerUsage({
+      provider: "openai",
+      model: "gpt-4.1",
+      requestsRemaining: 49,
+      requestsLimit: 60,
+      requestsResetMs: NOW + 1_000,
+      tokensRemaining: 149_984,
+      tokensLimit: 150_000,
+      tokensResetMs: NOW + 360_000,
+    });
+    expect(formatUsageSummary(openai, NOW)).toBe(
+      "OpenAI · gpt-4.1 · Requests rate: 49 of 60 left",
+    );
+    expect(agentUsageWarning(openai)).toBeNull();
+  });
+
+  it("summarises Anthropic rate headers with the lowest remaining rate and timestamp resets", () => {
+    const anthropic = providerUsage({
+      provider: "anthropic",
+      model: "claude-sonnet-4-5",
+      requestsRemaining: 92,
+      requestsLimit: 100,
+      requestsResetMs: NOW + 60_000,
+      tokensRemaining: 5_000,
+      tokensLimit: 10_000,
+      tokensResetMs: NOW + 3_600_000,
+    });
+    expect(formatUsageSummary(anthropic, NOW)).toBe(
+      "Anthropic · claude-sonnet-4-5 · Tokens rate: 5,000 of 10,000 left",
+    );
+    expect(agentUsageWarning(anthropic)).toMatchObject({
+      source: "quota",
+      label: "Tokens rate",
+      remainingPercent: 50,
+      threshold: 50,
+      severity: "notice",
+    });
+  });
+
+  it("summarises OpenRouter key limits even when rate headers are also present", () => {
+    const openrouter = providerUsage({
+      provider: "openrouter",
+      model: "openrouter/auto",
+      remainingUsd: 2,
+      limitUsd: 5,
+      requestsRemaining: 19,
+      requestsLimit: 20,
+      requestsResetMs: NOW + 60_000,
+      tokensRemaining: 19,
+      tokensLimit: 20,
+      tokensResetMs: NOW + 60_000,
+    });
+    expect(formatUsageSummary(openrouter, NOW)).toBe(
+      "OpenRouter · openrouter/auto · Key limit: $2.00 of $5.00 left",
+    );
+    expect(agentUsageWarning(openrouter)).toMatchObject({
+      source: "key",
+      label: "Key limit",
+      remainingPercent: 40,
+      threshold: 50,
+      severity: "notice",
+    });
+  });
+
+  it("summarises OpenCode Go subscription windows instead of a leftover request header", () => {
+    const opencode = providerUsage({
+      provider: "opencode-go",
+      model: "kimi-k2",
+      requestsRemaining: 91,
+      requestsLimit: 100,
+      requestsResetMs: NOW + 1_000,
+      tokensRemaining: 82_000,
+      tokensLimit: 100_000,
+      tokensResetMs: NOW + 2_000,
+      windows: [
+        { label: "5-hour", remainingPercent: 70, resetMs: NOW + 3_600_000 },
+        { label: "Weekly", remainingPercent: 40, resetMs: NOW + 7 * 86_400_000 },
+        { label: "Monthly", remainingPercent: 60, resetMs: NOW + 30 * 86_400_000 },
+      ],
+    });
+    expect(formatUsageSummary(opencode, NOW)).toBe(
+      "OpenCode Go · kimi-k2 · Lowest subscription window: 40% (Weekly)",
+    );
+    expect(agentUsageWarning(opencode)).toMatchObject({
+      source: "rate",
+      label: "Weekly",
+      remainingPercent: 40,
+      threshold: 50,
+      severity: "notice",
+    });
+  });
+
+  it("does not invent limits for unsupported provider usage", () => {
+    const openrouterUnlimited = providerUsage({
+      provider: "openrouter",
+      model: "openrouter/auto",
+    });
+    expect(formatUsageSummary(openrouterUnlimited, NOW)).toBe(
+      "OpenRouter · openrouter/auto · No provider limits reported",
+    );
+    expect(agentUsageWarning(openrouterUnlimited)).toBeNull();
+  });
+
+  it("renders every built-in provider's supported limits and resets in the details view", async () => {
+    vi.useFakeTimers();
+    const elements = installUsageDom();
+    const shapes: AgentUsage[] = [
+      providerUsage({
+        provider: "openai",
+        model: "gpt-4.1",
+        profileId: "p-openai",
+        requestsRemaining: 49,
+        requestsLimit: 60,
+        requestsResetMs: NOW + 1_000,
+        tokensRemaining: 149_984,
+        tokensLimit: 150_000,
+        tokensResetMs: NOW + 360_000,
+      }),
+      providerUsage({
+        provider: "anthropic",
+        model: "claude-sonnet-4-5",
+        profileId: "p-anthropic",
+        requestsRemaining: 92,
+        requestsLimit: 100,
+        requestsResetMs: NOW + 60_000,
+        tokensRemaining: 5_000,
+        tokensLimit: 10_000,
+        tokensResetMs: NOW + 3_600_000,
+      }),
+      providerUsage({
+        provider: "openrouter",
+        model: "openrouter/auto",
+        profileId: "p-openrouter",
+        remainingUsd: 4.62,
+        limitUsd: 5,
+      }),
+      providerUsage({
+        provider: "opencode-go",
+        model: "kimi-k2",
+        profileId: "p-opencode-go",
+        requestsRemaining: 91,
+        requestsLimit: 100,
+        requestsResetMs: NOW + 1_000,
+        tokensRemaining: 82_000,
+        tokensLimit: 100_000,
+        tokensResetMs: NOW + 2_000,
+        windows: [
+          { label: "5-hour", remainingPercent: 70, resetMs: NOW + 3_600_000 },
+          { label: "Weekly", remainingPercent: 40, resetMs: NOW + 7 * 86_400_000 },
+          { label: "Monthly", remainingPercent: 60, resetMs: NOW + 30 * 86_400_000 },
+        ],
+      }),
+    ];
+    const expectations: Array<{ summary: string; details: string[] }> = [
+      {
+        summary: "OpenAI · gpt-4.1 · Requests rate: 49 of 60 left",
+        details: [
+          "OpenAI · gpt-4.1",
+          "Request and token rates (provider-reported)",
+          "49 of 60 remaining",
+          "resets in 1s",
+          "149,984 of 150,000 remaining",
+          "resets in 6m",
+          "Subscription windows (provider-reported)",
+          "No subscription windows reported.",
+        ],
+      },
+      {
+        summary: "Anthropic · claude-sonnet-4-5 · Tokens rate: 5,000 of 10,000 left",
+        details: [
+          "Anthropic · claude-sonnet-4-5",
+          "92 of 100 remaining",
+          "resets in 1m",
+          "5,000 of 10,000 remaining",
+          "resets in 1h 0m",
+        ],
+      },
+      {
+        summary: "OpenRouter · openrouter/auto · Key limit: $4.62 of $5.00 left",
+        details: [
+          "OpenRouter · openrouter/auto",
+          "Key limit (provider-reported)",
+          "$4.62",
+          "$5.00",
+        ],
+      },
+      {
+        summary: "OpenCode Go · kimi-k2 · Lowest subscription window: 40% (Weekly)",
+        details: [
+          "OpenCode Go · kimi-k2",
+          "Subscription windows (provider-reported)",
+          "5-hour",
+          "70% remaining · resets in 1h 0m",
+          "Weekly",
+          "40% remaining · resets in 7d 0h",
+          "Monthly",
+          "60% remaining · resets in 30d 0h",
+        ],
+      },
+    ];
+
+    for (const [index, shape] of shapes.entries()) {
+      const handle = bindAgentUsageFooter({
+        usage: async () => shape,
+        visible: () => true,
+        activeSessionId: () => "s1",
+        now: () => NOW,
+      });
+      handle.dockOpened();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(elements.get("agent-usage-summary")!.textContent).toBe(expectations[index].summary);
+      const toggle = elements.get("agent-usage-details-toggle")!;
+      if (toggle.getAttribute("aria-expanded") !== "true") {
+        await toggle.dispatch("click");
+      }
+      const text = textOf(elements.get("agent-usage-details")!);
+      for (const fragment of expectations[index].details) {
+        expect(text).toContain(fragment);
+      }
+      handle.dispose();
+    }
+  });
+
+  it("ticks OpenAI token reset and OpenCode Go subscription reset countdowns", async () => {
+    vi.useFakeTimers();
+    const elements = installUsageDom();
+    let clock = NOW;
+    const openai = providerUsage({
+      provider: "openai",
+      model: "gpt-4.1",
+      tokensRemaining: 1_000,
+      tokensLimit: 10_000,
+      tokensResetMs: NOW + 2_000,
+    });
+    const handle = bindAgentUsageFooter({
+      usage: async () => openai,
+      visible: () => true,
+      activeSessionId: () => "s1",
+      now: () => clock,
+    });
+    handle.dockOpened();
+    await vi.advanceTimersByTimeAsync(0);
+    await elements.get("agent-usage-details-toggle")!.dispatch("click");
+    const details = elements.get("agent-usage-details")!;
+    expect(textOf(details)).toContain("resets in 2s");
+    clock += 1_000;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(textOf(details)).toContain("resets in 1s");
+    clock += 1_000;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(textOf(details)).toContain("resets now");
+    handle.dispose();
+
+    const opencode = providerUsage({
+      provider: "opencode-go",
+      model: "kimi-k2",
+      windows: [{ label: "5-hour", remainingPercent: 70, resetMs: clock + 3_600_000 }],
+    });
+    const second = bindAgentUsageFooter({
+      usage: async () => opencode,
+      visible: () => true,
+      activeSessionId: () => "s1",
+      now: () => clock,
+    });
+    second.dockOpened();
+    await vi.advanceTimersByTimeAsync(0);
+    await elements.get("agent-usage-details-toggle")!.dispatch("click");
+    const opencodeDetails = textOf(elements.get("agent-usage-details")!);
+    expect(opencodeDetails).toContain("70% remaining · resets in 1h 0m");
+    clock += 60_000;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(textOf(elements.get("agent-usage-details")!)).toContain("70% remaining · resets in 59m 0s");
+    second.dispose();
   });
 });

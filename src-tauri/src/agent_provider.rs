@@ -715,11 +715,28 @@ pub(crate) fn parse_completion_usage(body: &Value) -> CompletionUsage {
     let Some(usage) = body.get("usage").and_then(Value::as_object) else {
         return CompletionUsage::default();
     };
-    let input_tokens = usage
+    let raw_input_tokens = usage
         .get("prompt_tokens")
         .and_then(json_u64)
         .or_else(|| usage.get("input_tokens").and_then(json_u64))
         .or_else(|| nested_u64(usage, &["opencode", "tokens", "input"]));
+    // Anthropic's `input_tokens` only counts tokens after the last cache
+    // breakpoint. Official guidance defines total input as input_tokens +
+    // cache_creation_input_tokens + cache_read_input_tokens; normalize to that
+    // total so token limits and totals match OpenAI's `prompt_tokens`.
+    let anthropic_cache_read = usage.get("cache_read_input_tokens").and_then(json_u64);
+    let anthropic_cache_creation = usage
+        .get("cache_creation_input_tokens")
+        .and_then(json_u64);
+    let input_tokens = if anthropic_cache_read.is_some() || anthropic_cache_creation.is_some() {
+        raw_input_tokens.map(|input| {
+            input
+                .saturating_add(anthropic_cache_creation.unwrap_or(0))
+                .saturating_add(anthropic_cache_read.unwrap_or(0))
+        })
+    } else {
+        raw_input_tokens
+    };
     let output_tokens = usage
         .get("completion_tokens")
         .and_then(json_u64)
@@ -727,7 +744,7 @@ pub(crate) fn parse_completion_usage(body: &Value) -> CompletionUsage {
         .or_else(|| nested_u64(usage, &["opencode", "tokens", "output"]));
     let cached_tokens = nested_u64(usage, &["prompt_tokens_details", "cached_tokens"])
         .or_else(|| nested_u64(usage, &["input_tokens_details", "cached_tokens"]))
-        .or_else(|| usage.get("cache_read_input_tokens").and_then(json_u64))
+        .or_else(|| anthropic_cache_read)
         .or_else(|| nested_u64(usage, &["opencode", "tokens", "cache_read"]));
     let cost_usd = usage
         .get("cost")
@@ -849,60 +866,92 @@ fn parse_duration_ms(text: &str) -> Option<i64> {
     Some(total.round() as i64)
 }
 
-/// Read request and token rate-limit headers, supporting both the OpenAI and
-/// Anthropic header families.
+fn rate_limit_family(
+    headers: &HeaderMap,
+    limit_names: &[&str],
+    remaining_names: &[&str],
+    reset_names: &[&str],
+    received_at_ms: i64,
+) -> Option<(Option<u64>, Option<u64>, Option<i64>)> {
+    let present = limit_names
+        .iter()
+        .chain(remaining_names)
+        .chain(reset_names)
+        .any(|name| headers.contains_key(*name));
+    if !present {
+        return None;
+    }
+    Some((
+        header_u64(headers, limit_names),
+        header_u64(headers, remaining_names),
+        header_reset_ms(headers, reset_names, received_at_ms),
+    ))
+}
+
+/// Read request and token rate-limit headers, supporting the OpenAI,
+/// Anthropic, OpenRouter capacity and generic `X-RateLimit-*` families.
+/// OpenAI reset values are durations, Anthropic resets are RFC 3339, and
+/// OpenRouter generic resets are Unix epoch milliseconds.
 pub(crate) fn parse_rate_limits(headers: &HeaderMap, received_at_ms: i64) -> RateLimits {
-    let requests_limit = header_u64(
-        headers,
-        &[
-            "x-ratelimit-limit-requests",
-            "anthropic-ratelimit-requests-limit",
-        ],
-    );
-    let requests_remaining = header_u64(
-        headers,
-        &[
-            "x-ratelimit-remaining-requests",
-            "anthropic-ratelimit-requests-remaining",
-        ],
-    );
-    let requests_reset_ms = header_reset_ms(
-        headers,
-        &[
-            "x-ratelimit-reset-requests",
-            "anthropic-ratelimit-requests-reset",
-        ],
-        received_at_ms,
-    );
-    let tokens_limit = header_u64(
-        headers,
-        &[
-            "x-ratelimit-limit-tokens",
-            "anthropic-ratelimit-tokens-limit",
-        ],
-    );
-    let tokens_remaining = header_u64(
-        headers,
-        &[
-            "x-ratelimit-remaining-tokens",
-            "anthropic-ratelimit-tokens-remaining",
-        ],
-    );
-    let tokens_reset_ms = header_reset_ms(
-        headers,
-        &[
-            "x-ratelimit-reset-tokens",
-            "anthropic-ratelimit-tokens-reset",
-        ],
-        received_at_ms,
-    );
+    let requests = [
+        (
+            &["x-ratelimit-limit-requests"][..],
+            &["x-ratelimit-remaining-requests"][..],
+            &["x-ratelimit-reset-requests"][..],
+        ),
+        (
+            &["anthropic-ratelimit-requests-limit"][..],
+            &["anthropic-ratelimit-requests-remaining"][..],
+            &["anthropic-ratelimit-requests-reset"][..],
+        ),
+        (
+            &["x-ratelimit-limit"][..],
+            &["x-ratelimit-remaining"][..],
+            &["x-ratelimit-reset"][..],
+        ),
+    ]
+    .into_iter()
+    .find_map(|(limit, remaining, reset)| {
+        rate_limit_family(headers, limit, remaining, reset, received_at_ms)
+    });
+    let tokens = [
+        (
+            &["x-ratelimit-limit-tokens"][..],
+            &["x-ratelimit-remaining-tokens"][..],
+            &["x-ratelimit-reset-tokens"][..],
+        ),
+        (
+            &["anthropic-ratelimit-tokens-limit"][..],
+            &["anthropic-ratelimit-tokens-remaining"][..],
+            &["anthropic-ratelimit-tokens-reset"][..],
+        ),
+        (
+            &["x-ratelimit-limit-project-tokens"][..],
+            &["x-ratelimit-remaining-project-tokens"][..],
+            &["x-ratelimit-reset-project-tokens"][..],
+        ),
+        (
+            &["anthropic-ratelimit-input-tokens-limit"][..],
+            &["anthropic-ratelimit-input-tokens-remaining"][..],
+            &["anthropic-ratelimit-input-tokens-reset"][..],
+        ),
+        (
+            &["anthropic-ratelimit-output-tokens-limit"][..],
+            &["anthropic-ratelimit-output-tokens-remaining"][..],
+            &["anthropic-ratelimit-output-tokens-reset"][..],
+        ),
+    ]
+    .into_iter()
+    .find_map(|(limit, remaining, reset)| {
+        rate_limit_family(headers, limit, remaining, reset, received_at_ms)
+    });
     RateLimits {
-        requests_limit,
-        requests_remaining,
-        requests_reset_ms,
-        tokens_limit,
-        tokens_remaining,
-        tokens_reset_ms,
+        requests_limit: requests.and_then(|family| family.0),
+        requests_remaining: requests.and_then(|family| family.1),
+        requests_reset_ms: requests.and_then(|family| family.2),
+        tokens_limit: tokens.and_then(|family| family.0),
+        tokens_remaining: tokens.and_then(|family| family.1),
+        tokens_reset_ms: tokens.and_then(|family| family.2),
     }
 }
 
@@ -928,6 +977,9 @@ fn parse_timestamp_ms(value: &Value) -> Option<i64> {
 }
 
 /// Parse `GET https://openrouter.ai/api/v1/key` into a key-budget snapshot.
+/// `effective_budget` is the enforced budget that blocks requests first
+/// (guardrail/workspace/key cap); fall back to the key's own `limit` and
+/// `limit_remaining` only when no effective budget is returned.
 pub(crate) fn parse_openrouter_key(body: &Value) -> Result<KeyBudget, String> {
     let malformed = || MALFORMED_RESPONSE.to_string();
     let data = body
@@ -935,16 +987,15 @@ pub(crate) fn parse_openrouter_key(body: &Value) -> Result<KeyBudget, String> {
         .and_then(Value::as_object)
         .ok_or_else(malformed)?;
     let effective = data.get("effective_budget").and_then(Value::as_object);
-    let limit_usd = data.get("limit").and_then(json_f64).or_else(|| {
-        effective
-            .and_then(|budget| budget.get("limit_usd"))
-            .and_then(json_f64)
-    });
-    let remaining_usd = data.get("limit_remaining").and_then(json_f64).or_else(|| {
-        effective
-            .and_then(|budget| budget.get("remaining_usd"))
-            .and_then(json_f64)
-    });
+    let effective_limit = effective
+        .and_then(|budget| budget.get("limit_usd"))
+        .and_then(json_f64);
+    let effective_remaining = effective
+        .and_then(|budget| budget.get("remaining_usd"))
+        .and_then(json_f64);
+    let limit_usd = effective_limit.or_else(|| data.get("limit").and_then(json_f64));
+    let remaining_usd =
+        effective_remaining.or_else(|| data.get("limit_remaining").and_then(json_f64));
     Ok(KeyBudget {
         remaining_usd,
         limit_usd,
@@ -2094,6 +2145,164 @@ mod tests {
     }
 
     #[test]
+    fn built_in_provider_paths_match_documented_defaults_headers_and_usage() {
+        // OpenAI Chat Completions: Bearer auth, prompt_tokens_details cache
+        // reads, no public key-scoped balance endpoint.
+        let mut openai = profile(ProviderProtocol::ChatCompletions);
+        openai.base_url = CHAT_COMPLETIONS_DEFAULT_BASE_URL.into();
+        assert_eq!(provider_name(&openai), "openai");
+        assert_eq!(
+            endpoint_url(&openai, endpoint_path(openai.protocol)),
+            "https://api.openai.com/v1/chat/completions"
+        );
+        assert_eq!(
+            request_headers(openai.protocol, Some("test-key")),
+            vec![
+                ("content-type", "application/json".to_owned()),
+                ("authorization", "Bearer test-key".to_owned()),
+            ]
+        );
+        assert_eq!(key_budget_url(&openai), None);
+        assert_eq!(
+            parse_completion_usage(&json!({
+                "usage": {
+                    "prompt_tokens": 19,
+                    "completion_tokens": 10,
+                    "prompt_tokens_details": { "cached_tokens": 7 }
+                }
+            })),
+            CompletionUsage {
+                input_tokens: Some(19),
+                output_tokens: Some(10),
+                cached_tokens: Some(7),
+                cost_usd: None,
+                estimated: false,
+            }
+        );
+
+        // Anthropic Messages: x-api-key plus required version header, total
+        // input includes cache creation and cache-read tokens.
+        let mut anthropic = profile(ProviderProtocol::Messages);
+        anthropic.base_url = MESSAGES_DEFAULT_BASE_URL.into();
+        assert_eq!(provider_name(&anthropic), "anthropic");
+        assert_eq!(
+            endpoint_url(&anthropic, endpoint_path(anthropic.protocol)),
+            "https://api.anthropic.com/v1/messages"
+        );
+        assert_eq!(
+            request_headers(anthropic.protocol, Some("test-key")),
+            vec![
+                ("content-type", "application/json".to_owned()),
+                ("anthropic-version", "2023-06-01".to_owned()),
+                ("x-api-key", "test-key".to_owned()),
+            ]
+        );
+        assert_eq!(key_budget_url(&anthropic), None);
+        assert_eq!(
+            parse_completion_usage(&json!({
+                "usage": {
+                    "input_tokens": 50,
+                    "output_tokens": 9,
+                    "cache_creation_input_tokens": 12,
+                    "cache_read_input_tokens": 34
+                }
+            })),
+            CompletionUsage {
+                input_tokens: Some(96),
+                output_tokens: Some(9),
+                cached_tokens: Some(34),
+                cost_usd: None,
+                estimated: false,
+            }
+        );
+
+        // OpenRouter: Bearer auth, usage.cost plus prompt_tokens_details cache
+        // reads, GET /key key-budget endpoint.
+        let mut openrouter = profile(ProviderProtocol::ChatCompletions);
+        openrouter.base_url = OPENROUTER_DEFAULT_BASE_URL.into();
+        assert_eq!(provider_name(&openrouter), "openrouter");
+        assert_eq!(
+            endpoint_url(&openrouter, endpoint_path(openrouter.protocol)),
+            "https://openrouter.ai/api/v1/chat/completions"
+        );
+        assert_eq!(
+            request_headers(openrouter.protocol, Some("test-key")),
+            vec![
+                ("content-type", "application/json".to_owned()),
+                ("authorization", "Bearer test-key".to_owned()),
+            ]
+        );
+        assert_eq!(
+            key_budget_url(&openrouter).as_deref(),
+            Some("https://openrouter.ai/api/v1/key")
+        );
+        assert_eq!(
+            parse_completion_usage(&json!({
+                "usage": {
+                    "prompt_tokens": 120,
+                    "completion_tokens": 30,
+                    "prompt_tokens_details": { "cached_tokens": 80 },
+                    "cost": 0.0042
+                }
+            })),
+            CompletionUsage {
+                input_tokens: Some(120),
+                output_tokens: Some(30),
+                cached_tokens: Some(80),
+                cost_usd: Some(0.0042),
+                estimated: false,
+            }
+        );
+
+        // OpenCode Go: Bearer auth, OpenCode billing fields and cache reads,
+        // GET /inference/go/v1/usage subscription windows.
+        let mut opencode = profile(ProviderProtocol::ChatCompletions);
+        opencode.base_url = OPENCODE_GO_DEFAULT_BASE_URL.into();
+        assert_eq!(provider_name(&opencode), "opencode-go");
+        assert_eq!(
+            endpoint_url(&opencode, endpoint_path(opencode.protocol)),
+            "https://opencode.ai/inference/go/openai/v1/chat/completions"
+        );
+        assert_eq!(
+            request_headers(opencode.protocol, Some("test-key")),
+            vec![
+                ("content-type", "application/json".to_owned()),
+                ("authorization", "Bearer test-key".to_owned()),
+            ]
+        );
+        assert_eq!(
+            key_budget_url(&opencode).as_deref(),
+            Some("https://opencode.ai/inference/go/v1/usage")
+        );
+        assert_eq!(
+            parse_completion_usage(&json!({
+                "usage": {
+                    "prompt_tokens": 1200,
+                    "completion_tokens": 300,
+                    "cost": 0.0,
+                    "opencode": {
+                        "billing_source": "go",
+                        "list_cost": 0.00412,
+                        "allowance": 0.00412,
+                        "tokens": {
+                            "input": 1200,
+                            "output": 300,
+                            "cache_read": 8000
+                        }
+                    }
+                }
+            })),
+            CompletionUsage {
+                input_tokens: Some(1200),
+                output_tokens: Some(300),
+                cached_tokens: Some(8000),
+                cost_usd: Some(0.0),
+                estimated: false,
+            }
+        );
+    }
+
+    #[test]
     fn completion_usage_reads_chat_anthropic_and_opencode_fields() {
         let openrouter = json!({
             "usage": {
@@ -2125,9 +2334,24 @@ mod tests {
         assert_eq!(
             parse_completion_usage(&anthropic),
             CompletionUsage {
-                input_tokens: Some(50),
+                // Anthropic total input tokens = input_tokens +
+                // cache_creation_input_tokens + cache_read_input_tokens.
+                input_tokens: Some(96),
                 output_tokens: Some(9),
                 cached_tokens: Some(34),
+                cost_usd: None,
+                estimated: false,
+            }
+        );
+        // Anthropic-shaped input without cache fields is left unchanged.
+        assert_eq!(
+            parse_completion_usage(&json!({
+                "usage": { "input_tokens": 50, "output_tokens": 9 }
+            })),
+            CompletionUsage {
+                input_tokens: Some(50),
+                output_tokens: Some(9),
+                cached_tokens: None,
                 cost_usd: None,
                 estimated: false,
             }
@@ -2231,6 +2455,71 @@ mod tests {
     }
 
     #[test]
+    fn rate_limit_headers_cover_openrouter_generic_and_fallback_families() {
+        let received = 1_797_336_000_000_i64;
+
+        // OpenRouter platform limits use generic X-RateLimit-* headers with
+        // reset in Unix epoch milliseconds.
+        let mut openrouter = reqwest::header::HeaderMap::new();
+        openrouter.insert("X-RateLimit-Limit", "20".parse().unwrap());
+        openrouter.insert("X-RateLimit-Remaining", "4".parse().unwrap());
+        openrouter.insert("X-RateLimit-Reset", "1797336060000".parse().unwrap());
+        assert_eq!(
+            parse_rate_limits(&openrouter, received),
+            RateLimits {
+                requests_limit: Some(20),
+                requests_remaining: Some(4),
+                requests_reset_ms: Some(1_797_336_060_000),
+                ..RateLimits::default()
+            }
+        );
+
+        // OpenAI project-scoped token limits are a fallback when the standard
+        // token headers are absent; reset values are durations.
+        let mut openai_project = reqwest::header::HeaderMap::new();
+        openai_project.insert("x-ratelimit-limit-project-tokens", "60000".parse().unwrap());
+        openai_project.insert(
+            "x-ratelimit-remaining-project-tokens",
+            "57000".parse().unwrap(),
+        );
+        openai_project.insert("x-ratelimit-reset-project-tokens", "3s".parse().unwrap());
+        assert_eq!(
+            parse_rate_limits(&openai_project, received),
+            RateLimits {
+                tokens_limit: Some(60_000),
+                tokens_remaining: Some(57_000),
+                tokens_reset_ms: Some(received + 3_000),
+                ..RateLimits::default()
+            }
+        );
+
+        // Anthropic input-token limits are a fallback when the aggregate
+        // anthropic-ratelimit-tokens-* headers are absent; resets are RFC 3339.
+        let mut anthropic_input = reqwest::header::HeaderMap::new();
+        anthropic_input.insert(
+            "anthropic-ratelimit-input-tokens-limit",
+            "20000".parse().unwrap(),
+        );
+        anthropic_input.insert(
+            "anthropic-ratelimit-input-tokens-remaining",
+            "15000".parse().unwrap(),
+        );
+        anthropic_input.insert(
+            "anthropic-ratelimit-input-tokens-reset",
+            "2026-12-15T12:05:30.500Z".parse().unwrap(),
+        );
+        assert_eq!(
+            parse_rate_limits(&anthropic_input, received),
+            RateLimits {
+                tokens_limit: Some(20_000),
+                tokens_remaining: Some(15_000),
+                tokens_reset_ms: Some(1_797_336_330_500),
+                ..RateLimits::default()
+            }
+        );
+    }
+
+    #[test]
     fn rate_limit_headers_merge_without_erasing_prior_fields() {
         let mut current = RateLimits {
             requests_limit: Some(60),
@@ -2267,7 +2556,7 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_key_parsing_reads_limits_and_falls_back_to_effective_budget() {
+    fn openrouter_key_parsing_prefers_effective_budget_and_falls_back_to_key_limit() {
         let budget = parse_openrouter_key(&json!({
             "data": {
                 "label": "key",
@@ -2275,33 +2564,40 @@ mod tests {
                 "limit_remaining": 406.5,
                 "limit_reset": "weekly",
                 "usage": 93.5,
+                "budgets": [
+                    { "scope": "member", "limit_usd": 400.0, "spend_usd": 100.0, "remaining_usd": 300.0 }
+                ],
                 "effective_budget": {
+                    "scope": "member",
                     "limit_usd": 400.0,
-                    "remaining_usd": 300.0
+                    "spend_usd": 100.0,
+                    "remaining_usd": 300.0,
+                    "reset_interval": "weekly",
+                    "resets_at": "2026-11-23T00:00:00.000Z"
                 }
             }
         }))
         .unwrap();
-        assert_eq!(budget.remaining_usd, Some(406.5));
-        assert_eq!(budget.limit_usd, Some(500.0));
+        // effective_budget is the budget that blocks requests first, ahead of
+        // the key's own cap, which only describes limit_remaining.
+        assert_eq!(budget.remaining_usd, Some(300.0));
+        assert_eq!(budget.limit_usd, Some(400.0));
         assert!(budget.windows.is_empty());
 
+        // No effective budget (unlimited or older response): use the key cap.
         let fallback = parse_openrouter_key(&json!({
             "data": {
-                "limit": null,
-                "limit_remaining": null,
-                "effective_budget": {
-                    "limit_usd": 400.0,
-                    "remaining_usd": 300.0
-                }
+                "limit": 500.0,
+                "limit_remaining": 406.5,
+                "effective_budget": null
             }
         }))
         .unwrap();
-        assert_eq!(fallback.remaining_usd, Some(300.0));
-        assert_eq!(fallback.limit_usd, Some(400.0));
+        assert_eq!(fallback.remaining_usd, Some(406.5));
+        assert_eq!(fallback.limit_usd, Some(500.0));
 
         let unlimited = parse_openrouter_key(&json!({
-            "data": { "limit": null, "limit_remaining": null }
+            "data": { "limit": null, "limit_remaining": null, "effective_budget": null }
         }))
         .unwrap();
         assert_eq!(unlimited, KeyBudget::default());

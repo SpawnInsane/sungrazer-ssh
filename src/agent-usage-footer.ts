@@ -83,6 +83,25 @@ function formatPercent(value: number): string {
   return `${Math.round(clampPercent(value))}%`;
 }
 
+/** Human-readable label for a canonical provider slug or display name. */
+export function formatUsageProvider(provider: string): string {
+  const trimmed = provider.trim();
+  switch (trimmed.toLowerCase()) {
+    case "openai":
+      return "OpenAI";
+    case "anthropic":
+      return "Anthropic";
+    case "openrouter":
+      return "OpenRouter";
+    case "opencode-go":
+      return "OpenCode Go";
+    case "custom":
+      return "Custom provider";
+    default:
+      return trimmed;
+  }
+}
+
 export function formatUsageCount(value: number | null): string {
   if (value === null) return "Not reported";
   return value.toLocaleString("en-US");
@@ -193,13 +212,13 @@ export function agentUsageWarning(usage: AgentUsage | null): AgentUsageWarning |
   if (!usage) return null;
   const candidates: Array<WarningCandidate | null> = [
     warningCandidate("key", "Key limit", usage.remainingUsd, usage.limitUsd),
-    warningCandidate("quota", "Requests quota", usage.requestsRemaining, usage.requestsLimit),
-    warningCandidate("quota", "Tokens quota", usage.tokensRemaining, usage.tokensLimit),
+    warningCandidate("quota", "Requests rate", usage.requestsRemaining, usage.requestsLimit),
+    warningCandidate("quota", "Tokens rate", usage.tokensRemaining, usage.tokensLimit),
     ...usage.windows.map((window) => {
       if (!Number.isFinite(window.remainingPercent)) return null;
       return {
         source: "rate" as const,
-        label: window.label.trim() || "Rate window",
+        label: window.label.trim() || "Subscription window",
         percent: window.remainingPercent,
       };
     }),
@@ -229,34 +248,71 @@ export function agentUsageWarningKey(warning: AgentUsageWarning | null): string 
   return `${warning.source}|${warning.label}|${warning.threshold}`;
 }
 
+interface SummaryMetric {
+  percent: number | null;
+  text: string;
+}
+
 export function formatUsageSummary(usage: AgentUsage | null, nowMs?: number): string {
   if (!usage) return "No active AI provider";
-  const provider = usage.provider.trim() || "AI provider";
+  const provider = formatUsageProvider(usage.provider) || "AI provider";
   const head = usage.model.trim() ? `${provider} · ${usage.model.trim()}` : provider;
-  let metric: string;
-  if (usage.remainingUsd !== null) {
-    metric =
-      usage.limitUsd !== null
+  const keyText =
+    usage.remainingUsd !== null
+      ? usage.limitUsd !== null
         ? `Key limit: ${formatUsageUsd(usage.remainingUsd)} of ${formatUsageUsd(usage.limitUsd)} left`
-        : `Key limit: ${formatUsageUsd(usage.remainingUsd)} left`;
-  } else if (usage.requestsRemaining !== null) {
-    metric =
-      usage.requestsLimit !== null
-        ? `Requests quota: ${formatUsageCount(usage.requestsRemaining)} of ${formatUsageCount(usage.requestsLimit)} left`
-        : `Requests quota: ${formatUsageCount(usage.requestsRemaining)} left`;
-  } else if (usage.tokensRemaining !== null) {
-    metric =
-      usage.tokensLimit !== null
-        ? `Tokens quota: ${formatUsageCount(usage.tokensRemaining)} of ${formatUsageCount(usage.tokensLimit)} left`
-        : `Tokens quota: ${formatUsageCount(usage.tokensRemaining)} left`;
-  } else if (usage.windows.length > 0) {
-    const lowest = usage.windows.reduce((best, window) =>
-      clampPercent(window.remainingPercent) < clampPercent(best.remainingPercent) ? window : best,
-    );
-    const label = lowest.label.trim() || "Rate window";
-    metric = `Lowest rate window: ${formatPercent(lowest.remainingPercent)} (${label})`;
+        : `Key limit: ${formatUsageUsd(usage.remainingUsd)} left`
+      : null;
+  let metric: string;
+  if (keyText !== null && usage.limitUsd === null) {
+    metric = keyText;
   } else {
-    metric = "No provider limits reported";
+    const candidates: SummaryMetric[] = [];
+    if (keyText !== null && usage.limitUsd !== null && usage.limitUsd > 0) {
+      candidates.push({ percent: (usage.remainingUsd! / usage.limitUsd) * 100, text: keyText });
+    }
+    if (usage.requestsRemaining !== null) {
+      candidates.push({
+        percent:
+          usage.requestsLimit !== null && usage.requestsLimit > 0
+            ? (usage.requestsRemaining / usage.requestsLimit) * 100
+            : null,
+        text:
+          usage.requestsLimit !== null
+            ? `Requests rate: ${formatUsageCount(usage.requestsRemaining)} of ${formatUsageCount(usage.requestsLimit)} left`
+            : `Requests rate: ${formatUsageCount(usage.requestsRemaining)} left`,
+      });
+    }
+    if (usage.tokensRemaining !== null) {
+      candidates.push({
+        percent:
+          usage.tokensLimit !== null && usage.tokensLimit > 0
+            ? (usage.tokensRemaining / usage.tokensLimit) * 100
+            : null,
+        text:
+          usage.tokensLimit !== null
+            ? `Tokens rate: ${formatUsageCount(usage.tokensRemaining)} of ${formatUsageCount(usage.tokensLimit)} left`
+            : `Tokens rate: ${formatUsageCount(usage.tokensRemaining)} left`,
+      });
+    }
+    if (usage.windows.length > 0) {
+      const lowest = usage.windows.reduce((best, window) =>
+        clampPercent(window.remainingPercent) < clampPercent(best.remainingPercent) ? window : best,
+      );
+      const label = lowest.label.trim() || "Subscription window";
+      candidates.push({
+        percent: clampPercent(lowest.remainingPercent),
+        text: `Lowest subscription window: ${formatPercent(lowest.remainingPercent)} (${label})`,
+      });
+    }
+    const limited = candidates.filter(
+      (candidate): candidate is SummaryMetric & { percent: number } => candidate.percent !== null,
+    );
+    const chosen =
+      limited.length > 0
+        ? limited.reduce((best, candidate) => (candidate.percent < best.percent ? candidate : best))
+        : candidates[0];
+    metric = chosen ? chosen.text : "No provider limits reported";
   }
   const stale = nowMs !== undefined && isUsageStale(usage.updatedAtMs, nowMs) ? " · stale" : "";
   return `${head} · ${metric}${stale}`;
@@ -445,7 +501,7 @@ export function bindAgentUsageFooter(deps: AgentUsageFooterDeps): AgentUsageFoot
 
     const heading = document.createElement("p");
     heading.className = "agent-usage-active";
-    const provider = usage.provider.trim() || "AI provider";
+    const provider = formatUsageProvider(usage.provider) || "AI provider";
     heading.textContent = `${usage.model.trim() ? `${provider} · ${usage.model.trim()}` : provider} · `;
     const age = document.createElement("span");
     age.className = "agent-usage-age";
@@ -459,7 +515,7 @@ export function bindAgentUsageFooter(deps: AgentUsageFooterDeps): AgentUsageFoot
     appendRow(limits, "Remaining", formatUsageUsd(usage.remainingUsd));
     appendRow(limits, "Limit", formatUsageUsd(usage.limitUsd));
 
-    const quota = appendSection("Quota (provider-reported)");
+    const quota = appendSection("Request and token rates (provider-reported)");
     const requestsRemaining =
       usage.requestsRemaining === null
         ? "Not reported"
@@ -479,12 +535,12 @@ export function bindAgentUsageFooter(deps: AgentUsageFooterDeps): AgentUsageFoot
     appendRow(quota, "Tokens limit", formatUsageCount(usage.tokensLimit));
     appendResetRow(quota, "Tokens reset", usage.tokensResetMs);
 
-    const rates = appendSection("Rate windows (provider-reported)");
+    const rates = appendSection("Subscription windows (provider-reported)");
     if (usage.windows.length === 0) {
-      appendNote(rates, "No rate windows reported.");
+      appendNote(rates, "No subscription windows reported.");
     } else {
       for (const window of usage.windows) {
-        const label = window.label.trim() || "Rate window";
+        const label = window.label.trim() || "Subscription window";
         const percent = clampPercent(window.remainingPercent);
         const resetText =
           window.resetMs === null ? "reset time not reported" : formatResetCountdown(window.resetMs, clock());

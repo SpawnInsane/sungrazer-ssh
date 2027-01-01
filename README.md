@@ -191,8 +191,9 @@ open SSH sessions. Nothing is sent until you save a profile and send a message.
   or `allow`). Only loopback provider URLs count as local; LAN addresses do
   not. The filter is heuristic, not a guarantee, and does not cover terminal
   display, logs, prompts, instructions or command text. The usage bar above
-  the composer shows provider-reported key balance/quota, rate windows and
-  warning badges, with expandable details and **Refresh**; **Settings → AI
+  the composer shows the lowest provider-reported key balance, request/token
+  rate or subscription window with warning badges, reset countdowns in the
+  expandable details, and **Refresh**; **Settings → AI
   Agent** can hide the bar without stopping local metering. Version 2
   `usage.limits` sets cost limits per turn/conversation/day/month and
   token/request limits per turn; a reached limit stops the next provider
