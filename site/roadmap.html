@@ -1,0 +1,516 @@
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Roadmap — Sungrazer SSH</title>
+    <meta name="description" content="The public roadmap for Sungrazer SSH: milestones and items from under consideration through development to release, each linked to its tracking issue.">
+    <meta name="theme-color" content="#070c14">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Sungrazer SSH">
+    <meta property="og:title" content="Roadmap — Sungrazer SSH">
+    <meta property="og:description" content="The public roadmap for Sungrazer SSH: milestones and items from under consideration through development to release, each linked to its tracking issue.">
+    <meta property="og:url" content="https://sungrazer.dev/roadmap">
+    <meta property="og:image" content="https://sungrazer.dev/assets/media/hero.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="canonical" href="https://sungrazer.dev/roadmap">
+    <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+    <link rel="preload" href="assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-nav" id="site-nav">
+      <div class="nav-inner">
+        <a class="brand" href="index.html" aria-label="Sungrazer SSH home">
+          <img src="assets/logo.svg" width="36" height="36" alt="">
+          <span class="brand-word">Sungrazer<span class="brand-tag">SSH</span></span>
+        </a>
+
+        <nav class="nav-links" id="nav-links" aria-label="Primary">
+          <a href="index.html#features">Features</a>
+          <a href="index.html#showcase">Showcase</a>
+          <a href="index.html#security">Security</a>
+          <a href="index.html#sync">Sync</a>
+          <a href="index.html#download">Download</a>
+          <a href="roadmap.html" aria-current="page">Roadmap</a>
+          <a href="https://docs.sungrazer.dev/">Docs <span class="ext" aria-hidden="true">↗</span></a>
+        </nav>
+
+        <div class="nav-actions">
+          <a class="version-pill" href="https://github.com/SpawnInsane/sungrazer-ssh/releases/latest" title="Latest stable release">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span class="version-text" data-version role="status" aria-live="polite">v0.11.0</span>
+          </a>
+          <a class="icon-link" href="https://github.com/SpawnInsane/sungrazer-ssh" aria-label="Sungrazer SSH on GitHub" title="GitHub">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.36-3.88-1.36-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.78 1.19 1.78 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.7 5.4-5.27 5.69.41.36.78 1.06.78 2.14v3.17c0 .31.2.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+          </a>
+          <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Open menu">
+            <span></span><span></span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="roadmap-hero" id="top">
+        <div class="roadmap-glow" aria-hidden="true"></div>
+        <div class="roadmap-hero-inner has-legend">
+          <div class="roadmap-hero-copy">
+            <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Public roadmap</p>
+            <h1>Where Sungrazer SSH <span class="sun-text">is heading.</span></h1>
+            <p class="lede">Follow progress from the public project board between releases. Target versions are plans, not delivery dates.</p>
+            <div class="roadmap-actions">
+          <a class="btn btn-primary" href="https://github.com/SpawnInsane/sungrazer-ssh/issues">Open issues <span class="ext" aria-hidden="true">↗</span></a>
+          <a class="btn btn-ghost" href="https://github.com/users/SpawnInsane/projects/2">Project board <span class="ext" aria-hidden="true">↗</span></a>
+          <a class="btn btn-ghost" href="index.html">Back to the site</a>
+            </div>
+            <ul class="roadmap-stats" aria-label="Roadmap at a glance">
+              <li><strong>4</strong><span>milestones</span></li>
+              <li><strong>14</strong><span>items</span></li>
+              <li><strong>0</strong><span>released</span></li>
+            </ul>
+          </div>
+        <aside class="roadmap-legend" aria-labelledby="roadmap-legend-title">
+          <p class="roadmap-legend-title" id="roadmap-legend-title">Items by status</p>
+          <div class="rm-legend-bar" role="img" aria-label="Status distribution: Under consideration 4, Researching 5, Planned 1, In development 2, Testing 2">
+          <span data-status="Under consideration" style="flex-grow: 4"></span>
+          <span data-status="Researching" style="flex-grow: 5"></span>
+          <span data-status="Planned" style="flex-grow: 1"></span>
+          <span data-status="In development" style="flex-grow: 2"></span>
+          <span data-status="Testing" style="flex-grow: 2"></span>
+          </div>
+          <ul class="rm-legend-list">
+          <li data-status="Under consideration"><span class="rm-status-dot" aria-hidden="true"></span><span class="rm-legend-label">Under consideration</span><span class="rm-legend-count" aria-hidden="true">4</span></li>
+          <li data-status="Researching"><span class="rm-status-dot" aria-hidden="true"></span><span class="rm-legend-label">Researching</span><span class="rm-legend-count" aria-hidden="true">5</span></li>
+          <li data-status="Planned"><span class="rm-status-dot" aria-hidden="true"></span><span class="rm-legend-label">Planned</span><span class="rm-legend-count" aria-hidden="true">1</span></li>
+          <li data-status="In development"><span class="rm-status-dot" aria-hidden="true"></span><span class="rm-legend-label">In development</span><span class="rm-legend-count" aria-hidden="true">2</span></li>
+          <li data-status="Testing"><span class="rm-status-dot" aria-hidden="true"></span><span class="rm-legend-label">Testing</span><span class="rm-legend-count" aria-hidden="true">2</span></li>
+          </ul>
+          <p class="roadmap-legend-foot">Closing an issue does not mean the feature has shipped.</p>
+        </aside>
+        </div>
+      </section>
+
+      <section class="section roadmap" aria-labelledby="roadmap-heading">
+        <div class="section-head">
+          <p class="eyebrow"><span class="eyebrow-num">01</span> Milestones</p>
+          <h2 id="roadmap-heading">The plan, item by item.</h2>
+          <p class="section-note">Filter by status or category to see what is moving. Each item links to its tracking issue when one is public.</p>
+        </div>
+
+        <div class="roadmap-live" data-roadmap-live>
+          <p class="roadmap-live-status" data-roadmap-live-status role="status" aria-live="polite">Showing the published snapshot while the live roadmap loads.</p>
+          <div class="roadmap-live-view" data-roadmap-live-view hidden></div>
+          <div class="roadmap-live-fallback" data-roadmap-fallback>
+                  <div class="roadmap-toolbar" data-roadmap-toolbar hidden>
+                    <div class="roadmap-filter" role="group" aria-labelledby="roadmap-status-label">
+                      <span class="roadmap-filter-label" id="roadmap-status-label">Status</span>
+                      <div class="rm-chips">
+                  <button type="button" class="rm-filter-chip" data-filter-status="all" aria-pressed="true" aria-label="All statuses, 14 items">All <span class="rm-count" aria-hidden="true">14</span></button>
+                  <button type="button" class="rm-filter-chip" data-filter-status="Under consideration" aria-pressed="false" aria-label="Under consideration, 4 items">Under consideration <span class="rm-count" aria-hidden="true">4</span></button>
+                  <button type="button" class="rm-filter-chip" data-filter-status="Researching" aria-pressed="false" aria-label="Researching, 5 items">Researching <span class="rm-count" aria-hidden="true">5</span></button>
+                  <button type="button" class="rm-filter-chip" data-filter-status="Planned" aria-pressed="false" aria-label="Planned, 1 item">Planned <span class="rm-count" aria-hidden="true">1</span></button>
+                  <button type="button" class="rm-filter-chip" data-filter-status="In development" aria-pressed="false" aria-label="In development, 2 items">In development <span class="rm-count" aria-hidden="true">2</span></button>
+                  <button type="button" class="rm-filter-chip" data-filter-status="Testing" aria-pressed="false" aria-label="Testing, 2 items">Testing <span class="rm-count" aria-hidden="true">2</span></button>
+                      </div>
+                    </div>
+                    <div class="roadmap-filter">
+                      <label class="roadmap-filter-label" for="roadmap-category">Category</label>
+                      <select class="rm-select" id="roadmap-category" data-filter-category>
+                    <option value="all">All categories</option>
+                    <option value="Bug fixes">Bug fixes</option>
+                    <option value="Connectivity">Connectivity</option>
+                    <option value="Diagnostics">Diagnostics</option>
+                    <option value="Fleet">Fleet</option>
+                    <option value="Research">Research</option>
+                    <option value="Stability">Stability</option>
+                    <option value="Sync accounts">Sync accounts</option>
+                      </select>
+                    </div>
+                    <div class="roadmap-filter-meta">
+                      <p class="roadmap-filter-status" role="status" aria-live="polite" data-roadmap-count>Showing all 14 items</p>
+                      <button type="button" class="rm-clear" data-roadmap-clear hidden>Clear filters</button>
+                    </div>
+                  </div>
+                  <p class="roadmap-no-results" data-roadmap-no-results hidden>No roadmap items match the selected filters.</p>
+                  <nav class="roadmap-jumps" aria-label="Jump to milestone" data-roadmap-jumps>
+                    <span class="roadmap-jumps-label">Jump to</span>
+                    <ul>
+                    <li data-jump="1.0"><a href="#milestone-1.0">1.0 — Stability and bug fixes <span class="rm-count" aria-hidden="true">2</span></a></li>
+                    <li data-jump="sync-account-protections"><a href="#milestone-sync-account-protections">Sync MFA and authorized devices <span class="rm-count" aria-hidden="true">2</span></a></li>
+                    <li data-jump="1.x"><a href="#milestone-1.x">1.x — Federated sign-in and fleet exploration <span class="rm-count" aria-hidden="true">5</span></a></li>
+                    <li data-jump="2.0"><a href="#milestone-2.0">2.0 — Native Rust frontend research <span class="rm-count" aria-hidden="true">5</span></a></li>
+                    </ul>
+                  </nav>
+                  <div class="roadmap-milestones">
+                    <section class="roadmap-milestone" id="milestone-1.0" data-milestone="1.0" aria-labelledby="milestone-1.0-title" aria-describedby="milestone-1.0-desc">
+                      <header class="roadmap-milestone-head">
+                        <div>
+                          <p class="roadmap-milestone-kicker">Milestone <span class="roadmap-milestone-num">01</span></p>
+                          <h2 class="roadmap-milestone-title" id="milestone-1.0-title">1.0 — Stability and bug fixes</h2>
+                        </div>
+                        <p class="roadmap-milestone-count">2 items</p>
+                      </header>
+                      <div class="roadmap-milestone-desc" id="milestone-1.0-desc">
+                        <p>Complete the current interface and resolve reproducible defects before any later platform work is considered.</p>
+                      </div>
+                      <ol class="roadmap-items">
+                        <li class="roadmap-item" id="item-stability" data-status="In development" data-category="Stability">
+                          <article aria-labelledby="item-stability-title">
+                            <header class="roadmap-item-head">
+                              <h3 id="item-stability-title">Stability</h3>
+                              <span class="rm-status" data-status="In development"><span class="rm-status-dot" aria-hidden="true"></span>In development</span>
+                            </header>
+                            <p class="roadmap-item-desc">Finish incomplete controls, dialogs, empty and error states, keyboard access, focus handling, and status feedback across the surfaces that already exist, and keep type checks, unit tests, and documentation builds green.</p>
+                            <details class="roadmap-details">
+                              <summary>More details</summary>
+                              <div class="roadmap-details-body">
+                                <p>Limited to existing features; documentation, screenshots, and release notes stay in step with shipped behavior.</p>
+                              </div>
+                            </details>
+                            <footer class="roadmap-item-meta">
+                              <span class="rm-chip rm-category"><span class="visually-hidden">Category: </span>Stability</span>
+                              <span class="rm-chip rm-version"><span class="visually-hidden">Version: </span>1.0</span>
+                              <a class="text-link rm-issue" href="https://github.com/SpawnInsane/sungrazer-ssh/issues/318">Issue #318 <span class="ext" aria-hidden="true">↗</span></a>
+                            </footer>
+                          </article>
+                        </li>
+                        <li class="roadmap-item" id="item-bug-fixes" data-status="In development" data-category="Bug fixes">
+                          <article aria-labelledby="item-bug-fixes-title">
+                            <header class="roadmap-item-head">
+                              <h3 id="item-bug-fixes-title">Bug fixes</h3>
+                              <span class="rm-status" data-status="In development"><span class="rm-status-dot" aria-hidden="true"></span>In development</span>
+                            </header>
+                            <p class="roadmap-item-desc">Triage and fix reproducible defects by severity, starting with data loss, credential and host-key safety, crashes, and connection failures, then terminal rendering and input, file transfer, sync and backups, agent and MCP, and visual issues.</p>
+                            <details class="roadmap-details">
+                              <summary>More details</summary>
+                              <div class="roadmap-details-body">
+                                <p>Behavior fixes include a regression test and a clear reproduction note for the closed report; root causes are addressed rather than masked.</p>
+                              </div>
+                            </details>
+                            <footer class="roadmap-item-meta">
+                              <span class="rm-chip rm-category"><span class="visually-hidden">Category: </span>Bug fixes</span>
+                              <span class="rm-chip rm-version"><span class="visually-hidden">Version: </span>1.0</span>
+                              <a class="text-link rm-issue" href="https://github.com/SpawnInsane/sungrazer-ssh/issues/319">Issue #319 <span class="ext" aria-hidden="true">↗</span></a>
+                            </footer>
+                          </article>
+                        </li>
+                      </ol>
+                    </section>
+                    <section class="roadmap-milestone" id="milestone-sync-account-protections" data-milestone="sync-account-protections" aria-labelledby="milestone-sync-account-protections-title" aria-describedby="milestone-sync-account-protections-desc">
+                      <header class="roadmap-milestone-head">
+                        <div>
+                          <p class="roadmap-milestone-kicker">Milestone <span class="roadmap-milestone-num">02</span></p>
+                          <h2 class="roadmap-milestone-title" id="milestone-sync-account-protections-title">Sync MFA and authorized devices</h2>
+                        </div>
+                        <p class="roadmap-milestone-count">2 items</p>
+                      </header>
+                      <div class="roadmap-milestone-desc" id="milestone-sync-account-protections-desc">
+                        <p>Strengthen Sungrazer Sync accounts with multi-factor authentication and a reviewable list of devices allowed to access the account.</p>
+                      </div>
+                      <ol class="roadmap-items">
+                        <li class="roadmap-item" id="item-sync-mfa" data-status="Testing" data-category="Sync accounts">
+                          <article aria-labelledby="item-sync-mfa-title">
+                            <header class="roadmap-item-head">
+                              <h3 id="item-sync-mfa-title">Multi-factor authentication for Sync accounts</h3>
+                              <span class="rm-status" data-status="Testing"><span class="rm-status-dot" aria-hidden="true"></span>Testing</span>
+                            </header>
+                            <p class="roadmap-item-desc">Add a second verification step for Sungrazer Sync account access, with recovery codes and careful enrollment, reset, and lockout handling.</p>
+                            <details class="roadmap-details">
+                              <summary>More details</summary>
+                              <div class="roadmap-details-body">
+                                <p>Workspace encryption stays local and separate from account sign-in; the sync passphrase and recovery code remain the only way to decrypt the workspace file.</p>
+                              </div>
+                            </details>
+                            <footer class="roadmap-item-meta">
+                              <span class="rm-chip rm-category"><span class="visually-hidden">Category: </span>Sync accounts</span>
+                              <a class="text-link rm-issue" href="https://github.com/SpawnInsane/sungrazer-ssh/issues/320">Issue #320 <span class="ext" aria-hidden="true">↗</span></a>
+                            </footer>
+                          </article>
+                        </li>
+                        <li class="roadmap-item" id="item-authorized-devices" data-status="Testing" data-category="Sync accounts">
+                          <article aria-labelledby="item-authorized-devices-title">
+                            <header class="roadmap-item-head">
+                              <h3 id="item-authorized-devices-title">Authorized devices</h3>
+                              <span class="rm-status" data-status="Testing"><span class="rm-status-dot" aria-hidden="true"></span>Testing</span>
+                            </header>
+                            <p class="roadmap-item-desc">Show the devices authorized to access a Sync account and let the account owner revoke access for a lost, retired, or unknown device.</p>
+                            <details class="roadmap-details">
+                              <summary>More details</summary>
+                              <div class="roadmap-details-body">
+                                <p>Revoking a device affects account access; the encrypted workspace file and each computer&#39;s local device library stay untouched.</p>
+                              </div>
+                            </details>
+                            <footer class="roadmap-item-meta">
+                              <span class="rm-chip rm-category"><span class="visually-hidden">Category: </span>Sync accounts</span>
+                              <a class="text-link rm-issue" href="https://github.com/SpawnInsane/sungrazer-ssh/issues/321">Issue #321 <span class="ext" aria-hidden="true">↗</span></a>
+                            </footer>
+                          </article>
+                        </li>
+                      </ol>
+                    </section>
+                    <section class="roadmap-milestone" id="milestone-1.x" data-milestone="1.x" aria-labelledby="milestone-1.x-title" aria-describedby="milestone-1.x-desc">
+                      <header class="roadmap-milestone-head">
+                        <div>
+                          <p class="roadmap-milestone-kicker">Milestone <span class="roadmap-milestone-num">03</span></p>
+                          <h2 class="roadmap-milestone-title" id="milestone-1.x-title">1.x — Federated sign-in and fleet exploration</h2>
+                        </div>
+                        <p class="roadmap-milestone-count">5 items</p>
+                      </header>
+                      <div class="roadmap-milestone-desc" id="milestone-1.x-desc">
+                        <p>Later 1.x work that is planned or still being considered. Only optional federated sign-in has a concrete plan; the remaining areas are under consideration and have no design or schedule.</p>
+                      </div>
+                      <ol class="roadmap-items">
+                        <li class="roadmap-item" id="item-federated-login" data-status="Planned" data-category="Sync accounts">
+                          <article aria-labelledby="item-federated-login-title">
+                            <header class="roadmap-item-head">
+                              <h3 id="item-federated-login-title">Optional federated sign-in</h3>
+                              <span class="rm-status" data-status="Planned"><span class="rm-status-dot" aria-hidden="true"></span>Planned</span>
+                            </header>
+                            <p class="roadmap-item-desc">Let Sync subscribers link an external identity to an existing Sync account and sign in through the system browser without creating a second subscription, while keeping account-key sign-in available.</p>
+                            <details class="roadmap-details">
+                              <summary>More details</summary>
+                              <div class="roadmap-details-body">
+                                <p>Account linking uses a stable provider identifier and subject, requires fresh authentication for linking and unlinking, protects the last usable sign-in method, and applies the same MFA and revocable device-authorization policy. External identity providers never receive workspace encryption passphrases, recovery codes, or workspace contents.</p>
+                              </div>
+                            </details>
+                            <footer class="roadmap-item-meta">
+                              <span class="rm-chip rm-category"><span class="visually-hidden">Category: </span>Sync accounts</span>
+                              <span class="rm-chip rm-version"><span class="visually-hidden">Version: </span>1.x</span>
+                              <a class="text-link rm-issue" href="https://github.com/SpawnInsane/sungrazer-ssh/issues/322">Issue #322 <span class="ext" aria-hidden="true">↗</span></a>
+                            </footer>
+                          </article>
+                        </li>
+                        <li class="roadmap-item" id="item-jump-credentials" data-status="Under consideration" data-category="Connectivity">
+                          <article aria-labelledby="item-jump-credentials-title">
+                            <header class="roadmap-item-head">
+                              <h3 id="item-jump-credentials-title">Jump-host credentials</h3>
+                              <span class="rm-status" data-status="Under consideration"><span class="rm-status-dot" aria-hidden="true"></span>Under consideration</span>
+                            </header>
+                            <p class="roadmap-item-desc">Explore saved credential handling for jump hosts in saved connections while preserving host-key verification and clear credential scoping.</p>
+                            <footer class="roadmap-item-meta">
+                              <span class="rm-chip rm-category"><span class="visually-hidden">Category: </span>Connectivity</span>
+                              <span class="rm-chip rm-version"><span class="visually-hidden">Version: </span>1.x</span>
+                              <a class="text-link rm-issue" href="https://github.com/SpawnInsane/sungrazer-ssh/issues/323">Issue #323 <span class="ext" aria-hidden="true">↗</span></a>
+                            </footer>
+                          </article>
+                        </li>
+                        <li class="roadmap-item" id="item-jump-keys" data-status="Under consideration" data-category="Connectivity">
+                          <article aria-labelledby="item-jump-keys-title">
+                            <header class="roadmap-item-head">
+                              <h3 id="item-jump-keys-title">Jump-host keys and agent handling</h3>
+                              <span class="rm-status" data-status="Under consideration"><span class="rm-status-dot" aria-hidden="true"></span>Under consideration</span>
+                            </header>
+                            <p class="roadmap-item-desc">Explore consistent key, certificate, agent, and passphrase handling across jump-host chains.</p>
+                            <footer class="roadmap-item-meta">
+                              <span class="rm-chip rm-category"><span class="visually-hidden">Category: </span>Connectivity</span>
+                              <span class="rm-chip rm-version"><span class="visually-hidden">Version: </span>1.x</span>
+                              <a class="text-link rm-issue" href="https://github.com/SpawnInsane/sungrazer-ssh/issues/324">Issue #324 <span class="ext" aria-hidden="true">↗</span></a>
+                            </footer>
+                          </article>
+                        </li>
+                        <li class="roadmap-item" id="item-diagnostics" data-status="Under consideration" data-category="Diagnostics">
+                          <article aria-labelledby="item-diagnostics-title">
+                            <header class="roadmap-item-head">
+                              <h3 id="item-diagnostics-title">Expanded diagnostics</h3>
+                              <span class="rm-status" data-status="Under consideration"><span class="rm-status-dot" aria-hidden="true"></span>Under consideration</span>
+                            </header>
+                            <p class="roadmap-item-desc">Explore broader diagnostics for multi-hop connections and sync troubleshooting while keeping logs local, redacted, and user-controlled.</p>
+                            <footer class="roadmap-item-meta">
+                              <span class="rm-chip rm-category"><span class="visually-hidden">Category: </span>Diagnostics</span>
+                              <span class="rm-chip rm-version"><span class="visually-hidden">Version: </span>1.x</span>
+                              <a class="text-link rm-issue" href="https://github.com/SpawnInsane/sungrazer-ssh/issues/325">Issue #325 <span class="ext" aria-hidden="true">↗</span></a>
+                            </footer>
+                          </article>
+                        </li>
+                        <li class="roadmap-item" id="item-fleet" data-status="Under consideration" data-category="Fleet">
+                          <article aria-labelledby="item-fleet-title">
+                            <header class="roadmap-item-head">
+                              <h3 id="item-fleet-title">Fleet operations</h3>
+                              <span class="rm-status" data-status="Under consideration"><span class="rm-status-dot" aria-hidden="true"></span>Under consideration</span>
+                            </header>
+                            <p class="roadmap-item-desc">Explore ways to organize, inspect, and act on larger managed groups of devices and sessions without weakening explicit operator approval or policy boundaries.</p>
+                            <footer class="roadmap-item-meta">
+                              <span class="rm-chip rm-category"><span class="visually-hidden">Category: </span>Fleet</span>
+                              <span class="rm-chip rm-version"><span class="visually-hidden">Version: </span>1.x</span>
+                              <a class="text-link rm-issue" href="https://github.com/SpawnInsane/sungrazer-ssh/issues/326">Issue #326 <span class="ext" aria-hidden="true">↗</span></a>
+                            </footer>
+                          </article>
+                        </li>
+                      </ol>
+                    </section>
+                    <section class="roadmap-milestone" id="milestone-2.0" data-milestone="2.0" aria-labelledby="milestone-2.0-title" aria-describedby="milestone-2.0-desc">
+                      <header class="roadmap-milestone-head">
+                        <div>
+                          <p class="roadmap-milestone-kicker">Milestone <span class="roadmap-milestone-num">04</span></p>
+                          <h2 class="roadmap-milestone-title" id="milestone-2.0-title">2.0 — Native Rust frontend research</h2>
+                        </div>
+                        <p class="roadmap-milestone-count">5 items</p>
+                      </header>
+                      <div class="roadmap-milestone-desc" id="milestone-2.0-desc">
+                        <p>A research question, not a commitment: whether replacing the current webview interface with a fully native Rust frontend materially improves startup, memory, input latency, and platform fit without losing behavior, security, or accessibility.</p>
+                      </div>
+                      <ol class="roadmap-items">
+                        <li class="roadmap-item" id="item-native-rust-frontend" data-status="Researching" data-category="Research">
+                          <article aria-labelledby="item-native-rust-frontend-title">
+                            <header class="roadmap-item-head">
+                              <h3 id="item-native-rust-frontend-title">Native Rust frontend evaluation</h3>
+                              <span class="rm-status" data-status="Researching"><span class="rm-status-dot" aria-hidden="true"></span>Researching</span>
+                            </header>
+                            <p class="roadmap-item-desc">Evaluate a fully native Rust frontend against a WASM-based alternative and the current 1.0 baseline before any architecture change is considered.</p>
+                            <details class="roadmap-details">
+                              <summary>More details</summary>
+                              <div class="roadmap-details-body">
+                                <p>No implementation, dependency change, new module, or architecture switch is approved by this roadmap; possible outcomes include stopping the evaluation and keeping 1.0.</p>
+                              </div>
+                            </details>
+                            <footer class="roadmap-item-meta">
+                              <span class="rm-chip rm-category"><span class="visually-hidden">Category: </span>Research</span>
+                              <span class="rm-chip rm-version"><span class="visually-hidden">Version: </span>2.0</span>
+                              <a class="text-link rm-issue" href="https://github.com/SpawnInsane/sungrazer-ssh/issues/327">Issue #327 <span class="ext" aria-hidden="true">↗</span></a>
+                            </footer>
+                          </article>
+                        </li>
+                        <li class="roadmap-item" id="item-native-core-extraction" data-status="Researching" data-category="Research">
+                          <article aria-labelledby="item-native-core-extraction-title">
+                            <header class="roadmap-item-head">
+                              <h3 id="item-native-core-extraction-title">Reusable Rust core extraction</h3>
+                              <span class="rm-status" data-status="Researching"><span class="rm-status-dot" aria-hidden="true"></span>Researching</span>
+                            </header>
+                            <p class="roadmap-item-desc">Assess extracting UI-agnostic session, terminal, device-library, credential, settings, sync, conflict-handling, backup, logging, agent, MCP, and update logic into a reusable Rust core with thin platform adapters.</p>
+                            <details class="roadmap-details">
+                              <summary>More details</summary>
+                              <div class="roadmap-details-body">
+                                <p>Exploration must preserve on-disk and encrypted format compatibility and keep policy checks, secret handling, host-key verification, and update verification outside any UI layer.</p>
+                              </div>
+                            </details>
+                            <footer class="roadmap-item-meta">
+                              <span class="rm-chip rm-category"><span class="visually-hidden">Category: </span>Research</span>
+                              <span class="rm-chip rm-version"><span class="visually-hidden">Version: </span>2.0</span>
+                              <a class="text-link rm-issue" href="https://github.com/SpawnInsane/sungrazer-ssh/issues/328">Issue #328 <span class="ext" aria-hidden="true">↗</span></a>
+                            </footer>
+                          </article>
+                        </li>
+                        <li class="roadmap-item" id="item-native-prototypes" data-status="Researching" data-category="Research">
+                          <article aria-labelledby="item-native-prototypes-title">
+                            <header class="roadmap-item-head">
+                              <h3 id="item-native-prototypes-title">Separate frontend prototypes</h3>
+                              <span class="rm-status" data-status="Researching"><span class="rm-status-dot" aria-hidden="true"></span>Researching</span>
+                            </header>
+                            <p class="roadmap-item-desc">Assess disposable prototypes for GPU terminal rendering, SSH sessions, the device sidebar, tabs and workspace layout, clipboard behavior, and settings before any integration.</p>
+                            <details class="roadmap-details">
+                              <summary>More details</summary>
+                              <div class="roadmap-details-body">
+                                <p>Each prototype needs its own test fixture, security review, keyboard-only check, and comparison against the 1.0 baseline.</p>
+                              </div>
+                            </details>
+                            <footer class="roadmap-item-meta">
+                              <span class="rm-chip rm-category"><span class="visually-hidden">Category: </span>Research</span>
+                              <span class="rm-chip rm-version"><span class="visually-hidden">Version: </span>2.0</span>
+                              <a class="text-link rm-issue" href="https://github.com/SpawnInsane/sungrazer-ssh/issues/329">Issue #329 <span class="ext" aria-hidden="true">↗</span></a>
+                            </footer>
+                          </article>
+                        </li>
+                        <li class="roadmap-item" id="item-native-comparison-benchmarks" data-status="Researching" data-category="Research">
+                          <article aria-labelledby="item-native-comparison-benchmarks-title">
+                            <header class="roadmap-item-head">
+                              <h3 id="item-native-comparison-benchmarks-title">Framework comparison and benchmarks</h3>
+                              <span class="rm-status" data-status="Researching"><span class="rm-status-dot" aria-hidden="true"></span>Researching</span>
+                            </header>
+                            <p class="roadmap-item-desc">Define a scored comparison of candidate approaches and a reproducible benchmark harness covering cold start, CPU, memory, latency, throughput, installer size, and platform integration.</p>
+                            <details class="roadmap-details">
+                              <summary>More details</summary>
+                              <div class="roadmap-details-body">
+                                <p>Comparison criteria stay generic; speed cannot override host-key safety, credential isolation, signed updates, or keyboard and screen-reader access.</p>
+                              </div>
+                            </details>
+                            <footer class="roadmap-item-meta">
+                              <span class="rm-chip rm-category"><span class="visually-hidden">Category: </span>Research</span>
+                              <span class="rm-chip rm-version"><span class="visually-hidden">Version: </span>2.0</span>
+                              <a class="text-link rm-issue" href="https://github.com/SpawnInsane/sungrazer-ssh/issues/330">Issue #330 <span class="ext" aria-hidden="true">↗</span></a>
+                            </footer>
+                          </article>
+                        </li>
+                        <li class="roadmap-item" id="item-native-parity-rollout" data-status="Researching" data-category="Research">
+                          <article aria-labelledby="item-native-parity-rollout-title">
+                            <header class="roadmap-item-head">
+                              <h3 id="item-native-parity-rollout-title">Parity, staged rollout, and rollback</h3>
+                              <span class="rm-status" data-status="Researching"><span class="rm-status-dot" aria-hidden="true"></span>Researching</span>
+                            </header>
+                            <p class="roadmap-item-desc">Assess parity requirements, stop-or-go decision gates, opt-in rollout stages, rollback drills, and continued 1.0 maintenance before a possible 2.0 frontend could become the default.</p>
+                            <details class="roadmap-details">
+                              <summary>More details</summary>
+                              <div class="roadmap-details-body">
+                                <p>The evaluation does not commit to shipping a 2.0 frontend, and 1.0 remains the product unless the evidence supports a change.</p>
+                              </div>
+                            </details>
+                            <footer class="roadmap-item-meta">
+                              <span class="rm-chip rm-category"><span class="visually-hidden">Category: </span>Research</span>
+                              <span class="rm-chip rm-version"><span class="visually-hidden">Version: </span>2.0</span>
+                              <a class="text-link rm-issue" href="https://github.com/SpawnInsane/sungrazer-ssh/issues/331">Issue #331 <span class="ext" aria-hidden="true">↗</span></a>
+                            </footer>
+                          </article>
+                        </li>
+                      </ol>
+                    </section>
+                  </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <div class="footer-brand">
+          <a class="brand" href="index.html" aria-label="Sungrazer SSH home">
+            <img src="assets/logo.svg" width="32" height="32" alt="">
+            <span class="brand-word">Sungrazer<span class="brand-tag">SSH</span></span>
+          </a>
+          <p>A desktop workspace for routers, switches, firewalls, and other hosts. SSH, SFTP, Telnet, and raw TCP on Windows, macOS, and Linux.</p>
+          <a class="version-pill version-pill-footer" href="https://github.com/SpawnInsane/sungrazer-ssh/releases/latest">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span data-version>v0.11.0</span>
+            <span class="pill-muted">latest stable</span>
+          </a>
+        </div>
+        <nav class="footer-col" aria-label="Product">
+          <h3>Product</h3>
+          <a href="index.html#features">Features</a>
+          <a href="index.html#security">Security</a>
+          <a href="index.html#sync">Sync &amp; pricing</a>
+          <a href="index.html#download">Download</a>
+          <a href="roadmap.html" aria-current="page">Roadmap</a>
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh/releases">Releases</a>
+        </nav>
+        <nav class="footer-col" aria-label="Documentation">
+          <h3>Documentation</h3>
+          <a href="https://docs.sungrazer.dev/">Overview</a>
+          <a href="https://docs.sungrazer.dev/getting-started">Getting started</a>
+          <a href="https://docs.sungrazer.dev/sync">Sync across computers</a>
+          <a href="https://docs.sungrazer.dev/changelog">Changelog</a>
+          <a href="https://docs.sungrazer.dev/agent">AI agent &amp; MCP server</a>
+          <a href="https://docs.sungrazer.dev/architecture">Architecture</a>
+          <a href="https://docs.sungrazer.dev/ai-agents">For AI agents</a>
+        </nav>
+        <nav class="footer-col" aria-label="Project">
+          <h3>Project</h3>
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh">GitHub</a>
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/CONTRIBUTING.md">Contributing</a>
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/SECURITY.md">Security policy</a>
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/LICENSE.md">License · MPL-2.0</a>
+          <a href="https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/TRADEMARK.md">Trademark</a>
+        </nav>
+      </div>
+      <div class="footer-base">
+        <span>© 2026 SpawnInsane · Sungrazer SSH is free software under MPL-2.0.</span>
+        <span class="footer-status"><span class="status-dot" aria-hidden="true"></span>Built in the open on GitHub</span>
+      </div>
+    </footer>
+
+    <script src="app.js" defer></script>
+    <script type="module" src="roadmap-live.js"></script>
+  </body>
+</html>

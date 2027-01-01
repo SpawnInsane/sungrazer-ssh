@@ -22,6 +22,7 @@ const ROOT = dirname(fileURLToPath(import.meta.url));
 const CONTENT_DIR = join(ROOT, "content");
 const ASSETS_DIR = join(ROOT, "assets");
 const OUT_DIR = join(ROOT, "dist");
+const SHARED_ROADMAP_CLIENT = join(ROOT, "..", "site", "roadmap-live.js");
 
 const SITE = "https://docs.sungrazer.dev";
 const MAIN_SITE = "https://sungrazer.dev";
@@ -374,7 +375,7 @@ function pageTemplate({ page, pages, html, toc }) {
   <link rel="preload" href="${assetUrl("fonts/inter-latin.woff2")}" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="${assetUrl("fonts/jetbrains-mono-latin.woff2")}" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="${assetUrl("docs.css")}">
-</head>
+${page.slug === "roadmap" ? `  <link rel="stylesheet" href="${assetUrl("roadmap-live.css")}">\n` : ""}</head>
 <body>
   <a class="skip-link" href="#content">Skip to content</a>
   <header class="topbar">
@@ -451,7 +452,7 @@ function pageTemplate({ page, pages, html, toc }) {
   </dialog>
 
   <script src="${assetUrl("docs.js")}" defer></script>
-</body>
+${page.slug === "roadmap" ? `  <script type="module" src="${assetUrl("roadmap-live.js")}"></script>\n` : ""}</body>
 </html>
 `;
 }
@@ -601,6 +602,35 @@ function renderChangelog(releases) {
   return `<div class="release-list">\n${items}\n</div>`;
 }
 
+/* ------------------------------------------------------------------ live roadmap */
+
+export function wrapLiveRoadmap(html) {
+  return `<div class="roadmap-live" data-roadmap-live>
+  <p class="roadmap-live-status" data-roadmap-live-status role="status" aria-live="polite">Showing the published snapshot while the live roadmap loads.</p>
+  <div class="roadmap-live-view" data-roadmap-live-view hidden></div>
+  <div class="roadmap-live-fallback" data-roadmap-fallback>
+${html}
+  </div>
+</div>`;
+}
+
+export function buildHeaders() {
+  return `/*
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://roadmap.sungrazer.dev; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+
+/assets/*
+  Cache-Control: public, max-age=604800
+
+/content/*
+  Access-Control-Allow-Origin: *
+`;
+}
+
 /* ------------------------------------------------------------------ build */
 
 async function build() {
@@ -621,6 +651,9 @@ async function build() {
     join(OUT_DIR, "assets", "docs.css"),
     versionFontRefs(readFileSync(join(ASSETS_DIR, "docs.css"), "utf8"))
   );
+  const sharedClient = readFileSync(SHARED_ROADMAP_CLIENT);
+  writeFileSync(join(OUT_DIR, "assets", "roadmap-live.js"), sharedClient);
+  assetVersions.set("roadmap-live.js", hashAsset(sharedClient));
   mkdirSync(join(OUT_DIR, "content"), { recursive: true });
 
   const searchIndex = [];
@@ -631,9 +664,10 @@ async function build() {
     if (page.slug === "changelog") {
       rendered += renderChangelog(releases);
     }
+    const article = page.slug === "roadmap" ? wrapLiveRoadmap(rendered) : rendered;
 
     // index.md already opens with generated cards; it has no H1 in the body.
-    const doc = pageTemplate({ page, pages, html: rendered, toc });
+    const doc = pageTemplate({ page, pages, html: article, toc });
     writeFileSync(join(OUT_DIR, page.file), doc);
 
     // Raw markdown stays available for agents and offline reading.
@@ -664,10 +698,7 @@ async function build() {
       .join("\n")}\n</urlset>\n`
   );
 
-  writeFileSync(
-    join(OUT_DIR, "_headers"),
-    `/*\n  Strict-Transport-Security: max-age=31536000; includeSubDomains\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  X-Frame-Options: DENY\n  Permissions-Policy: camera=(), microphone=(), geolocation=()\n  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\n\n/assets/*\n  Cache-Control: public, max-age=604800\n\n/content/*\n  Access-Control-Allow-Origin: *\n`
-  );
+  writeFileSync(join(OUT_DIR, "_headers"), buildHeaders());
 
   /* llms.txt — concise, link-first index following the llmstxt.org convention. */
   const overview = pages.find((p) => p.slug === "index");

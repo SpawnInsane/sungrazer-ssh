@@ -1,0 +1,167 @@
+{
+  "projectUrl": "https://github.com/users/SpawnInsane/projects/2",
+  "milestones": [
+    {
+      "id": "1.0",
+      "title": "1.0 — Stability and bug fixes",
+      "description": "Complete the current interface and resolve reproducible defects before any later platform work is considered.",
+      "items": [
+        {
+          "id": "stability",
+          "title": "Stability",
+          "description": "Finish incomplete controls, dialogs, empty and error states, keyboard access, focus handling, and status feedback across the surfaces that already exist, and keep type checks, unit tests, and documentation builds green.",
+          "category": "Stability",
+          "status": "In development",
+          "version": "1.0",
+          "details": "Limited to existing features; documentation, screenshots, and release notes stay in step with shipped behavior.",
+          "issue": 318
+        },
+        {
+          "id": "bug-fixes",
+          "title": "Bug fixes",
+          "description": "Triage and fix reproducible defects by severity, starting with data loss, credential and host-key safety, crashes, and connection failures, then terminal rendering and input, file transfer, sync and backups, agent and MCP, and visual issues.",
+          "category": "Bug fixes",
+          "status": "In development",
+          "version": "1.0",
+          "details": "Behavior fixes include a regression test and a clear reproduction note for the closed report; root causes are addressed rather than masked.",
+          "issue": 319
+        }
+      ]
+    },
+    {
+      "id": "sync-account-protections",
+      "title": "Sync MFA and authorized devices",
+      "description": "Strengthen Sungrazer Sync accounts with multi-factor authentication and a reviewable list of devices allowed to access the account.",
+      "items": [
+        {
+          "id": "sync-mfa",
+          "title": "Multi-factor authentication for Sync accounts",
+          "description": "Add a second verification step for Sungrazer Sync account access, with recovery codes and careful enrollment, reset, and lockout handling.",
+          "category": "Sync accounts",
+          "status": "Testing",
+          "details": "Workspace encryption stays local and separate from account sign-in; the sync passphrase and recovery code remain the only way to decrypt the workspace file.",
+          "issue": 320
+        },
+        {
+          "id": "authorized-devices",
+          "title": "Authorized devices",
+          "description": "Show the devices authorized to access a Sync account and let the account owner revoke access for a lost, retired, or unknown device.",
+          "category": "Sync accounts",
+          "status": "Testing",
+          "details": "Revoking a device affects account access; the encrypted workspace file and each computer's local device library stay untouched.",
+          "issue": 321
+        }
+      ]
+    },
+    {
+      "id": "1.x",
+      "title": "1.x — Federated sign-in and fleet exploration",
+      "description": "Later 1.x work that is planned or still being considered. Only optional federated sign-in has a concrete plan; the remaining areas are under consideration and have no design or schedule.",
+      "items": [
+        {
+          "id": "federated-login",
+          "title": "Optional federated sign-in",
+          "description": "Let Sync subscribers link an external identity to an existing Sync account and sign in through the system browser without creating a second subscription, while keeping account-key sign-in available.",
+          "category": "Sync accounts",
+          "status": "Planned",
+          "version": "1.x",
+          "details": "Account linking uses a stable provider identifier and subject, requires fresh authentication for linking and unlinking, protects the last usable sign-in method, and applies the same MFA and revocable device-authorization policy. External identity providers never receive workspace encryption passphrases, recovery codes, or workspace contents.",
+          "issue": 322
+        },
+        {
+          "id": "jump-credentials",
+          "title": "Jump-host credentials",
+          "description": "Explore saved credential handling for jump hosts in saved connections while preserving host-key verification and clear credential scoping.",
+          "category": "Connectivity",
+          "status": "Under consideration",
+          "version": "1.x",
+          "issue": 323
+        },
+        {
+          "id": "jump-keys",
+          "title": "Jump-host keys and agent handling",
+          "description": "Explore consistent key, certificate, agent, and passphrase handling across jump-host chains.",
+          "category": "Connectivity",
+          "status": "Under consideration",
+          "version": "1.x",
+          "issue": 324
+        },
+        {
+          "id": "diagnostics",
+          "title": "Expanded diagnostics",
+          "description": "Explore broader diagnostics for multi-hop connections and sync troubleshooting while keeping logs local, redacted, and user-controlled.",
+          "category": "Diagnostics",
+          "status": "Under consideration",
+          "version": "1.x",
+          "issue": 325
+        },
+        {
+          "id": "fleet",
+          "title": "Fleet operations",
+          "description": "Explore ways to organize, inspect, and act on larger managed groups of devices and sessions without weakening explicit operator approval or policy boundaries.",
+          "category": "Fleet",
+          "status": "Under consideration",
+          "version": "1.x",
+          "issue": 326
+        }
+      ]
+    },
+    {
+      "id": "2.0",
+      "title": "2.0 — Native Rust frontend research",
+      "description": "A research question, not a commitment: whether replacing the current webview interface with a fully native Rust frontend materially improves startup, memory, input latency, and platform fit without losing behavior, security, or accessibility.",
+      "items": [
+        {
+          "id": "native-rust-frontend",
+          "title": "Native Rust frontend evaluation",
+          "description": "Evaluate a fully native Rust frontend against a WASM-based alternative and the current 1.0 baseline before any architecture change is considered.",
+          "category": "Research",
+          "status": "Researching",
+          "version": "2.0",
+          "details": "No implementation, dependency change, new module, or architecture switch is approved by this roadmap; possible outcomes include stopping the evaluation and keeping 1.0.",
+          "issue": 327
+        },
+        {
+          "id": "native-core-extraction",
+          "title": "Reusable Rust core extraction",
+          "description": "Assess extracting UI-agnostic session, terminal, device-library, credential, settings, sync, conflict-handling, backup, logging, agent, MCP, and update logic into a reusable Rust core with thin platform adapters.",
+          "category": "Research",
+          "status": "Researching",
+          "version": "2.0",
+          "details": "Exploration must preserve on-disk and encrypted format compatibility and keep policy checks, secret handling, host-key verification, and update verification outside any UI layer.",
+          "issue": 328
+        },
+        {
+          "id": "native-prototypes",
+          "title": "Separate frontend prototypes",
+          "description": "Assess disposable prototypes for GPU terminal rendering, SSH sessions, the device sidebar, tabs and workspace layout, clipboard behavior, and settings before any integration.",
+          "category": "Research",
+          "status": "Researching",
+          "version": "2.0",
+          "details": "Each prototype needs its own test fixture, security review, keyboard-only check, and comparison against the 1.0 baseline.",
+          "issue": 329
+        },
+        {
+          "id": "native-comparison-benchmarks",
+          "title": "Framework comparison and benchmarks",
+          "description": "Define a scored comparison of candidate approaches and a reproducible benchmark harness covering cold start, CPU, memory, latency, throughput, installer size, and platform integration.",
+          "category": "Research",
+          "status": "Researching",
+          "version": "2.0",
+          "details": "Comparison criteria stay generic; speed cannot override host-key safety, credential isolation, signed updates, or keyboard and screen-reader access.",
+          "issue": 330
+        },
+        {
+          "id": "native-parity-rollout",
+          "title": "Parity, staged rollout, and rollback",
+          "description": "Assess parity requirements, stop-or-go decision gates, opt-in rollout stages, rollback drills, and continued 1.0 maintenance before a possible 2.0 frontend could become the default.",
+          "category": "Research",
+          "status": "Researching",
+          "version": "2.0",
+          "details": "The evaluation does not commit to shipping a 2.0 frontend, and 1.0 remains the product unless the evidence supports a change.",
+          "issue": 331
+        }
+      ]
+    }
+  ]
+}
