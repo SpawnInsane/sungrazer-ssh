@@ -40,6 +40,17 @@ function normalizeVerdict(value) {
   return String(value || "").trim().toLowerCase() === "request_changes" ? "request_changes" : "comment";
 }
 
+/**
+ * The effective verdict of a review. Blocking findings always request changes,
+ * even if the model (or a cached review) labelled the verdict a comment; an
+ * explicit request with no listed findings is still a request.
+ */
+function effectiveVerdict(review) {
+  if (!review || typeof review !== "object") return "comment";
+  if (review.verdict === "request_changes") return "request_changes";
+  return Array.isArray(review.blocking) && review.blocking.length > 0 ? "request_changes" : "comment";
+}
+
 const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
 /**
@@ -136,10 +147,11 @@ function parseReview(raw) {
       }))
       .filter((entry) => entry.title || entry.detail);
 
+  const blocking = entries(parsed.blocking);
   return {
-    verdict: normalizeVerdict(parsed.verdict),
+    verdict: effectiveVerdict({ verdict: normalizeVerdict(parsed.verdict), blocking }),
     summary: typeof parsed.summary === "string" ? parsed.summary.trim() : "",
-    blocking: entries(parsed.blocking),
+    blocking,
     // Numbers of prior blocking findings the model says this delta fixed or a
     // maintainer answered; null when the model did not send the field at all.
     resolvedPrior: Array.isArray(parsed.resolved_prior)
@@ -229,12 +241,11 @@ function chunkDiff(diff, maxChars = 60000) {
 
 function mergeReviews(reviews, { label = "full diff, no truncation" } = {}) {
   if (!reviews.length) throw new Error("No diff chunks were reviewed.");
-  if (reviews.length === 1) return reviews[0];
+  if (reviews.length === 1) return withEffectiveVerdict(reviews[0]);
   const blocking = reviews.flatMap((review) => review.blocking || []);
   const notes = reviews.flatMap((review) => review.notes || []);
-  const verdict = reviews.some((review) => review.verdict === "request_changes")
-    ? "request_changes"
-    : "comment";
+  const verdict = reviews.some((review) => effectiveVerdict(review) === "request_changes")
+    ? "request_changes" : "comment";
   const summaries = reviews
     .map((review, index) => (review.summary ? `Part ${index + 1}: ${review.summary.slice(0, 400)}` : ""))
     .filter(Boolean);
@@ -263,9 +274,10 @@ function findReview(reviews, sha, login = "github-actions[bot]") {
       review.body.includes(`${SHA_MARKER} ${sha} -->`) &&
       ["APPROVED", "COMMENTED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state),
   );
-  // A still-standing changes request wins over any other review of the same
-  // commit, so a later comment cannot hide an earlier block.
-  return matches.find((review) => review.state === "CHANGES_REQUESTED") || matches[0] || null;
+  // A still-standing block wins over any other review of the same commit, so a
+  // later comment cannot hide an earlier block. A commented review that still
+  // carries blocking findings counts as a block (older runs could record one).
+  return matches.find((review) => cachedReviewBlocked(review)) || matches[0] || null;
 }
 
 /** True when this pull request was already reviewed at this commit. */
@@ -273,14 +285,25 @@ function alreadyReviewed(reviews, sha, login = "github-actions[bot]") {
   return findReview(reviews, sha, login) !== null;
 }
 
+/** True when a cached review still blocks: changes requested or findings kept. */
+function cachedReviewBlocked(review) {
+  if (!review) return false;
+  if (review.state === "DISMISSED") return false;
+  if (review.state === "CHANGES_REQUESTED") return true;
+  const decoded = decodeFindings(review.body);
+  if (decoded !== null) return decoded.length > 0;
+  return String(review.body || "").includes(FINDINGS_MARKER);
+}
+
 /**
- * Exit code to reuse for an existing review. A cached changes-requested review
- * must keep blocking in enforce mode; an unreadable state returns null so the
- * caller re-evaluates instead of assuming success.
+ * Exit code to reuse for an existing review. A cached blocking review must
+ * keep blocking in enforce mode, including a commented review that carries
+ * findings from an older run; an unreadable state returns null so the caller
+ * re-evaluates instead of assuming success.
  */
 function cachedReviewExitCode(review, enforce = ENFORCE) {
   if (!review) return null;
-  return review.state === "CHANGES_REQUESTED" && enforce ? 1 : 0;
+  return cachedReviewBlocked(review) && enforce ? 1 : 0;
 }
 
 /** The commit a bot review was written for, read from its `<!-- sha: -->` marker. */
@@ -453,10 +476,10 @@ function answeredFindings({ findings, priorReview, reviews = [], comments = [], 
  * silently clearing a block.
  */
 function carryOverFindings({ review, priorReview, delta, resolvedPrior = null, answeredPrior = null }) {
-  if (priorReview.state === "DISMISSED") return { review, carried: [] };
+  if (priorReview.state === "DISMISSED") return { review: withEffectiveVerdict(review), carried: [] };
   const previous = decodeFindings(priorReview.body);
   if (previous === null) {
-    return priorReview.state === "CHANGES_REQUESTED" ? null : { review, carried: [] };
+    return cachedReviewBlocked(priorReview) ? null : { review: withEffectiveVerdict(review), carried: [] };
   }
   const answered = answeredPrior instanceof Set ? answeredPrior : new Set(answeredPrior || []);
   const resolved =
@@ -471,21 +494,25 @@ function carryOverFindings({ review, priorReview, delta, resolvedPrior = null, a
     return !spans.some(([from, to]) => finding.line >= from - 5 && finding.line <= to + 5);
   };
   const carried = previous.filter((finding, index) => stillOpen(finding, index));
-  if (!carried.length) return { review, carried: [] };
+  if (!carried.length) return { review: withEffectiveVerdict(review), carried: [] };
   const key = (finding) => `${finding.file}|${finding.title || String(finding.detail).split("\n")[0]}`;
   const seen = new Set((review.blocking || []).map(key));
   const extra = carried.filter((finding) => !seen.has(key(finding)));
-  if (!extra.length) return { review, carried: [] };
+  if (!extra.length) return { review: withEffectiveVerdict(review), carried: [] };
   const summary = `${review.summary ? `${review.summary}\n\n` : ""}${extra.length} blocking finding(s) from the previous review carry over: this pass did not resolve them.`;
   return {
-    review: {
+    review: withEffectiveVerdict({
       ...review,
       verdict: "request_changes",
       summary,
       blocking: [...(review.blocking || []), ...extra],
-    },
+    }),
     carried: extra,
   };
+}
+
+function withEffectiveVerdict(review) {
+  return { ...review, verdict: effectiveVerdict(review) };
 }
 
 /** Run `worker` over `items` with at most `concurrency` in flight; order is kept. */
@@ -524,7 +551,7 @@ function buildReviewBody({ review, model, sha, truncated, chunks, incremental = 
     MARKER,
     `${SHA_MARKER} ${sha} -->`,
     encodeFindings(review),
-    `### AI review — ${review.verdict === "request_changes" ? "changes requested" : "commentary"}`,
+    `### AI review — ${effectiveVerdict(review) === "request_changes" ? "changes requested" : "commentary"}`,
     "",
     review.summary || "_No summary was returned._",
     "",
@@ -734,7 +761,7 @@ function chooseReviewDiff({ reviews, headSha, login = "github-actions[bot]", raw
   try {
     const candidate = findPreviousReview(reviews, headSha, login, git.isAncestor);
     if (!candidate) return fallback;
-    if (decodeFindings(candidate.review.body) === null && candidate.review.state === "CHANGES_REQUESTED") {
+    if (decodeFindings(candidate.review.body) === null && cachedReviewBlocked(candidate.review)) {
       log("Previous review blocked but its findings cannot be recovered; reviewing the full diff.");
       return fallback;
     }
@@ -785,7 +812,7 @@ async function main() {
   if (prior) {
     const code = cachedReviewExitCode(prior, ENFORCE);
     if (code === 1) {
-      console.error("::error::This commit already has a changes-requested AI review. Push a fix and the review runs again.");
+      console.error("::error::This commit already has a blocking AI review. Push a fix and the review runs again.");
     } else {
       console.log(`Already reviewed ${headSha}; nothing to do.`);
     }
@@ -895,7 +922,7 @@ async function main() {
   }
 
   await dismissPreviousReviews(reviews, login, headSha);
-  const event = review.verdict === "request_changes" ? "REQUEST_CHANGES" : "COMMENT";
+  const event = effectiveVerdict(review) === "request_changes" ? "REQUEST_CHANGES" : "COMMENT";
   await github(`/repos/${repository}/pulls/${number}/reviews`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -919,4 +946,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { alreadyReviewed, answeredFindings, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, carryOverFindings, chunkDiff, chooseReviewDiff, cleanComment, decodeFindings, encodeFindings, findPreviousReview, isTrustedPeer, mapPool, mergeReviews, normalizeVerdict, parseReview, reviewRequestBody, reviewSha, splitDiffSections, stripHtmlComments, touchedFiles };
+module.exports = { alreadyReviewed, answeredFindings, cachedReviewExitCode, findReview, buildDiscussion, buildPrompt, buildReviewBody, carryOverFindings, chunkDiff, chooseReviewDiff, cleanComment, decodeFindings, effectiveVerdict, encodeFindings, findPreviousReview, main, isTrustedPeer, mapPool, mergeReviews, normalizeVerdict, parseReview, reviewRequestBody, reviewSha, splitDiffSections, stripHtmlComments, touchedFiles };

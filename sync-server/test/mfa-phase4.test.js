@@ -1071,8 +1071,18 @@ test('hosted reset, recover and billing forms collect MFA step-up fields safely'
 
   // Inline scripts must at least parse cleanly.
   for (const html of [resetHtml, billingHtml, recoverHtml]) {
-    for (const match of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
-      assert.doesNotThrow(() => new Function(match[1]));
-    }
+    assertInlineScriptsParse(html);
   }
+});
+
+function assertInlineScriptsParse(html) {
+  const scripts = [...html.matchAll(/<script\s*>([\s\S]*?)<\/script\s*>/gi)];
+  assert.ok(scripts.length, 'missing inline script');
+  for (const [, source] of scripts) new Function(source);
+}
+
+test('inline syntax checks include mixed-case tags and require a script', () => {
+  assertInlineScriptsParse('<SCRIPT>0</sCrIpT>');
+  assert.throws(() => assertInlineScriptsParse('<script>0</script><ScRiPt>const =</SCRIPT>'), SyntaxError);
+  assert.throws(() => assertInlineScriptsParse('<main></main>'), /missing inline script/);
 });

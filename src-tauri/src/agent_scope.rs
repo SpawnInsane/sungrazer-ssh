@@ -588,14 +588,26 @@ pub(crate) fn connection_access(
     })
 }
 
+/// One saved SSH device authorized for a connection listing, with the
+/// effective approval requirement from that same authorization.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ConnectionDevice {
+    pub(crate) id: Uuid,
+    pub(crate) name: String,
+    pub(crate) folder: String,
+    pub(crate) ask: bool,
+}
+
 /// Saved SSH devices in `folder` (or its subtree when `recursive`) that carry
 /// a local `list_devices` grant permitted by the global policy. Only
-/// authorized devices are returned, ordered by folder then name.
+/// authorized devices are returned, ordered by folder then name, each with
+/// the effective approval requirement from the same evaluation so callers
+/// never re-read the policy for an answer.
 pub(crate) fn connection_devices(
     directory: &Path,
     folder: &str,
     recursive: bool,
-) -> Result<Vec<(Uuid, String, String)>, String> {
+) -> Result<Vec<ConnectionDevice>, String> {
     let folder = normalize_folder_path(folder)?;
     let prefix = format!("{folder}/");
     let directory = directory.to_path_buf();
@@ -609,14 +621,20 @@ pub(crate) fn connection_devices(
         if !in_scope {
             continue;
         }
-        if connection_access(&directory, id, "list_devices").is_ok() {
-            devices.push((id, name, path));
+        if let Ok(access) = connection_access(&directory, id, "list_devices") {
+            devices.push(ConnectionDevice {
+                id,
+                name,
+                folder: path,
+                ask: access.ask,
+            });
         }
     }
     devices.sort_by(|a, b| {
-        a.2.to_lowercase()
-            .cmp(&b.2.to_lowercase())
-            .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+        a.folder
+            .to_lowercase()
+            .cmp(&b.folder.to_lowercase())
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     Ok(devices)
 }
@@ -1406,7 +1424,7 @@ Restricted device.
         assert_eq!(
             direct_only
                 .iter()
-                .map(|(id, name, _)| (*id, name.as_str()))
+                .map(|device| (device.id, device.name.as_str()))
                 .collect::<Vec<_>>(),
             vec![(direct, "Direct")]
         );
@@ -1415,13 +1433,70 @@ Restricted device.
         assert_eq!(
             recursive
                 .iter()
-                .map(|(id, name, _)| (*id, name.as_str()))
+                .map(|device| (device.id, device.name.as_str()))
                 .collect::<Vec<_>>(),
             vec![(direct, "Direct"), (core, "Core")]
         );
         // Lab's grant is outside the requested folder.
         assert!(connection_devices(dir, "Lab", false).unwrap().len() == 1);
-        assert_eq!(connection_devices(dir, "Lab", false).unwrap()[0].0, other);
+        assert_eq!(connection_devices(dir, "Lab", false).unwrap()[0].id, other);
         assert!(connection_devices(dir, "", true).is_err());
+    }
+
+    #[test]
+    fn connection_devices_carries_effective_ask_from_the_listing() {
+        let directory = tempfile::tempdir().unwrap();
+        let dir = directory.path();
+        let core = import_device(dir, "Core", "Prod", "ssh");
+        let edge = import_device(dir, "Edge", "Prod/Ask", "ssh");
+        let blocked = import_device(dir, "Blocked", "Prod/Deny", "ssh");
+        write_global_connections(dir, GLOBAL_CONNECTIONS);
+        let store = ScopedPolicyStore::new(dir.to_owned());
+        store
+            .save(
+                "folder:Prod",
+                &local_grant(
+                    "connections:\n  list_devices: allow\n  open_session: allow\n  max_concurrent_sessions: 2",
+                ),
+            )
+            .unwrap();
+        // The child folder asks for listing consent; its allow ancestor cannot
+        // relax that, and a deny grant excludes its device outright.
+        store
+            .save(
+                "folder:Prod/Ask",
+                &local_grant("connections:\n  list_devices: ask"),
+            )
+            .unwrap();
+        store
+            .save(
+                "folder:Prod/Deny",
+                &local_grant("connections:\n  list_devices: deny"),
+            )
+            .unwrap();
+
+        let devices = connection_devices(dir, "Prod", true).unwrap();
+        assert_eq!(
+            devices,
+            vec![
+                ConnectionDevice {
+                    id: core,
+                    name: "Core".into(),
+                    folder: "Prod".into(),
+                    ask: false,
+                },
+                ConnectionDevice {
+                    id: edge,
+                    name: "Edge".into(),
+                    folder: "Prod/Ask".into(),
+                    ask: true,
+                },
+            ]
+        );
+        assert!(!devices.iter().any(|device| device.id == blocked));
+        // A direct listing of the asking folder is authorized and still asks.
+        let asking = connection_devices(dir, "Prod/Ask", false).unwrap();
+        assert_eq!(asking.len(), 1);
+        assert!(asking[0].ask);
     }
 }
