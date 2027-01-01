@@ -26,7 +26,7 @@ use crate::ssh::Sessions;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     future::Future,
     io::{self, Write},
@@ -2742,15 +2742,12 @@ impl McpSurface<'_> {
                 return Err("No saved devices are available for this request.".into());
             }
         };
-        // Any local grant that marks list_devices as ask turns the listing into
-        // one operator consent card covering the returned devices.
-        let local_ask = devices.iter().any(|(id, _, _)| {
-            crate::agent_scope::connection_access(directory, *id, "list_devices")
-                .is_ok_and(|target| target.ask)
-        });
-        let asks = permission == Permission::Ask || local_ask;
+        // The effective permission for each authorized device comes from the
+        // same listing, so the consent decision matches what was authorized.
+        let asks = permission == Permission::Ask || devices.iter().any(|device| device.ask);
         let mut approved = false;
         if asks {
+            let listed_ids: HashSet<Uuid> = devices.iter().map(|device| device.id).collect();
             self.request_connection_consent(
                 AuditTool::ListDevices,
                 "connection_list",
@@ -2811,7 +2808,12 @@ impl McpSurface<'_> {
                 return Err("Connections are not enabled for MCP clients.".into());
             }
             devices = match crate::agent_scope::connection_devices(directory, &folder, recursive) {
-                Ok(devices) => devices,
+                // Revalidate the listed devices, but never disclose a device
+                // added after the operator saw and approved the listing.
+                Ok(fresh) => fresh
+                    .into_iter()
+                    .filter(|device| listed_ids.contains(&device.id))
+                    .collect(),
                 Err(_) => {
                     return Err("No saved devices are available for this request.".into());
                 }
@@ -2819,11 +2821,11 @@ impl McpSurface<'_> {
         }
         let entries: Vec<Value> = devices
             .iter()
-            .map(|(id, name, folder)| {
+            .map(|device| {
                 json!({
-                    "id": id.to_string(),
-                    "name": name,
-                    "folder": folder,
+                    "id": device.id.to_string(),
+                    "name": device.name,
+                    "folder": device.folder,
                 })
             })
             .collect();
@@ -5581,7 +5583,11 @@ Body.
     }
 
     fn add_saved_ssh_device(fixture: &Fixture, id: Uuid, name: &str, folder: &str) {
-        crate::profiles::Profiles::new(fixture._directory.path().to_owned())
+        add_saved_ssh_device_in(fixture._directory.path(), id, name, folder);
+    }
+
+    fn add_saved_ssh_device_in(directory: &Path, id: Uuid, name: &str, folder: &str) {
+        crate::profiles::Profiles::new(directory.to_owned())
             .apply_sync(
                 vec![(
                     id,
@@ -6106,6 +6112,203 @@ Body.
                     .iter()
                     .any(|code| code == "connection_list")
         }));
+    }
+
+    #[test]
+    fn list_devices_waits_for_consent_when_the_global_policy_asks() {
+        let fixture = Fixture::new();
+        fixture.write_instructions(&CONNECTIONS_POLICY.replace(
+            "list_devices: allow",
+            "list_devices: ask",
+        ));
+        let device = Uuid::new_v4();
+        add_saved_ssh_device(&fixture, device, "Core", "Lab");
+        save_local_policy(&fixture, "folder:Lab", LOCAL_CONNECTIONS_ALLOW);
+        let connections = FakeConnections::default();
+        let client = lifecycle_client(&fixture);
+        let notifier = RecordingNotifier::default();
+        let surface = lifecycle_surface(&fixture, &notifier, Some(&connections), client.clone());
+        let denied = call_lifecycle(
+            &fixture,
+            &surface,
+            &notifier,
+            "list_devices",
+            json!({ "folder": "Lab" }),
+            ApprovalDecision::Deny,
+        )["result"]
+            .clone();
+        assert!(is_error(&denied));
+        assert_eq!(result_text(&denied), "The operator denied this request.");
+        assert_eq!(
+            notifier.requests.lock().unwrap()[0].category,
+            "connection_list"
+        );
+
+        let allow_notifier = RecordingNotifier::default();
+        let surface = lifecycle_surface(&fixture, &allow_notifier, Some(&connections), client);
+        let allowed = call_lifecycle(
+            &fixture,
+            &surface,
+            &allow_notifier,
+            "list_devices",
+            json!({ "folder": "Lab" }),
+            ApprovalDecision::RunOnce,
+        )["result"]
+            .clone();
+        assert!(!is_error(&allowed), "{}", result_text(&allowed));
+        let parsed: Value = serde_json::from_str(result_text(&allowed)).unwrap();
+        assert_eq!(
+            parsed,
+            json!([{ "id": device.to_string(), "name": "Core", "folder": "Lab" }])
+        );
+    }
+
+    #[test]
+    fn list_devices_consent_covers_mixed_local_folders() {
+        let fixture = Fixture::new();
+        fixture.write_instructions(CONNECTIONS_POLICY);
+        let direct = Uuid::new_v4();
+        let asking = Uuid::new_v4();
+        add_saved_ssh_device(&fixture, direct, "Core", "Lab");
+        add_saved_ssh_device(&fixture, asking, "Edge", "Lab/Ask");
+        save_local_policy(&fixture, "folder:Lab", LOCAL_CONNECTIONS_ALLOW);
+        save_local_policy(
+            &fixture,
+            "folder:Lab/Ask",
+            "connections:\n  list_devices: ask",
+        );
+        let connections = FakeConnections::default();
+        let client = lifecycle_client(&fixture);
+
+        // A non-recursive listing never reaches the asking child folder.
+        let notifier = RecordingNotifier::default();
+        let surface = lifecycle_surface(&fixture, &notifier, Some(&connections), client.clone());
+        let direct_only = tool_call_response(
+            &surface,
+            "list_devices",
+            json!({ "folder": "Lab" }),
+        )["result"]
+            .clone();
+        assert!(!is_error(&direct_only), "{}", result_text(&direct_only));
+        assert!(notifier.requests.lock().unwrap().is_empty());
+        let parsed: Value = serde_json::from_str(result_text(&direct_only)).unwrap();
+        assert_eq!(
+            parsed,
+            json!([{ "id": direct.to_string(), "name": "Core", "folder": "Lab" }])
+        );
+
+        // Including the asking folder requires one consent card for the listing.
+        let deny_notifier = RecordingNotifier::default();
+        let surface = lifecycle_surface(&fixture, &deny_notifier, Some(&connections), client.clone());
+        let denied = call_lifecycle(
+            &fixture,
+            &surface,
+            &deny_notifier,
+            "list_devices",
+            json!({ "folder": "Lab", "recursive": true }),
+            ApprovalDecision::Deny,
+        )["result"]
+            .clone();
+        assert!(is_error(&denied));
+        assert_eq!(result_text(&denied), "The operator denied this request.");
+        assert_eq!(
+            deny_notifier.requests.lock().unwrap()[0].category,
+            "connection_list"
+        );
+
+        let allow_notifier = RecordingNotifier::default();
+        let surface = lifecycle_surface(&fixture, &allow_notifier, Some(&connections), client);
+        let allowed = call_lifecycle(
+            &fixture,
+            &surface,
+            &allow_notifier,
+            "list_devices",
+            json!({ "folder": "Lab", "recursive": true }),
+            ApprovalDecision::RunOnce,
+        )["result"]
+            .clone();
+        assert!(!is_error(&allowed), "{}", result_text(&allowed));
+        let parsed: Value = serde_json::from_str(result_text(&allowed)).unwrap();
+        assert_eq!(
+            parsed,
+            json!([
+                { "id": direct.to_string(), "name": "Core", "folder": "Lab" },
+                { "id": asking.to_string(), "name": "Edge", "folder": "Lab/Ask" }
+            ])
+        );
+    }
+
+    #[test]
+    fn list_devices_revalidates_without_returning_devices_added_while_waiting() {
+        let fixture = Fixture::new();
+        fixture.write_instructions(CONNECTIONS_POLICY);
+        let listed = Uuid::new_v4();
+        let added = Uuid::new_v4();
+        add_saved_ssh_device(&fixture, listed, "Core", "Lab");
+        save_local_policy(
+            &fixture,
+            "folder:Lab",
+            "connections:\n  list_devices: ask\n  max_concurrent_sessions: 2",
+        );
+        let connections = FakeConnections::default();
+        let client = lifecycle_client(&fixture);
+        let notifier = RecordingNotifier::default();
+        let surface = lifecycle_surface(&fixture, &notifier, Some(&connections), client.clone());
+        let directory = fixture._directory.path().to_owned();
+        let hook = Box::new(move || {
+            add_saved_ssh_device_in(&directory, added, "Late", "Lab");
+        });
+        let allowed = call_with_lifecycle(
+            &fixture,
+            &surface,
+            &notifier,
+            "list_devices",
+            json!({ "folder": "Lab" }),
+            ApprovalDecision::RunOnce,
+            Some(hook),
+        )["result"]
+            .clone();
+        assert!(!is_error(&allowed), "{}", result_text(&allowed));
+        let parsed: Value = serde_json::from_str(result_text(&allowed)).unwrap();
+        assert_eq!(
+            parsed,
+            json!([{ "id": listed.to_string(), "name": "Core", "folder": "Lab" }])
+        );
+
+        // Removing the grant while the card waits still fails closed.
+        let approvals_before = crate::agent_audit::history(fixture.agent.store().directory())
+            .iter()
+            .filter(|entry| {
+                entry.tool == "list_devices" && entry.outcome == AuditOutcome::Approved
+            })
+            .count();
+        let removed_notifier = RecordingNotifier::default();
+        let surface =
+            lifecycle_surface(&fixture, &removed_notifier, Some(&connections), client);
+        let directory = fixture._directory.path().to_owned();
+        let hook = Box::new(move || {
+            crate::agent_scope::ScopedPolicyStore::new(directory)
+                .remove("folder:Lab")
+                .unwrap();
+        });
+        let removed = call_with_lifecycle(
+            &fixture,
+            &surface,
+            &removed_notifier,
+            "list_devices",
+            json!({ "folder": "Lab" }),
+            ApprovalDecision::RunOnce,
+            Some(hook),
+        )["result"]
+            .clone();
+        assert!(is_error(&removed));
+        let approvals_after = crate::agent_audit::history(fixture.agent.store().directory())
+            .iter()
+            .filter(|entry| {
+                entry.tool == "list_devices" && entry.outcome == AuditOutcome::Approved
+            })
+            .count();
+        assert_eq!(approvals_after, approvals_before);
     }
 
     #[test]
