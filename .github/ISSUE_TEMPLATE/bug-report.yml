@@ -88,20 +88,31 @@ body:
       label: Affected area
       multiple: true
       options:
-        - Application window or workspace layout
-        - Session Manager, device library, or folders
+        - Application window, tabs, or workspace layout
+        - Settings, appearance, or colour schemes
+        - Keyboard shortcuts
+        - Device Manager, device library, or folders
+        - Express connect or connection defaults
         - SSH connection or authentication
+        - SSH security badge or cryptographic readiness
         - Telnet or raw TCP transport
         - SFTP or file transfer
         - Terminal rendering, emulation, or input
         - Logon automation or expect/send steps
-        - Logging, transcripts, or print transcript
-        - Command library, command window, or button bar
+        - Command Dock, command window, or button bar
         - Keyword highlighting
         - Local shell, serial console, or scratchpad
         - Known hosts or credential vault
+        - Session logs, transcripts, or printing
+        - Diagnostics or debug mode
+        - Import, export, or backups
+        - AI Agent
+        - MCP Server
+        - Sync data or sync location
+        - Sync account, MFA, or billing
         - Command line or headless switches
-        - Installation, startup, or release artifact
+        - Installation, startup, updates, or release files
+        - Documentation or website
         - Other
     validations:
       required: true

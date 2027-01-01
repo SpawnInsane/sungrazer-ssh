@@ -92,7 +92,7 @@ The workspace header carries the layout picker, **Active sessions**, the **AI
 agent** button, **gear**, **Tools**, and **Find**. The gear opens Settings (also
 `Ctrl+,`) with a search field and
 sections for Appearance, Colour schemes, Terminal, Keyboard shortcuts,
-Connection defaults, AI Agent, MCP Server, File transfer, Command Dock, Keyword
+Connection defaults, AI Agent, MCP Server, AI access, File transfer, Command Dock, Keyword
 highlighting, Credential vault, Known hosts, Sync, Import and export,
 Diagnostics, and Updates. **Tools** holds local shells, serial consoles, the
 File transfer pane, the Cryptographic readiness dashboard, byte inspector,
@@ -125,7 +125,7 @@ The full list and editing rules are in the
 Open **Settings → AI Agent** to configure an optional assistant for one or more
 open SSH sessions. Nothing is sent until you save a profile and send a message.
 
-<p align="center"><img src="docs/media/agent-settings.png" alt="Settings → AI Agent: Provider dropdown with a saved custom provider marked active, Name and Base URL fields, API key field with operating system credential store helper text, Model, Fetch models and Test connection, and Clear key, Set active, Delete and Save provider actions" width="722"></p>
+<p align="center"><img src="docs/media/agent-settings.png" alt="Settings → AI Agent: the endpoint data notice, the Show the usage bar above the AI Agent composer checkbox and note, the Provider dropdown with Lab gateway marked active, Name and Base URL fields, API key and Model fields, and Fetch models and Test connection buttons" width="722"></p>
 
 - **Providers.** Choose a built-in preset, a saved custom provider, or **Custom
   provider…** to enter a **Name** and **Base URL**. **Fetch models**, **Test
@@ -135,28 +135,90 @@ open SSH sessions. Nothing is sent until you save a profile and send a message.
   provider; **Clear key** removes it and **Delete** removes the provider.
 - **Instructions and policy.** `agent.md` sits beside `agent.json` in the app
   config directory. Its frontmatter is a policy the Rust backend validates
-  fail-closed: `version: 1`, `autonomy` (`read-only`, `confirm`, or `auto`),
-  `tools`, and `commands` with `allow`, `ask`, and `deny` globs; a `deny` match
-  is refused even if `allow` also matches. The Markdown body guides the model.
-- **Tools.** `read_terminal` returns recent ANSI-stripped output; `run_command`
-  types into the attached sessions' existing writers and returns their output.
-  Both take an optional `session` name or id, or `"all"`; when several sessions
-  are attached, `session` is required so commands never broadcast implicitly.
+  fail-closed. Version 1 keeps its original `tools` list and `commands` globs;
+  version 2 adds per-tool permissions, command capability classification
+  (`diagnostics`, `configuration_read`, `configuration_write`,
+  `filesystem_read`, `filesystem_write`, `service_control`, `destructive`),
+  session targets, approval scope, limits, privacy, MCP, optional
+  `connections` lifecycle grants, audit and usage budgets. Unknown keys or
+  unsafe values are errors. In v2, explicit `deny`
+  wins, the strictest verdict across rules and capabilities wins, and an
+  unclassified command or unknown platform never runs automatically. The
+  Markdown body guides the model.
+- **Policy editor, presets and simulator.** **Settings → AI Agent → Policy
+  editor** edits v2 settings visually without changing the Markdown body,
+  offers six presets (Observer, Diagnostics, Network operator, Restricted
+  production, Lab automation, Custom), and previews a version 1 migration
+  before you apply it to the editor. Nothing is written until you save and
+  confirm. The simulator evaluates a draft or saved policy for the built-in
+  agent or MCP, a command and platform, a tool, or session/MCP access, and can
+  include one saved device's inherited folder and device restrictions; it
+  never executes a command or writes a file.
+- **Device and folder policies, sharing and audit.** **Settings → AI access**
+  stores local device/folder restriction policies, MCP client identities and
+  the bounded policy decision audit; these stay local and are never synced or
+  exported. Folder policies apply from the outermost folder to the device and
+  only add restrictions to `agent.md`; invalid local policies fail closed.
+  A local policy can also carry an optional `connections` block that grants
+  agent-managed session lifecycle for that device or folder (see [MCP
+  server](#mcp-server)); no grant exists until one is saved locally.
+  **Active sessions** has independent **Built-in AI** and **MCP** checkboxes
+  per open SSH session, both off by default: attaching to the built-in agent
+  shares only that surface, and MCP requires its own explicit share for
+  discovery and every tool call. Turning a share off revokes pending
+  approvals and allowances. With a v2 policy, the audit records bounded local
+  decision metadata only (never commands or output), has **Refresh** and
+  **Clear**, and is controlled by `audit.enabled`.
+- **Tools.** The in-app model is offered `read_terminal` and `run_command`; the MCP server additionally exposes `device_identity` for shared sessions and, for clients explicitly granted them, four saved-device lifecycle tools (`list_devices`, `open_session`, `close_session`, `reconnect_session`). `read_terminal` returns recent ANSI-stripped output; `run_command` types into the attached sessions' existing writers and returns their output. Both take an optional `session` name or id, or `"all"`; when several sessions are attached, `session` is required so commands never broadcast implicitly.
   Every `run_command` is evaluated in Rust before anything is written.
-  `read-only` runs only `allow` matches; `confirm` runs `allow` and pauses `ask`
-  or unmatched commands; `auto` runs `allow`, pauses `ask`, and refuses
-  unmatched or `deny` commands. No command runs on this computer and no new
-  connection is opened.
-- **Approval cards.** Each card shows the exact command and its target session
-  with **Run once**, **Allow for this run**, and **Deny**. A multi-session
-  command raises one card per target session, each approved or denied
-  separately; **Allow for this run** remembers that exact normalised command
-  for that session only, in memory, until `agent.md` is saved or reloaded, the
-  provider changes, the session closes, or the app exits; a 120 s timeout,
-  **Stop**, or a closed session denies. Commands time out after 5–120 s
-  (default 20 s), reject control characters, and return output capped at
-  16 KiB.
-- **The dock.** Open it from the workspace header. Each SSH tab keeps its own
+  `read-only` runs only inspection commands and refuses approvals;
+  `confirm` runs `allow` and pauses `ask` or permitted unmatched commands;
+  `auto` runs `allow`, pauses `ask`, and refuses unmatched or `deny` commands.
+  No command runs on this computer and no new connection is opened.
+- **Approval cards.** Each card shows the exact command or tool call, target
+  session, source, category, rule, reason and expiry. The built-in agent
+  offers **Run once**, **Allow for this task**, **Allow for this
+  conversation**, **Allow for 15 minutes**, **Allow for this session**, and
+  **Deny**; MCP offers only **Run once**, **Allow for 15 minutes**, and
+  **Deny**. Approvals are never shared between the built-in agent and MCP or
+  between MCP clients. A multi-session command raises one card per target
+  session, each approved or denied separately. Grants live in memory only and
+  are bound to the exact command/tool, session, surface (and MCP client),
+  policy/profile revision and a lifetime capped by
+  `approvals.max_lifetime_minutes`. Timeouts use
+  `approvals.timeout_seconds` (default 120 s); **Stop**, a closed session or a
+  policy change denies. Commands time out after 5–120 s (default 20 s), reject
+  control characters, and return output capped by `limits.max_output_bytes`
+  in v2 (16 KiB default; 16 KiB in v1).
+- **Output privacy and spending.** Version 2 `privacy` filters tool output
+  before it reaches the model or MCP client: optional secret redaction,
+  network/hostname anonymisation, and `sensitive_output` (`redact`, `ask` for
+  one-shot preview approval when output leaves for a hosted provider or MCP,
+  or `allow`). Only loopback provider URLs count as local; LAN addresses do
+  not. The filter is heuristic, not a guarantee, and does not cover terminal
+  display, logs, prompts, instructions or command text. The usage bar above
+  the composer shows the lowest provider-reported key balance, request/token
+  rate or subscription window with warning badges, reset countdowns in the
+  expandable details, and **Refresh**; **Settings → AI
+  Agent** can hide the bar without stopping local metering. Version 2
+  `usage.limits` sets cost limits per turn/conversation/day/month and
+  token/request limits per turn; a reached limit stops the next provider
+  request, missing usage pauses for `ask` or stops, and provider-reported
+  exhaustion also stops requests. Subscription-only usage windows warn by
+  remaining percent and reset time instead of dollar low-credit alerts or
+  critical confirmations, and local budgets at or below the credit threshold
+  do not warn before any spend. **Pause agent** blocks new provider requests;
+  explicit budget increases add a one-time allowance for the current window.
+  Missing provider values are shown as **Not reported**, never estimated or
+  treated as zero; local totals persist only day/month values in local
+  `agent-usage.json` and never sync. Spending controls cannot cap usage
+  outside Sungrazer or meter MCP harness traffic.
+- **The dock.** Open it from the workspace header. The dock sits beside the
+  terminals rather than covering them: opening it reflows every visible pane,
+  including split columns and rows, and closing it restores their width. Drag
+  its left edge to resize it, or focus the separator and use the arrow keys;
+  double-click or press Enter resets the width, and the terminal's columns and
+  remote session size follow the pane. Each SSH tab keeps its own
   chat thread, so switching tabs shows that tab's history and attaching to a
   tab that already has a thread resumes it; **New conversation** resets the
   current thread. **Attach to active tab**, **Attach to all open**, or the
@@ -177,44 +239,84 @@ open SSH sessions. Nothing is sent until you save a profile and send a message.
   sync and backups unless you tick the separate opt-in checkbox; keys then
   travel encrypted to the credential store. A synced policy change waits for
   review in **Settings → AI Agent**, and conversations and transcripts never
-  travel.
+  travel. Local scoped policies, MCP client records, usage/spending data,
+  session sharing and the decision audit never travel.
 
 Using the agent sends your messages, `agent.md`, and terminal and command
-output from the Rust backend to your configured provider; do not put credentials
-in `agent.md`. See the [AI agent guide](https://docs.sungrazer.dev/agent) and
-the [security model](https://docs.sungrazer.dev/security#agent-reply-rendering-boundary).
+output from the Rust backend to your configured provider; version 2 applies
+the configurable output privacy filter to tool output first, but the filter is
+heuristic and does not cover prompts, instructions or command text. Do not put
+credentials in `agent.md`. See the [AI agent guide](https://docs.sungrazer.dev/agent) and
+the [security model](https://docs.sungrazer.dev/security#agent-policy-privacy-spending-and-audit-boundary).
 
-<p align="center"><img src="docs/media/agent-approval.png" alt="The AI agent dock showing an approval card with the exact command set interface eth1 description uplink-lab, the attached session, Run once, Allow for this run and Deny buttons, and the Autonomy: confirm badge" width="440"></p>
+<p align="center"><img src="docs/media/agent-approval.png" alt="Agent approval card with the target, command, policy reason, expiry and approval scopes above the spending and usage bars" width="440"></p>
 
-<p align="center"><img src="docs/media/agent-dock.png" alt="The AI agent dock after an approved command: a user prompt, a run_command tool card marked Done, and a Markdown reply with a heading, inline code, a numbered list and a fenced code block" width="440"></p>
+<p align="center"><img src="docs/media/agent-dock.png" alt="The AI agent dock after an approved command: a run_command tool card marked Done, a Markdown reply with a heading, inline code, a numbered list and a fenced code block, the spending policy bar, the provider usage summary, and the message composer" width="440"></p>
 
 ## MCP server
 
 An optional Model Context Protocol (MCP) server lets external agent harnesses
-use the app's terminal tools on open SSH sessions. It is off by default in
-**Settings → MCP Server**, after **AI Agent**.
+use the app's terminal tools on SSH sessions you explicitly share with MCP and,
+when you grant it, list and manage sessions for saved SSH devices. It
+is off by default in **Settings → MCP Server**, after **AI Agent**; session
+sharing, MCP client identities and the policy decision audit are in
+**Settings → AI access**.
 
 <p align="center"><img src="docs/media/mcp-server-settings.png" alt="Settings → MCP Server: the Expose an MCP server on this computer checkbox, Port 47125, Save MCP settings, the MCP server is off status, and buttons to copy HTTP and stdio client configuration and regenerate the token" width="722"></p>
 
 - **Loopback and authentication.** When enabled, the server listens only on
   `127.0.0.1` (default port `47125`) at `/mcp`, and every request must send
-  `Authorization: Bearer <token>`. The random 64-hex token lives in the
+  `Authorization: Bearer <token>`. The default random 64-hex token lives in the
   operating system credential store under `dev.sungrazer.ssh.mcp` and is never
   shown in the window; **Regenerate token** replaces it, and **Copy HTTP/stdio
-  client config** puts ready entries on the clipboard.
-- **Tools and policy.** The server exposes `list_sessions`, `read_terminal`,
-  `device_identity`, and `run_command`. Every `run_command` passes the same
-  `agent.md` policy and Rust approval registry as the in-app agent: a pending,
-  missing, or invalid policy blocks it, and approvals appear as dock cards
-  (**Run once**, **Allow for this run**, **Deny**, 120 s timeout), with **Allow
-  for this run** sharing the in-memory allowance. MCP needs no model provider;
-  the external harness brings its own.
+  client config** puts ready entries on the clipboard. The default token is a
+  **Default token client** kept for existing configurations; it has only the
+  original four terminal tools and no session lifecycle permissions.
+- **Per-client identities and permissions.** **Settings → AI access → MCP
+  clients** lets you create named clients with their own token and tool
+  permissions (`list_sessions`, `read_terminal`, `device_identity`,
+  `run_command`, plus opt-in `list_devices`, `open_session`, `close_session`,
+  `reconnect_session`); new clients default to the first three read-only tools
+  with **Run commands** and all lifecycle tools off. Existing clients and the
+  default token keep only the original four tools. The token is shown once;
+  only a salted SHA-256 hash, name, id and permissions are stored locally in
+  `mcp-clients.json`. Regenerate a token or revoke a client at any time;
+  changes take effect immediately, including for waiting approvals.
+- **Explicit sharing and policy.** MCP discovery and every session tool call
+  require the session to be shared with MCP in **Active sessions**; attaching
+  a session to the built-in agent never shares it with MCP. Every call passes
+  the same `agent.md` policy, local device/folder scope and v2 privacy filter
+  as the in-app agent: a pending, missing or invalid policy blocks calls, and
+  `mcp.enabled`/`mcp.shared_sessions_only` can further restrict v2 access.
+  Approvals appear as dock cards (**Run once**, **Allow for 15 minutes**,
+  **Deny**), bound to the authenticated client and never shared with the
+  built-in agent or another client. MCP needs no model provider; the external
+  harness brings its own.
+- **Saved-device session management.** An opted-in client may list and manage
+  sessions for saved SSH devices only when a v2 `connections` section allows
+  the action and an explicit local folder or device grant permits that device.
+  `list_devices` returns only locally granted saved SSH devices in the
+  requested folder. `open_session` and `reconnect_session` always show a
+  one-shot **Run once**/**Deny** desktop approval card, use the app's existing
+  saved-device connection and sign-in flow, and return the session id only
+  after authentication. Sessions opened this way are owned by the requesting
+  client: other MCP clients cannot list, read, run commands in, close or
+  reconnect them, and the tab shows an **Agent** badge. Manual sessions keep
+  their existing sharing rules, and an MCP-opened session still needs the
+  explicit MCP share for `read_terminal` and `run_command`. `close_session`
+  and `reconnect_session` act only on sessions owned by the same client;
+  reconnect replaces the old session only after the new connection succeeds.
+  The per-client concurrent session cap (1–32, default 1) is the strictest
+  value across the global and local grants, counts pending requests and
+  reconnect slots, and ownership exists only in memory until the session or
+  app ends.
 - **Stdio bridge.** `sungrazer-ssh --mcp` reads the saved configuration and
-  token and proxies newline-delimited JSON-RPC to the loopback server; the
-  desktop app must be running with the MCP server enabled.
+  default token and proxies newline-delimited JSON-RPC to the loopback server;
+  the desktop app must be running with the MCP server enabled.
 
-Client configuration examples, the tool table, and the security notes are in
-the [AI agent guide](https://docs.sungrazer.dev/agent#mcp-server).
+Client configuration examples, the tool table, approval choices and the
+security notes are in the
+[AI agent guide](https://docs.sungrazer.dev/agent#mcp-server).
 
 ## Device library and connections
 
@@ -410,6 +512,21 @@ the transfer trust boundary.
   labels. It reports algorithms and migration advisories, not a signature
   verification or compliance report.
 
+- **AI agent and MCP boundaries.** `agent.md` policies are validated
+  fail-closed; local device/folder restrictions apply only on this computer
+  and can only tighten the global policy. Sessions must be explicitly shared
+  with the built-in agent or MCP (both off by default), and MCP clients each
+  have their own token and tool permissions; MCP saved-device session
+  management additionally needs the `connections` policy, a local folder or
+  device grant, one-shot approval for opening or reconnecting, and keeps each
+  opened session exclusive to its owning client. Version 2 output privacy filters
+  tool output with heuristic redaction/anonymisation only — it is not a
+  guarantee and does not cover prompts, instructions, command text, terminal
+  display or logs. Spending budgets use provider-reported usage, apply only to
+  in-app provider requests, cannot limit spending outside Sungrazer or meter
+  MCP traffic, and may differ from provider billing. The policy decision audit
+  records bounded local decision metadata (never commands or output) and is
+  not tamper-evident or a compliance log.
 - **Credentials.** Saved logins live in the operating system credential store:
   Keychain on macOS, Credential Manager on Windows, an unlocked Secret Service
   on Linux. A saved password works only for direct SSH or SFTP with an OpenSSH
@@ -451,6 +568,8 @@ On a computer authorized with hosted Sync MFA, open **Settings → Sync → Rece
 **Settings → Sync** is off until you set it up. It keeps devices, optionally
 saved logins, workspace settings and data, and optionally AI agent settings and
 API keys in step across computers. Everything is encrypted before upload.
+Local scoped policies, MCP client records, usage and spending data, session
+sharing and the policy decision audit are never synced.
 Choose a free sync file in a cloud folder you already sync, a free WebDAV server
 over HTTPS, or the $5/month Sungrazer Sync relay; both free options do the same
 end-to-end encrypted sync.
