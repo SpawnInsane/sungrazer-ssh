@@ -7,7 +7,7 @@ import { LigaturesAddon } from "@xterm/addon-ligatures";
 import "@xterm/xterm/css/xterm.css";
 import "./style.css";
 import * as desktop from "./desktop";
-import type { Endpoint, KeyExchangePolicy, McpPendingApproval, Profile, SerialOptions, SessionAuthPrompt, SessionCipher, SessionKind, SshCapabilities } from "./desktop";
+import type { Endpoint, KeyExchangePolicy, McpPendingApproval, Profile, SerialOptions, SessionAuthPrompt, SessionCipher, SessionKind, SessionShareView, SshCapabilities } from "./desktop";
 import {
   bindSavedLoginSession, loginAnswerError, sessionLoginHint, sessionLoginInputLabel, sessionLoginSaveLabel,
   sessionLoginTitle, suggestedLoginName,
@@ -59,8 +59,18 @@ import { actionsForChord, chordFromEvent, loadBindings, shortcutDefinitions, typ
 import { bindShortcutSettings } from "./shortcut-settings";
 import { bindSyncSettings } from "./sync-settings";
 import { bindAgentSettings } from "./agent-settings";
+import { bindAgentPolicyEditor } from "./agent-policy-editor";
 import { bindMcpSettings } from "./mcp-settings";
+import { bindAgentScope, toggleSessionShare, type ShareSurface } from "./agent-scope";
+import { bindMcpClients } from "./mcp-clients";
 import { bindAgentDock } from "./agent-dock";
+import { bindAgentBudgetControls } from "./agent-budget-controls";
+import {
+  agentSpendStatus,
+  increaseAgentSpendBudget,
+  setAgentSpendCriticalConfirm,
+  setAgentSpendPaused,
+} from "./agent-budget";
 import {
   bindAgentUsageFooter,
   readAgentUsageVisible,
@@ -2079,6 +2089,54 @@ function showTerminalMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement
 
 const sessionList = element("session-list");
 const sessionFilter = element<HTMLInputElement>("session-filter");
+const sessionShares = new Map<string, SessionShareView>();
+
+async function refreshSessionShares(): Promise<void> {
+  try {
+    const shares = await desktop.agentSessionShares();
+    sessionShares.clear();
+    for (const share of shares) sessionShares.set(share.id, share);
+  } catch (error) {
+    message(errorMessage(error));
+  }
+}
+
+function appendSessionShareControls(row: HTMLElement, session: Session): void {
+  const sessionId = session.id;
+  if (!sessionId) return;
+  const current = sessionShares.get(sessionId) ?? { id: sessionId, name: session.name, builtin: false, mcp: false };
+  for (const surface of ["builtin", "mcp"] as ShareSurface[]) {
+    const label = document.createElement("label");
+    label.className = "checkbox-line managed-share";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = current[surface];
+    input.setAttribute(
+      "aria-label",
+      surface === "builtin"
+        ? `Share ${session.name} with the built-in AI agent`
+        : `Share ${session.name} with MCP`,
+    );
+    input.addEventListener("change", async () => {
+      const before = sessionShares.get(sessionId) ?? current;
+      const next = toggleSessionShare(before, surface, input.checked);
+      input.disabled = true;
+      try {
+        const saved = await desktop.setAgentSessionShare(sessionId, next.builtin, next.mcp);
+        sessionShares.set(sessionId, saved);
+      } catch (error) {
+        input.checked = !input.checked;
+        message(errorMessage(error));
+      } finally {
+        input.disabled = false;
+      }
+    });
+    const text = document.createElement("span");
+    text.textContent = surface === "builtin" ? "Built-in AI" : "MCP";
+    label.append(input, text);
+    row.append(label);
+  }
+}
 const snapshotName = element<HTMLInputElement>("snapshot-name");
 const snapshotList = element<HTMLSelectElement>("workspaces");
 const workspaceError = element("workspace-error");
@@ -2125,6 +2183,7 @@ function renderSessionManager() {
       selectSession(session);
     });
     row.append(check, label);
+    if (session.kind === "ssh") appendSessionShareControls(row, session);
     sessionList.append(row);
   }
   if (!visible.length) sessionList.append(make("p", "library-message", needle ? "No matching sessions." : "No sessions."));
@@ -2208,6 +2267,9 @@ element("manage-sessions").addEventListener("click", () => {
   renderSnapshots();
   manager.showModal();
   sessionFilter.focus();
+  void refreshSessionShares().then(() => {
+    if (manager.open) renderSessionManager();
+  });
 });
 sessionFilter.addEventListener("input", renderSessionManager);
 snapshotList.addEventListener("change", () => {
@@ -3647,6 +3709,7 @@ const syncSettings = bindSyncSettings({
 });
 
 let agentUsageFooter: ReturnType<typeof bindAgentUsageFooter> | null = null;
+let agentBudgetControls: ReturnType<typeof bindAgentBudgetControls> | null = null;
 
 const agentSettings = bindAgentSettings({
   status: () => desktop.agentStatus(),
@@ -3662,7 +3725,24 @@ const agentSettings = bindAgentSettings({
   openInstructions: () => desktop.openAgentInstructions(),
   confirmPendingPolicy: () => desktop.agentConfirmPendingPolicy(),
   discardPendingPolicy: () => desktop.agentDiscardPendingPolicy(),
-  onStatusChanged: (status) => agentUsageFooter?.providerChanged(status.active),
+  onStatusChanged: (status) => {
+    agentUsageFooter?.providerChanged(status.active);
+    agentBudgetControls?.providerChanged(status.active);
+  },
+});
+
+const agentPolicyEditor = bindAgentPolicyEditor({
+  readInstructions: () => desktop.readAgentInstructions(),
+  writeInstructions: (text) => desktop.writeAgentInstructions(text),
+  presets: () => desktop.agentPolicyPresets(),
+  inspect: (text) => desktop.inspectAgentPolicy(text),
+  simulate: (request) => desktop.simulateAgentPolicy(request),
+  migrationPreview: (text) => desktop.previewAgentPolicyMigration(text),
+  confirm: (message) => window.confirm(message),
+  onSaved: (text) => {
+    const field = document.getElementById("agent-instructions-text");
+    if (field instanceof HTMLTextAreaElement) field.value = text;
+  },
 });
 
 const mcpSettings = bindMcpSettings({
@@ -3670,6 +3750,20 @@ const mcpSettings = bindMcpSettings({
   updateMcp: (enabled, port) => desktop.mcpUpdateConfig(enabled, port),
   copyMcpConfig: (kind) => desktop.mcpCopyConfig(kind),
   regenerateMcpToken: () => desktop.mcpRegenerateToken(),
+});
+
+const agentScopeSettings = bindAgentScope({
+  status: () => desktop.agentScopeStatus(),
+  save: (key, policy) => desktop.saveAgentScopeAssignment(key, policy),
+  remove: (key) => desktop.deleteAgentScopeAssignment(key),
+});
+
+const mcpClientSettings = bindMcpClients({
+  status: () => desktop.mcpClientsStatus(),
+  create: (name, permissions) => desktop.createMcpClient(name, permissions),
+  updatePermissions: (id, permissions) => desktop.updateMcpClientPermissions(id, permissions),
+  regenerateToken: (id) => desktop.regenerateMcpClientToken(id),
+  revoke: (id) => desktop.revokeMcpClient(id),
 });
 
 const agentDock = bindAgentDock({
@@ -3698,18 +3792,51 @@ const agentDock = bindAgentDock({
       .filter((session) => !session.removed && session.state === "open" && session.id && session.kind === "ssh")
       .map((session) => ({ id: session.id!, name: session.name, kind: session.kind })),
   usage: {
-    opened: () => agentUsageFooter?.dockOpened(),
-    closed: () => agentUsageFooter?.dockClosed(),
-    sessionChanged: (sessionId) => agentUsageFooter?.sessionChanged(sessionId),
-    turnStarted: () => agentUsageFooter?.turnStarted(),
-    turnEnded: () => agentUsageFooter?.turnEnded(),
-    statusChanged: (providerId) => agentUsageFooter?.providerChanged(providerId),
+    opened: () => {
+      agentUsageFooter?.dockOpened();
+      agentBudgetControls?.dockOpened();
+    },
+    closed: () => {
+      agentUsageFooter?.dockClosed();
+      agentBudgetControls?.dockClosed();
+    },
+    sessionChanged: (sessionId) => {
+      agentUsageFooter?.sessionChanged(sessionId);
+      agentBudgetControls?.sessionChanged(sessionId);
+    },
+    turnStarted: () => {
+      agentUsageFooter?.turnStarted();
+      agentBudgetControls?.turnStarted();
+    },
+    turnEnded: () => {
+      agentUsageFooter?.turnEnded();
+      agentBudgetControls?.turnEnded();
+    },
+    statusChanged: (providerId) => {
+      agentUsageFooter?.providerChanged(providerId);
+      agentBudgetControls?.providerChanged(providerId);
+    },
   },
 });
 
 agentUsageFooter = bindAgentUsageFooter({
   usage: (sessionId, refresh) => desktop.agentUsage(sessionId, refresh),
   visible: () => readAgentUsageVisible(),
+  activeSessionId: () => {
+    if (active && active.state === "open" && active.id && active.kind === "ssh") {
+      return active.id;
+    }
+    return null;
+  },
+});
+
+agentBudgetControls = bindAgentBudgetControls({
+  status: (sessionId) => agentSpendStatus(sessionId),
+  setPaused: (paused) => setAgentSpendPaused(paused),
+  setCriticalConfirm: (enabled) => setAgentSpendCriticalConfirm(enabled),
+  increase: (sessionId, scope, amount, confirm) =>
+    increaseAgentSpendBudget(sessionId, scope, amount, confirm),
+  confirm: (message) => window.confirm(message),
   activeSessionId: () => {
     if (active && active.state === "open" && active.id && active.kind === "ssh") {
       return active.id;
@@ -3844,8 +3971,16 @@ const settingsHandle = bindSettingsWindow({
     else if (sectionId === "vault") credentialVault.open();
     else if (sectionId === "known-hosts") knownHosts.open();
     else if (sectionId === "sync") void syncSettings.refresh();
-    else if (sectionId === "agent") void agentSettings.refresh();
+    else if (sectionId === "agent") {
+      void agentSettings.refresh();
+      void agentPolicyEditor.refresh();
+      void agentBudgetControls?.refresh();
+    }
     else if (sectionId === "mcp") void mcpSettings.refresh();
+    else if (sectionId === "access") {
+      void agentScopeSettings.refresh();
+      void mcpClientSettings.refresh();
+    }
     else if (sectionId === "diagnostics") void refreshDiagnostics();
     else if (sectionId === "shortcuts") shortcutSettings.refresh();
     else if (sectionId === "schemes") refreshSchemeSettings();

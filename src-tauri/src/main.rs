@@ -8,6 +8,9 @@ mod agent;
 mod agent_identity;
 #[allow(dead_code)]
 mod agent_policy;
+mod agent_scope;
+#[allow(dead_code)]
+mod agent_policy_editor;
 #[allow(dead_code)]
 mod agent_provider;
 #[allow(dead_code)]
@@ -24,6 +27,7 @@ mod external_links;
 mod known_hosts;
 mod logging;
 mod mcp;
+mod mcp_clients;
 mod platform;
 mod post_quantum;
 mod profiles;
@@ -159,13 +163,31 @@ fn main() {
             agent::agent_set_platform_override,
             agent::agent_confirm_pending_policy,
             agent::agent_discard_pending_policy,
+            agent_policy_editor::agent_policy_presets,
+            agent_policy_editor::agent_policy_inspect,
+            agent_policy_editor::agent_policy_simulate,
+            agent_policy_editor::agent_policy_migration_preview,
             agent_usage::agent_usage,
+            agent_usage::agent_spend_status,
+            agent_usage::agent_spend_set_paused,
+            agent_usage::agent_spend_set_critical_confirm,
+            agent_usage::agent_spend_increase,
             mcp::mcp_status,
             mcp::mcp_update_config,
             mcp::mcp_copy_config,
             mcp::mcp_regenerate_token,
             mcp::mcp_pending_approvals,
             mcp::mcp_approve,
+            mcp_clients::mcp_clients_status,
+            mcp_clients::mcp_client_create,
+            mcp_clients::mcp_client_update_permissions,
+            mcp_clients::mcp_client_regenerate_token,
+            mcp_clients::mcp_client_revoke,
+            agent_scope::scope_status,
+            agent_scope::scope_save_assignment,
+            agent_scope::scope_delete_assignment,
+            agent_scope::scope_session_shares,
+            agent_scope::scope_set_session_share,
             sync::sync_status,
             sync::sync_setup,
             sync_mfa::sync_mfa,

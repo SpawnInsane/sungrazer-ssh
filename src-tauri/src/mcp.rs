@@ -8,10 +8,13 @@
 //! terminal.
 
 use crate::agent::{
-    AgentState, ApprovalDecision, ApprovalSurface, DeviceIdentityView, MCP_APPROVAL_CHOICES,
-    PendingApprovalEntry, explain_ask, now_ms, render_command_reading, render_terminal_reading,
+    AgentState, ApprovalDecision, ApprovalExplanation, ApprovalSurface, DeviceIdentityView,
+    MCP_APPROVAL_CHOICES, PendingApprovalEntry, explain_ask, gate, now_ms,
+    render_command_reading_with_limit, render_terminal_reading_with_limit, tool_preview,
 };
-use crate::agent_policy::{AgentTool, CommandVerdict, normalize_command};
+use crate::agent_policy::{AgentPolicy, AgentTool, CommandVerdict, Verdict, normalize_command};
+use crate::agent_scope::{ScopeGate, ScopeSurface, StateScope, decision_reason};
+use crate::mcp_clients::{McpClient, McpClientPermissions, McpClientsStore};
 use crate::diagnostics;
 use crate::ssh::Sessions;
 use serde::{Deserialize, Serialize};
@@ -53,7 +56,6 @@ const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 const APPROVAL_POLL: Duration = Duration::from_millis(100);
 const ACCEPT_POLL: Duration = Duration::from_millis(250);
 
@@ -225,6 +227,19 @@ fn ensure_token() -> Result<(), String> {
     }
 }
 
+/// Whether the legacy keyring token is available for the default client.
+pub(crate) fn legacy_token_present() -> bool {
+    read_token().is_ok()
+}
+
+/// Cancel every pending MCP approval requested by a revoked or changed client.
+pub(crate) fn cancel_client_pending(app: &AppHandle, client_id: Uuid) {
+    let manager = app.state::<McpManager>();
+    for pending in manager.take_pending_for_client(client_id) {
+        let _ = app.emit("mcp-approval-resolved", json!({ "id": pending.id }));
+    }
+}
+
 /// Replace the token with a fresh one; existing clients must update their
 /// configuration.
 fn regenerate_token() -> Result<(), String> {
@@ -285,6 +300,28 @@ impl McpManager {
             }),
             pending: Mutex::new(HashMap::new()),
             lifecycle: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    /// Remove pending approvals requested by one MCP client (revocation or
+    /// permission change). The waiting request then observes a denial.
+    pub(crate) fn take_pending_for_client(&self, client_id: Uuid) -> Vec<McpPendingApproval> {
+        match self.pending.lock() {
+            Ok(mut pending) => {
+                let ids: Vec<Uuid> = pending
+                    .iter()
+                    .filter(|(_, item)| item.client_id == client_id)
+                    .map(|(id, _)| *id)
+                    .collect();
+                ids.into_iter()
+                    .filter_map(|id| pending.remove(&id))
+                    .collect()
+            }
+            Err(_) => Vec::new(),
         }
     }
 
@@ -482,6 +519,9 @@ pub(crate) struct McpPendingApproval {
     #[serde(rename = "expiresAtMs")]
     pub(crate) expires_at_ms: u64,
     pub(crate) choices: Vec<ApprovalDecision>,
+    /// Authenticated MCP client that requested this command.
+    pub(crate) client_id: Uuid,
+    pub(crate) client_name: String,
 }
 
 /// Start the loopback server when the saved configuration enables it.
@@ -773,9 +813,14 @@ fn reason_phrase(status: u16) -> &'static str {
     }
 }
 
-/// Parse and authorize the request head. Pure: no sockets, so the full
+/// Parse and authorize the request head, identifying the MCP client from its
+/// bearer token. Pure apart from the supplied authenticator, so the full
 /// validation matrix is unit-testable.
-fn parse_request_head(head: &str, port: u16, token: &str) -> Result<RequestHead, HttpError> {
+fn parse_request_head_authenticated(
+    head: &str,
+    port: u16,
+    authenticate: impl FnOnce(&str) -> Result<Option<McpClient>, String>,
+) -> Result<(RequestHead, McpClient), HttpError> {
     let mut lines = head.split("\r\n");
     let request_line = lines.next().unwrap_or("");
     let mut parts = request_line.split(' ');
@@ -810,13 +855,22 @@ fn parse_request_head(head: &str, port: u16, token: &str) -> Result<RequestHead,
     if headers.contains_key("origin") {
         return Err(HttpError::new(403, "Origin header is not allowed."));
     }
-    let authorized = headers
+    let Some(candidate) = headers
         .get("authorization")
         .and_then(|value| value.strip_prefix("Bearer "))
-        .is_some_and(|candidate| constant_time_eq(candidate.as_bytes(), token.as_bytes()));
-    if !authorized {
+    else {
         return Err(HttpError::new(401, "Unauthorized."));
-    }
+    };
+    let client = match authenticate(candidate) {
+        Ok(Some(client)) => client,
+        Ok(None) => return Err(HttpError::new(401, "Unauthorized.")),
+        Err(_) => {
+            return Err(HttpError::new(
+                500,
+                "The MCP client configuration could not be read.",
+            ));
+        }
+    };
     if headers.contains_key("transfer-encoding") {
         return Err(HttpError::new(
             400,
@@ -832,11 +886,23 @@ fn parse_request_head(head: &str, port: u16, token: &str) -> Result<RequestHead,
     if content_length > MAX_BODY_BYTES {
         return Err(HttpError::new(413, "Request body is too large."));
     }
-    Ok(RequestHead {
-        method: method.to_string(),
-        path: path.to_string(),
-        content_length,
+    Ok((
+        RequestHead {
+            method: method.to_string(),
+            path: path.to_string(),
+            content_length,
+        },
+        client,
+    ))
+}
+
+/// Single-token compatibility wrapper used by the HTTP parser tests.
+#[cfg(test)]
+fn parse_request_head(head: &str, port: u16, token: &str) -> Result<RequestHead, HttpError> {
+    parse_request_head_authenticated(head, port, |candidate| {
+        Ok(constant_time_eq(candidate.as_bytes(), token.as_bytes()).then(McpClient::legacy))
     })
+    .map(|(head, _)| head)
 }
 
 fn response_bytes(status: u16, content_type: &str, body: &[u8]) -> Vec<u8> {
@@ -914,11 +980,17 @@ async fn handle_connection(mut stream: TcpStream, port: u16, app: AppHandle) {
     let agent = app.state::<AgentState>();
     let manager = app.state::<McpManager>();
     let notifier = TauriNotifier { app: app.clone() };
+    let scope = StateScope {
+        state: agent.inner(),
+        sessions: sessions.inner(),
+    };
     let surface = McpSurface {
         sessions: sessions.inner(),
         agent: agent.inner(),
         manager: manager.inner(),
         notifier: Some(&notifier),
+        client: McpClient::legacy(),
+        scope: Some(&scope),
     };
     serve_connection(&mut stream, port, &surface, REQUEST_TIMEOUT).await;
 }
@@ -929,7 +1001,11 @@ fn find_header_end(buffer: &[u8]) -> Option<usize> {
 
 /// Read and validate one HTTP request from `stream`. Returns `None` after
 /// writing an error response (or on a closed connection).
-async fn read_http_request(stream: &mut TcpStream, port: u16) -> Option<Vec<u8>> {
+async fn read_http_request(
+    stream: &mut TcpStream,
+    port: u16,
+    clients: &McpClientsStore,
+) -> Option<(Vec<u8>, McpClient)> {
     let mut buffer: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 4096];
     let header_end = loop {
@@ -957,21 +1033,17 @@ async fn read_http_request(stream: &mut TcpStream, port: u16) -> Option<Vec<u8>>
             return None;
         }
     };
-    let token = match read_token() {
-        Ok(token) => token,
-        Err(_) => {
-            write_error_response(stream, 401, "Unauthorized.").await;
-            return None;
-        }
-    };
-    let request = match parse_request_head(head_text, port, &token) {
-        Ok(request) => request,
+    let legacy_token = read_token().ok();
+    let (request, client) = match parse_request_head_authenticated(head_text, port, |candidate| {
+        clients.authenticate(candidate, legacy_token.as_deref())
+    }) {
+        Ok(parsed) => parsed,
         Err(error) => {
             write_error_response(stream, error.status, error.message).await;
             return None;
         }
     };
-    drop(token);
+    drop(legacy_token);
     let body_start = header_end + 4;
     let mut body = buffer[body_start..].to_vec();
     while body.len() < request.content_length {
@@ -987,7 +1059,7 @@ async fn read_http_request(stream: &mut TcpStream, port: u16) -> Option<Vec<u8>>
         }
     }
     body.truncate(request.content_length);
-    Some(body)
+    Some((body, client))
 }
 
 /// Read one request under the short read timeout. The timeout deliberately
@@ -996,9 +1068,10 @@ async fn read_http_request(stream: &mut TcpStream, port: u16) -> Option<Vec<u8>>
 async fn read_http_request_with_timeout(
     stream: &mut TcpStream,
     port: u16,
+    clients: &McpClientsStore,
     request_timeout: Duration,
-) -> Option<Vec<u8>> {
-    match tokio::time::timeout(request_timeout, read_http_request(stream, port)).await {
+) -> Option<(Vec<u8>, McpClient)> {
+    match tokio::time::timeout(request_timeout, read_http_request(stream, port, clients)).await {
         Ok(body) => body,
         Err(_) => {
             write_error_response(stream, 408, "Request timed out.").await;
@@ -1013,10 +1086,14 @@ async fn serve_connection(
     surface: &McpSurface<'_>,
     request_timeout: Duration,
 ) {
-    let Some(body) = read_http_request_with_timeout(stream, port, request_timeout).await else {
+    let clients = McpClientsStore::new(surface.manager.directory().to_owned());
+    let Some((body, client)) =
+        read_http_request_with_timeout(stream, port, &clients, request_timeout).await
+    else {
         return;
     };
-    match handle_payload(surface, &body).await {
+    let surface = surface.with_client(client);
+    match handle_payload(&surface, &body).await {
         Some(value) => match serde_json::to_vec(&value) {
             Ok(json) => write_http_response(stream, 200, JSON_CONTENT_TYPE, &json).await,
             Err(_) => {
@@ -1035,11 +1112,179 @@ async fn serve_connection(
 
 /// Access to the host application's sessions, agent state and approval UI.
 /// Borrowed so unit tests can build one without a Tauri runtime.
+#[derive(Clone)]
 struct McpSurface<'a> {
     sessions: &'a Sessions,
     agent: &'a AgentState,
     manager: &'a McpManager,
     notifier: Option<&'a dyn ApprovalNotifier>,
+    /// Authenticated MCP client for this request.
+    client: McpClient,
+    /// Additional restrictive scope checks; `None` in unit fixtures that only
+    /// exercise transport or protocol parsing.
+    scope: Option<&'a dyn ScopeGate>,
+}
+
+impl<'a> McpSurface<'a> {
+    fn with_client(&self, client: McpClient) -> McpSurface<'a> {
+        McpSurface {
+            sessions: self.sessions,
+            agent: self.agent,
+            manager: self.manager,
+            notifier: self.notifier,
+            client,
+            scope: self.scope,
+        }
+    }
+
+    fn ensure_client_active(&self) -> Result<(), String> {
+        let store = McpClientsStore::new(self.manager.directory().to_owned());
+        let legacy = read_token().ok();
+        if store.is_active(&self.client, legacy.as_deref()).map_err(|_| {
+            "The MCP client configuration could not be read.".to_string()
+        })? {
+            Ok(())
+        } else {
+            Err("This MCP client has been revoked or changed. Reconnect with its current token.".into())
+        }
+    }
+
+    fn ensure_shared(&self, session: Uuid) -> Result<(), String> {
+        // Keep the transport-level SSH check first so non-SSH sessions report
+        // the same error as before sharing was introduced.
+        self.sessions.agent_attach_check(session)?;
+        let share = self.sessions.agent_share(session)?;
+        if share.mcp {
+            Ok(())
+        } else {
+            Err("This session is not shared with MCP.".into())
+        }
+    }
+
+    /// Strictest per-target tool decision: global first, then local device and
+    /// folder policy. Returns `Some(decision)` only when approval is required.
+    fn combined_tool_ask(
+        &self,
+        policy: Option<&AgentPolicy>,
+        session: Uuid,
+        tool: AgentTool,
+    ) -> Result<Option<crate::agent_policy::Decision>, String> {
+        let mut ask = None;
+        if let Some(policy) = policy
+            && let Some(decision) = gate::tool_decision(policy, tool)
+        {
+            match decision.verdict {
+                Verdict::Deny => return Err(gate::denial_message(&decision)),
+                Verdict::Ask => ask = Some(decision),
+                Verdict::Allow => {}
+            }
+        }
+        if let Some(scope) = self.scope {
+            scope.check_session(session, ScopeSurface::Mcp)?;
+            let local = scope
+                .tool_decision(None, session, tool)
+                .map_err(|reason| format!("Blocked by a device or folder policy: {reason}"))?;
+            match local.verdict {
+                Verdict::Deny => {
+                    return Err(format!(
+                        "Blocked by a device or folder policy: {}",
+                        decision_reason(&local)
+                    ));
+                }
+                Verdict::Ask if ask.is_none() => ask = Some(local),
+                _ => {}
+            }
+        }
+        Ok(ask)
+    }
+
+    /// Strictest per-target command decision: global first, then local device
+    /// and folder policy. Returns an explanation when approval is required.
+    fn combined_command_ask(
+        &self,
+        policy: &AgentPolicy,
+        session: Uuid,
+        command: &str,
+    ) -> Result<Option<ApprovalExplanation>, String> {
+        let mut ask = if gate::is_v2(policy) {
+            let platform = self.agent.device_identity(self.sessions, session).platform;
+            let global = gate::command_decision(policy, command, platform);
+            match global.verdict {
+                Verdict::Deny => return Err(gate::denial_message(&global)),
+                Verdict::Ask => {
+                    let (category, rule, reason) = gate::approval_explanation(&global);
+                    Some(ApprovalExplanation {
+                        category,
+                        rule,
+                        reason,
+                    })
+                }
+                Verdict::Allow => None,
+            }
+        } else {
+            match policy.evaluate(command) {
+                CommandVerdict::Refuse(refusal) => return Err(refusal.reason().to_string()),
+                CommandVerdict::Ask => Some(explain_ask(policy, command)),
+                CommandVerdict::Allow => None,
+            }
+        };
+        if let Some(scope) = self.scope {
+            scope.check_session(session, ScopeSurface::Mcp)?;
+            let local = scope
+                .command_decision(None, session, command)
+                .map_err(|reason| format!("Blocked by a device or folder policy: {reason}"))?;
+            match local.verdict {
+                Verdict::Deny => {
+                    return Err(format!(
+                        "Blocked by a device or folder policy: {}",
+                        decision_reason(&local)
+                    ));
+                }
+                Verdict::Ask if ask.is_none() => {
+                    let (category, rule, reason) = gate::approval_explanation(&local);
+                    ask = Some(ApprovalExplanation {
+                        category,
+                        rule,
+                        reason,
+                    });
+                }
+                _ => {}
+            }
+        }
+        Ok(ask)
+    }
+
+    fn recheck_tool_after_approval(
+        &self,
+        session: Uuid,
+        tool: AgentTool,
+        expected_policy_revision: &str,
+        approved_ask: bool,
+    ) -> Result<(), String> {
+        self.ensure_client_active()?;
+        self.ensure_shared(session)?;
+        let policy = self.load_policy(false)?;
+        if self.agent.policy_revision() != expected_policy_revision {
+            return Err(
+                "The agent policy or local scope changed after this approval was requested. Try again."
+                    .into(),
+            );
+        }
+        if let Some(policy) = &policy {
+            self.mcp_gate(policy, Some(session))?;
+        }
+        if self
+            .combined_tool_ask(policy.as_ref(), session, tool)?
+            .is_some()
+            && !approved_ask
+        {
+            return Err(
+                "The agent policy now requires approval for this request. Call the tool again."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
 }
 
 fn parse_session_uuid(value: Option<&Value>, message: &str) -> Result<Uuid, String> {
@@ -1052,14 +1297,199 @@ fn parse_session_uuid(value: Option<&Value>, message: &str) -> Result<Uuid, Stri
     Uuid::parse_str(text.trim()).map_err(|_| message.to_owned())
 }
 
+const PRIVACY_APPROVAL_CHOICES: [ApprovalDecision; 2] =
+    [ApprovalDecision::RunOnce, ApprovalDecision::Deny];
+
 impl McpSurface<'_> {
+    /// Load the policy for a tool call. Pending synced policies fail closed on
+    /// every tool. `required` keeps the `run_command` error for a missing
+    /// `agent.md`; read-only legacy tools still work without a policy file.
+    fn load_policy(&self, required: bool) -> Result<Option<AgentPolicy>, String> {
+        match self.agent.store().pending_policy() {
+            Ok(Some(_)) => {
+                return Err(
+                    "A synced agent.md policy change is waiting for review in Settings → AI Agent."
+                        .into(),
+                );
+            }
+            Ok(None) => {}
+            Err(message) => return Err(message),
+        }
+        match self.agent.store().instructions_policy() {
+            Ok(Some(policy)) => Ok(Some(policy)),
+            Ok(None) if required => {
+                Err("Create the agent instructions file in Settings → AI Agent.".into())
+            }
+            Ok(None) => Ok(None),
+            Err(message) => Err(message),
+        }
+    }
+
+    /// Version 2 MCP access gate: `mcp.enabled` for every tool and
+    /// `mcp.shared_sessions_only` for session-scoped tools.
+    fn mcp_gate(&self, policy: &AgentPolicy, session: Option<Uuid>) -> Result<(), String> {
+        let shared = session
+            .map(|session| gate::mcp_session_shared(self.sessions, session))
+            .unwrap_or(true);
+        match gate::mcp_denial(policy, shared) {
+            Some(message) => Err(message),
+            None => Ok(()),
+        }
+    }
+
+    /// Version 2 per-tool permission. Returns `Some(decision)` only for `ask`;
+    /// `deny` is returned as an error and `allow` as `None`. Version 1 keeps
+    /// its historical path (only `run_command` is policy-gated there).
+    fn tool_ask(
+        &self,
+        policy: &AgentPolicy,
+        tool: AgentTool,
+    ) -> Result<Option<crate::agent_policy::Decision>, String> {
+        let Some(decision) = gate::tool_decision(policy, tool) else {
+            return Ok(None);
+        };
+        match decision.verdict {
+            Verdict::Deny => Err(gate::denial_message(&decision)),
+            Verdict::Ask => Ok(Some(decision)),
+            Verdict::Allow => Ok(None),
+        }
+    }
+
+    async fn authorize_tool(
+        &self,
+        policy_revision: &str,
+        session: Uuid,
+        tool: AgentTool,
+        label: &str,
+        decision: &crate::agent_policy::Decision,
+    ) -> Result<(), String> {
+        let key = format!("tool:{}", tool.as_str());
+        if self.agent.allowance_matches_client_context(
+            session,
+            &key,
+            ApprovalSurface::Mcp,
+            self.client.id,
+            None,
+            None,
+        ) {
+            return Ok(());
+        }
+        let (category, rule, reason) = gate::approval_explanation(decision);
+        let explanation = ApprovalExplanation {
+            category,
+            rule,
+            reason,
+        };
+        match self
+            .request_approval_with(
+                session,
+                label,
+                &explanation,
+                policy_revision,
+                &MCP_APPROVAL_CHOICES,
+            )
+            .await?
+        {
+            ApprovalDecision::RunOnce => Ok(()),
+            ApprovalDecision::AllowFor15Min => {
+                self.agent.remember_client_grant(
+                    session,
+                    &key,
+                    ApprovalSurface::Mcp,
+                    ApprovalDecision::AllowFor15Min,
+                    None,
+                    None,
+                    Some(policy_revision),
+                    self.client.id,
+                );
+                Ok(())
+            }
+            _ => Err("The operator denied this request.".into()),
+        }
+    }
+
+    /// Apply the version 2 privacy pipeline to one MCP result. MCP is treated
+    /// as a hosted destination, so `sensitive_output: ask` requires operator
+    /// approval of the filtered preview before the client sees it.
+    async fn filter_output(
+        &self,
+        policy: &AgentPolicy,
+        session: Uuid,
+        policy_revision: &str,
+        raw: String,
+    ) -> Result<String, String> {
+        let Some(guard) = gate::PrivacyGuard::for_mcp(policy) else {
+            return Ok(raw);
+        };
+        let prepared = guard.prepare(&raw);
+        if !prepared.requires_approval {
+            return Ok(prepared.text);
+        }
+        let explanation = ApprovalExplanation {
+            category: "sensitive-output".into(),
+            rule: None,
+            reason: "The output contains sensitive data and privacy.sensitive_output is ask. Approve sending this filtered preview to the MCP client."
+                .into(),
+        };
+        let preview = tool_preview(&prepared.text);
+        let decision = self
+            .request_approval_with(
+                session,
+                &preview,
+                &explanation,
+                policy_revision,
+                &PRIVACY_APPROVAL_CHOICES,
+            )
+            .await?;
+        self.ensure_client_active()?;
+        self.ensure_shared(session)?;
+        if self.agent.policy_revision() != policy_revision {
+            return Err(
+                "The agent policy or local scope changed while this output was waiting for approval. Request it again."
+                    .into(),
+            );
+        }
+        match decision {
+            ApprovalDecision::Deny => Err("Sensitive output was not approved for sending.".into()),
+            _ => Ok(prepared.text),
+        }
+    }
+
     fn list_sessions(&self) -> Result<String, String> {
+        self.ensure_client_active()?;
+        let policy = self.load_policy(false)?;
+        if let Some(policy) = &policy {
+            self.mcp_gate(policy, None)?;
+        }
         let open = self.sessions.agent_open_sessions()?;
-        if open.is_empty() {
+        let mut visible = Vec::new();
+        for (id, host) in open {
+            // Discovery is enforced too: only sessions explicitly shared with
+            // MCP and permitted by the applicable scope policy are listed.
+            let Ok(share) = self.sessions.agent_share(id) else {
+                continue;
+            };
+            if !share.mcp {
+                continue;
+            }
+            if let Some(policy) = &policy
+                && self.mcp_gate(policy, Some(id)).is_err()
+            {
+                continue;
+            }
+            if let Some(scope) = self.scope {
+                let decision = scope.mcp_decision(policy.as_ref(), id, share.mcp)?;
+                if decision.verdict != Verdict::Allow {
+                    continue;
+                }
+            }
+            visible.push((id, host));
+        }
+        if visible.is_empty() {
             return Ok("No SSH sessions are open.".to_string());
         }
-        let mut sessions = Vec::with_capacity(open.len());
-        for (id, host) in open {
+        let mut sessions = Vec::with_capacity(visible.len());
+        for (id, host) in visible {
             let identity = self.agent.device_identity(self.sessions, id);
             let view = DeviceIdentityView::from(&identity);
             let identity = serde_json::to_value(&view)
@@ -1074,7 +1504,7 @@ impl McpSurface<'_> {
             .map_err(|_| "Could not encode the session list.".to_string())
     }
 
-    fn read_terminal(&self, arguments: &Value) -> Result<String, String> {
+    async fn read_terminal(&self, arguments: &Value) -> Result<String, String> {
         let Some(object) = arguments.as_object() else {
             return Err(
                 "Invalid read_terminal arguments: the arguments must be a JSON object".into(),
@@ -1105,15 +1535,49 @@ impl McpSurface<'_> {
                 }
             }
         }
+        self.ensure_client_active()?;
+        self.ensure_shared(session)?;
+        let policy = self.load_policy(false)?;
+        let policy_revision = self.agent.policy_revision();
+        if let Some(policy) = &policy {
+            self.mcp_gate(policy, Some(session))?;
+        }
+        if let Some(decision) =
+            self.combined_tool_ask(policy.as_ref(), session, AgentTool::ReadTerminal)?
+        {
+            let label = format!("read_terminal(session={session}, lines={lines})");
+            self.authorize_tool(
+                &policy_revision,
+                session,
+                AgentTool::ReadTerminal,
+                &label,
+                &decision,
+            )
+            .await?;
+            self.recheck_tool_after_approval(
+                session,
+                AgentTool::ReadTerminal,
+                &policy_revision,
+                true,
+            )?;
+        }
         let snapshot = self.sessions.agent_transcript(session)?;
-        Ok(render_terminal_reading(
-            &snapshot.bytes,
-            snapshot.dropped,
-            lines,
-        ))
+        let limit = policy
+            .as_ref()
+            .map(gate::max_output_bytes)
+            .unwrap_or(crate::agent::MAX_TOOL_RESULT_BYTES);
+        let raw =
+            render_terminal_reading_with_limit(&snapshot.bytes, snapshot.dropped, lines, limit);
+        match &policy {
+            Some(policy) => {
+                self.filter_output(policy, session, &policy_revision, raw)
+                    .await
+            }
+            None => Ok(raw),
+        }
     }
 
-    fn device_identity(&self, arguments: &Value) -> Result<String, String> {
+    async fn device_identity(&self, arguments: &Value) -> Result<String, String> {
         let Some(object) = arguments.as_object() else {
             return Err(
                 "Invalid device_identity arguments: the arguments must be a JSON object".into(),
@@ -1127,7 +1591,32 @@ impl McpSurface<'_> {
             }
         }
         let session = parse_session_uuid(object.get("session"), "Invalid session id.")?;
-        self.sessions.agent_attach_check(session)?;
+        self.ensure_client_active()?;
+        self.ensure_shared(session)?;
+        let policy = self.load_policy(false)?;
+        let policy_revision = self.agent.policy_revision();
+        if let Some(policy) = &policy {
+            self.mcp_gate(policy, Some(session))?;
+        }
+        if let Some(decision) =
+            self.combined_tool_ask(policy.as_ref(), session, AgentTool::DeviceIdentity)?
+        {
+            let label = format!("device_identity(session={session})");
+            self.authorize_tool(
+                &policy_revision,
+                session,
+                AgentTool::DeviceIdentity,
+                &label,
+                &decision,
+            )
+            .await?;
+            self.recheck_tool_after_approval(
+                session,
+                AgentTool::DeviceIdentity,
+                &policy_revision,
+                true,
+            )?;
+        }
         let view = DeviceIdentityView::from(&self.agent.device_identity(self.sessions, session));
         serde_json::to_string_pretty(&view)
             .map_err(|_| "Could not encode the device identity.".to_string())
@@ -1185,24 +1674,16 @@ impl McpSurface<'_> {
     }
 
     async fn run_command(&self, arguments: &Value) -> Result<String, String> {
-        match self.agent.store().pending_policy() {
-            Ok(Some(_)) => {
-                return Err(
-                    "A synced agent.md policy change is waiting for review in Settings → AI Agent."
-                        .into(),
-                );
+        let policy = self.load_policy(true)?.ok_or_else(|| {
+            "Create the agent instructions file in Settings → AI Agent.".to_string()
+        })?;
+        let v2 = gate::is_v2(&policy);
+        if v2 {
+            let tool = policy.evaluate_tool(AgentTool::RunCommand);
+            if tool.verdict == Verdict::Deny {
+                return Err(gate::denial_message(&tool));
             }
-            Ok(None) => {}
-            Err(message) => return Err(message),
-        }
-        let policy = match self.agent.store().instructions_policy() {
-            Ok(Some(policy)) => policy,
-            Ok(None) => {
-                return Err("Create the agent instructions file in Settings → AI Agent.".into());
-            }
-            Err(message) => return Err(message),
-        };
-        if !policy.tools().contains(&AgentTool::RunCommand) {
+        } else if !policy.tools().contains(&AgentTool::RunCommand) {
             return Err(
                 "Blocked by policy: the run_command tool is not enabled in agent.md.".into(),
             );
@@ -1215,68 +1696,130 @@ impl McpSurface<'_> {
         let (session, command, timeout_s) = self
             .parse_run_command(object)
             .map_err(|reason| format!("Invalid run_command arguments: {reason}"))?;
+        self.ensure_client_active()?;
+        self.ensure_shared(session)?;
         let normalized = normalize_command(&command);
         let policy_revision = self.agent.policy_revision();
-        match policy.evaluate(&command) {
-            CommandVerdict::Refuse(refusal) => return Err(refusal.reason().to_string()),
-            CommandVerdict::Allow => {
-                if let Err(message) = self.agent.recheck_dispatch(
-                    Some(self.sessions),
-                    session,
-                    &command,
-                    ApprovalSurface::Mcp,
-                    None,
-                ) {
-                    return Err(message);
-                }
-            }
-            CommandVerdict::Ask => {
-                let explanation = explain_ask(&policy, &command);
-                let pre_approved = normalized.as_deref().is_some_and(|norm| {
-                    self.agent.allowance_matches_context(
-                        session,
-                        norm,
-                        ApprovalSurface::Mcp,
-                        None,
-                        None,
-                    )
-                });
-                if !pre_approved {
-                    match self
-                        .request_approval(session, &command, &explanation, &policy_revision)
-                        .await?
-                    {
-                        ApprovalDecision::RunOnce => {}
-                        ApprovalDecision::AllowFor15Min => {
-                            if let Some(norm) = &normalized {
-                                self.agent.remember_grant(
-                                    session,
-                                    norm,
-                                    ApprovalSurface::Mcp,
-                                    ApprovalDecision::AllowFor15Min,
-                                    None,
-                                    None,
-                                    Some(&policy_revision),
-                                );
-                            }
-                        }
-                        ApprovalDecision::Deny => {
-                            return Err("The operator denied this command.".into());
-                        }
-                        _ => return Err("The operator denied this command.".into()),
-                    }
-                }
-                if let Err(message) = self.agent.recheck_dispatch(
-                    Some(self.sessions),
-                    session,
-                    &command,
-                    ApprovalSurface::Mcp,
-                    Some(&policy_revision),
-                ) {
-                    return Err(message);
-                }
+        if v2 {
+            self.mcp_gate(&policy, Some(session))?;
+            if let Some(message) = gate::session_denial(&policy, 1, false) {
+                return Err(message);
             }
         }
+        let tool_ask = self.combined_tool_ask(Some(&policy), session, AgentTool::RunCommand)?;
+        let command_ask = self.combined_command_ask(&policy, session, &command)?;
+        let asks = tool_ask.is_some() || command_ask.is_some();
+        let explanation = command_ask.or_else(|| {
+            tool_ask.map(|decision| {
+                let (category, rule, reason) = gate::approval_explanation(&decision);
+                ApprovalExplanation {
+                    category,
+                    rule,
+                    reason,
+                }
+            })
+        });
+        if asks {
+            let explanation = explanation
+                .as_ref()
+                .expect("ask explanation is computed for ask verdicts");
+            let pre_approved = normalized.as_deref().is_some_and(|norm| {
+                self.agent.allowance_matches_client_context(
+                    session,
+                    norm,
+                    ApprovalSurface::Mcp,
+                    self.client.id,
+                    None,
+                    None,
+                )
+            });
+            if !pre_approved {
+                match self
+                    .request_approval_with(
+                        session,
+                        &command,
+                        explanation,
+                        &policy_revision,
+                        &MCP_APPROVAL_CHOICES,
+                    )
+                    .await?
+                {
+                    ApprovalDecision::RunOnce => {}
+                    ApprovalDecision::AllowFor15Min => {
+                        if let Some(norm) = &normalized {
+                            self.agent.remember_client_grant(
+                                session,
+                                norm,
+                                ApprovalSurface::Mcp,
+                                ApprovalDecision::AllowFor15Min,
+                                None,
+                                None,
+                                Some(&policy_revision),
+                                self.client.id,
+                            );
+                        }
+                    }
+                    ApprovalDecision::Deny => {
+                        return Err("The operator denied this command.".into());
+                    }
+                    _ => return Err("The operator denied this command.".into()),
+                }
+            }
+            if let Err(message) = self.agent.recheck_dispatch(
+                Some(self.sessions),
+                session,
+                &command,
+                ApprovalSurface::Mcp,
+                Some(&policy_revision),
+            ) {
+                return Err(message);
+            }
+        } else if let Err(message) = self.agent.recheck_dispatch(
+            Some(self.sessions),
+            session,
+            &command,
+            ApprovalSurface::Mcp,
+            None,
+        ) {
+            return Err(message);
+        }
+        // Revocation, sharing, policy and local scope are checked immediately
+        // before the command reaches the terminal, including after a long wait.
+        self.ensure_client_active()?;
+        self.ensure_shared(session)?;
+        let fresh_policy = self.load_policy(true)?.ok_or_else(|| {
+            "Create the agent instructions file in Settings → AI Agent.".to_string()
+        })?;
+        let fresh_revision = self.agent.policy_revision();
+        if asks && fresh_revision != policy_revision {
+            return Err(
+                "The agent policy or local scope changed after this approval was requested. Run the command again."
+                    .into(),
+            );
+        }
+        if gate::is_v2(&fresh_policy) {
+            self.mcp_gate(&fresh_policy, Some(session))?;
+            if let Some(message) = gate::session_denial(&fresh_policy, 1, false) {
+                return Err(message);
+            }
+        } else if !fresh_policy.tools().contains(&AgentTool::RunCommand) {
+            return Err(
+                "Blocked by policy: the run_command tool is not enabled in agent.md.".into(),
+            );
+        }
+        let fresh_tool_ask =
+            self.combined_tool_ask(Some(&fresh_policy), session, AgentTool::RunCommand)?;
+        let fresh_command_ask = self.combined_command_ask(&fresh_policy, session, &command)?;
+        if (fresh_tool_ask.is_some() || fresh_command_ask.is_some()) && !asks {
+            return Err(
+                "The local device or folder policy now requires approval. Run the command again."
+                    .into(),
+            );
+        }
+        if let Err(message) = self.agent.reserve_command(&fresh_policy) {
+            return Err(message);
+        }
+        let limit = gate::max_output_bytes(&fresh_policy);
         let cancel = AtomicBool::new(false);
         match self
             .sessions
@@ -1284,21 +1827,27 @@ impl McpSurface<'_> {
             .await
         {
             Err(message) => Err(message),
-            Ok(outcome) => Ok(render_command_reading(&outcome, timeout_s)),
+            Ok(outcome) => {
+                let raw = render_command_reading_with_limit(&outcome, timeout_s, limit);
+                self.filter_output(&fresh_policy, session, &fresh_revision, raw)
+                    .await
+            }
         }
     }
 
-    async fn request_approval(
+    async fn request_approval_with(
         &self,
         session: Uuid,
         command: &str,
-        explanation: &crate::agent::ApprovalExplanation,
+        explanation: &ApprovalExplanation,
         policy_revision: &str,
+        choices: &[ApprovalDecision],
     ) -> Result<ApprovalDecision, String> {
         let request_id = Uuid::new_v4();
         let (sender, mut receiver) = oneshot::channel();
         let (policy, profile) = self.agent.security_revisions();
-        let expires_at_ms = now_ms() + APPROVAL_TIMEOUT.as_millis() as u64;
+        let timeout = self.agent.approval_timeout();
+        let expires_at_ms = now_ms() + timeout.as_millis() as u64;
         self.agent.insert_approval_entry(
             request_id,
             PendingApprovalEntry {
@@ -1342,14 +1891,16 @@ impl McpSurface<'_> {
             rule: explanation.rule.clone(),
             reason: explanation.reason.clone(),
             expires_at_ms,
-            choices: MCP_APPROVAL_CHOICES.to_vec(),
+            choices: choices.to_vec(),
+            client_id: self.client.id,
+            client_name: self.client.name.clone(),
         };
         self.manager.insert_pending(pending.clone());
         if let Some(notifier) = self.notifier {
             notifier.request(&pending);
         }
         let fingerprint = self.agent.security_fingerprint();
-        let deadline = tokio::time::Instant::now() + APPROVAL_TIMEOUT;
+        let deadline = tokio::time::Instant::now() + timeout;
         let mut last_check = Instant::now();
         let decision = loop {
             if tokio::time::Instant::now() >= deadline {
@@ -1367,6 +1918,9 @@ impl McpSurface<'_> {
                 Err(_) => continue,
             }
         };
+        if self.agent.security_fingerprint() != fingerprint {
+            return Ok(ApprovalDecision::Deny);
+        }
         Ok(decision)
     }
 }
@@ -1492,6 +2046,26 @@ fn tool_definitions() -> Value {
     ])
 }
 
+/// Discoverable tools filtered by the authenticated client's permissions.
+fn tool_definitions_for(permissions: &McpClientPermissions) -> Value {
+    let all = tool_definitions();
+    let filtered: Vec<Value> = all
+        .as_array()
+        .map(|tools| {
+            tools
+                .iter()
+                .filter(|tool| {
+                    tool.get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| permissions.allows(name))
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    Value::Array(filtered)
+}
+
 async fn tools_call(surface: &McpSurface<'_>, id: Value, params: &Value) -> Value {
     let Some(params) = params.as_object() else {
         return error_response(id, -32602, "Invalid params.");
@@ -1499,6 +2073,15 @@ async fn tools_call(surface: &McpSurface<'_>, id: Value, params: &Value) -> Valu
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return error_response(id, -32602, "Invalid params.");
     };
+    if !matches!(
+        name,
+        "list_sessions" | "read_terminal" | "device_identity" | "run_command"
+    ) {
+        return error_response(id, -32602, "Unknown tool.");
+    }
+    if !surface.client.permissions.allows(name) {
+        return error_response(id, -32001, "Tool is not permitted for this MCP client.");
+    }
     let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
     let arguments = if arguments.is_null() {
         json!({})
@@ -1507,8 +2090,8 @@ async fn tools_call(surface: &McpSurface<'_>, id: Value, params: &Value) -> Valu
     };
     let outcome = match name {
         "list_sessions" => surface.list_sessions(),
-        "read_terminal" => surface.read_terminal(&arguments),
-        "device_identity" => surface.device_identity(&arguments),
+        "read_terminal" => surface.read_terminal(&arguments).await,
+        "device_identity" => surface.device_identity(&arguments).await,
         "run_command" => surface.run_command(&arguments).await,
         _ => return error_response(id, -32602, "Unknown tool."),
     };
@@ -1537,7 +2120,10 @@ async fn process_message(surface: &McpSurface<'_>, message: &Value) -> Option<Va
     let response = match method {
         "initialize" => success_response(id, initialize_result(&params)),
         "ping" => success_response(id, json!({})),
-        "tools/list" => success_response(id, json!({ "tools": tool_definitions() })),
+        "tools/list" => success_response(
+            id,
+            json!({ "tools": tool_definitions_for(&surface.client.permissions) }),
+        ),
         "tools/call" => tools_call(surface, id, &params).await,
         _ => error_response(id, -32601, "Method not found."),
     };
@@ -2016,6 +2602,7 @@ mod tests {
         sessions: Sessions,
         agent: AgentState,
         manager: McpManager,
+        client: McpClient,
     }
 
     impl Fixture {
@@ -2023,11 +2610,15 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let agent = AgentState::new(directory.path().to_owned());
             let manager = McpManager::new(directory.path().to_owned());
+            let (client, _token) = McpClientsStore::new(directory.path().to_owned())
+                .create("Test MCP client", McpClientPermissions::full())
+                .unwrap();
             Self {
                 _directory: directory,
                 sessions: Sessions::default(),
                 agent,
                 manager,
+                client,
             }
         }
 
@@ -2041,6 +2632,8 @@ mod tests {
                 agent: &self.agent,
                 manager: &self.manager,
                 notifier: Some(notifier),
+                client: self.client.clone(),
+                scope: None,
             }
         }
 
@@ -2070,6 +2663,17 @@ mod tests {
                 transcript.push(bytes);
             }
             self.sessions.insert_for_test(id, kind, transcript);
+            if kind == SessionKind::Ssh {
+                self.sessions
+                    .set_agent_share(
+                        id,
+                        crate::ssh::AgentShare {
+                            builtin: false,
+                            mcp: true,
+                        },
+                    )
+                    .unwrap();
+            }
         }
     }
 
@@ -2116,6 +2720,16 @@ mod tests {
             transcript,
             Arc::new(Mutex::new(Box::new(writer))),
         );
+        fixture
+            .sessions
+            .set_agent_share(
+                id,
+                crate::ssh::AgentShare {
+                    builtin: false,
+                    mcp: true,
+                },
+            )
+            .unwrap();
         (id, received)
     }
 
@@ -2673,15 +3287,13 @@ Test policy body.
             !fixture.agent.allowance_matches(session, "set hostname lab"),
             "an MCP grant is not reused by the in-app agent"
         );
-        assert!(
-            !fixture.agent.allowance_matches_context(
-                session,
-                "set   hostname  lab",
-                ApprovalSurface::Mcp,
-                None,
-                None
-            )
-        );
+        assert!(!fixture.agent.allowance_matches_context(
+            session,
+            "set   hostname  lab",
+            ApprovalSurface::Mcp,
+            None,
+            None
+        ));
         assert!(fixture.manager.pending_approvals().unwrap().is_empty());
     }
 
@@ -2794,6 +3406,8 @@ Test policy body.
             agent: &fixture.agent,
             manager: &fixture.manager,
             notifier: Some(&*notifier),
+            client: fixture.client.clone(),
+            scope: None,
         };
         let resolver_fixture = fixture.clone();
         let resolver_notifier = notifier.clone();
@@ -2846,5 +3460,455 @@ Test policy body.
         resolver.join().unwrap();
         assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
         assert!(response.contains("lab-switch#"), "{response}");
+    }
+
+    // ----- Version 2 runtime enforcement ---------------------------------
+
+    fn v2_policy_markdown(sections: &str) -> String {
+        format!(
+            "---\nversion: 2\nautonomy: confirm\ntools:\n  read_terminal: allow\n  device_identity: allow\n  run_command: allow\ncommands:\n  default: ask\n  allow:\n    - \"show *\"\n  deny:\n    - \"commit *\"\n{sections}---\nBody.\n"
+        )
+    }
+
+    fn call_tool_with_approval(
+        fixture: &Fixture,
+        name: &str,
+        arguments: Value,
+        decision: ApprovalDecision,
+    ) -> (Value, RecordingNotifier) {
+        let notifier = RecordingNotifier::default();
+        let surface = fixture.surface(&notifier);
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        })
+        .to_string();
+        let future: Pin<Box<dyn Future<Output = Option<Value>> + '_>> =
+            Box::pin(handle_payload(&surface, payload.as_bytes()));
+        let drive = ApprovalDrive {
+            future,
+            fixture,
+            notifier: &notifier,
+            decision,
+            acted: false,
+        };
+        let response = tauri::async_runtime::block_on(drive).expect("a tools/call response");
+        (response["result"].clone(), notifier)
+    }
+
+    #[test]
+    fn v2_mcp_read_terminal_permissions_and_privacy() {
+        let fixture = Fixture::new();
+        let session = Uuid::new_v4();
+        fixture.session_transcript(
+            session,
+            SessionKind::Ssh,
+            b"username admin password 0 s3cret\r\npeer 192.0.2.10\r\n",
+        );
+
+        // Tool deny is enforced with its reasons.
+        fixture.write_instructions(
+            "---\nversion: 2\nautonomy: confirm\ntools:\n  read_terminal: deny\n  device_identity: allow\n  run_command: allow\ncommands:\n  default: ask\n---\nBody.\n",
+        );
+        let denied = fixture.call_tool("read_terminal", json!({ "session": session.to_string() }));
+        assert!(is_error(&denied));
+        assert!(
+            result_text(&denied).contains("read_terminal is set to deny"),
+            "{}",
+            result_text(&denied)
+        );
+        assert!(
+            result_text(&denied).contains("[tool_denied]"),
+            "{}",
+            result_text(&denied)
+        );
+
+        // Tool ask requires approval; after RunOnce the output is redacted and anonymised.
+        fixture.write_instructions(
+            "---\nversion: 2\nautonomy: confirm\ntools:\n  read_terminal: ask\n  device_identity: allow\n  run_command: allow\ncommands:\n  default: ask\n---\nBody.\n",
+        );
+        let (approved, notifier) = call_tool_with_approval(
+            &fixture,
+            "read_terminal",
+            json!({ "session": session.to_string() }),
+            ApprovalDecision::RunOnce,
+        );
+        assert!(!is_error(&approved), "{}", result_text(&approved));
+        assert_eq!(notifier.requests.lock().unwrap().len(), 1);
+        assert!(
+            notifier.requests.lock().unwrap()[0]
+                .command
+                .starts_with("read_terminal(session=")
+        );
+        let text = result_text(&approved);
+        assert!(text.contains("password [REDACTED]"), "{text}");
+        assert!(text.contains("peer <ip>"), "{text}");
+        assert!(!text.contains("s3cret"), "{text}");
+        assert!(!text.contains("192.0.2.10"), "{text}");
+
+        // Sensitive preview approval is required before the MCP client sees sensitive output.
+        fixture.write_instructions(&v2_policy_markdown(
+            "privacy:\n  redact_secrets: true\n  sensitive_output: ask\n  anonymize: false\n",
+        ));
+        let (refused, notifier) = call_tool_with_approval(
+            &fixture,
+            "read_terminal",
+            json!({ "session": session.to_string() }),
+            ApprovalDecision::Deny,
+        );
+        assert!(is_error(&refused));
+        assert_eq!(
+            result_text(&refused),
+            "Sensitive output was not approved for sending."
+        );
+        let request = &notifier.requests.lock().unwrap()[0];
+        assert_eq!(request.category, "sensitive-output");
+        assert!(
+            request.command.contains("password [REDACTED]"),
+            "{}",
+            request.command
+        );
+        assert!(!request.command.contains("s3cret"), "{}", request.command);
+
+        let (sent, _) = call_tool_with_approval(
+            &fixture,
+            "read_terminal",
+            json!({ "session": session.to_string() }),
+            ApprovalDecision::RunOnce,
+        );
+        assert!(!is_error(&sent), "{}", result_text(&sent));
+        assert!(result_text(&sent).contains("password [REDACTED]"));
+        assert!(!result_text(&sent).contains("s3cret"));
+    }
+
+    #[test]
+    fn v2_mcp_run_command_reasons_platform_and_rate_limit() {
+        let fixture = Fixture::new();
+        let (session, _received) = insert_echo_session(&fixture);
+        fixture.write_instructions(&v2_policy_markdown("limits:\n  commands_per_minute: 1\n"));
+
+        // Deny reasons surface to the client and never prompt.
+        let denied = fixture.call_tool("run_command", run_arguments(session, "commit memory"));
+        assert!(is_error(&denied));
+        let text = result_text(&denied);
+        assert!(text.contains("Matched deny pattern"), "{text}");
+        assert!(text.contains("[command_deny]"), "{text}");
+        assert!(fixture.manager.pending_approvals().unwrap().is_empty());
+
+        // Unknown platform: an allowed command asks; approval runs it and the
+        // per-minute window admits exactly one command.
+        let (first, notifier) = call_with_approval(
+            &fixture,
+            run_arguments(session, "show version"),
+            ApprovalDecision::RunOnce,
+        );
+        assert!(!is_error(&first), "{}", result_text(&first));
+        assert_eq!(notifier.requests.lock().unwrap().len(), 1);
+
+        let (second, _) = call_with_approval(
+            &fixture,
+            run_arguments(session, "show version"),
+            ApprovalDecision::RunOnce,
+        );
+        assert!(is_error(&second));
+        assert!(
+            result_text(&second).contains("1 commands per minute"),
+            "{}",
+            result_text(&second)
+        );
+        assert!(
+            result_text(&second).contains("[commands_per_minute]"),
+            "{}",
+            result_text(&second)
+        );
+    }
+
+    #[test]
+    fn v2_mcp_access_gate_device_identity_ask_and_output_cap() {
+        let fixture = Fixture::new();
+        let session = Uuid::new_v4();
+        fixture.session_transcript(session, SessionKind::Ssh, b"router#");
+        fixture.write_instructions(&v2_policy_markdown("mcp:\n  enabled: false\n"));
+        let listed = fixture.call_tool("list_sessions", json!({}));
+        assert!(is_error(&listed));
+        assert!(
+            result_text(&listed).contains("MCP access is disabled"),
+            "{}",
+            result_text(&listed)
+        );
+        assert!(result_text(&listed).contains("[mcp_disabled]"));
+        let read = fixture.call_tool("read_terminal", json!({ "session": session.to_string() }));
+        assert!(is_error(&read));
+        assert!(result_text(&read).contains("[mcp_disabled]"));
+
+        fixture.write_instructions(
+            "---\nversion: 2\nautonomy: confirm\ntools:\n  read_terminal: allow\n  device_identity: ask\n  run_command: allow\ncommands:\n  default: ask\n---\nBody.\n",
+        );
+        let (result, notifier) = call_tool_with_approval(
+            &fixture,
+            "device_identity",
+            json!({ "session": session.to_string() }),
+            ApprovalDecision::RunOnce,
+        );
+        assert!(!is_error(&result), "{}", result_text(&result));
+        assert!(result_text(&result).contains("\"platform\""));
+        let request = &notifier.requests.lock().unwrap()[0];
+        assert_eq!(request.category, "tool_ask");
+        assert!(request.command.starts_with("device_identity(session="));
+        assert!(request.reason.contains("[tool_ask]"), "{}", request.reason);
+
+        let long = "a".repeat(1000);
+        let capped_session = Uuid::new_v4();
+        fixture.session_transcript(capped_session, SessionKind::Ssh, long.as_bytes());
+        fixture.write_instructions(&v2_policy_markdown("limits:\n  max_output_bytes: 256\n"));
+        let capped = fixture.call_tool(
+            "read_terminal",
+            json!({ "session": capped_session.to_string(), "lines": 400 }),
+        );
+        assert!(!is_error(&capped), "{}", result_text(&capped));
+        assert!(
+            result_text(&capped).len() <= 256,
+            "len {}",
+            result_text(&capped).len()
+        );
+        assert!(
+            result_text(&capped).contains("truncated"),
+            "{}",
+            result_text(&capped)
+        );
+    }
+
+    // -- scope and per-client permission tests ---------------------------
+
+    #[test]
+    fn tools_list_and_calls_are_limited_by_client_permissions() {
+        let fixture = Fixture::new();
+        let notifier = RecordingNotifier::default();
+        let mut surface = fixture.surface(&notifier);
+        surface.client.permissions = McpClientPermissions::read_only();
+
+        let list = tauri::async_runtime::block_on(handle_payload(
+            &surface,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/list",
+                "params": {}
+            })
+            .to_string()
+            .as_bytes(),
+        ))
+        .unwrap();
+        let names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert_eq!(names, vec!["list_sessions", "read_terminal", "device_identity"]);
+
+        let call = tauri::async_runtime::block_on(handle_payload(
+            &surface,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "run_command", "arguments": {} }
+            })
+            .to_string()
+            .as_bytes(),
+        ))
+        .unwrap();
+        assert_eq!(call["error"]["code"], -32001);
+        assert!(call["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not permitted"));
+
+        surface.client.permissions = McpClientPermissions::default();
+        let list = tauri::async_runtime::block_on(handle_payload(
+            &surface,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/list",
+                "params": {}
+            })
+            .to_string()
+            .as_bytes(),
+        ))
+        .unwrap();
+        assert!(list["result"]["tools"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn discovery_and_tool_calls_require_explicit_mcp_session_sharing() {
+        let fixture = Fixture::new();
+        fixture.write_instructions(CONFIRM_POLICY);
+        let id = Uuid::new_v4();
+        let transcript = Arc::new(Mutex::new(Transcript::new()));
+        {
+            let mut transcript = transcript.lock().unwrap();
+            transcript.push(b"secret output\r\n");
+        }
+        fixture
+            .sessions
+            .insert_for_test(id, SessionKind::Ssh, transcript);
+
+        let list = fixture.call_tool("list_sessions", json!({}));
+        assert!(!is_error(&list));
+        assert!(!result_text(&list).contains(&id.to_string()));
+        let read = fixture.call_tool("read_terminal", json!({ "session": id.to_string() }));
+        assert!(is_error(&read));
+        assert!(result_text(&read).contains("not shared with MCP"));
+        let run = fixture.call_tool(
+            "run_command",
+            json!({ "session": id.to_string(), "command": "show version" }),
+        );
+        assert!(is_error(&run));
+        assert!(result_text(&run).contains("not shared with MCP"));
+
+        fixture
+            .sessions
+            .set_agent_share(
+                id,
+                crate::ssh::AgentShare {
+                    builtin: false,
+                    mcp: true,
+                },
+            )
+            .unwrap();
+        let list = fixture.call_tool("list_sessions", json!({}));
+        assert!(result_text(&list).contains(&id.to_string()));
+        let read = fixture.call_tool("read_terminal", json!({ "session": id.to_string() }));
+        assert!(!is_error(&read));
+        assert!(result_text(&read).contains("secret output"));
+
+        // Revoking sharing hides it from discovery and blocks calls again.
+        fixture
+            .sessions
+            .set_agent_share(
+                id,
+                crate::ssh::AgentShare {
+                    builtin: false,
+                    mcp: false,
+                },
+            )
+            .unwrap();
+        let list = fixture.call_tool("list_sessions", json!({}));
+        assert!(!result_text(&list).contains(&id.to_string()));
+        let read = fixture.call_tool("read_terminal", json!({ "session": id.to_string() }));
+        assert!(is_error(&read));
+        assert!(result_text(&read).contains("not shared with MCP"));
+    }
+
+    #[test]
+    fn production_state_scope_enforces_inherited_folder_policy_on_mcp() {
+        let fixture = Fixture::new();
+        fixture.write_instructions(CONFIRM_POLICY);
+        let device = Uuid::new_v4();
+        crate::profiles::Profiles::new(fixture._directory.path().to_owned())
+            .apply_sync(
+                vec![(
+                    device,
+                    serde_json::to_vec(&json!({
+                        "id": device,
+                        "name": "Core",
+                        "group": "Lab / Core",
+                        "host": "10.0.0.1",
+                        "username": "netops"
+                    }))
+                    .unwrap(),
+                )],
+                vec![],
+            )
+            .unwrap();
+        let (session, _received) = insert_echo_session(&fixture);
+        fixture.sessions.set_profile_for_test(session, device);
+        crate::agent_scope::ScopedPolicyStore::new(fixture._directory.path().to_owned())
+            .save(
+                "folder:Lab",
+                "\
+---
+version: 2
+autonomy: confirm
+tools:
+  read_terminal: deny
+  device_identity: deny
+  run_command: allow
+commands:
+  default: deny
+  allow:
+    - \"show *\"
+  deny:
+    - \"show version\"
+mcp:
+  enabled: true
+  shared_sessions_only: true
+---
+Lab folder policy.
+",
+            )
+            .unwrap();
+
+        let scope = StateScope {
+            state: &fixture.agent,
+            sessions: &fixture.sessions,
+        };
+        let notifier = RecordingNotifier::default();
+        let surface = McpSurface {
+            sessions: &fixture.sessions,
+            agent: &fixture.agent,
+            manager: &fixture.manager,
+            notifier: Some(&notifier),
+            client: fixture.client.clone(),
+            scope: Some(&scope),
+        };
+        let call = |name: &str, arguments: Value| {
+            let payload = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": arguments }
+            });
+            let response = tauri::async_runtime::block_on(handle_payload(
+                &surface,
+                payload.to_string().as_bytes(),
+            ))
+            .unwrap();
+            response["result"].clone()
+        };
+
+        let read = call("read_terminal", json!({ "session": session.to_string() }));
+        assert!(is_error(&read));
+        assert!(result_text(&read).contains("device or folder policy"));
+        let identity = call("device_identity", json!({ "session": session.to_string() }));
+        assert!(is_error(&identity));
+        assert!(result_text(&identity).contains("device or folder policy"));
+        let show = call(
+            "run_command",
+            json!({ "session": session.to_string(), "command": "show version" }),
+        );
+        assert!(is_error(&show));
+        assert!(result_text(&show).contains("device or folder policy"));
+
+        // Discovery still lists the session because the inherited folder policy
+        // permits MCP access; setting its local MCP switch off removes it.
+        let list = call("list_sessions", json!({}));
+        assert!(result_text(&list).contains(&session.to_string()));
+    }
+
+    #[test]
+    fn revoked_client_is_inactive_for_later_steps() {
+        let fixture = Fixture::new();
+        let notifier = RecordingNotifier::default();
+        let surface = fixture.surface(&notifier);
+        assert!(surface.ensure_client_active().is_ok());
+        McpClientsStore::new(fixture._directory.path().to_owned())
+            .revoke(fixture.client.id)
+            .unwrap();
+        assert!(surface.ensure_client_active().is_err());
     }
 }

@@ -167,6 +167,10 @@
             </div>
             <p class="agent-dock-notice" id="agent-dock-notice" role="status" hidden></p>
             <div class="agent-dock-messages" id="agent-dock-messages" role="log" aria-label="Agent conversation"></div>
+            <section class="agent-budget-bar" id="agent-budget" aria-label="AI agent spending">
+              <p class="agent-budget-status" id="agent-budget-status" role="status" aria-live="polite" aria-atomic="true">Loading spending status…</p>
+              <button type="button" class="button small secondary" id="agent-budget-pause" aria-pressed="false">Pause agent</button>
+            </section>
             <section class="agent-usage-footer" id="agent-usage-footer" aria-label="AI agent usage">
               <div class="agent-usage-bar">
                 <span class="agent-usage-summary" id="agent-usage-summary">Loading usage…</span>
@@ -1170,6 +1174,330 @@
                   <button type="button" class="button primary" id="agent-save-instructions" disabled>Save instructions</button>
                 </div>
                 <p id="agent-policy-status" class="settings-note" role="status"></p>
+
+                <section class="agent-policy-editor" id="agent-policy-editor" aria-labelledby="agent-policy-editor-title">
+                  <header class="agent-policy-header">
+                    <div>
+                      <h4 class="agent-section-title" id="agent-policy-editor-title">Policy editor</h4>
+                      <p class="settings-note">Edit the policy settings visually. The Markdown instructions after the closing delimiter are kept exactly as written. Nothing changes until you save and confirm.</p>
+                    </div>
+                    <span class="agent-policy-state" id="agent-policy-state" role="status"></span>
+                  </header>
+
+                  <div class="agent-policy-card">
+                    <div class="agent-policy-grid agent-policy-grid-preset">
+                      <label class="settings-field">Preset
+                        <select id="agent-policy-preset"></select>
+                      </label>
+                      <button type="button" class="button small secondary" id="agent-policy-preset-apply">Apply preset to editor</button>
+                    </div>
+                    <p class="settings-note agent-policy-preset-note" id="agent-policy-preset-note"></p>
+                    <p class="settings-note">A preset replaces the settings block in the editor and keeps your Markdown instructions. It is not written to the file until you save the policy.</p>
+                  </div>
+
+                  <div class="agent-policy-migrate" id="agent-policy-migrate" hidden>
+                    <p class="agent-policy-migrate-title" id="agent-policy-migrate-text"></p>
+                    <ul class="agent-policy-migrate-changes" id="agent-policy-migrate-changes"></ul>
+                    <pre class="agent-policy-migrate-markdown" id="agent-policy-migrate-markdown" hidden></pre>
+                    <div class="inline-controls">
+                      <button type="button" class="button small secondary" id="agent-policy-migrate-preview">Preview migration</button>
+                      <button type="button" class="button small primary" id="agent-policy-migrate-apply" disabled>Use preview in editor</button>
+                    </div>
+                  </div>
+
+                  <fieldset class="agent-policy-group">
+                    <legend>Autonomy</legend>
+                    <div class="agent-policy-grid">
+                      <label class="settings-field">Autonomy
+                        <select id="agent-policy-autonomy">
+                          <option value="read-only">Read-only</option>
+                          <option value="confirm">Confirm</option>
+                          <option value="auto">Auto</option>
+                        </select>
+                      </label>
+                    </div>
+                    <p class="settings-note">Read-only refuses approval prompts and writes. Confirm asks whenever a rule requires approval. Auto runs allowed actions without prompting.</p>
+                  </fieldset>
+
+                  <fieldset class="agent-policy-group">
+                    <legend>Tools</legend>
+                    <div class="agent-policy-grid">
+                      <label class="settings-field">read_terminal
+                        <select id="agent-policy-tool-read-terminal">
+                          <option value="allow">Allow</option>
+                          <option value="ask">Ask</option>
+                          <option value="deny">Deny</option>
+                        </select>
+                      </label>
+                      <label class="settings-field">device_identity
+                        <select id="agent-policy-tool-device-identity">
+                          <option value="allow">Allow</option>
+                          <option value="ask">Ask</option>
+                          <option value="deny">Deny</option>
+                        </select>
+                      </label>
+                      <label class="settings-field">run_command
+                        <select id="agent-policy-tool-run-command">
+                          <option value="allow">Allow</option>
+                          <option value="ask">Ask</option>
+                          <option value="deny">Deny</option>
+                        </select>
+                      </label>
+                    </div>
+                  </fieldset>
+
+                  <fieldset class="agent-policy-group">
+                    <legend>Capabilities</legend>
+                    <div class="agent-policy-grid agent-policy-grid-wide">
+                      <label class="settings-field">diagnostics
+                        <select id="agent-policy-cap-diagnostics">
+                          <option value="allow">Allow</option>
+                          <option value="ask">Ask</option>
+                          <option value="deny">Deny</option>
+                        </select>
+                      </label>
+                      <label class="settings-field">configuration_read
+                        <select id="agent-policy-cap-configuration-read">
+                          <option value="allow">Allow</option>
+                          <option value="ask">Ask</option>
+                          <option value="deny">Deny</option>
+                        </select>
+                      </label>
+                      <label class="settings-field">configuration_write
+                        <select id="agent-policy-cap-configuration-write">
+                          <option value="allow">Allow</option>
+                          <option value="ask">Ask</option>
+                          <option value="deny">Deny</option>
+                        </select>
+                      </label>
+                      <label class="settings-field">filesystem_read
+                        <select id="agent-policy-cap-filesystem-read">
+                          <option value="allow">Allow</option>
+                          <option value="ask">Ask</option>
+                          <option value="deny">Deny</option>
+                        </select>
+                      </label>
+                      <label class="settings-field">filesystem_write
+                        <select id="agent-policy-cap-filesystem-write">
+                          <option value="allow">Allow</option>
+                          <option value="ask">Ask</option>
+                          <option value="deny">Deny</option>
+                        </select>
+                      </label>
+                      <label class="settings-field">service_control
+                        <select id="agent-policy-cap-service-control">
+                          <option value="allow">Allow</option>
+                          <option value="ask">Ask</option>
+                          <option value="deny">Deny</option>
+                        </select>
+                      </label>
+                      <label class="settings-field">destructive
+                        <select id="agent-policy-cap-destructive">
+                          <option value="allow">Allow</option>
+                          <option value="ask">Ask</option>
+                          <option value="deny">Deny</option>
+                        </select>
+                      </label>
+                    </div>
+                    <p class="settings-note">Each command is classified into capabilities; the strictest permission among them wins.</p>
+                  </fieldset>
+
+                  <fieldset class="agent-policy-group">
+                    <legend>Commands</legend>
+                    <div class="agent-policy-grid">
+                      <label class="settings-field">Unmatched commands
+                        <select id="agent-policy-commands-default">
+                          <option value="allow">Allow</option>
+                          <option value="ask">Ask</option>
+                          <option value="deny">Deny</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div class="agent-policy-patterns">
+                      <label class="settings-field">Allow patterns
+                        <textarea id="agent-policy-commands-allow" rows="4" spellcheck="false" placeholder="show *"></textarea>
+                      </label>
+                      <label class="settings-field">Ask patterns
+                        <textarea id="agent-policy-commands-ask" rows="4" spellcheck="false" placeholder="set *"></textarea>
+                      </label>
+                      <label class="settings-field">Deny patterns
+                        <textarea id="agent-policy-commands-deny" rows="4" spellcheck="false" placeholder="commit *"></textarea>
+                      </label>
+                    </div>
+                    <p class="settings-note">One glob per line. <code>*</code> matches any run of characters and <code>?</code> one character. Deny wins over ask, ask wins over allow, and unclassified commands or an unknown platform can never run automatically.</p>
+                  </fieldset>
+
+                  <fieldset class="agent-policy-group">
+                    <legend>Sessions and approvals</legend>
+                    <div class="agent-policy-grid">
+                      <label class="settings-field">Maximum targets
+                        <input id="agent-policy-sessions-max-targets" type="number" min="1" max="32" step="1" inputmode="numeric">
+                      </label>
+                      <label class="settings-field">Approval scope
+                        <select id="agent-policy-approvals-scope">
+                          <option value="once">Once</option>
+                          <option value="session">Session</option>
+                        </select>
+                      </label>
+                      <label class="settings-field">Approval timeout (seconds)
+                        <input id="agent-policy-approvals-timeout" type="number" min="5" max="600" step="1" inputmode="numeric">
+                      </label>
+                      <label class="settings-field">Approval lifetime (minutes)
+                        <input id="agent-policy-approvals-lifetime" type="number" min="1" max="1440" step="1" inputmode="numeric">
+                      </label>
+                    </div>
+                    <label class="settings-check"><input type="checkbox" id="agent-policy-sessions-require-attachment"> Require an attached session</label>
+                    <label class="settings-check"><input type="checkbox" id="agent-policy-sessions-allow-broadcast"> Allow broadcasting to every attached session</label>
+                    <p class="settings-note">Approvals are never shared between agents, and audit records never contain command output.</p>
+                  </fieldset>
+
+                  <fieldset class="agent-policy-group">
+                    <legend>Limits</legend>
+                    <div class="agent-policy-grid">
+                      <label class="settings-field">Commands per turn
+                        <input id="agent-policy-limits-commands-per-turn" type="number" min="1" max="500" step="1" inputmode="numeric">
+                      </label>
+                      <label class="settings-field">Commands per minute
+                        <input id="agent-policy-limits-commands-per-minute" type="number" min="1" max="600" step="1" inputmode="numeric">
+                      </label>
+                      <label class="settings-field">Maximum output bytes
+                        <input id="agent-policy-limits-max-output-bytes" type="number" min="256" max="1048576" step="1" inputmode="numeric">
+                      </label>
+                    </div>
+                  </fieldset>
+
+                  <fieldset class="agent-policy-group">
+                    <legend>Privacy, MCP and audit</legend>
+                    <div class="agent-policy-grid">
+                      <label class="settings-field">Sensitive output
+                        <select id="agent-policy-privacy-sensitive-output">
+                          <option value="allow">Allow</option>
+                          <option value="ask">Ask</option>
+                          <option value="redact">Redact</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label class="settings-check"><input type="checkbox" id="agent-policy-privacy-redact-secrets"> Redact secrets in tool output</label>
+                    <label class="settings-check"><input type="checkbox" id="agent-policy-privacy-anonymize"> Anonymize identifiers sent to the provider</label>
+                    <label class="settings-check"><input type="checkbox" id="agent-policy-mcp-enabled"> Allow MCP clients to use the agent tools</label>
+                    <label class="settings-check"><input type="checkbox" id="agent-policy-mcp-shared-sessions-only"> Limit MCP clients to sessions shared with MCP</label>
+                    <label class="settings-check"><input type="checkbox" id="agent-policy-audit-enabled"> Record policy decisions in the audit log</label>
+                  </fieldset>
+
+                  <fieldset class="agent-policy-group">
+                    <legend>Usage budgets</legend>
+                    <label class="settings-check"><input type="checkbox" id="agent-policy-usage-tracking"> Track provider usage against these budgets</label>
+                    <div class="agent-policy-grid">
+                      <label class="settings-field">Cost limit per turn (USD)
+                        <input id="agent-policy-usage-max-cost-per-turn" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="No limit">
+                      </label>
+                      <label class="settings-field">Cost limit per conversation (USD)
+                        <input id="agent-policy-usage-max-cost-per-conversation" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="No limit">
+                      </label>
+                      <label class="settings-field">Cost limit per day (USD)
+                        <input id="agent-policy-usage-max-cost-per-day" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="No limit">
+                      </label>
+                      <label class="settings-field">Cost limit per month (USD)
+                        <input id="agent-policy-usage-max-cost-per-month" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="No limit">
+                      </label>
+                      <label class="settings-field">Token limit per turn
+                        <input id="agent-policy-usage-max-tokens-per-turn" type="number" min="1" max="10000000" step="1" inputmode="numeric" placeholder="No limit">
+                      </label>
+                      <label class="settings-field">Request limit per turn
+                        <input id="agent-policy-usage-max-requests-per-turn" type="number" min="1" max="10000" step="1" inputmode="numeric" placeholder="No limit">
+                      </label>
+                      <label class="settings-field">Warn at remaining (%)
+                        <input id="agent-policy-usage-warning-percent" type="number" min="0" max="100" step="1" inputmode="numeric">
+                      </label>
+                      <label class="settings-field">Warn at remaining credit (USD)
+                        <input id="agent-policy-usage-warning-credit" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="No warning">
+                      </label>
+                      <label class="settings-field">When usage data is unavailable
+                        <select id="agent-policy-usage-on-unavailable">
+                          <option value="ask">Ask</option>
+                          <option value="stop">Stop</option>
+                        </select>
+                      </label>
+                    </div>
+                    <p class="settings-note">Blank budget fields mean no local limit. Exceeding a budget always stops the turn.</p>
+                  </fieldset>
+
+                  <details class="agent-policy-preview">
+                    <summary>Preview generated agent.md</summary>
+                    <pre id="agent-policy-markdown-preview" spellcheck="false"></pre>
+                  </details>
+
+                  <div class="agent-policy-actions">
+                    <button type="button" class="button secondary" id="agent-policy-reload">Reload from file</button>
+                    <button type="button" class="button secondary" id="agent-policy-discard">Discard visual changes</button>
+                    <button type="button" class="button primary" id="agent-policy-save">Save policy…</button>
+                  </div>
+                  <p class="settings-note agent-policy-editor-status" id="agent-policy-editor-status" role="status"></p>
+
+                  <div class="agent-policy-card agent-policy-simulator">
+                    <h5 class="agent-policy-subtitle">Command simulator</h5>
+                    <p class="settings-note">Test a command or tool against the policy in this editor with the real Rust evaluator. Nothing is executed, sent to a device, or saved.</p>
+                    <div class="agent-policy-grid agent-policy-grid-sim">
+                      <label class="settings-field">Command
+                        <input id="agent-policy-sim-command" autocomplete="off" spellcheck="false" placeholder="show version">
+                      </label>
+                      <label class="settings-field">Target platform
+                        <select id="agent-policy-sim-platform">
+                          <option value="">Unknown platform</option>
+                          <option value="show-cli">show-style CLI</option>
+                          <option value="display-cli">display-style CLI</option>
+                          <option value="shell">shell</option>
+                        </select>
+                      </label>
+                      <label class="settings-field">Call comes from
+                        <select id="agent-policy-sim-target">
+                          <option value="agent">AI agent (in-app)</option>
+                          <option value="mcp">MCP client</option>
+                        </select>
+                      </label>
+                      <label class="settings-field">Tool gate
+                        <select id="agent-policy-sim-tool">
+                          <option value="run_command">run_command</option>
+                          <option value="read_terminal">read_terminal</option>
+                          <option value="device_identity">device_identity</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label class="settings-check"><input type="checkbox" id="agent-policy-sim-shared" checked> MCP request targets a session shared with MCP</label>
+                    <div class="inline-controls">
+                      <button type="button" class="button secondary" id="agent-policy-sim-run">Test command</button>
+                    </div>
+                    <div class="agent-policy-sim-result" id="agent-policy-sim-result" aria-live="polite"></div>
+                  </div>
+                </section>
+
+                <h4 class="agent-section-title">Spending controls</h4>
+                <section class="agent-budget-settings" id="agent-budget-settings" aria-labelledby="agent-budget-settings-title">
+                  <div class="agent-budget-card">
+                    <h5 class="agent-policy-subtitle" id="agent-budget-settings-title">Pause and confirmation</h5>
+                    <p class="agent-budget-status" id="agent-budget-settings-status" role="status" aria-live="polite" aria-atomic="true">Loading spending status…</p>
+                    <label class="settings-check"><input type="checkbox" id="agent-budget-paused"> Pause the AI agent (no provider requests are sent until resumed)</label>
+                    <label class="settings-check"><input type="checkbox" id="agent-budget-critical-confirm"> Ask for confirmation when a budget warning becomes critical</label>
+                    <p class="settings-note">Pausing blocks new provider requests immediately; requests already in flight are allowed to finish. Critical confirmation asks before each provider request while a policy warning is critical.</p>
+                    <div class="agent-budget-list" id="agent-budget-warnings" aria-label="Budget warnings"></div>
+                  </div>
+                  <div class="agent-budget-card">
+                    <h5 class="agent-policy-subtitle">Increase a budget for the current window</h5>
+                    <p class="settings-note">An increase adds a one-time allowance to a limit configured in agent.md. It does not edit agent.md and expires with its window. You will be asked to confirm the amount.</p>
+                    <div class="agent-policy-grid agent-budget-increase-grid">
+                      <label class="settings-field">Budget
+                        <select id="agent-budget-scope"></select>
+                      </label>
+                      <label class="settings-field">Increase amount
+                        <input id="agent-budget-amount" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" aria-describedby="agent-budget-amount-hint">
+                      </label>
+                      <button type="button" class="button small primary" id="agent-budget-increase">Increase budget…</button>
+                    </div>
+                    <p class="settings-note agent-budget-amount-hint" id="agent-budget-amount-hint"></p>
+                    <p class="settings-note">Scope and amount are validated before the confirmation prompt; cancelling leaves the budget unchanged.</p>
+                    <div class="agent-budget-list" id="agent-budget-increases" aria-label="Active budget increases"></div>
+                  </div>
+                </section>
               </div>
             </section>
             <section class="settings-pane" id="settings-pane-mcp" data-settings-pane="mcp" aria-labelledby="settings-pane-mcp-title">
@@ -1191,6 +1519,55 @@
                   <button type="button" class="button small secondary" id="mcp-copy-stdio">Copy stdio client config</button>
                   <button type="button" class="button small secondary" id="mcp-rotate">Regenerate token</button>
                 </div>
+              </div>
+            </section>
+            <section class="settings-pane" id="settings-pane-access" data-settings-pane="access" aria-labelledby="settings-pane-access-title">
+              <header class="settings-pane-header">
+                <h3 id="settings-pane-access-title">AI access</h3>
+                <p class="settings-pane-hint">Restrict the built-in agent and MCP per device or folder, and give each MCP client its own identity and tools. Local policies are stored on this computer only.</p>
+              </header>
+              <div class="settings-pane-body">
+                <h4 class="agent-section-title">Device and folder policies</h4>
+                <p class="settings-note" id="scope-global-status" role="status"></p>
+                <p class="settings-note">A policy here is an <code>agent.md</code> file applied to one device or folder (and everything inside that folder). It is combined restrictively with the global policy: it can only deny or require approval for more actions, never allow something the global policy denies.</p>
+                <label class="settings-field">Apply to
+                  <select id="scope-target-kind">
+                    <option value="device">Saved device</option>
+                    <option value="folder">Folder</option>
+                  </select>
+                </label>
+                <label class="settings-field" id="scope-device-field">Device
+                  <select id="scope-device-select"></select>
+                </label>
+                <label class="settings-field" id="scope-folder-field" hidden>Folder path
+                  <input id="scope-folder-input" list="scope-folder-options" placeholder="Production/Core" autocomplete="off" spellcheck="false">
+                  <datalist id="scope-folder-options"></datalist>
+                </label>
+                <label class="settings-field">Policy file
+                  <textarea id="scope-policy-text" rows="10" spellcheck="false" placeholder="---&#10;version: 2&#10;autonomy: confirm&#10;---"></textarea>
+                </label>
+                <div class="inline-controls">
+                  <button type="button" class="button primary small" id="scope-save">Save scoped policy</button>
+                  <button type="button" class="button small secondary" id="scope-clear">Clear form</button>
+                </div>
+                <p id="scope-status" class="settings-note" role="status"></p>
+                <div id="scope-assignments" class="scope-assignments"></div>
+
+                <h4 class="agent-section-title">MCP clients</h4>
+                <p class="settings-note">Each MCP client has its own bearer token and tool permissions. A client can only discover and use sessions explicitly shared with MCP. Revoking a client or changing it stops its pending requests immediately.</p>
+                <div id="mcp-clients-list" class="mcp-clients-list"></div>
+                <form id="mcp-client-form" class="dialog-fields settings-form">
+                  <label>Client name<input id="mcp-client-name" maxlength="80" autocomplete="off" spellcheck="false" placeholder="e.g. Monitoring harness"></label>
+                  <label class="checkbox-line"><input type="checkbox" id="mcp-client-perm-list-sessions" checked> Discover shared sessions (list_sessions)</label>
+                  <label class="checkbox-line"><input type="checkbox" id="mcp-client-perm-read-terminal" checked> Read terminal output (read_terminal)</label>
+                  <label class="checkbox-line"><input type="checkbox" id="mcp-client-perm-device-identity" checked> Read device identity (device_identity)</label>
+                  <label class="checkbox-line"><input type="checkbox" id="mcp-client-perm-run-command"> Run commands (run_command)</label>
+                  <div class="inline-controls">
+                    <button type="button" class="button small primary" id="mcp-client-create">Create client</button>
+                  </div>
+                </form>
+                <p id="mcp-client-secret" class="settings-note" role="status" hidden></p>
+                <p id="mcp-client-status" class="settings-note" role="status"></p>
               </div>
             </section>
             <section class="settings-pane" id="settings-pane-transfer" data-settings-pane="transfer" aria-labelledby="settings-pane-transfer-title">

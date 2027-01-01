@@ -134,6 +134,24 @@ const AGENT_APPROVAL_CHOICES: ApprovalDecision[] = [
   "deny",
 ];
 const MCP_APPROVAL_CHOICES: ApprovalDecision[] = ["once", "15min", "deny"];
+const ONE_SHOT_APPROVAL_CHOICES: ApprovalDecision[] = ["once", "deny"];
+
+/**
+ * Usage confirmation and sensitive-output preview approvals are one-shot:
+ * the operator can allow the next request once or deny it, never grant a
+ * longer-lived allow. Other categories keep the choices supplied by the caller.
+ */
+export function agentApprovalChoices(
+  category: string,
+  choices: ApprovalDecision[] | undefined,
+  fallback: ApprovalDecision[],
+): ApprovalDecision[] {
+  const normalized = category.trim().toLowerCase();
+  if (normalized === "usage" || normalized === "sensitive-output") {
+    return [...ONE_SHOT_APPROVAL_CHOICES];
+  }
+  return choices && choices.length > 0 ? [...choices] : [...fallback];
+}
 
 const APPROVAL_DECISION_LABELS: Record<string, string> = {
   once: "Run once",
@@ -309,7 +327,7 @@ export function reduceAgentDockEvent(event: AgentEvent): AgentDockEventOp {
         rule: event.rule ?? null,
         reason: event.reason ?? "",
         expiresAtMs: event.expiresAtMs ?? 0,
-        choices: event.choices ?? [...AGENT_APPROVAL_CHOICES],
+        choices: agentApprovalChoices(event.category ?? "", event.choices, AGENT_APPROVAL_CHOICES),
       };
     case "toolEnd":
       return {
@@ -704,7 +722,7 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
       pending.buttons.push(button as HTMLButtonElement);
       actions.append(button);
     };
-    const offered = choices.length ? choices : AGENT_APPROVAL_CHOICES;
+    const offered = agentApprovalChoices(category, choices, AGENT_APPROVAL_CHOICES);
     for (const choice of offered) addButton(choice);
 
     card.append(title, commandElement);
@@ -791,7 +809,7 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
       pending.buttons.push(button as HTMLButtonElement);
       actions.append(button);
     };
-    const offered = info.choices?.length ? info.choices : MCP_APPROVAL_CHOICES;
+    const offered = agentApprovalChoices(info.category ?? "", info.choices, MCP_APPROVAL_CHOICES);
     for (const choice of offered) addButton(choice);
 
     card.append(title, commandElement);

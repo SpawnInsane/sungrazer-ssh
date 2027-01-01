@@ -200,6 +200,16 @@ fn v1_decision_adapter_explains_basic_outcomes() {
 }
 
 #[test]
+fn v1_decision_adapter_maps_ask_to_ask_not_allow() {
+    let policy = parse_ok(
+        "---\nversion: 1\nautonomy: confirm\ntools: [run_command]\ncommands:\n  allow: [\"show *\"]\n---\nBody\n",
+    );
+    let ask = policy.evaluate_command("set hostname lab", &ctx(Platform::Shell));
+    assert_eq!(ask.verdict, Verdict::Ask);
+    assert!(ask.has_reason("command_ask"));
+}
+
+#[test]
 fn minimal_v2_applies_conservative_defaults() {
     let policy = parse_ok("---\nversion: 2\nautonomy: confirm\n---\nBody\n");
     assert_eq!(policy.version(), 2);

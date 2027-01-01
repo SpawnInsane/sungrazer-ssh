@@ -6,21 +6,26 @@
 //! account name, so a settings file never carries a secret. `agent.md`, beside
 //! it, holds the instructions and command policy.
 
+pub(crate) mod gate;
+
 use crate::agent_identity::{Confidence, DetectionMethod, DeviceIdentity, Platform};
 use crate::agent_policy::{
-    AgentPolicy, AgentTool, CommandVerdict, INSTRUCTIONS_TEMPLATE, normalize_command,
+    AgentPolicy, AgentTool, CommandVerdict, INSTRUCTIONS_TEMPLATE, Verdict, normalize_command,
 };
+use crate::agent_scope::{ScopeGate, ScopeSurface, StateScope, decision_reason};
 use crate::agent_provider::{
     self, AssistantTurn, ChatMessage, CompletionFailure, CompletionOutcome, ProviderTestOutcome,
     ToolCall, ToolSpec,
 };
-use crate::agent_usage::{ProfileUsageMeter, UsageMeter, UsageTracker};
+use crate::agent_usage::{
+    ProfileSpendGate, ProfileUsageMeter, SpendGate, SpendGateOutcome, UsageMeter, UsageTracker,
+};
 use crate::ssh::{AgentCommandOutcome, AgentTranscript, transcript_tail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs,
     future::Future,
     io::{self, Write},
@@ -29,7 +34,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -1288,6 +1293,8 @@ pub(crate) struct AgentState {
     profile_fingerprint: Mutex<Option<String>>,
     identity_probes: Mutex<HashMap<Uuid, DeviceIdentity>>,
     identity_overrides: Mutex<HashMap<Uuid, Platform>>,
+    /// Timestamps of recently dispatched commands for `limits.commands_per_minute`.
+    command_window: Mutex<VecDeque<Instant>>,
 }
 
 impl AgentState {
@@ -1302,6 +1309,7 @@ impl AgentState {
             profile_fingerprint: Mutex::new(None),
             identity_probes: Mutex::new(HashMap::new()),
             identity_overrides: Mutex::new(HashMap::new()),
+            command_window: Mutex::new(VecDeque::new()),
         }
     }
 
@@ -1322,7 +1330,14 @@ impl AgentState {
     /// the previous one clears every "Allow for this run" command allowance;
     /// the first call only records the fingerprint.
     fn note_policy_text(&self, text: &str) {
-        let fingerprint = digest_hex("policy:", text.as_bytes());
+        // Match refresh_security_state's policy revision (text digest plus the
+        // local scope digest) so unchanged policy keeps its allowances and a
+        // text or scope change clears them.
+        let fingerprint = format!(
+            "{}|{}",
+            digest_hex("policy:", text.as_bytes()),
+            crate::agent_scope::scope_file_digest(self.store.directory())
+        );
         let changed = match self.policy_fingerprint.lock() {
             Ok(mut stored) => {
                 let changed = stored
@@ -1345,7 +1360,7 @@ impl AgentState {
     }
 
     fn compute_policy_revision(&self) -> String {
-        match self.store.pending_policy() {
+        let base = match self.store.pending_policy() {
             Ok(Some(pending)) => digest_hex("policy-pending:", pending.as_bytes()),
             Ok(None) => match self.store.read_instructions() {
                 Ok(Some(text)) => digest_hex("policy:", text.as_bytes()),
@@ -1353,7 +1368,13 @@ impl AgentState {
                 Err(_) => "policy:unreadable".to_string(),
             },
             Err(_) => "policy:unreadable".to_string(),
-        }
+        };
+        // Local device/folder policy edits are policy changes too: mixing their
+        // digest into the revision revokes grants and pending approvals.
+        format!(
+            "{base}|{}",
+            crate::agent_scope::scope_file_digest(self.store.directory())
+        )
     }
 
     fn compute_profile_revision(&self) -> String {
@@ -1364,7 +1385,12 @@ impl AgentState {
                 if let Ok(encoded) = serde_json::to_vec(&providers) {
                     bytes.extend_from_slice(&encoded);
                 }
-                bytes.extend_from_slice(active.map(|id| id.to_string()).unwrap_or_default().as_bytes());
+                bytes.extend_from_slice(
+                    active
+                        .map(|id| id.to_string())
+                        .unwrap_or_default()
+                        .as_bytes(),
+                );
                 digest_hex("profile:", &bytes)
             }
             Ok(None) => "profile:none".to_string(),
@@ -1468,10 +1494,24 @@ impl AgentState {
             Some(policy) => policy,
             None => return Err("Create the agent instructions file in Settings → AI Agent.".into()),
         };
-        match policy.evaluate(command) {
-            CommandVerdict::Refuse(refusal) => Err(refusal.reason().to_string()),
-            CommandVerdict::Allow => Ok(()),
-            CommandVerdict::Ask => {
+        // Version 2 commands are evaluated against the target's detected
+        // platform as well as its policy; version 1 ignores the platform.
+        let platform = sessions
+            .map(|sessions| self.device_identity(sessions, session).platform)
+            .unwrap_or(None);
+        let decision = gate::command_decision(&policy, command, platform);
+        match decision.verdict {
+            Verdict::Deny => Err(if gate::is_v2(&policy) {
+                gate::denial_message(&decision)
+            } else {
+                decision
+                    .reasons
+                    .first()
+                    .map(|reason| reason.detail.clone())
+                    .unwrap_or_else(|| "The command is denied by the agent policy.".to_string())
+            }),
+            Verdict::Allow => Ok(()),
+            Verdict::Ask => {
                 if expected_policy_revision.is_some() {
                     Ok(())
                 } else {
@@ -1580,6 +1620,46 @@ impl AgentState {
         Ok(())
     }
 
+    /// Pending-approval lifetime from the active policy. Version 1 keeps the
+    /// 120 second default; version 2 uses `approvals.timeout_seconds`.
+    pub(crate) fn approval_timeout(&self) -> Duration {
+        match self.store.instructions_policy() {
+            Ok(Some(policy)) => gate::approval_timeout(&policy),
+            _ => APPROVAL_TIMEOUT,
+        }
+    }
+
+    /// Reserve one command against `limits.commands_per_minute` for version 2
+    /// policies. Shared by the in-app agent and MCP so both surfaces draw from
+    /// the same rolling window. Version 1 is unlimited.
+    pub(crate) fn reserve_command(&self, policy: &AgentPolicy) -> Result<(), String> {
+        let Some(limit) = gate::commands_per_minute(policy) else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        let window = Duration::from_secs(60);
+        let mut slots = self.command_window.lock().map_err(|_| {
+            crate::diagnostics::error(
+                LOG_TARGET,
+                "Could not access the AI agent command rate window.",
+            );
+            "Could not check the command rate limit.".to_string()
+        })?;
+        while slots
+            .front()
+            .is_some_and(|then| now.saturating_duration_since(*then) >= window)
+        {
+            slots.pop_front();
+        }
+        if slots.len() >= limit {
+            return Err(format!(
+                "Blocked by policy: command rate limit of {limit} commands per minute reached [commands_per_minute]."
+            ));
+        }
+        slots.push_back(now);
+        Ok(())
+    }
+
     /// Register a pending approval request. The external MCP server uses this
     /// to wait for the operator's decision through the same approval channel
     /// as the in-app agent. Rejects an id that is already waiting.
@@ -1589,6 +1669,7 @@ impl AgentState {
         sender: oneshot::Sender<ApprovalDecision>,
     ) -> Result<(), String> {
         let revisions = self.refresh_security_state();
+        let timeout = self.approval_timeout();
         self.insert_approval_entry(
             request_id,
             PendingApprovalEntry {
@@ -1597,7 +1678,7 @@ impl AgentState {
                 surface: ApprovalSurface::Agent,
                 policy_revision: revisions.policy_revision,
                 profile_revision: revisions.profile_revision,
-                expires_at_ms: now_ms() + APPROVAL_TIMEOUT.as_millis() as u64,
+                expires_at_ms: now_ms() + timeout.as_millis() as u64,
             },
         )
     }
@@ -1655,11 +1736,18 @@ impl AgentState {
     }
 
     pub(crate) fn remember_allowance(&self, session: Uuid, command: &str) {
+        // An unscoped allowance takes the policy's default approval scope:
+        // version 2 can narrow it to "once" (no stored grant) or widen it to
+        // the session. Version 1 keeps the historical session grant.
+        let decision = match self.store.instructions_policy() {
+            Ok(Some(policy)) if gate::is_v2(&policy) => gate::default_approval_decision(&policy),
+            _ => ApprovalDecision::AllowForSession,
+        };
         self.remember_grant(
             session,
             command,
             ApprovalSurface::Agent,
-            ApprovalDecision::AllowForSession,
+            decision,
             None,
             None,
             None,
@@ -1676,6 +1764,55 @@ impl AgentState {
         task: Option<Uuid>,
         expected_policy_revision: Option<&str>,
     ) {
+        self.remember_grant_bound(
+            session,
+            command,
+            surface,
+            decision,
+            conversation,
+            task,
+            expected_policy_revision,
+            None,
+        );
+    }
+
+    /// Remember a grant bound to one authenticated MCP client. A different
+    /// MCP client can never reuse it, even on the same session and command.
+    pub(crate) fn remember_client_grant(
+        &self,
+        session: Uuid,
+        command: &str,
+        surface: ApprovalSurface,
+        decision: ApprovalDecision,
+        conversation: Option<Uuid>,
+        task: Option<Uuid>,
+        expected_policy_revision: Option<&str>,
+        client: Uuid,
+    ) {
+        self.remember_grant_bound(
+            session,
+            command,
+            surface,
+            decision,
+            conversation,
+            task,
+            expected_policy_revision,
+            Some(client),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn remember_grant_bound(
+        &self,
+        session: Uuid,
+        command: &str,
+        surface: ApprovalSurface,
+        decision: ApprovalDecision,
+        conversation: Option<Uuid>,
+        task: Option<Uuid>,
+        expected_policy_revision: Option<&str>,
+        client: Option<Uuid>,
+    ) {
         let Some(scope) = decision.grant_scope() else {
             return;
         };
@@ -1688,17 +1825,22 @@ impl AgentState {
         {
             return;
         }
+        let lifetime = match self.store.instructions_policy() {
+            Ok(Some(policy)) => gate::grant_lifetime(Some(&policy), decision),
+            Ok(None) => gate::grant_lifetime(None, decision),
+            Err(_) => return,
+        };
         let (thread, task_id, expires_at) = match scope {
             GrantScope::Task => match task {
-                Some(task) => (None, Some(task), None),
+                Some(task) => (None, Some(task), lifetime.map(|d| Instant::now() + d)),
                 None => return,
             },
             GrantScope::Conversation => match conversation {
-                Some(thread) => (Some(thread), None, None),
+                Some(thread) => (Some(thread), None, lifetime.map(|d| Instant::now() + d)),
                 None => return,
             },
-            GrantScope::Min15 => (None, None, Some(Instant::now() + APPROVAL_GRANT_TTL)),
-            GrantScope::Session => (None, None, None),
+            GrantScope::Min15 => (None, None, lifetime.map(|d| Instant::now() + d)),
+            GrantScope::Session => (None, None, lifetime.map(|d| Instant::now() + d)),
         };
         let grant = ApprovalGrant {
             session,
@@ -1710,17 +1852,21 @@ impl AgentState {
             thread,
             task: task_id,
             expires_at,
+            client,
         };
         match self.allowances.lock() {
             Ok(mut allowances) => {
                 allowances.retain(|existing| {
-                    existing.expires_at.is_none_or(|until| Instant::now() < until)
+                    existing
+                        .expires_at
+                        .is_none_or(|until| Instant::now() < until)
                 });
                 allowances.retain(|existing| {
                     !(existing.session == grant.session
                         && existing.command == grant.command
                         && existing.surface == grant.surface
-                        && existing.scope == grant.scope)
+                        && existing.scope == grant.scope
+                        && existing.client == grant.client)
                 });
                 allowances.push(grant);
             }
@@ -1745,6 +1891,32 @@ impl AgentState {
         conversation: Option<Uuid>,
         task: Option<Uuid>,
     ) -> bool {
+        self.allowance_matches_binding(session, command, surface, None, conversation, task)
+    }
+
+    /// Client-bound allowance lookup used by MCP. Only a grant remembered for
+    /// this exact authenticated client matches.
+    pub(crate) fn allowance_matches_client_context(
+        &self,
+        session: Uuid,
+        command: &str,
+        surface: ApprovalSurface,
+        client: Uuid,
+        conversation: Option<Uuid>,
+        task: Option<Uuid>,
+    ) -> bool {
+        self.allowance_matches_binding(session, command, surface, Some(client), conversation, task)
+    }
+
+    fn allowance_matches_binding(
+        &self,
+        session: Uuid,
+        command: &str,
+        surface: ApprovalSurface,
+        client: Option<Uuid>,
+        conversation: Option<Uuid>,
+        task: Option<Uuid>,
+    ) -> bool {
         let revisions = self.refresh_security_state();
         let now = Instant::now();
         match self.allowances.lock() {
@@ -1754,6 +1926,7 @@ impl AgentState {
                     grant.session == session
                         && grant.command == command
                         && grant.surface == surface
+                        && client.is_none_or(|expected| grant.client == Some(expected))
                         && grant.policy_revision == revisions.policy_revision
                         && grant.profile_revision == revisions.profile_revision
                         && match grant.scope {
@@ -1761,9 +1934,7 @@ impl AgentState {
                             GrantScope::Conversation => {
                                 conversation.is_some() && grant.thread == conversation
                             }
-                            GrantScope::Min15 => {
-                                grant.expires_at.is_none_or(|until| now < until)
-                            }
+                            GrantScope::Min15 => grant.expires_at.is_none_or(|until| now < until),
                             GrantScope::Session => true,
                         }
                 })
@@ -2161,6 +2332,9 @@ impl AgentState {
                 continue;
             }
             sessions.agent_attach_check(reference.id)?;
+            // Attaching is the operator's explicit sharing action for the
+            // built-in agent; MCP sharing remains a separate control.
+            sessions.share_with_builtin(reference.id)?;
             let fallback = open_hosts.get(&reference.id).map(String::as_str);
             let name = sanitize_session_label(&reference.name, fallback, reference.id);
             sanitized.push(AgentSessionRef {
@@ -2396,6 +2570,21 @@ impl AgentState {
             None => return Err("Create the agent instructions file in Settings → AI Agent.".into()),
         };
         let _ = self.refresh_security_state();
+        let account_tag =
+            crate::agent_usage::account_tag(&profile, api_key.as_deref().map(String::as_str));
+        if let Err(message) =
+            self.usage
+                .observe_account(profile.id, &account_tag, crate::agent_usage::now_epoch_ms())
+        {
+            crate::diagnostics::warn(LOG_TARGET, &message);
+        }
+        let spend_gate = ProfileSpendGate::new(
+            &self.usage,
+            &profile,
+            thread_id,
+            policy.usage_policy(),
+            account_tag.clone(),
+        );
         let (cancel, history) = self.begin_turn(thread_id)?;
         if let Err(message) = self.usage.begin_turn(profile.id, thread_id) {
             crate::diagnostics::warn(LOG_TARGET, &message);
@@ -2408,7 +2597,11 @@ impl AgentState {
             state: self,
             sessions,
         };
-        let meter = ProfileUsageMeter::new(&self.usage, &profile, thread_id);
+        let meter = ProfileUsageMeter::new_for_account(&self.usage, &profile, thread_id, account_tag);
+        let scope = StateScope {
+            state: self,
+            sessions,
+        };
         let result = run_turn(
             &ProviderModel,
             sessions,
@@ -2425,6 +2618,8 @@ impl AgentState {
                 approver: &approver,
                 identity: &identity,
                 meter: Some(&meter),
+                spend: Some(&spend_gate),
+                scope: Some(&scope),
             },
             sink,
         )
@@ -2605,6 +2800,7 @@ fn implicit_thread(
     session_id: Uuid,
 ) -> Result<AgentThreadView, String> {
     sessions.agent_attach_check(session_id)?;
+    sessions.share_with_builtin(session_id)?;
     let fallback = sessions
         .agent_open_sessions()
         .ok()
@@ -2871,7 +3067,9 @@ impl ApprovalDecision {
             ApprovalSurface::Agent => true,
             ApprovalSurface::Mcp => matches!(
                 self,
-                ApprovalDecision::RunOnce | ApprovalDecision::AllowFor15Min | ApprovalDecision::Deny
+                ApprovalDecision::RunOnce
+                    | ApprovalDecision::AllowFor15Min
+                    | ApprovalDecision::Deny
             ),
         }
     }
@@ -2922,6 +3120,8 @@ struct ApprovalGrant {
     thread: Option<Uuid>,
     task: Option<Uuid>,
     expires_at: Option<Instant>,
+    /// MCP client this grant belongs to; `None` for built-in agent grants.
+    client: Option<Uuid>,
 }
 
 pub(crate) struct PendingApprovalEntry {
@@ -2992,6 +3192,12 @@ pub(crate) trait ApprovalBroker: Send + Sync {
     ) -> Result<(), String> {
         Ok(())
     }
+    /// Reserve one command against `limits.commands_per_minute` before a
+    /// command is typed into a session. Default is unlimited for scripted test
+    /// brokers; `StateApprover` enforces the shared rolling window.
+    fn reserve_command(&self, _policy: &AgentPolicy) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// How long a pending approval waits for the operator before denying.
@@ -3036,7 +3242,8 @@ impl<'s> ApprovalBroker for StateApprover<'s> {
             let request_id = Uuid::new_v4();
             let (sender, mut receiver) = oneshot::channel();
             let revisions = self.state.refresh_security_state();
-            let expires_at_ms = now_ms() + APPROVAL_TIMEOUT.as_millis() as u64;
+            let timeout = self.state.approval_timeout();
+            let expires_at_ms = now_ms() + timeout.as_millis() as u64;
             let entry = PendingApprovalEntry {
                 sender: Some(sender),
                 session: prompt.session,
@@ -3062,7 +3269,7 @@ impl<'s> ApprovalBroker for StateApprover<'s> {
                 expires_at_ms,
                 choices: prompt.choices.to_vec(),
             });
-            let deadline = tokio::time::Instant::now() + APPROVAL_TIMEOUT;
+            let deadline = tokio::time::Instant::now() + timeout;
             let mut last_check = Instant::now();
             let decision = loop {
                 if cancel.load(Ordering::Relaxed) {
@@ -3171,6 +3378,10 @@ impl<'s> ApprovalBroker for StateApprover<'s> {
             surface,
             expected_policy_revision,
         )
+    }
+
+    fn reserve_command(&self, policy: &AgentPolicy) -> Result<(), String> {
+        self.state.reserve_command(policy)
     }
 }
 
@@ -3380,9 +3591,9 @@ impl TerminalSource for crate::ssh::Sessions {
 /// legitimately need several tool rounds per attached session, so this leaves
 /// room for longer troubleshooting runs while still bounding runaway loops.
 const MAX_MODEL_CALLS: usize = 24;
-const MAX_REPLY_TOKENS: u32 = 2048;
+pub(crate) const MAX_REPLY_TOKENS: u32 = 2048;
 const MAX_HISTORY_BYTES: usize = 64 * 1024;
-const MAX_TOOL_RESULT_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_TOOL_RESULT_BYTES: usize = 16 * 1024;
 const TOOL_PREVIEW_BYTES: usize = 4 * 1024;
 const MAX_USER_MESSAGE_BYTES: usize = 8 * 1024;
 const MAX_PROMPT_BODY_BYTES: usize = 16 * 1024;
@@ -3609,7 +3820,7 @@ struct ToolOutcome {
     preview: String,
 }
 
-fn tool_preview(text: &str) -> String {
+pub(crate) fn tool_preview(text: &str) -> String {
     if text.len() <= TOOL_PREVIEW_BYTES {
         return text.to_owned();
     }
@@ -3845,6 +4056,16 @@ fn combine_labeled_sections(sections: &[(String, String)], cap: usize) -> String
 /// Render the output of one `run_command` execution, capped at 16 KiB with
 /// notes for earlier truncation, a cut tail, timeout, and a closed session.
 pub(crate) fn render_command_reading(outcome: &AgentCommandOutcome, timeout_s: u64) -> String {
+    render_command_reading_with_limit(outcome, timeout_s, MAX_TOOL_RESULT_BYTES)
+}
+
+/// Render command output capped at `limit` bytes. Version 2 passes
+/// `limits.max_output_bytes`; version 1 uses the default 16 KiB.
+pub(crate) fn render_command_reading_with_limit(
+    outcome: &AgentCommandOutcome,
+    timeout_s: u64,
+    limit: usize,
+) -> String {
     let text = crate::ssh::terminal_text(&outcome.bytes);
     let mut notes = String::new();
     if outcome.timed_out {
@@ -3861,11 +4082,14 @@ pub(crate) fn render_command_reading(outcome: &AgentCommandOutcome, timeout_s: u
     } else {
         ""
     };
-    let budget = MAX_TOOL_RESULT_BYTES.saturating_sub(prefix.len() + notes.len());
+    let budget = limit.saturating_sub(prefix.len() + notes.len());
     let mut out = String::new();
     out.push_str(prefix);
     if text.len() <= budget {
         out.push_str(&text);
+        out.push_str(&notes);
+    } else if budget <= COMMAND_OUTPUT_TRUNCATION_NOTE.len() {
+        out.push_str(truncate_prefix(&text, budget));
         out.push_str(&notes);
     } else {
         let keep = budget.saturating_sub(COMMAND_OUTPUT_TRUNCATION_NOTE.len());
@@ -3879,7 +4103,18 @@ pub(crate) fn render_command_reading(outcome: &AgentCommandOutcome, timeout_s: u
 /// Render a transcript snapshot for the model: the last `lines` lines, at most
 /// 16 KiB, with a truncation notice when older or additional output was cut.
 pub(crate) fn render_terminal_reading(bytes: &[u8], dropped_earlier: bool, lines: usize) -> String {
-    let tail_budget = MAX_TOOL_RESULT_BYTES - TRUNCATION_NOTICE.len();
+    render_terminal_reading_with_limit(bytes, dropped_earlier, lines, MAX_TOOL_RESULT_BYTES)
+}
+
+/// Render a transcript snapshot capped at `limit` bytes. Version 2 passes
+/// `limits.max_output_bytes`; version 1 keeps the 16 KiB default.
+pub(crate) fn render_terminal_reading_with_limit(
+    bytes: &[u8],
+    dropped_earlier: bool,
+    lines: usize,
+    limit: usize,
+) -> String {
+    let tail_budget = limit.saturating_sub(TRUNCATION_NOTICE.len());
     let tail = transcript_tail(bytes, lines, tail_budget);
     let truncated = dropped_earlier || tail.truncated;
     if tail.text.is_empty() && !truncated {
@@ -3901,6 +4136,64 @@ fn describe_tool_call(call: &ToolCall) -> String {
     trimmed.chars().take(200).collect()
 }
 
+/// Strictest local tool and command check for one target. Returns an
+/// explanation decision when the local device or folder policy raises an ask.
+fn check_target_scope(
+    scope: &dyn ScopeGate,
+    policy: &AgentPolicy,
+    target: &AgentSessionRef,
+    tool: AgentTool,
+    command: Option<&str>,
+) -> Result<Option<crate::agent_policy::Decision>, String> {
+    scope.check_session(target.id, ScopeSurface::Builtin)?;
+    let tool_decision = scope
+        .tool_decision(None, target.id, tool)
+        .map_err(|reason| format!("Blocked by a device or folder policy: {reason}"))?;
+    if tool_decision.verdict == Verdict::Deny {
+        return Err(format!(
+            "Blocked by a device or folder policy: {}",
+            decision_reason(&tool_decision)
+        ));
+    }
+    let mut ask = (tool_decision.verdict == Verdict::Ask).then_some(tool_decision);
+    if let Some(command) = command {
+        let decision = scope
+            .command_decision(None, target.id, command)
+            .map_err(|reason| format!("Blocked by a device or folder policy: {reason}"))?;
+        match decision.verdict {
+            Verdict::Allow => {}
+            Verdict::Ask if ask.is_none() => ask = Some(decision),
+            Verdict::Ask => {}
+            Verdict::Deny => {
+                return Err(format!(
+                    "Blocked by a device or folder policy: {}",
+                    decision_reason(&decision)
+                ));
+            }
+        }
+    }
+    let _ = policy;
+    Ok(ask)
+}
+
+/// Additional restrictive checks for every target of a built-in tool call.
+/// Returns whether any target requires operator approval.
+fn check_scope_for_tool(
+    scope: &dyn ScopeGate,
+    policy: &AgentPolicy,
+    targets: &[&AgentSessionRef],
+    tool: AgentTool,
+    command: Option<&str>,
+) -> Result<bool, String> {
+    let mut asks = false;
+    for target in targets {
+        if check_target_scope(scope, policy, target, tool, command)?.is_some() {
+            asks = true;
+        }
+    }
+    Ok(asks)
+}
+
 struct ToolContext<'a> {
     policy: &'a AgentPolicy,
     terminal: &'a dyn TerminalSource,
@@ -3911,17 +4204,153 @@ struct ToolContext<'a> {
     identity: &'a dyn IdentitySource,
     thread: Uuid,
     task: Uuid,
+    /// Commands already dispatched in the current operator turn.
+    turn_commands: &'a AtomicUsize,
+    /// Version 2 privacy pipeline, present only for version 2 policies.
+    privacy: Option<&'a gate::PrivacyGuard>,
+    /// Additional per-session scope checks (sharing and local policies).
+    scope: Option<&'a dyn ScopeGate>,
+}
+
+const PRIVACY_APPROVAL_CHOICES: [ApprovalDecision; 2] =
+    [ApprovalDecision::RunOnce, ApprovalDecision::Deny];
+
+fn tool_grant_key(tool: AgentTool) -> String {
+    format!("tool:{}", tool.as_str())
+}
+
+/// Version 2 tool approval. An explicit operator grant is remembered under a
+/// `tool:<name>` key, scoped and lifetime-capped by the approval policy.
+async fn authorize_tool(
+    call_id: &str,
+    ctx: &ToolContext<'_>,
+    target: &AgentSessionRef,
+    tool: AgentTool,
+    label: &str,
+    decision: &crate::agent_policy::Decision,
+) -> Result<(), String> {
+    let key = tool_grant_key(tool);
+    if ctx.approver.allowance(
+        target.id,
+        &key,
+        ApprovalSurface::Agent,
+        Some(ctx.thread),
+        Some(ctx.task),
+    ) {
+        return Ok(());
+    }
+    let (category, rule, reason) = gate::approval_explanation(decision);
+    let policy_revision = ctx.approver.policy_revision();
+    let selected = ctx
+        .approver
+        .decision(
+            ApprovalPrompt {
+                session: target.id,
+                session_name: &target.name,
+                call_id,
+                command: label,
+                surface: ApprovalSurface::Agent,
+                conversation: Some(ctx.thread),
+                task: Some(ctx.task),
+                policy_revision: &policy_revision,
+                category: &category,
+                rule: rule.as_deref(),
+                reason: &reason,
+                choices: &AGENT_APPROVAL_CHOICES,
+            },
+            ctx.cancel,
+            ctx.sink,
+        )
+        .await;
+    match selected {
+        ApprovalDecision::Deny => Err("The operator denied this request.".into()),
+        ApprovalDecision::RunOnce => Ok(()),
+        ApprovalDecision::AllowForTask
+        | ApprovalDecision::AllowForConversation
+        | ApprovalDecision::AllowFor15Min
+        | ApprovalDecision::AllowForSession => {
+            ctx.approver.remember(
+                target.id,
+                &key,
+                ApprovalSurface::Agent,
+                selected,
+                Some(ctx.thread),
+                Some(ctx.task),
+                &policy_revision,
+            );
+            Ok(())
+        }
+    }
+}
+
+/// Apply the version 2 privacy pipeline to one tool output and ask the
+/// operator to approve sending a sensitive preview when the policy says ask.
+async fn filter_private_output(
+    call_id: &str,
+    ctx: &ToolContext<'_>,
+    target: &AgentSessionRef,
+    raw: String,
+) -> Result<String, String> {
+    let Some(guard) = ctx.privacy else {
+        return Ok(raw);
+    };
+    let prepared = guard.prepare(&raw);
+    if !prepared.requires_approval {
+        return Ok(prepared.text);
+    }
+    let reason = "The output contains sensitive data and privacy.sensitive_output is ask. Approve sending this filtered preview.";
+    let policy_revision = ctx.approver.policy_revision();
+    let preview = tool_preview(&prepared.text);
+    let decision = ctx
+        .approver
+        .decision(
+            ApprovalPrompt {
+                session: target.id,
+                session_name: &target.name,
+                call_id,
+                command: &preview,
+                surface: ApprovalSurface::Agent,
+                conversation: Some(ctx.thread),
+                task: Some(ctx.task),
+                policy_revision: &policy_revision,
+                category: "sensitive-output",
+                rule: None,
+                reason,
+                choices: &PRIVACY_APPROVAL_CHOICES,
+            },
+            ctx.cancel,
+            ctx.sink,
+        )
+        .await;
+    if matches!(decision, ApprovalDecision::Deny) {
+        Err("Sensitive output was not approved for sending.".into())
+    } else {
+        Ok(prepared.text)
+    }
 }
 
 async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
     match call.name.as_str() {
         "read_terminal" => {
-            if !ctx.policy.tools().contains(&AgentTool::ReadTerminal) {
-                return tool_outcome(
-                    "blocked",
-                    "Blocked by policy: the read_terminal tool is not enabled in agent.md.".into(),
-                );
-            }
+            let ask_decision = match gate::tool_decision(ctx.policy, AgentTool::ReadTerminal) {
+                Some(decision) => match decision.verdict {
+                    Verdict::Deny => {
+                        return tool_outcome("blocked", gate::denial_message(&decision));
+                    }
+                    Verdict::Ask => Some(decision),
+                    Verdict::Allow => None,
+                },
+                None => {
+                    if !ctx.policy.tools().contains(&AgentTool::ReadTerminal) {
+                        return tool_outcome(
+                            "blocked",
+                            "Blocked by policy: the read_terminal tool is not enabled in agent.md."
+                                .into(),
+                        );
+                    }
+                    None
+                }
+            };
             let (lines, requested) = match parse_read_terminal_arguments(&call.arguments) {
                 Ok(parsed) => parsed,
                 Err(reason) => {
@@ -3935,35 +4364,175 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                 Ok(targets) => targets,
                 Err(reason) => return tool_outcome("failed", reason),
             };
+            let broadcast = requested
+                .as_deref()
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("all"));
+            if let Some(message) = gate::session_denial(ctx.policy, targets.len(), broadcast) {
+                return tool_outcome("blocked", message);
+            }
+            let limit = gate::max_output_bytes(ctx.policy);
             if targets.len() == 1 {
                 let target = targets[0];
+                let local_ask = match ctx.scope {
+                    Some(scope) => {
+                        match check_target_scope(
+                            scope,
+                            ctx.policy,
+                            target,
+                            AgentTool::ReadTerminal,
+                            None,
+                        ) {
+                            Ok(ask) => ask,
+                            Err(message) => return tool_outcome("blocked", message),
+                        }
+                    }
+                    None => None,
+                };
+                if let Some(decision) = local_ask.as_ref().or(ask_decision.as_ref()) {
+                    let label = format!("read_terminal(session={}, lines={lines})", target.id);
+                    if let Err(message) = authorize_tool(
+                        &call.id,
+                        ctx,
+                        target,
+                        AgentTool::ReadTerminal,
+                        &label,
+                        decision,
+                    )
+                    .await
+                    {
+                        let status = if message == "The operator denied this request." {
+                            "denied"
+                        } else {
+                            "blocked"
+                        };
+                        return tool_outcome(status, message);
+                    }
+                    if let Some(scope) = ctx.scope {
+                        if let Err(message) = check_target_scope(
+                            scope,
+                            ctx.policy,
+                            target,
+                            AgentTool::ReadTerminal,
+                            None,
+                        ) {
+                            return tool_outcome("blocked", message);
+                        }
+                    }
+                }
                 let snapshot = match ctx.terminal.transcript(target.id) {
                     Ok(snapshot) => snapshot,
                     Err(error) => return tool_outcome("failed", error),
                 };
-                let text = render_terminal_reading(&snapshot.bytes, snapshot.dropped, lines);
-                return tool_outcome("done", text);
+                let raw = render_terminal_reading_with_limit(
+                    &snapshot.bytes,
+                    snapshot.dropped,
+                    lines,
+                    limit,
+                );
+                let content = match filter_private_output(&call.id, ctx, target, raw).await {
+                    Ok(text) => text,
+                    Err(message) => return tool_outcome("blocked", message),
+                };
+                return tool_outcome("done", content);
             }
             let mut sections = Vec::new();
             let mut any_ok = false;
+            let mut any_denied = false;
             for target in targets {
                 let label = format!("{} (id: {})", target.name, target.id);
+                let local_ask = match ctx.scope {
+                    Some(scope) => match check_target_scope(
+                        scope,
+                        ctx.policy,
+                        target,
+                        AgentTool::ReadTerminal,
+                        None,
+                    ) {
+                        Ok(ask) => ask,
+                        Err(message) => {
+                            any_denied = true;
+                            sections.push((label, format!("{}: {message}", target.name)));
+                            continue;
+                        }
+                    },
+                    None => None,
+                };
+                if let Some(decision) = local_ask.as_ref().or(ask_decision.as_ref()) {
+                    let summary = format!("read_terminal(session={}, lines={lines})", target.id);
+                    if let Err(message) = authorize_tool(
+                        &call.id,
+                        ctx,
+                        target,
+                        AgentTool::ReadTerminal,
+                        &summary,
+                        decision,
+                    )
+                    .await
+                    {
+                        if message == "The operator denied this request." {
+                            any_denied = true;
+                            sections
+                                .push((label, format!("{}: denied by the operator", target.name)));
+                        } else {
+                            any_denied = true;
+                            sections.push((label, format!("{}: {message}", target.name)));
+                        }
+                        continue;
+                    }
+                    if let Some(scope) = ctx.scope {
+                        if let Err(message) = check_target_scope(
+                            scope,
+                            ctx.policy,
+                            target,
+                            AgentTool::ReadTerminal,
+                            None,
+                        ) {
+                            any_denied = true;
+                            sections.push((label, format!("{}: {message}", target.name)));
+                            continue;
+                        }
+                    }
+                }
                 match ctx.terminal.transcript(target.id) {
                     Ok(snapshot) => {
-                        any_ok = true;
-                        sections.push((
-                            label,
-                            render_terminal_reading(&snapshot.bytes, snapshot.dropped, lines),
-                        ));
+                        let raw = render_terminal_reading_with_limit(
+                            &snapshot.bytes,
+                            snapshot.dropped,
+                            lines,
+                            limit,
+                        );
+                        match filter_private_output(&call.id, ctx, target, raw).await {
+                            Ok(text) => {
+                                any_ok = true;
+                                sections.push((label, text));
+                            }
+                            Err(message) => {
+                                any_denied = true;
+                                sections.push((label, format!("{}: {message}", target.name)));
+                            }
+                        }
                     }
                     Err(error) => sections.push((label, format!("Error: {error}"))),
                 }
             }
-            let content = combine_labeled_sections(&sections, MAX_TOOL_RESULT_BYTES);
-            tool_outcome(if any_ok { "done" } else { "failed" }, content)
+            let content = combine_labeled_sections(&sections, limit);
+            let status = if any_ok {
+                "done"
+            } else if any_denied {
+                "blocked"
+            } else {
+                "failed"
+            };
+            tool_outcome(status, content)
         }
         "run_command" => {
-            if !ctx.policy.tools().contains(&AgentTool::RunCommand) {
+            let v2 = gate::is_v2(ctx.policy);
+            if v2 {
+                let tool = ctx.policy.evaluate_tool(AgentTool::RunCommand);
+                if tool.verdict == Verdict::Deny {
+                    return tool_outcome("blocked", gate::denial_message(&tool));
+                }
+            } else if !ctx.policy.tools().contains(&AgentTool::RunCommand) {
                 return tool_outcome(
                     "blocked",
                     "Blocked by policy: the run_command tool is not enabled in agent.md.".into(),
@@ -3979,29 +4548,36 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                     );
                 }
             };
-            let asks = match ctx.policy.evaluate(&command) {
-                CommandVerdict::Refuse(refusal) => {
-                    return tool_outcome("blocked", refusal.reason().to_string());
-                }
-                CommandVerdict::Allow => false,
-                CommandVerdict::Ask => true,
+            // Version 1 keeps its single policy decision before target
+            // resolution. Version 2 evaluates per target so the platform
+            // classification and its reasons are specific to each device.
+            let v1_verdict = if v2 {
+                None
+            } else {
+                Some(ctx.policy.evaluate(&command))
             };
+            if let Some(CommandVerdict::Refuse(refusal)) = &v1_verdict {
+                return tool_outcome("blocked", refusal.reason().to_string());
+            }
             let targets = match resolve_targets(requested.as_deref(), ctx.attachments) {
                 Ok(targets) => targets,
                 Err(reason) => return tool_outcome("failed", reason),
             };
+            let broadcast = requested
+                .as_deref()
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("all"));
+            if let Some(message) = gate::session_denial(ctx.policy, targets.len(), broadcast) {
+                return tool_outcome("blocked", message);
+            }
             let single = targets.len() == 1;
             let normalised = normalize_command(&command);
-            let explanation = if asks {
-                Some(explain_ask(ctx.policy, &command))
-            } else {
-                None
-            };
+            let limit = gate::max_output_bytes(ctx.policy);
             let policy_revision = ctx.approver.policy_revision();
             enum TargetOutcome {
                 Done(String),
                 Denied,
                 Failed(String),
+                Blocked(String),
             }
             let denied_outcome = |target: &AgentSessionRef| {
                 if single {
@@ -4012,6 +4588,84 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
             };
             let mut results: Vec<(&AgentSessionRef, TargetOutcome)> = Vec::new();
             for target in targets {
+                let mut asks = matches!(v1_verdict, Some(CommandVerdict::Ask));
+                let mut explanation = if asks {
+                    Some(explain_ask(ctx.policy, &command))
+                } else {
+                    None
+                };
+                if v2 {
+                    let tool = ctx.policy.evaluate_tool(AgentTool::RunCommand);
+                    if tool.verdict == Verdict::Ask && !asks {
+                        asks = true;
+                        let (category, rule, reason) = gate::approval_explanation(&tool);
+                        explanation = Some(ApprovalExplanation {
+                            category,
+                            rule,
+                            reason,
+                        });
+                    }
+                    let platform = ctx.identity.current(target.id).platform;
+                    let decision = gate::command_decision(ctx.policy, &command, platform);
+                    match decision.verdict {
+                        Verdict::Deny => {
+                            results.push((
+                                target,
+                                TargetOutcome::Blocked(gate::denial_message(&decision)),
+                            ));
+                            continue;
+                        }
+                        Verdict::Ask => {
+                            asks = true;
+                            let (category, rule, reason) = gate::approval_explanation(&decision);
+                            explanation = Some(ApprovalExplanation {
+                                category,
+                                rule,
+                                reason,
+                            });
+                        }
+                        Verdict::Allow => {}
+                    }
+                }
+                if let Some(scope) = ctx.scope {
+                    match check_target_scope(
+                        scope,
+                        ctx.policy,
+                        target,
+                        AgentTool::RunCommand,
+                        Some(&command),
+                    ) {
+                        Ok(Some(local_decision)) => {
+                            if !asks {
+                                asks = true;
+                                let (category, rule, reason) =
+                                    gate::approval_explanation(&local_decision);
+                                explanation = Some(ApprovalExplanation {
+                                    category,
+                                    rule,
+                                    reason,
+                                });
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(message) => {
+                            results.push((target, TargetOutcome::Blocked(message)));
+                            continue;
+                        }
+                    }
+                }
+                if v2
+                    && let Some(max_commands) = gate::commands_per_turn(ctx.policy)
+                    && ctx.turn_commands.load(Ordering::Relaxed) >= max_commands
+                {
+                    results.push((
+                        target,
+                        TargetOutcome::Blocked(format!(
+                            "Blocked by policy: command limit of {max_commands} commands per turn reached [commands_per_turn]."
+                        )),
+                    ));
+                    continue;
+                }
                 if asks {
                     let pre_approved = normalised.as_deref().is_some_and(|norm| {
                         ctx.approver.allowance(
@@ -4086,14 +4740,44 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                         results.push((target, TargetOutcome::Failed(message)));
                         continue;
                     }
-                } else if let Err(message) = ctx.approver.recheck_dispatch(
-                    target.id,
-                    &command,
-                    ApprovalSurface::Agent,
-                    None,
-                ) {
+                } else if let Err(message) =
+                    ctx.approver
+                        .recheck_dispatch(target.id, &command, ApprovalSurface::Agent, None)
+                {
                     results.push((target, TargetOutcome::Failed(message)));
                     continue;
+                }
+                if let Some(scope) = ctx.scope {
+                    match check_target_scope(
+                        scope,
+                        ctx.policy,
+                        target,
+                        AgentTool::RunCommand,
+                        Some(&command),
+                    ) {
+                        Err(message) => {
+                            results.push((target, TargetOutcome::Blocked(message)));
+                            continue;
+                        }
+                        Ok(Some(_)) if !asks => {
+                            results.push((
+                                target,
+                                TargetOutcome::Blocked(
+                                    "The local device or folder policy now requires approval. Run the command again."
+                                        .into(),
+                                ),
+                            ));
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                if let Err(message) = ctx.approver.reserve_command(ctx.policy) {
+                    results.push((target, TargetOutcome::Blocked(message)));
+                    continue;
+                }
+                if v2 {
+                    ctx.turn_commands.fetch_add(1, Ordering::Relaxed);
                 }
                 match ctx
                     .terminal
@@ -4107,9 +4791,12 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                 {
                     Err(message) => results.push((target, TargetOutcome::Failed(message))),
                     Ok(outcome) => {
-                        let text = render_command_reading(&outcome, timeout_s);
-                        ctx.identity.observe_command_output(target.id, &text);
-                        results.push((target, TargetOutcome::Done(text)));
+                        let raw = render_command_reading_with_limit(&outcome, timeout_s, limit);
+                        ctx.identity.observe_command_output(target.id, &raw);
+                        match filter_private_output(&call.id, ctx, target, raw).await {
+                            Ok(text) => results.push((target, TargetOutcome::Done(text))),
+                            Err(message) => results.push((target, TargetOutcome::Blocked(message))),
+                        }
                     }
                 }
             }
@@ -4121,6 +4808,7 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                         tool_outcome("denied", "The operator denied this command.".into())
                     }
                     TargetOutcome::Failed(message) => tool_outcome("failed", message),
+                    TargetOutcome::Blocked(message) => tool_outcome("blocked", message),
                 };
             }
             let all_denied = results
@@ -4132,12 +4820,17 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
             let any_failed = results
                 .iter()
                 .any(|(_, outcome)| matches!(outcome, TargetOutcome::Failed(_)));
+            let any_blocked = results
+                .iter()
+                .any(|(_, outcome)| matches!(outcome, TargetOutcome::Blocked(_)));
             let status = if all_denied {
                 "denied"
             } else if any_done {
                 "done"
             } else if any_failed {
                 "failed"
+            } else if any_blocked {
+                "blocked"
             } else {
                 "denied"
             };
@@ -4153,11 +4846,14 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
                         TargetOutcome::Failed(message) => {
                             format!("{}: {message}", target.name)
                         }
+                        TargetOutcome::Blocked(message) => {
+                            format!("{}: {message}", target.name)
+                        }
                     };
                     (label, body)
                 })
                 .collect();
-            let content = combine_labeled_sections(&sections, MAX_TOOL_RESULT_BYTES);
+            let content = combine_labeled_sections(&sections, limit);
             tool_outcome(status, content)
         }
         name => tool_outcome(
@@ -4171,12 +4867,17 @@ async fn execute_tool(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolOutcome {
 
 /// Enforce the per-result byte cap before a tool result enters the history.
 fn capped_tool_result(content: String) -> String {
-    if content.len() <= MAX_TOOL_RESULT_BYTES {
+    capped_tool_result_with_limit(content, MAX_TOOL_RESULT_BYTES)
+}
+
+fn capped_tool_result_with_limit(content: String, limit: usize) -> String {
+    if content.len() <= limit {
         return content;
     }
-    let keep = MAX_TOOL_RESULT_BYTES - TOOL_RESULT_TRUNCATION_NOTE.len();
+    let note = TOOL_RESULT_TRUNCATION_NOTE;
+    let keep = limit.saturating_sub(note.len());
     let mut out = truncate_prefix(&content, keep).to_owned();
-    out.push_str(TOOL_RESULT_TRUNCATION_NOTE);
+    out.push_str(note);
     out
 }
 
@@ -4218,12 +4919,19 @@ struct TurnInput<'a> {
     identity: &'a dyn IdentitySource,
     /// Optional metering hook for the conversation's provider usage.
     meter: Option<&'a dyn UsageMeter>,
+    /// Optional spending gate consulted before every provider request.
+    spend: Option<&'a dyn SpendGate>,
+    /// Additional per-session scope checks in production; `None` in unit tests.
+    scope: Option<&'a dyn ScopeGate>,
 }
 
 struct TurnResult {
     messages: Vec<ChatMessage>,
     cancelled: bool,
 }
+
+const SPEND_APPROVAL_CHOICES: [ApprovalDecision; 2] =
+    [ApprovalDecision::RunOnce, ApprovalDecision::Deny];
 
 async fn run_turn(
     model: &dyn AgentModel,
@@ -4235,6 +4943,10 @@ async fn run_turn(
     messages.push(ChatMessage::User(input.message));
     trim_history(&mut messages);
     let tools = exposed_tools(input.policy);
+    // Privacy pipeline for version 2 policies. Loopback providers are local
+    // destinations; everything else is treated as hosted and leaves the box.
+    let privacy = gate::PrivacyGuard::for_provider(input.policy, &input.profile.base_url);
+    let result_limit = gate::max_output_bytes(input.policy);
     let cancelled = |sink: &dyn EventSink, messages: Vec<ChatMessage>| {
         sink.emit(AgentEvent::TurnComplete { cancelled: true });
         TurnResult {
@@ -4246,6 +4958,95 @@ async fn run_turn(
     for _ in 0..MAX_MODEL_CALLS {
         if input.cancel.load(Ordering::Relaxed) {
             return cancelled(sink, messages);
+        }
+        let mut effective_max_tokens = MAX_REPLY_TOKENS;
+        let mut reservation: Option<Uuid> = None;
+        if let Some(gate) = input.spend {
+            let mut outcome =
+                gate.authorize(crate::agent_usage::now_epoch_ms(), MAX_REPLY_TOKENS, None);
+            if let SpendGateOutcome::Confirm {
+                prompt,
+                confirmation,
+            } = outcome
+            {
+                let (session_id, session_name) = input
+                    .attachments
+                    .first()
+                    .map(|attachment| (attachment.id, attachment.name.as_str()))
+                    .unwrap_or((input.session, "AI agent"));
+                let decision = input
+                    .approver
+                    .decision(
+                        ApprovalPrompt {
+                            session: session_id,
+                            session_name,
+                            call_id: "usage",
+                            command: &prompt,
+                            surface: ApprovalSurface::Agent,
+                            conversation: Some(input.session),
+                            task: Some(input.task),
+                            policy_revision: "",
+                            category: "usage",
+                            rule: None,
+                            reason: "The usage policy needs your confirmation before sending this provider request.",
+                            choices: &SPEND_APPROVAL_CHOICES,
+                        },
+                        input.cancel,
+                        sink,
+                    )
+                    .await;
+                if input.cancel.load(Ordering::Relaxed) {
+                    return cancelled(sink, messages);
+                }
+                if decision == ApprovalDecision::RunOnce {
+                    outcome = gate.authorize(
+                        crate::agent_usage::now_epoch_ms(),
+                        MAX_REPLY_TOKENS,
+                        Some(&confirmation),
+                    );
+                } else {
+                    crate::diagnostics::warn(
+                        LOG_TARGET,
+                        "Agent provider request denied at the usage confirmation",
+                    );
+                    sink.emit(AgentEvent::Error {
+                        message: format!(
+                            "The AI agent did not send the provider request because the usage confirmation was denied.\n{prompt}"
+                        ),
+                    });
+                    sink.emit(AgentEvent::TurnComplete { cancelled: false });
+                    return TurnResult {
+                        messages,
+                        cancelled: false,
+                    };
+                }
+            }
+            match outcome {
+                SpendGateOutcome::Allow(authorization) => {
+                    effective_max_tokens = authorization.max_tokens;
+                    reservation = Some(authorization.reservation);
+                }
+                SpendGateOutcome::Stop { message, .. } => {
+                    crate::diagnostics::warn(
+                        LOG_TARGET,
+                        "Agent provider request stopped by the usage policy",
+                    );
+                    sink.emit(AgentEvent::Error { message });
+                    sink.emit(AgentEvent::TurnComplete { cancelled: false });
+                    return TurnResult {
+                        messages,
+                        cancelled: false,
+                    };
+                }
+                SpendGateOutcome::Confirm { prompt, .. } => {
+                    sink.emit(AgentEvent::Error { message: prompt });
+                    sink.emit(AgentEvent::TurnComplete { cancelled: false });
+                    return TurnResult {
+                        messages,
+                        cancelled: false,
+                    };
+                }
+            }
         }
         let identities: Vec<(AgentSessionRef, DeviceIdentity)> = input
             .attachments
@@ -4260,12 +5061,21 @@ async fn run_turn(
             system: &system,
             messages: &messages,
             tools: &tools,
-            max_tokens: MAX_REPLY_TOKENS,
+            max_tokens: effective_max_tokens,
         };
         let reply = model.complete_with_metadata(request).await;
         match &reply {
             Ok(outcome) => {
-                if let Some(meter) = input.meter {
+                if let Some(gate) = input.spend {
+                    if let Some(reservation) = reservation.take() {
+                        gate.complete(
+                            reservation,
+                            &outcome.usage,
+                            &outcome.rate_limits,
+                            outcome.received_at_ms,
+                        );
+                    }
+                } else if let Some(meter) = input.meter {
                     meter.record_completion(
                         &outcome.usage,
                         &outcome.rate_limits,
@@ -4274,7 +5084,16 @@ async fn run_turn(
                 }
             }
             Err(failure) => {
-                if let Some(meter) = input.meter {
+                if let Some(gate) = input.spend {
+                    if let Some(reservation) = reservation.take() {
+                        gate.complete(
+                            reservation,
+                            &failure.usage,
+                            &failure.rate_limits,
+                            failure.received_at_ms,
+                        );
+                    }
+                } else if let Some(meter) = input.meter {
                     meter.record_completion(
                         &failure.usage,
                         &failure.rate_limits,
@@ -4313,6 +5132,7 @@ async fn run_turn(
                 cancelled: false,
             };
         }
+        let turn_commands = AtomicUsize::new(0);
         for call in &turn.tool_calls {
             if input.cancel.load(Ordering::Relaxed) {
                 return cancelled(sink, messages);
@@ -4336,6 +5156,9 @@ async fn run_turn(
                     identity: input.identity,
                     thread: input.session,
                     task: input.task,
+                    turn_commands: &turn_commands,
+                    privacy: privacy.as_ref(),
+                    scope: input.scope,
                 };
                 execute_tool(call, &ctx).await
             };
@@ -4350,7 +5173,7 @@ async fn run_turn(
                     outcome.status
                 ),
             );
-            let content = capped_tool_result(outcome.content);
+            let content = capped_tool_result_with_limit(outcome.content, result_limit);
             messages.push(ChatMessage::ToolResult {
                 call_id: call.id.clone(),
                 content,
@@ -7341,12 +8164,8 @@ mod state_tests {
         let (_directory, state) = state();
         state.write_instructions(POLICY_A).unwrap();
         let (policy_revision, profile_revision) = state.security_revisions();
-        assert!(
-            !ApprovalDecision::AllowForTask.allowed_on(ApprovalSurface::Mcp)
-        );
-        assert!(
-            !ApprovalDecision::AllowForConversation.allowed_on(ApprovalSurface::Mcp)
-        );
+        assert!(!ApprovalDecision::AllowForTask.allowed_on(ApprovalSurface::Mcp));
+        assert!(!ApprovalDecision::AllowForConversation.allowed_on(ApprovalSurface::Mcp));
         assert!(!ApprovalDecision::AllowForSession.allowed_on(ApprovalSurface::Mcp));
         assert!(ApprovalDecision::RunOnce.allowed_on(ApprovalSurface::Mcp));
         assert!(ApprovalDecision::AllowFor15Min.allowed_on(ApprovalSurface::Mcp));
@@ -7395,18 +8214,36 @@ mod state_tests {
         let revision = state.policy_revision();
         assert!(
             state
-                .recheck_dispatch(None, session, "set hostname x", ApprovalSurface::Agent, Some(&revision))
+                .recheck_dispatch(
+                    None,
+                    session,
+                    "set hostname x",
+                    ApprovalSurface::Agent,
+                    Some(&revision)
+                )
                 .is_ok()
         );
         assert!(
             state
-                .recheck_dispatch(None, session, "reboot now", ApprovalSurface::Agent, Some(&revision))
+                .recheck_dispatch(
+                    None,
+                    session,
+                    "reboot now",
+                    ApprovalSurface::Agent,
+                    Some(&revision)
+                )
                 .is_err()
         );
         fs::write(state.store().instructions_path(), POLICY_B).unwrap();
         assert!(
             state
-                .recheck_dispatch(None, session, "set hostname x", ApprovalSurface::Agent, Some(&revision))
+                .recheck_dispatch(
+                    None,
+                    session,
+                    "set hostname x",
+                    ApprovalSurface::Agent,
+                    Some(&revision)
+                )
                 .is_err(),
             "the policy revision changed after approval"
         );
@@ -7419,7 +8256,13 @@ mod state_tests {
             .unwrap();
         assert!(
             state
-                .recheck_dispatch(None, session, "set hostname x", ApprovalSurface::Agent, Some(&current))
+                .recheck_dispatch(
+                    None,
+                    session,
+                    "set hostname x",
+                    ApprovalSurface::Agent,
+                    Some(&current)
+                )
                 .is_err(),
             "a pending synced policy blocks dispatch"
         );
@@ -7434,9 +8277,7 @@ mod state_tests {
             .write_instructions("---\nversion: 1\nautonomy: confirm\n---\nBody.\n")
             .unwrap();
         store
-            .apply_synced_instructions(Some(
-                "---\nversion: 1\nautonomy: confirm \n---\nBody.\n",
-            ))
+            .apply_synced_instructions(Some("---\nversion: 1\nautonomy: confirm \n---\nBody.\n"))
             .unwrap();
         assert!(
             store.pending_policy().unwrap().is_some(),
@@ -7849,6 +8690,8 @@ mod loop_tests {
                 approver,
                 identity,
                 meter: None,
+                spend: None,
+                scope: None,
             },
             &sink,
         ));
@@ -8494,6 +9337,7 @@ mod loop_tests {
     ) -> ToolOutcome {
         let sink = CollectSink::new();
         let identity = FakeIdentity::unknown();
+        let turn_commands = AtomicUsize::new(0);
         let ctx = ToolContext {
             policy,
             terminal,
@@ -8504,6 +9348,9 @@ mod loop_tests {
             identity: &identity,
             thread: terminal.session,
             task: Uuid::new_v4(),
+            turn_commands: &turn_commands,
+            privacy: None,
+            scope: None,
         };
         tauri::async_runtime::block_on(execute_tool(call, &ctx))
     }
@@ -8728,10 +9575,11 @@ mod loop_tests {
                 rate_limits: &RateLimits,
                 received_at_ms: i64,
             ) {
-                self.calls
-                    .lock()
-                    .unwrap()
-                    .push((usage.clone(), rate_limits.clone(), received_at_ms));
+                self.calls.lock().unwrap().push((
+                    usage.clone(),
+                    rate_limits.clone(),
+                    received_at_ms,
+                ));
             }
             fn record_tool(&self, _now_ms: i64) {
                 *self.tools.lock().unwrap() += 1;
@@ -8771,6 +9619,8 @@ mod loop_tests {
                 identity: &identity,
                 task: Uuid::new_v4(),
                 meter: Some(&meter),
+                spend: None,
+                scope: None,
             },
             &sink,
         ));
@@ -8797,11 +9647,300 @@ mod loop_tests {
                 identity: &identity,
                 task: Uuid::new_v4(),
                 meter: Some(&meter),
+                spend: None,
+                scope: None,
             },
             &sink,
         ));
         assert_eq!(meter.calls.lock().unwrap().len(), 1);
         assert_eq!(*meter.tools.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn run_turn_stops_before_a_request_that_exceeds_the_turn_limit() {
+        use crate::agent_usage::{ProfileSpendGate, SpendGate, account_tag};
+
+        let dir = tempfile::tempdir().unwrap();
+        let tracker = UsageTracker::new(dir.path().to_owned());
+        let profile = make_profile();
+        let thread = Uuid::new_v4();
+        let policy = AgentPolicy::parse(
+            "---\nversion: 2\nautonomy: confirm\ntools: [read_terminal]\nusage:\n  limits:\n    max_requests_per_turn: 1\n  on_usage_unavailable: stop\n---\nInspect.\n",
+        )
+        .unwrap();
+        tracker.begin_turn(profile.id, thread).unwrap();
+        let tag = account_tag(&profile, Some("test-key"));
+        let gate = ProfileSpendGate::new(
+            &tracker,
+            &profile,
+            thread,
+            policy.usage_policy(),
+            tag.clone(),
+        );
+        let meter = ProfileUsageMeter::new_for_account(&tracker, &profile, thread, tag);
+        let terminal = FakeTerminal::new(b"line\r\n", false);
+        let tool_turn = AssistantTurn {
+            text: String::new(),
+            tool_calls: vec![tool_call("call_1", "read_terminal", "{}")],
+        };
+        let final_turn = AssistantTurn {
+            text: "Done.".into(),
+            tool_calls: Vec::new(),
+        };
+        let model = ScriptedModel::new(vec![Ok(tool_turn), Ok(final_turn)]);
+        let cancel = AtomicBool::new(false);
+        let approver = FakeApprover::new(Vec::new());
+        let identity = FakeIdentity::unknown();
+        let sink = CollectSink::new();
+        let _ = tauri::async_runtime::block_on(run_turn(
+            &model,
+            &terminal,
+            TurnInput {
+                profile: &profile,
+                api_key: Some("test-key"),
+                policy: &policy,
+                history: Vec::new(),
+                message: "hi".into(),
+                session: thread,
+                task: Uuid::new_v4(),
+                attachments: single_attachment(&terminal),
+                cancel: &cancel,
+                approver: &approver,
+                identity: &identity,
+                meter: Some(&meter),
+                spend: Some(&gate),
+                scope: None,
+            },
+            &sink,
+        ));
+        assert_eq!(model.requests().len(), 1);
+        let events = sink.events();
+        assert!(
+            matches!(
+                events.iter().find(|event| matches!(event, AgentEvent::Error { .. })),
+                Some(AgentEvent::Error { message }) if message.contains("requests-per-turn limit of 1")
+            ),
+            "{events:?}"
+        );
+        let view = tracker.view(&profile, Some(thread), crate::agent_usage::now_epoch_ms()).unwrap();
+        assert_eq!(view.turn.requests, 1);
+        assert_eq!(view.turn.tools, 1);
+    }
+
+    #[test]
+    fn run_turn_asks_before_sending_a_request_with_unavailable_usage() {
+        use crate::agent_usage::{ProfileSpendGate, SpendGate, account_tag};
+
+        let policy = AgentPolicy::parse(
+            "---\nversion: 2\nautonomy: confirm\ntools: [read_terminal]\nusage:\n  limits:\n    max_cost_per_day: 1.00\n  on_usage_unavailable: ask\n---\nInspect.\n",
+        )
+        .unwrap();
+        let profile = make_profile();
+        let tag = account_tag(&profile, Some("test-key"));
+        let tool_turn = AssistantTurn {
+            text: String::new(),
+            tool_calls: vec![tool_call("call_1", "read_terminal", "{}")],
+        };
+        let final_turn = AssistantTurn {
+            text: "Done.".into(),
+            tool_calls: Vec::new(),
+        };
+
+        for (decision, expect_requests, expect_error) in [
+            (ApprovalDecision::RunOnce, 2usize, false),
+            (ApprovalDecision::Deny, 1usize, true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let tracker = UsageTracker::new(dir.path().to_owned());
+            let thread = Uuid::new_v4();
+            tracker.begin_turn(profile.id, thread).unwrap();
+            let gate = ProfileSpendGate::new(
+                &tracker,
+                &profile,
+                thread,
+                policy.usage_policy(),
+                tag.clone(),
+            );
+            let terminal = FakeTerminal::new(b"line\r\n", false);
+            let model = ScriptedModel::new(vec![Ok(tool_turn.clone()), Ok(final_turn.clone())]);
+            let cancel = AtomicBool::new(false);
+            let approver = FakeApprover::new(vec![decision]);
+            let identity = FakeIdentity::unknown();
+            let sink = CollectSink::new();
+            let _ = tauri::async_runtime::block_on(run_turn(
+                &model,
+                &terminal,
+                TurnInput {
+                    profile: &profile,
+                    api_key: Some("test-key"),
+                    policy: &policy,
+                    history: Vec::new(),
+                    message: "hi".into(),
+                    session: thread,
+                    task: Uuid::new_v4(),
+                    attachments: single_attachment(&terminal),
+                    cancel: &cancel,
+                    approver: &approver,
+                    identity: &identity,
+                    meter: None,
+                    spend: Some(&gate),
+                    scope: None,
+                },
+                &sink,
+            ));
+            let calls = approver.calls();
+            assert_eq!(calls.len(), 1, "{calls:?}");
+            assert_eq!(calls[0].call_id, "usage");
+            assert!(
+                calls[0].command.contains("usage is unavailable"),
+                "{}",
+                calls[0].command
+            );
+            assert_eq!(model.requests().len(), expect_requests);
+            let events = sink.events();
+            let error = events.iter().find_map(|event| match event {
+                AgentEvent::Error { message } => Some(message.clone()),
+                _ => None,
+            });
+            if expect_error {
+                assert!(
+                    error
+                        .as_deref()
+                        .is_some_and(|message| message.contains("did not send the provider request")),
+                    "{events:?}"
+                );
+            } else {
+                assert!(error.is_none(), "{events:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn run_turn_resumes_after_an_explicit_budget_increase() {
+        use crate::agent_provider::{CompletionUsage, RateLimits};
+        use crate::agent_usage::{ProfileSpendGate, SpendGate, SpendScopeKind, account_tag};
+
+        let dir = tempfile::tempdir().unwrap();
+        let tracker = UsageTracker::new(dir.path().to_owned());
+        let profile = make_profile();
+        let thread = Uuid::new_v4();
+        let seed_thread = Uuid::new_v4();
+        let policy = AgentPolicy::parse(
+            "---\nversion: 2\nautonomy: confirm\ntools: [read_terminal]\nusage:\n  limits:\n    max_cost_per_day: 0.10\n  on_usage_unavailable: stop\n---\nInspect.\n",
+        )
+        .unwrap();
+        tracker
+            .record_model(
+                &profile,
+                seed_thread,
+                &CompletionUsage {
+                    cost_usd: Some(0.10),
+                    ..CompletionUsage::default()
+                },
+                &RateLimits::default(),
+                crate::agent_usage::now_epoch_ms(),
+            )
+            .unwrap();
+        let tag = account_tag(&profile, Some("test-key"));
+        let terminal = FakeTerminal::new(b"line\r\n", false);
+        let final_turn = AssistantTurn {
+            text: "Done.".into(),
+            tool_calls: Vec::new(),
+        };
+
+        tracker.begin_turn(profile.id, thread).unwrap();
+        let gate = ProfileSpendGate::new(
+            &tracker,
+            &profile,
+            thread,
+            policy.usage_policy(),
+            tag.clone(),
+        );
+        let model = ScriptedModel::new(vec![Ok(final_turn.clone())]);
+        let cancel = AtomicBool::new(false);
+        let approver = FakeApprover::new(Vec::new());
+        let identity = FakeIdentity::unknown();
+        let sink = CollectSink::new();
+        let _ = tauri::async_runtime::block_on(run_turn(
+            &model,
+            &terminal,
+            TurnInput {
+                profile: &profile,
+                api_key: Some("test-key"),
+                policy: &policy,
+                history: Vec::new(),
+                message: "hi".into(),
+                session: thread,
+                task: Uuid::new_v4(),
+                attachments: single_attachment(&terminal),
+                cancel: &cancel,
+                approver: &approver,
+                identity: &identity,
+                meter: None,
+                spend: Some(&gate),
+                scope: None,
+            },
+            &sink,
+        ));
+        assert!(model.requests().is_empty());
+        let events = sink.events();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                AgentEvent::Error { message } if message.contains("cost per day")
+            )),
+            "{events:?}"
+        );
+
+        tracker
+            .add_increase(
+                profile.id,
+                Some(thread),
+                SpendScopeKind::CostPerDay,
+                0.50,
+                true,
+                crate::agent_usage::now_epoch_ms(),
+            )
+            .unwrap();
+        tracker.begin_turn(profile.id, thread).unwrap();
+        let gate = ProfileSpendGate::new(
+            &tracker,
+            &profile,
+            thread,
+            policy.usage_policy(),
+            tag,
+        );
+        let model = ScriptedModel::new(vec![Ok(final_turn)]);
+        let sink = CollectSink::new();
+        let _ = tauri::async_runtime::block_on(run_turn(
+            &model,
+            &terminal,
+            TurnInput {
+                profile: &profile,
+                api_key: Some("test-key"),
+                policy: &policy,
+                history: Vec::new(),
+                message: "continue".into(),
+                session: thread,
+                task: Uuid::new_v4(),
+                attachments: single_attachment(&terminal),
+                cancel: &cancel,
+                approver: &approver,
+                identity: &identity,
+                meter: None,
+                spend: Some(&gate),
+                scope: None,
+            },
+            &sink,
+        ));
+        assert_eq!(model.requests().len(), 1);
+        let events = sink.events();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::Error { .. })),
+            "{events:?}"
+        );
     }
 
     #[test]
@@ -10420,6 +11559,7 @@ mod loop_tests {
                 name: "edge-2".into(),
             },
         ];
+        let turn_commands = AtomicUsize::new(0);
         let ctx = ToolContext {
             policy: &policy,
             terminal: &terminal,
@@ -10430,6 +11570,9 @@ mod loop_tests {
             identity: &identity,
             thread: Uuid::new_v4(),
             task: Uuid::new_v4(),
+            turn_commands: &turn_commands,
+            privacy: None,
+            scope: None,
         };
         let outcome = tauri::async_runtime::block_on(execute_tool(
             &tool_call(
@@ -10468,6 +11611,622 @@ mod loop_tests {
         assert_eq!(calls[0].session, terminal.session);
         assert_eq!(calls[1].session, second);
         assert!(state.approvals.lock().unwrap().is_empty());
+    }
+
+    // ----- Version 2 runtime enforcement ---------------------------------
+
+    fn v2_policy_with_tools(tools: &str, extra: &str) -> AgentPolicy {
+        let text = format!(
+            "---\nversion: 2\nautonomy: confirm\ntools:\n{tools}commands:\n  default: ask\n  allow:\n    - \"show *\"\n  deny:\n    - \"commit *\"\n{extra}---\nBody.\n"
+        );
+        AgentPolicy::parse(&text).unwrap()
+    }
+
+    fn v2_policy(extra: &str) -> AgentPolicy {
+        v2_policy_with_tools(
+            "  read_terminal: allow\n  device_identity: allow\n  run_command: allow\n",
+            extra,
+        )
+    }
+
+    fn known_identity() -> FakeIdentity {
+        FakeIdentity::new(DeviceIdentity {
+            platform: Some(Platform::ShowCli),
+            version: None,
+            confidence: None,
+            method: None,
+            evidence: None,
+        })
+    }
+
+    fn tool_calls_then_final(calls: Vec<ToolCall>) -> ScriptedModel {
+        ScriptedModel::new(vec![
+            Ok(AssistantTurn {
+                text: String::new(),
+                tool_calls: calls,
+            }),
+            Ok(AssistantTurn {
+                text: "Done.".into(),
+                tool_calls: Vec::new(),
+            }),
+        ])
+    }
+
+    #[test]
+    fn v2_read_terminal_tool_permissions_ask_and_deny() {
+        let terminal = FakeTerminal::new(b"line one\r\n", false);
+        let cancel = AtomicBool::new(false);
+
+        let denied = v2_policy_with_tools("  read_terminal: deny\n  run_command: deny\n", "");
+        let outcome = execute(
+            &tool_call("c", "read_terminal", "{}"),
+            &denied,
+            &terminal,
+            &FakeApprover::new(Vec::new()),
+            &cancel,
+            terminal.session,
+        );
+        assert_eq!(outcome.status, "blocked");
+        assert!(
+            outcome.content.contains("read_terminal is set to deny"),
+            "{}",
+            outcome.content
+        );
+        assert!(
+            outcome.content.contains("[tool_denied]"),
+            "{}",
+            outcome.content
+        );
+
+        let ask = v2_policy_with_tools("  read_terminal: ask\n  run_command: deny\n", "");
+        let decline = FakeApprover::new(vec![ApprovalDecision::Deny]);
+        let outcome = execute(
+            &tool_call("c", "read_terminal", "{}"),
+            &ask,
+            &terminal,
+            &decline,
+            &cancel,
+            terminal.session,
+        );
+        assert_eq!(outcome.status, "denied");
+        assert_eq!(outcome.content, "The operator denied this request.");
+        assert_eq!(decline.calls().len(), 1);
+        assert_eq!(
+            decline.calls()[0].command,
+            format!("read_terminal(session={}, lines=120)", terminal.session)
+        );
+
+        let approve = FakeApprover::new(vec![ApprovalDecision::AllowForSession]);
+        let outcome = execute(
+            &tool_call("c", "read_terminal", "{}"),
+            &ask,
+            &terminal,
+            &approve,
+            &cancel,
+            terminal.session,
+        );
+        assert_eq!(outcome.status, "done");
+        assert!(approve.remembered(terminal.session, "tool:read_terminal"));
+        // The session-scoped tool grant is reused without another prompt.
+        let outcome = execute(
+            &tool_call("c2", "read_terminal", "{}"),
+            &ask,
+            &terminal,
+            &approve,
+            &cancel,
+            terminal.session,
+        );
+        assert_eq!(outcome.status, "done");
+        assert_eq!(approve.calls().len(), 1);
+    }
+
+    #[test]
+    fn v2_run_command_is_platform_aware_and_carries_reasons() {
+        let policy = v2_policy("");
+        let profile = make_profile();
+        let cancel = AtomicBool::new(false);
+
+        // Known platform, allowed command: runs without approval.
+        let terminal = FakeTerminal::new(b"", false).with_outcomes(vec![Ok(command_outcome(
+            b"version ok\n",
+            false,
+            false,
+            false,
+        ))]);
+        let approver = FakeApprover::new(Vec::new());
+        let model = tool_calls_then_final(vec![tool_call(
+            "c1",
+            "run_command",
+            r#"{"command":"show version"}"#,
+        )]);
+        let (result, _sink) = run_with_identity_approver(
+            &model,
+            &terminal,
+            &known_identity(),
+            &approver,
+            &profile,
+            &policy,
+            &cancel,
+            Vec::new(),
+            "go",
+        );
+        assert!(approver.calls().is_empty());
+        assert_eq!(terminal.calls().len(), 1);
+        match &result.messages[2] {
+            ChatMessage::ToolResult { content, .. } => assert!(content.contains("version ok")),
+            other => panic!("unexpected message {other:?}"),
+        }
+
+        // Unknown platform: the same command asks before running.
+        let terminal = FakeTerminal::new(b"", false);
+        let approver = FakeApprover::new(vec![ApprovalDecision::Deny]);
+        let model = tool_calls_then_final(vec![tool_call(
+            "c2",
+            "run_command",
+            r#"{"command":"show version"}"#,
+        )]);
+        let (result, _sink) = run_with_identity_approver(
+            &model,
+            &terminal,
+            &FakeIdentity::unknown(),
+            &approver,
+            &profile,
+            &policy,
+            &cancel,
+            Vec::new(),
+            "go",
+        );
+        assert_eq!(approver.calls().len(), 1);
+        assert_eq!(approver.calls()[0].command, "show version");
+        assert!(terminal.calls().is_empty());
+        match &result.messages[2] {
+            ChatMessage::ToolResult { content, .. } => {
+                assert_eq!(content, "The operator denied this command.")
+            }
+            other => panic!("unexpected message {other:?}"),
+        }
+
+        // A denied capability reports why, not a generic policy message.
+        let terminal = FakeTerminal::new(b"", false);
+        let approver = FakeApprover::new(Vec::new());
+        let model = tool_calls_then_final(vec![tool_call(
+            "c3",
+            "run_command",
+            r#"{"command":"rm -rf /"}"#,
+        )]);
+        let (result, _sink) = run_with_identity_approver(
+            &model,
+            &terminal,
+            &known_identity(),
+            &approver,
+            &profile,
+            &policy,
+            &cancel,
+            Vec::new(),
+            "go",
+        );
+        assert!(approver.calls().is_empty());
+        assert!(terminal.calls().is_empty());
+        match &result.messages[2] {
+            ChatMessage::ToolResult { content, .. } => {
+                assert!(
+                    content.contains("Capability destructive is set to deny."),
+                    "{content}"
+                );
+                assert!(content.contains("[capability_denied]"), "{content}");
+            }
+            other => panic!("unexpected message {other:?}"),
+        }
+    }
+
+    #[test]
+    fn v2_session_limits_block_fanout_before_running() {
+        let terminal = FakeTerminal::new(b"one\r\n", false);
+        let second = Uuid::new_v4();
+        let cancel = AtomicBool::new(false);
+        let attachments = [
+            AgentSessionRef {
+                id: terminal.session,
+                name: "edge-1".into(),
+            },
+            AgentSessionRef {
+                id: second,
+                name: "edge-2".into(),
+            },
+        ];
+        let policy = v2_policy("sessions:\n  allow_broadcast: false\n  max_targets: 1\n");
+        let approver = FakeApprover::new(Vec::new());
+        let outcome = execute_with_attachments(
+            &tool_call("c", "read_terminal", r#"{"session":"all"}"#),
+            &policy,
+            &terminal,
+            &approver,
+            &cancel,
+            &attachments,
+        );
+        assert_eq!(outcome.status, "blocked");
+        assert!(
+            outcome
+                .content
+                .contains("Broadcasting to all attached sessions is disabled."),
+            "{}",
+            outcome.content
+        );
+        assert!(
+            outcome.content.contains("[session_broadcast]"),
+            "{}",
+            outcome.content
+        );
+
+        let outcome = execute_with_attachments(
+            &tool_call(
+                "c2",
+                "run_command",
+                r#"{"command":"show version","session":"all"}"#,
+            ),
+            &policy,
+            &terminal,
+            &approver,
+            &cancel,
+            &attachments,
+        );
+        assert_eq!(outcome.status, "blocked");
+        assert!(
+            outcome.content.contains("[session_broadcast]"),
+            "{}",
+            outcome.content
+        );
+        assert!(terminal.calls().is_empty(), "no command ran");
+
+        let policy = v2_policy("sessions:\n  allow_broadcast: true\n  max_targets: 1\n");
+        let outcome = execute_with_attachments(
+            &tool_call("c3", "read_terminal", r#"{"session":"all"}"#),
+            &policy,
+            &terminal,
+            &approver,
+            &cancel,
+            &attachments,
+        );
+        assert_eq!(outcome.status, "blocked");
+        assert!(
+            outcome.content.contains("[session_max_targets]"),
+            "{}",
+            outcome.content
+        );
+    }
+
+    #[test]
+    fn v2_commands_per_turn_blocks_the_extra_command() {
+        let policy = v2_policy("limits:\n  commands_per_turn: 1\n");
+        let terminal = FakeTerminal::new(b"", false).with_outcomes(vec![
+            Ok(command_outcome(b"first\n", false, false, false)),
+            Ok(command_outcome(b"second\n", false, false, false)),
+        ]);
+        let approver = FakeApprover::new(Vec::new());
+        let cancel = AtomicBool::new(false);
+        let model = tool_calls_then_final(vec![
+            tool_call("c1", "run_command", r#"{"command":"show version"}"#),
+            tool_call("c2", "run_command", r#"{"command":"show clock"}"#),
+        ]);
+        let (result, sink) = run_with_identity_approver(
+            &model,
+            &terminal,
+            &known_identity(),
+            &approver,
+            &make_profile(),
+            &policy,
+            &cancel,
+            Vec::new(),
+            "go",
+        );
+        let statuses: Vec<String> = sink
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                AgentEvent::ToolEnd { status, .. } => Some(status),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(statuses, vec!["done".to_string(), "blocked".to_string()]);
+        assert_eq!(terminal.calls().len(), 1);
+        match &result.messages[3] {
+            ChatMessage::ToolResult { content, .. } => {
+                assert!(content.contains("[commands_per_turn]"), "{content}");
+                assert!(content.contains("1 commands per turn"), "{content}");
+            }
+            other => panic!("unexpected message {other:?}"),
+        }
+    }
+
+    #[test]
+    fn v2_max_output_bytes_caps_command_and_terminal_readings() {
+        let policy = v2_policy("limits:\n  max_output_bytes: 300\n");
+        let cancel = AtomicBool::new(false);
+        let profile = make_profile();
+
+        let long_output = "a".repeat(1000);
+        let terminal = FakeTerminal::new(b"", false).with_outcomes(vec![Ok(command_outcome(
+            long_output.as_bytes(),
+            false,
+            false,
+            false,
+        ))]);
+        let model = tool_calls_then_final(vec![tool_call(
+            "c1",
+            "run_command",
+            r#"{"command":"show version"}"#,
+        )]);
+        let (result, _sink) = run_with_identity_approver(
+            &model,
+            &terminal,
+            &known_identity(),
+            &FakeApprover::new(Vec::new()),
+            &profile,
+            &policy,
+            &cancel,
+            Vec::new(),
+            "go",
+        );
+        match &result.messages[2] {
+            ChatMessage::ToolResult { content, .. } => {
+                assert!(content.len() <= 300, "len {}", content.len());
+                assert!(content.contains("[output truncated]"), "{content}");
+            }
+            other => panic!("unexpected message {other:?}"),
+        }
+
+        let terminal = FakeTerminal::new(long_output.as_bytes(), false);
+        let outcome = execute(
+            &tool_call("r1", "read_terminal", r#"{"lines":400}"#),
+            &policy,
+            &terminal,
+            &FakeApprover::new(Vec::new()),
+            &cancel,
+            terminal.session,
+        );
+        assert_eq!(outcome.status, "done");
+        assert!(
+            outcome.content.len() <= 300,
+            "len {}",
+            outcome.content.len()
+        );
+        assert!(outcome.content.contains("truncated"), "{}", outcome.content);
+    }
+
+    #[test]
+    fn v2_privacy_redacts_and_anonymizes_tool_output_before_the_model() {
+        let policy = v2_policy("");
+        let terminal = FakeTerminal::new(
+            b"username admin password 0 s3cret\r\npeer 192.0.2.10\r\n",
+            false,
+        );
+        let cancel = AtomicBool::new(false);
+        let model =
+            tool_calls_then_final(vec![tool_call("r1", "read_terminal", r#"{"lines": 10}"#)]);
+        let (result, _sink) = run_with_identity_approver(
+            &model,
+            &terminal,
+            &known_identity(),
+            &FakeApprover::new(Vec::new()),
+            &make_profile(),
+            &policy,
+            &cancel,
+            Vec::new(),
+            "what is on screen?",
+        );
+        match &result.messages[2] {
+            ChatMessage::ToolResult { content, .. } => {
+                assert!(
+                    content.contains("username admin password [REDACTED]"),
+                    "{content}"
+                );
+                assert!(content.contains("peer <ip>"), "{content}");
+                assert!(!content.contains("s3cret"), "{content}");
+                assert!(!content.contains("192.0.2.10"), "{content}");
+            }
+            other => panic!("unexpected message {other:?}"),
+        }
+        // The model request carries the redacted result.
+        let requests = model.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(matches!(
+            &requests[1].messages[2],
+            ChatMessage::ToolResult { content, .. } if !content.contains("s3cret")
+        ));
+    }
+
+    #[test]
+    fn v2_sensitive_output_ask_requires_preview_approval_before_sending() {
+        let policy = v2_policy(
+            "privacy:\n  redact_secrets: true\n  sensitive_output: ask\n  anonymize: false\n",
+        );
+        let terminal =
+            FakeTerminal::new(b"username admin password 0 s3cret\r\nplain line\r\n", false);
+        let cancel = AtomicBool::new(false);
+        let profile = make_profile();
+
+        let model =
+            tool_calls_then_final(vec![tool_call("r1", "read_terminal", r#"{"lines": 10}"#)]);
+        let approver = FakeApprover::new(vec![ApprovalDecision::Deny]);
+        let (result, sink) = run_with_identity_approver(
+            &model,
+            &terminal,
+            &known_identity(),
+            &approver,
+            &profile,
+            &policy,
+            &cancel,
+            Vec::new(),
+            "read it",
+        );
+        assert_eq!(approver.calls().len(), 1);
+        let preview = &approver.calls()[0].command;
+        assert!(preview.contains("password [REDACTED]"), "{preview}");
+        assert!(!preview.contains("s3cret"), "{preview}");
+        assert!(preview.contains("plain line"), "{preview}");
+        match &result.messages[2] {
+            ChatMessage::ToolResult { content, .. } => {
+                assert_eq!(content, "Sensitive output was not approved for sending.")
+            }
+            other => panic!("unexpected message {other:?}"),
+        }
+        let statuses: Vec<String> = sink
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                AgentEvent::ToolEnd { status, .. } => Some(status),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(statuses, vec!["blocked".to_string()]);
+
+        let model =
+            tool_calls_then_final(vec![tool_call("r2", "read_terminal", r#"{"lines": 10}"#)]);
+        let approver = FakeApprover::new(vec![ApprovalDecision::RunOnce]);
+        let (result, _sink) = run_with_identity_approver(
+            &model,
+            &terminal,
+            &known_identity(),
+            &approver,
+            &profile,
+            &policy,
+            &cancel,
+            Vec::new(),
+            "read it",
+        );
+        match &result.messages[2] {
+            ChatMessage::ToolResult { content, .. } => {
+                assert!(content.contains("password [REDACTED]"), "{content}");
+                assert!(!content.contains("s3cret"), "{content}");
+            }
+            other => panic!("unexpected message {other:?}"),
+        }
+    }
+
+    #[test]
+    fn v2_local_provider_skips_sensitive_approval_but_still_redacts() {
+        let policy = v2_policy(
+            "privacy:\n  redact_secrets: true\n  sensitive_output: ask\n  anonymize: false\n",
+        );
+        let mut profile = make_profile();
+        profile.base_url = "http://127.0.0.1:11434/v1".into();
+        let terminal = FakeTerminal::new(b"password hunter2\r\n", false);
+        let cancel = AtomicBool::new(false);
+        let model =
+            tool_calls_then_final(vec![tool_call("r1", "read_terminal", r#"{"lines": 10}"#)]);
+        let approver = FakeApprover::new(Vec::new());
+        let (result, _sink) = run_with_identity_approver(
+            &model,
+            &terminal,
+            &known_identity(),
+            &approver,
+            &profile,
+            &policy,
+            &cancel,
+            Vec::new(),
+            "read it",
+        );
+        assert!(
+            approver.calls().is_empty(),
+            "local output needs no approval"
+        );
+        match &result.messages[2] {
+            ChatMessage::ToolResult { content, .. } => {
+                assert!(content.contains("password [REDACTED]"), "{content}");
+                assert!(!content.contains("hunter2"), "{content}");
+            }
+            other => panic!("unexpected message {other:?}"),
+        }
+    }
+
+    #[test]
+    fn v2_command_output_privacy_applies_after_execution() {
+        let policy = v2_policy(
+            "privacy:\n  redact_secrets: true\n  sensitive_output: redact\n  anonymize: false\n",
+        );
+        let terminal = FakeTerminal::new(b"", false).with_outcomes(vec![Ok(command_outcome(
+            b"password hunter2\r\n",
+            false,
+            false,
+            false,
+        ))]);
+        let cancel = AtomicBool::new(false);
+        let model = tool_calls_then_final(vec![tool_call(
+            "c1",
+            "run_command",
+            r#"{"command":"show version"}"#,
+        )]);
+        let (result, _sink) = run_with_identity_approver(
+            &model,
+            &terminal,
+            &known_identity(),
+            &FakeApprover::new(Vec::new()),
+            &make_profile(),
+            &policy,
+            &cancel,
+            Vec::new(),
+            "go",
+        );
+        match &result.messages[2] {
+            ChatMessage::ToolResult { content, .. } => {
+                assert!(content.contains("password [REDACTED]"), "{content}");
+                assert!(!content.contains("hunter2"), "{content}");
+            }
+            other => panic!("unexpected message {other:?}"),
+        }
+        assert_eq!(terminal.calls().len(), 1, "the command itself still ran");
+    }
+
+    #[test]
+    fn v2_approval_timeout_and_default_scope_drive_state() {
+        let _keyring = crate::keyring_test_lock();
+        let directory = tempfile::tempdir().unwrap();
+        let state = AgentState::new(directory.path().to_owned());
+        let session = Uuid::new_v4();
+
+        state
+            .write_instructions(
+                "---\nversion: 2\nautonomy: confirm\napprovals:\n  timeout_seconds: 300\n  max_lifetime_minutes: 10\n  default_scope: once\n---\nBody\n",
+            )
+            .unwrap();
+        assert_eq!(state.approval_timeout(), Duration::from_secs(300));
+        state.remember_allowance(session, "set hostname x");
+        assert!(
+            !state.allowance_matches(session, "set hostname x"),
+            "default_scope once must not leave a stored grant"
+        );
+
+        state
+            .write_instructions(
+                "---\nversion: 2\nautonomy: confirm\napprovals:\n  default_scope: session\n  max_lifetime_minutes: 10\n---\nBody\n",
+            )
+            .unwrap();
+        state.remember_allowance(session, "set hostname x");
+        assert!(
+            state.allowance_matches(session, "set hostname x"),
+            "default_scope session stores a session grant"
+        );
+        // The stored v2 grant carries an expiry bounded by max_lifetime_minutes.
+        let guard = state.allowances.lock().unwrap();
+        assert_eq!(guard.len(), 1);
+        assert!(guard[0].expires_at.is_some());
+    }
+
+    #[test]
+    fn v2_command_rate_window_is_shared_and_ignores_version_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = AgentState::new(directory.path().to_owned());
+        let policy = v2_policy("limits:\n  commands_per_minute: 2\n");
+        assert!(state.reserve_command(&policy).is_ok());
+        assert!(state.reserve_command(&policy).is_ok());
+        let error = state.reserve_command(&policy).unwrap_err();
+        assert!(error.contains("2 commands per minute"), "{error}");
+        assert!(error.contains("[commands_per_minute]"), "{error}");
+
+        let v1 = make_policy("run_command", "confirm", "Body.");
+        for _ in 0..5 {
+            assert!(state.reserve_command(&v1).is_ok());
+        }
     }
 }
 
@@ -10663,5 +12422,158 @@ mod draft_provider_tests {
         assert_eq!(error, "Could not reach the provider endpoint.");
 
         assert!(state.store().providers().unwrap().is_empty());
+    }
+
+    #[test]
+    fn attaching_shares_a_session_with_builtin_but_never_with_mcp() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = AgentState::new(directory.path().to_owned());
+        let sessions = crate::ssh::Sessions::default();
+        let session = Uuid::new_v4();
+        let transcript = Arc::new(Mutex::new(crate::ssh::Transcript::new()));
+        sessions.insert_for_test(session, crate::ssh::SessionKind::Ssh, transcript);
+        state
+            .attach_sessions(
+                &sessions,
+                vec![AgentSessionRef {
+                    id: session,
+                    name: "edge-1".into(),
+                }],
+            )
+            .unwrap();
+        let share = sessions.agent_share(session).unwrap();
+        assert!(share.builtin, "explicit attach shares with the built-in agent");
+        assert!(!share.mcp, "built-in attach must not share with MCP");
+    }
+
+    struct FixedScope {
+        session: Result<(), String>,
+        tool: crate::agent_policy::Verdict,
+        command: crate::agent_policy::Verdict,
+    }
+
+    impl FixedScope {
+        fn decision(verdict: crate::agent_policy::Verdict) -> crate::agent_policy::Decision {
+            crate::agent_policy::Decision {
+                verdict,
+                reasons: vec![crate::agent_policy::DecisionReason {
+                    code: "scope_restriction",
+                    detail: "Fixed test restriction.".into(),
+                }],
+                capabilities: Vec::new(),
+                classification: crate::agent_policy::ClassificationStatus::Known,
+                platform: None,
+                tool: None,
+                command: None,
+            }
+        }
+    }
+
+    impl ScopeGate for FixedScope {
+        fn check_session(&self, _session: Uuid, _surface: ScopeSurface) -> Result<(), String> {
+            self.session.clone()
+        }
+
+        fn command_decision(
+            &self,
+            _global: Option<&AgentPolicy>,
+            _session: Uuid,
+            _command: &str,
+        ) -> Result<crate::agent_policy::Decision, String> {
+            Ok(Self::decision(self.command))
+        }
+
+        fn tool_decision(
+            &self,
+            _global: Option<&AgentPolicy>,
+            _session: Uuid,
+            _tool: AgentTool,
+        ) -> Result<crate::agent_policy::Decision, String> {
+            Ok(Self::decision(self.tool))
+        }
+
+        fn mcp_decision(
+            &self,
+            _global: Option<&AgentPolicy>,
+            _session: Uuid,
+            _shared: bool,
+        ) -> Result<crate::agent_policy::Decision, String> {
+            Ok(Self::decision(self.tool))
+        }
+    }
+
+    #[test]
+    fn builtin_tool_scope_blocks_unshared_sessions_and_local_restrictions() {
+        use crate::agent_policy::Verdict;
+        let policy = AgentPolicy::parse(
+            "---\nversion: 2\nautonomy: confirm\ntools:\n  read_terminal: allow\n  run_command: allow\ncommands:\n  default: deny\n  allow:\n    - \"show *\"\n---\nBody.\n",
+        )
+        .unwrap();
+        let target = AgentSessionRef {
+            id: Uuid::new_v4(),
+            name: "edge-1".into(),
+        };
+        let targets = vec![&target];
+
+        let unshared = FixedScope {
+            session: Err("This session is not shared with the built-in AI agent.".into()),
+            tool: Verdict::Allow,
+            command: Verdict::Allow,
+        };
+        assert!(check_scope_for_tool(
+            &unshared,
+            &policy,
+            &targets,
+            AgentTool::ReadTerminal,
+            None
+        )
+        .unwrap_err()
+        .contains("not shared"));
+
+        let denied_tool = FixedScope {
+            session: Ok(()),
+            tool: Verdict::Deny,
+            command: Verdict::Allow,
+        };
+        assert!(check_scope_for_tool(
+            &denied_tool,
+            &policy,
+            &targets,
+            AgentTool::ReadTerminal,
+            None
+        )
+        .is_err());
+
+        let denied_command = FixedScope {
+            session: Ok(()),
+            tool: Verdict::Allow,
+            command: Verdict::Deny,
+        };
+        let error = check_scope_for_tool(
+            &denied_command,
+            &policy,
+            &targets,
+            AgentTool::RunCommand,
+            Some("show version"),
+        )
+        .unwrap_err();
+        assert!(error.contains("device or folder policy"));
+
+        let ask_command = FixedScope {
+            session: Ok(()),
+            tool: Verdict::Allow,
+            command: Verdict::Ask,
+        };
+        assert!(
+            check_scope_for_tool(
+                &ask_command,
+                &policy,
+                &targets,
+                AgentTool::RunCommand,
+                Some("show version"),
+            )
+            .unwrap(),
+            "a stricter local ask must require approval"
+        );
     }
 }

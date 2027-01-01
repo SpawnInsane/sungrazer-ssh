@@ -1977,10 +1977,13 @@ impl AgentPolicy {
                         "command_allow",
                         "Allowed by the version 1 command policy.",
                     ),
-                    CommandVerdict::Ask => DecisionReason::new(
-                        "command_ask",
-                        "Requires approval under the version 1 command policy.",
-                    ),
+                    CommandVerdict::Ask => {
+                        decision.verdict = Verdict::Ask;
+                        DecisionReason::new(
+                            "command_ask",
+                            "Requires approval under the version 1 command policy.",
+                        )
+                    }
                     CommandVerdict::Refuse(refusal) => {
                         decision.verdict = Verdict::Deny;
                         let code = match refusal {

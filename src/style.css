@@ -1722,6 +1722,194 @@ dialog::backdrop { background: var(--backdrop); }
   font-weight: 400;
 }
 #agent-instructions-text:disabled { opacity: 0.6; }
+/* Visual agent policy editor and command simulator */
+.agent-policy-editor {
+  display: grid;
+  gap: 12px;
+  margin-top: 6px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
+}
+.agent-policy-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.agent-policy-header .settings-note { margin: 4px 0 0; max-width: 62ch; }
+.agent-policy-state {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px solid var(--line-mid);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-soft);
+  font-size: 11.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.agent-policy-state:empty { display: none; }
+.agent-policy-card {
+  display: grid;
+  gap: 9px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.agent-policy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px 12px;
+  align-items: end;
+}
+.agent-policy-grid-wide { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+.agent-policy-grid-preset { grid-template-columns: minmax(0, 1fr) auto; }
+.agent-policy-grid-preset .button { align-self: end; }
+.agent-policy-preset-note { min-height: 1.3em; margin: 0; color: var(--text-soft); }
+.agent-policy-group {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+  margin: 0;
+  padding: 12px 14px 13px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.agent-policy-group > legend {
+  margin-left: -4px;
+  padding: 0 6px;
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: .02em;
+}
+.agent-policy-group > .settings-note { margin: 0; }
+.agent-policy-group .settings-field :is(input, select) { width: 100%; }
+.agent-policy-patterns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px 12px;
+}
+.agent-policy-patterns textarea {
+  display: block;
+  width: 100%;
+  min-height: 92px;
+  padding: 7px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--field);
+  color: var(--text-strong);
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  resize: vertical;
+}
+.agent-policy-editor :is(input, select, textarea, button):disabled { opacity: .55; }
+.agent-policy-migrate {
+  display: grid;
+  gap: 9px;
+  padding: 11px 13px;
+  border: 1px solid var(--warn-border);
+  border-radius: 9px;
+  background: var(--warn-bg);
+  font-size: 12.5px;
+}
+.agent-policy-migrate[hidden] { display: none; }
+.agent-policy-migrate-title { margin: 0; color: var(--warn); font-weight: 650; }
+.agent-policy-migrate-changes {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 8px 8px 8px 22px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--field-deep);
+  color: var(--text-strong);
+  font-size: 12px;
+}
+.agent-policy-migrate-changes:empty { display: none; }
+.agent-policy-migrate-markdown,
+.agent-policy-preview pre {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  background: var(--field-deep);
+  color: var(--text-strong);
+  font-family: ui-monospace, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre;
+}
+.agent-policy-migrate-markdown[hidden] { display: none; }
+.agent-policy-migrate .inline-controls { margin-top: 0; justify-content: flex-end; }
+.agent-policy-preview {
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.agent-policy-preview > summary {
+  padding: 10px 0;
+  color: var(--text-soft);
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.agent-policy-preview[open] > summary { padding-bottom: 8px; }
+.agent-policy-preview > pre { margin-bottom: 12px; }
+.agent-policy-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.agent-policy-editor-status { margin: 0; min-height: 1.2em; }
+.agent-policy-editor-status:empty { display: none; }
+.agent-policy-subtitle { margin: 0; font-size: 13px; font-weight: 650; }
+.agent-policy-simulator .inline-controls { margin-top: 0; justify-content: flex-start; }
+.agent-policy-sim-result { display: grid; gap: 8px; }
+.agent-policy-sim-result:empty { display: none; }
+.agent-policy-verdict { font-weight: 650; }
+.agent-policy-verdict.verdict-allow { color: var(--accent); }
+.agent-policy-verdict.verdict-ask { color: var(--warn); }
+.agent-policy-verdict.verdict-deny { color: var(--danger-soft); }
+.agent-policy-sim-effective {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line-mid);
+  border-radius: 7px;
+  background: var(--field-deep);
+  font-size: 13px;
+}
+.agent-policy-sim-row {
+  display: grid;
+  gap: 4px;
+  padding: 9px 11px;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  background: var(--field-deep);
+}
+.agent-policy-sim-row-title { margin: 0; font-size: 12.5px; word-break: break-word; }
+.agent-policy-sim-detail { margin: 0; color: var(--text-soft); font-size: 12px; }
+.agent-policy-sim-reasons {
+  display: grid;
+  gap: 3px;
+  margin: 2px 0 0;
+  padding-left: 18px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+.agent-policy-sim-error { margin: 0; }
+@media (max-width: 720px) {
+  .agent-policy-grid-preset { grid-template-columns: minmax(0, 1fr); }
+}
 /* UI density: compact tightens list rows, dialog padding, and toolbar heights,
    and generalises the sidebar's compact-device rules for the whole window. */
 :root[data-density="compact"] .workspace-header { height: 52px; }
@@ -2244,6 +2432,73 @@ dialog::backdrop { background: var(--backdrop); }
 }
 .agent-usage-table tbody th { color: var(--text); font-weight: 600; }
 .agent-usage-table td.estimated { color: var(--warn); }
+/* AI agent spending controls: dock banner and Settings pane cards. */
+.agent-budget-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--panel-deep);
+}
+.agent-budget-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.agent-budget-status[role="alert"] { color: var(--danger-text); }
+.agent-budget-bar .button { flex: none; }
+.agent-budget-bar .button:disabled { opacity: .5; cursor: default; }
+.agent-budget-settings {
+  display: grid;
+  gap: 10px;
+  margin-top: 4px;
+}
+.agent-budget-card {
+  display: grid;
+  gap: 9px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.agent-budget-card > .settings-note { margin: 0; }
+.agent-budget-increase-grid {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+}
+.agent-budget-increase-grid .button { align-self: end; }
+.agent-budget-amount-hint { margin: 0; min-height: 1.2em; color: var(--text-soft); }
+.agent-budget-list { display: grid; gap: 5px; }
+.agent-budget-list:empty { display: none; }
+.agent-budget-warning,
+.agent-budget-increase {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--field-deep);
+  color: var(--text-soft);
+  font-size: 11.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.agent-budget-warning.critical {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+.agent-budget-card .button:disabled,
+.agent-budget-card :is(input, select):disabled { opacity: .55; cursor: default; }
+@media (max-width: 720px) {
+  .agent-budget-increase-grid { grid-template-columns: minmax(0, 1fr); }
+}
 .agent-dock-form {
   display: grid;
   gap: 8px;

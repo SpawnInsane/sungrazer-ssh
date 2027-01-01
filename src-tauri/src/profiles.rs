@@ -258,6 +258,34 @@ impl Profiles {
         Ok(profiles)
     }
 
+    /// Folder (group path) of a saved device, used to resolve inherited
+    /// per-folder agent policies. Returns `None` when the device no longer
+    /// exists; the device's own assignment can still apply by id.
+    pub(crate) fn device_folder(&self, id: Uuid) -> Result<Option<String>, String> {
+        let _lock = self
+            .lock
+            .lock()
+            .map_err(|_| "Could not load the saved device.".to_string())?;
+        Ok(self
+            .read()?
+            .into_iter()
+            .find(|profile| profile.id == id)
+            .map(|profile| profile.fields.group))
+    }
+
+    /// Id, name and folder for every saved device, for the AI access settings.
+    pub(crate) fn device_directory(&self) -> Result<Vec<(Uuid, String, String)>, String> {
+        let _lock = self
+            .lock
+            .lock()
+            .map_err(|_| "Could not load the saved devices.".to_string())?;
+        Ok(self
+            .read()?
+            .into_iter()
+            .map(|profile| (profile.id, profile.fields.name, profile.fields.group))
+            .collect())
+    }
+
     /// Every stored device, read under the library lock.
     pub(crate) fn all_profiles(&self) -> Result<Vec<Profile>, String> {
         let _lock = self.lock.lock().map_err(|err| err.to_string())?;

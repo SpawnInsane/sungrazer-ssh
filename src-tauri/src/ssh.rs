@@ -1284,6 +1284,16 @@ pub(crate) fn transcript_tail(bytes: &[u8], max_lines: usize, max_bytes: usize) 
     }
 }
 
+/// Explicit operator sharing for one live session. Both surfaces start
+/// unshared; attaching a session to the built-in agent or toggling the MCP
+/// control is a separate, revocable decision.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentShare {
+    pub(crate) builtin: bool,
+    pub(crate) mcp: bool,
+}
+
 struct Session {
     kind: SessionKind,
     master: Option<Box<dyn MasterPty + Send>>,
@@ -1295,6 +1305,10 @@ struct Session {
     telnet: Option<Arc<Mutex<TelnetCodec>>>,
     server_banner: Arc<Mutex<Option<String>>>,
     _askpass: Option<Askpass>,
+    /// Saved device profile the session was opened from, used to resolve
+    /// inherited folder/device policies. `None` for manual connections.
+    profile_id: Option<Uuid>,
+    agent_share: AgentShare,
 }
 
 /// Retained transcript bytes for an AI agent read.
@@ -1409,6 +1423,65 @@ impl Sessions {
             return Err("The AI agent can only attach to an SSH session.".into());
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_profile_for_test(&self, id: Uuid, profile_id: Uuid) {
+        if let Ok(mut sessions) = self.0.lock()
+            && let Some(session) = sessions.get_mut(&id)
+        {
+            session.profile_id = Some(profile_id);
+        }
+    }
+
+    /// Saved device profile behind a live session, if it was opened from one.
+    pub(crate) fn agent_profile_id(&self, id: Uuid) -> Option<Uuid> {
+        self.0
+            .lock()
+            .ok()?
+            .get(&id)
+            .and_then(|session| session.profile_id)
+    }
+
+    /// Current built-in and MCP sharing flags for a live session. Both default
+    /// to false, and a missing session is an error rather than an implied share.
+    pub(crate) fn agent_share(&self, id: Uuid) -> Result<AgentShare, String> {
+        let sessions = self.0.lock().map_err(|err| err.to_string())?;
+        let session = sessions.get(&id).ok_or("This session has ended.")?;
+        Ok(session.agent_share)
+    }
+
+    /// Replace the sharing flags for a live SSH session. Non-SSH transports
+    /// cannot be shared with either agent surface.
+    pub(crate) fn set_agent_share(&self, id: Uuid, share: AgentShare) -> Result<AgentShare, String> {
+        let mut sessions = self.0.lock().map_err(|err| err.to_string())?;
+        let session = sessions.get_mut(&id).ok_or("This session has ended.")?;
+        if session.kind != SessionKind::Ssh {
+            return Err("Only SSH sessions can be shared with an AI agent.".into());
+        }
+        session.agent_share = share;
+        Ok(share)
+    }
+
+    /// Enable built-in sharing when an operator explicitly attaches a session.
+    pub(crate) fn share_with_builtin(&self, id: Uuid) -> Result<AgentShare, String> {
+        let mut sessions = self.0.lock().map_err(|err| err.to_string())?;
+        let session = sessions.get_mut(&id).ok_or("This session has ended.")?;
+        if session.kind != SessionKind::Ssh {
+            return Err("The AI agent can only attach to an SSH session.".into());
+        }
+        session.agent_share.builtin = true;
+        Ok(session.agent_share)
+    }
+
+    /// Live SSH sessions, used to enumerate sharing controls.
+    pub(crate) fn agent_live_ssh_sessions(&self) -> Result<Vec<(Uuid, String, AgentShare)>, String> {
+        let sessions = self.0.lock().map_err(|err| err.to_string())?;
+        Ok(sessions
+            .iter()
+            .filter(|(_, session)| session.kind == SessionKind::Ssh)
+            .map(|(id, session)| (*id, session.host.clone(), session.agent_share))
+            .collect())
     }
 
     /// SSH server software string captured from the client's verbose output.
@@ -1598,6 +1671,8 @@ impl Sessions {
                 telnet: None,
                 server_banner: Arc::new(Mutex::new(None)),
                 _askpass: None,
+                profile_id: None,
+                agent_share: AgentShare::default(),
             },
         );
     }
@@ -1700,6 +1775,7 @@ pub async fn start_session(
                 size,
                 output,
                 false,
+                None,
             ),
             SessionKind::Telnet | SessionKind::Raw => {
                 Err("Telnet and Raw sessions use the TCP transport.".into())
@@ -1819,6 +1895,7 @@ pub async fn start_session(
                         size,
                         output,
                         true,
+                        profile_id,
                     )
                 } else {
                     if needs_ssh_username(kind, &endpoint.username) {
@@ -1866,6 +1943,7 @@ pub async fn start_session(
                         size,
                         output,
                         true,
+                        profile_id,
                     )
                 }
             }
@@ -2088,6 +2166,7 @@ fn start_process(
     size: PtySize,
     output: Channel<SessionEvent>,
     verbose: bool,
+    profile_id: Option<Uuid>,
 ) -> Result<Uuid, String> {
     {
         let sessions = state.0.lock().map_err(|err| err.to_string())?;
@@ -2180,6 +2259,8 @@ fn start_process(
                 telnet: None,
                 server_banner: server_banner.clone(),
                 _askpass: askpass,
+                profile_id,
+                agent_share: AgentShare::default(),
             },
         );
     }
@@ -2549,6 +2630,8 @@ pub fn start_serial_session(
             telnet: None,
             server_banner: Arc::new(Mutex::new(None)),
             _askpass: None,
+            profile_id: None,
+            agent_share: AgentShare::default(),
         },
     );
     drop(sessions);
@@ -2721,6 +2804,8 @@ pub fn start_network_session(
             telnet: codec.clone(),
             server_banner: Arc::new(Mutex::new(None)),
             _askpass: None,
+            profile_id: None,
+            agent_share: AgentShare::default(),
         },
     );
     drop(sessions);
