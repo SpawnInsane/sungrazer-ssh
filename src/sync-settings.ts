@@ -839,6 +839,7 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
     mfaRecoveryCodes.textContent = "";
     mfaRecoveryAck.checked = false;
     mfaRecoveryDone.disabled = true;
+    mfaCancelButton.hidden = false;
     mfaAccountStep.hidden = true;
     mfaEmailStep.hidden = true;
     mfaQrStep.hidden = true;
@@ -1174,6 +1175,7 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
       mfaRecoveryAck.checked = false;
       mfaRecoveryDone.disabled = true;
       mfaRecoveryDone.textContent = mfaConnected ? "Done" : "Continue to sign in";
+      mfaCancelButton.hidden = true;
       mfaTitle.textContent = "Save your recovery codes";
       showMfaStep("recovery");
     });
@@ -1248,10 +1250,13 @@ export function bindSyncSettings(deps: SyncSettingsDeps) {
   });
 
   mfaCancelButton.addEventListener("click", () => {
+    if (!mfaRecoveryStep.hidden) return;
     cancelMfaFlow();
   });
   mfaDialog.addEventListener("cancel", (event) => {
     event.preventDefault();
+    // When one-time recovery codes are on screen, do not discard them on Escape.
+    if (!mfaRecoveryStep.hidden) return;
     cancelMfaFlow();
   });
 

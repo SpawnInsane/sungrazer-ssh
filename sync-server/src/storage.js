@@ -444,8 +444,8 @@ export class InMemoryStorage {
     return true;
   }
 
-  // Rotate the account key and invalidate every outstanding device credential
-  // and login challenge issued under the previous key generation, plus any
+  // Rotate the account key and invalidate every outstanding device credential,
+  // login challenge and recovery token issued under the previous key, plus any
   // pending MFA enrollment (its secret and emailed challenge).
   async rotateAccountKey(id, keyHash, now, reason = 'reset') {
     const account = this.accounts.get(id);
@@ -463,6 +463,7 @@ export class InMemoryStorage {
     for (const challenge of this.mfaEmailChallenges.values()) {
       if (challenge.accountId === id) challenge.used = true;
     }
+    await this.invalidateRecoveryTokens(id);
     await this.revokeAllDevices(id, now, reason);
     await this.invalidateDeviceChallenges(id);
     return { ...account };

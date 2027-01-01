@@ -1009,6 +1009,38 @@ describe("sync settings binding", () => {
     expect(requests).toHaveLength(5);
   });
 
+  it("keeps one-time MFA recovery codes on screen when Cancel or Escape is used", async () => {
+    const elements = installSyncDom();
+    const requests: SyncMfaRequest[] = [];
+    bindSyncSettings(relayDeps(elements, requests));
+    await chooseRelay(elements);
+    fillRelayCreate(elements);
+    await enrollToRecovery(elements, requests);
+
+    expect(elements.get("sync-mfa-recovery-step")!.hidden).toBe(false);
+    expect(elements.get("sync-mfa-cancel")!.hidden).toBe(true);
+    await elements.get("sync-mfa-cancel")!.dispatch("click");
+    expect(elements.get("sync-mfa-dialog")!.open).toBe(true);
+    expect(elements.get("sync-mfa-recovery-codes")!.textContent).toContain("DEMO-0001");
+
+    let prevented = false;
+    await elements.get("sync-mfa-dialog")!.dispatch("cancel", {
+      preventDefault() {
+        prevented = true;
+      },
+    });
+    expect(prevented).toBe(true);
+    expect(elements.get("sync-mfa-dialog")!.open).toBe(true);
+    expect(elements.get("sync-mfa-recovery-codes")!.textContent).toContain("DEMO-0001");
+
+    elements.get("sync-mfa-recovery-ack")!.checked = true;
+    await elements.get("sync-mfa-recovery-ack")!.dispatch("change");
+    await elements.get("sync-mfa-recovery-done")!.dispatch("click");
+    expect(requests.at(-1)).toEqual({ action: "login", accountKey: "demo-account-key" });
+    expect(elements.get("sync-mfa-verify-step")!.hidden).toBe(false);
+    expect(elements.get("sync-mfa-recovery-codes")!.textContent).toBe("");
+  });
+
   it("submits sync setup with the MFA authorizationId and no account key", async () => {
     const elements = installSyncDom();
     const requests: SyncMfaRequest[] = [];

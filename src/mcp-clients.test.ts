@@ -279,6 +279,59 @@ describe("MCP client settings UI", () => {
     expect(revoked).toEqual(["c1"]);
   });
 
+  it("serializes permission updates and disables the row while saving", async () => {
+    const elements = installDom();
+    const calls: Array<Record<string, boolean>> = [];
+    let resolveUpdate!: (value: McpClientsStatus) => void;
+    const update = new Promise<McpClientsStatus>((resolve) => {
+      resolveUpdate = resolve;
+    });
+    const settings = bindMcpClients(
+      testDeps({
+        updatePermissions: (_id, permissions) => {
+          calls.push({ ...permissions });
+          return update;
+        },
+      }),
+    );
+    await settings.refresh();
+    const row = elements.get("mcp-clients-list")!.children[1];
+    const labels = row.children.filter((child) => child.tag === "label");
+    const inputs = labels.map((label) => label.children[0]);
+    const runCommand = inputs[3];
+    const listDevices = inputs[4];
+    expect(runCommand.checked).toBe(false);
+
+    runCommand.checked = true;
+    const saving = runCommand.dispatch("change");
+    await Promise.resolve();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ runCommand: true, listDevices: false });
+    expect(inputs.every((input) => input.disabled)).toBe(true);
+
+    listDevices.checked = true;
+    await listDevices.dispatch("change");
+    expect(calls).toHaveLength(1);
+    expect(listDevices.checked).toBe(false);
+
+    resolveUpdate(
+      sampleStatus({
+        clients: [
+          sampleStatus().clients[0],
+          { ...readOnlyClient, permissions: { ...readOnlyClient.permissions, runCommand: true } },
+        ],
+      }),
+    );
+    await saving;
+    const updatedInputs = elements
+      .get("mcp-clients-list")!
+      .children[1].children.filter((child) => child.tag === "label")
+      .map((label) => label.children[0]);
+    expect(updatedInputs[3].checked).toBe(true);
+    expect(updatedInputs.every((input) => !input.disabled)).toBe(true);
+    expect(elements.get("mcp-client-status")!.textContent).toBe("Updated permissions for Dashboard.");
+  });
+
   it("rejects a blank client name before calling the backend", async () => {
     const elements = installDom();
     let calls = 0;

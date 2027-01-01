@@ -15,7 +15,7 @@ use crate::agent_policy::{
     AgentPolicy, AgentTool, ApprovalScope, Decision, DecisionReason, EvaluationContext,
     PrivacyPolicy, SensitivityPolicy, Verdict,
 };
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -250,20 +250,21 @@ pub(crate) fn commands_per_minute(policy: &AgentPolicy) -> Option<usize> {
 /// Whether the provider endpoint stays on this computer. Loopback only;
 /// RFC1918 addresses still leave the machine for another host.
 pub(crate) fn destination_is_local(base_url: &str) -> bool {
-    let trimmed = base_url.trim();
-    let after_scheme = trimmed
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(trimmed);
-    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    let host = if let Some(rest) = host_port.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
-    } else {
-        host_port.split(':').next().unwrap_or("")
+    let Ok(url) = reqwest::Url::parse(base_url.trim()) else {
+        return false;
     };
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    host == "localhost" || host == "::1" || host == "0:0:0:0:0:0:0:1" || host.starts_with("127.")
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<IpAddr>()
+        .is_ok_and(|address| address.is_loopback())
 }
 
 /// Privacy pipeline for version 2 policies. `hosted` is true when the output
@@ -385,11 +386,13 @@ fn sensitive_keyword_at(line: &str, keyword: &str) -> Option<usize> {
     while let Some(found) = lower[from..].find(keyword) {
         let start = from + found;
         let end = start + keyword.len();
+        // `_` and `-` separate identifier words, so `DB_PASSWORD` and
+        // `x-api-key` still carry the keyword that introduces the secret.
         let before_ok = start == 0
             || !line[..start]
                 .chars()
                 .next_back()
-                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+                .is_some_and(|c| c.is_ascii_alphanumeric());
         let after_ok = end == line.len()
             || !line[end..]
                 .chars()
@@ -783,6 +786,43 @@ mod tests {
         assert!(!destination_is_local("https://api.example.com/v1"));
         assert!(!destination_is_local("http://192.168.1.10:8080/v1"));
         assert!(!destination_is_local("http://10.0.0.5/v1"));
+        // A DNS name starting with `127.` is not loopback.
+        assert!(!destination_is_local("https://127.example.com/v1"));
+        assert!(!destination_is_local("http://127.0.0.1.example.com/v1"));
+        // Userinfo and backslash authority tricks must not look local.
+        assert!(!destination_is_local("https://127.0.0.1@example.com/v1"));
+        // The request URL parser treats the backslash as a path separator, so
+        // the request really does go to loopback; classifying it as local
+        // matches what the HTTP client will connect to.
+        assert!(destination_is_local("http://127.0.0.1\\@example.com/v1"));
+        assert!(destination_is_local("http://[0:0:0:0:0:0:0:1]:8080/v1"));
+    }
+
+    #[test]
+    fn credential_keywords_after_identifier_separators_are_redacted() {
+        let text = "DB_PASSWORD=hunter2\nrefresh_token=tok123\nx-api-key=key456\n";
+        let redacted = redact_sensitive_text(text);
+        assert!(redacted.contains("DB_PASSWORD= [REDACTED]"), "{redacted}");
+        assert!(
+            redacted.contains("refresh_token= [REDACTED]"),
+            "{redacted}"
+        );
+        assert!(redacted.contains("x-api-key= [REDACTED]"), "{redacted}");
+        for secret in ["hunter2", "tok123", "key456"] {
+            assert!(!redacted.contains(secret), "{redacted}");
+        }
+        assert!(contains_sensitive_keyword(text));
+
+        let policy = v2_policy(
+            "privacy:\n  redact_secrets: true\n  sensitive_output: ask\n  anonymize: false\n",
+        );
+        let guard = PrivacyGuard::for_provider(&policy, "https://api.example.com").unwrap();
+        let prepared = guard.prepare(text);
+        assert!(prepared.sensitive);
+        assert!(prepared.requires_approval);
+        assert!(!prepared.text.contains("hunter2"), "{}", prepared.text);
+        assert!(!prepared.text.contains("tok123"), "{}", prepared.text);
+        assert!(!prepared.text.contains("key456"), "{}", prepared.text);
     }
 
     #[test]

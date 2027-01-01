@@ -149,6 +149,106 @@ export function toggleSessionShare(
     : { builtin: current.builtin, mcp: value };
 }
 
+export interface SessionShareControlsDeps {
+  load: () => Promise<SessionShareView[]>;
+  save: (sessionId: string, builtin: boolean, mcp: boolean) => Promise<SessionShareView>;
+  onError: (message: string) => void;
+  onSettled?: () => void;
+}
+
+export interface SessionShareControls {
+  /** Mark shares stale until the next load succeeds. */
+  prepare(): void;
+  refresh(): Promise<void>;
+  append(row: HTMLElement, session: { id?: string | null; name: string }): void;
+}
+
+/**
+ * Bind the Built-in AI and MCP share checkboxes for one session row. Both
+ * controls stay disabled until shares load and while a save is in flight, and
+ * saves are built from the latest optimistic state so rapid toggles serialize.
+ */
+export function bindSessionShareControls(deps: SessionShareControlsDeps): SessionShareControls {
+  const shares = new Map<string, SessionShareView>();
+  const pending = new Set<string>();
+  let loaded = false;
+
+  async function refresh(): Promise<void> {
+    try {
+      const list = await deps.load();
+      shares.clear();
+      for (const share of list) shares.set(share.id, share);
+      loaded = true;
+    } catch (reason) {
+      deps.onError(errorMessage(reason));
+    }
+  }
+
+  function append(row: HTMLElement, session: { id?: string | null; name: string }): void {
+    const sessionId = session.id;
+    if (!sessionId) return;
+    const current = shares.get(sessionId) ?? { id: sessionId, name: session.name, builtin: false, mcp: false };
+    const entries: Array<{ surface: ShareSurface; input: HTMLInputElement }> = [];
+    const syncInputs = (): void => {
+      const latest = shares.get(sessionId);
+      const disabled = !loaded || pending.has(sessionId);
+      for (const entry of entries) {
+        entry.input.checked = latest ? latest[entry.surface] : false;
+        entry.input.disabled = disabled;
+      }
+    };
+    for (const surface of ["builtin", "mcp"] as ShareSurface[]) {
+      const label = document.createElement("label");
+      label.className = "checkbox-line managed-share";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = current[surface];
+      input.disabled = !loaded || pending.has(sessionId);
+      input.setAttribute(
+        "aria-label",
+        surface === "builtin"
+          ? `Share ${session.name} with the built-in AI agent`
+          : `Share ${session.name} with MCP`,
+      );
+      input.addEventListener("change", async () => {
+        if (!loaded || pending.has(sessionId)) {
+          syncInputs();
+          return;
+        }
+        const before = shares.get(sessionId) ?? current;
+        const next = toggleSessionShare(before, surface, input.checked);
+        shares.set(sessionId, { ...before, id: sessionId, name: session.name, ...next });
+        pending.add(sessionId);
+        for (const entry of entries) entry.input.disabled = true;
+        try {
+          const saved = await deps.save(sessionId, next.builtin, next.mcp);
+          shares.set(sessionId, saved);
+        } catch (reason) {
+          shares.set(sessionId, before);
+          deps.onError(errorMessage(reason));
+        } finally {
+          pending.delete(sessionId);
+          syncInputs();
+          deps.onSettled?.();
+        }
+      });
+      const text = document.createElement("span");
+      text.textContent = surface === "builtin" ? "Built-in AI" : "MCP";
+      label.append(input, text);
+      row.append(label);
+      entries.push({ surface, input });
+    }
+  }
+
+  return {
+    prepare() {
+      loaded = false;
+    },
+    refresh,
+    append,
+  };
+}
+
 export interface AgentScopeDeps {
   status: () => Promise<ScopeStatusView>;
   save: (key: string, policy: string) => Promise<ScopeStatusView>;
@@ -264,7 +364,11 @@ export function bindAgentScope(deps: AgentScopeDeps) {
       option.textContent = device.folder ? `${device.folder} / ${device.name}` : device.name;
       options.push(option);
     }
+    const previousDevice = deviceSelect.value;
     deviceSelect.replaceChildren(...options);
+    deviceSelect.value = current.devices.some((device) => device.id === previousDevice)
+      ? previousDevice
+      : (current.devices[0]?.id ?? "");
     const dataList = document.getElementById("scope-folder-options");
     if (dataList) {
       const entries: ElementLike[] = folders.map((folder) => {

@@ -158,6 +158,25 @@ export function filterItems(items, { status = "all", category = "all" } = {}) {
   );
 }
 
+function countStatuses(items) {
+  const counts = new Map();
+  for (const item of items) counts.set(item.status, (counts.get(item.status) || 0) + 1);
+  return counts;
+}
+
+export function summarizeItems(items) {
+  const counts = countStatuses(items);
+  return {
+    milestones: groupItems(items).length,
+    items: items.length,
+    released: counts.get("Released") || 0,
+    statuses: STATUSES.filter((status) => counts.has(status)).map((status) => ({
+      status,
+      count: counts.get(status),
+    })),
+  };
+}
+
 /* ------------------------------------------------------------------ DOM */
 
 const element = (doc, tag, options = {}) => {
@@ -188,6 +207,76 @@ function sortCategories(categories) {
     if (a > b) return 1;
     return 0;
   });
+}
+
+const SUMMARY_LABELS = {
+  milestones: ["milestone", "milestones"],
+  items: ["item", "items"],
+  released: ["released", "released"],
+};
+
+export function applyRoadmapSummary(doc, items) {
+  if (!doc || typeof doc.querySelectorAll !== "function") return;
+  const summary = summarizeItems(items);
+  const values = {
+    milestones: summary.milestones,
+    items: summary.items,
+    released: summary.released,
+  };
+  for (const node of doc.querySelectorAll("[data-roadmap-stat]")) {
+    const key = node.getAttribute("data-roadmap-stat");
+    if (!(key in values)) continue;
+    const strong = node.querySelector("strong");
+    if (strong) strong.textContent = String(values[key]);
+    const label = node.querySelector("span");
+    const labels = SUMMARY_LABELS[key];
+    if (label) label.textContent = values[key] === 1 ? labels[0] : labels[1];
+  }
+
+  const legend = doc.querySelector("[data-roadmap-legend]");
+  if (!legend) return;
+  const hasItems = summary.items > 0;
+  legend.hidden = !hasItems;
+  if (legend.parentElement?.classList) {
+    legend.parentElement.classList.toggle("has-legend", hasItems);
+  }
+
+  const bar = legend.querySelector("[data-roadmap-legend-bar]");
+  if (bar) {
+    bar.setAttribute(
+      "aria-label",
+      `Status distribution: ${summary.statuses
+        .map(({ status, count }) => `${status} ${count}`)
+        .join(", ")}`,
+    );
+    bar.replaceChildren(
+      ...summary.statuses.map(({ status, count }) =>
+        element(doc, "span", {
+          attrs: { "data-status": status, style: `flex-grow: ${count}` },
+        }),
+      ),
+    );
+  }
+
+  const list = legend.querySelector("[data-roadmap-legend-list]");
+  if (list) {
+    list.replaceChildren(
+      ...summary.statuses.map(({ status, count }) =>
+        element(doc, "li", {
+          attrs: { "data-status": status },
+          children: [
+            element(doc, "span", { className: "rm-status-dot", attrs: { "aria-hidden": "true" } }),
+            element(doc, "span", { className: "rm-legend-label", text: status }),
+            element(doc, "span", {
+              className: "rm-legend-count",
+              text: String(count),
+              attrs: { "aria-hidden": "true" },
+            }),
+          ],
+        }),
+      ),
+    );
+  }
 }
 
 const itemCountLabel = (count) => `${count} item${count === 1 ? "" : "s"}`;
@@ -318,8 +407,7 @@ export function createFilterController(root, { win = window, initialState } = {}
 }
 
 function renderToolbar(doc, items, status) {
-  const counts = new Map(STATUSES.map((name) => [name, 0]));
-  for (const item of items) counts.set(item.status, counts.get(item.status) + 1);
+  const counts = countStatuses(items);
 
   const chips = [
     element(doc, "button", {
@@ -641,6 +729,7 @@ function initRoadmapLive(root, doc, win) {
       showLiveStatus(data);
       return;
     }
+    applyRoadmapSummary(doc, data.items);
     const previousState = liveController ? liveController.getState() : undefined;
     liveController = renderLiveContent(doc, win, view, data.items, previousState);
     if (fallback) fallback.hidden = true;

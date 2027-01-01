@@ -7,7 +7,7 @@ import { LigaturesAddon } from "@xterm/addon-ligatures";
 import "@xterm/xterm/css/xterm.css";
 import "./style.css";
 import * as desktop from "./desktop";
-import type { AgentConnectRequest, Endpoint, KeyExchangePolicy, McpPendingApproval, Profile, SerialOptions, SessionAuthPrompt, SessionCipher, SessionKind, SessionShareView, SshCapabilities } from "./desktop";
+import type { AgentConnectRequest, Endpoint, KeyExchangePolicy, McpPendingApproval, Profile, SerialOptions, SessionAuthPrompt, SessionCipher, SessionKind, SshCapabilities } from "./desktop";
 import {
   bindSavedLoginSession, loginAnswerError, sessionLoginHint, sessionLoginInputLabel, sessionLoginSaveLabel,
   sessionLoginTitle, suggestedLoginName,
@@ -61,7 +61,7 @@ import { bindSyncSettings } from "./sync-settings";
 import { bindAgentSettings } from "./agent-settings";
 import { bindAgentPolicyEditor } from "./agent-policy-editor";
 import { bindMcpSettings } from "./mcp-settings";
-import { bindAgentScope, toggleSessionShare, type ShareSurface } from "./agent-scope";
+import { bindAgentScope, bindSessionShareControls } from "./agent-scope";
 import { bindAgentAuditHistory } from "./agent-audit";
 import { bindMcpClients } from "./mcp-clients";
 import { bindAgentDock } from "./agent-dock";
@@ -2139,54 +2139,14 @@ function showTerminalMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement
 
 const sessionList = element("session-list");
 const sessionFilter = element<HTMLInputElement>("session-filter");
-const sessionShares = new Map<string, SessionShareView>();
-
-async function refreshSessionShares(): Promise<void> {
-  try {
-    const shares = await desktop.agentSessionShares();
-    sessionShares.clear();
-    for (const share of shares) sessionShares.set(share.id, share);
-  } catch (error) {
-    message(errorMessage(error));
-  }
-}
-
-function appendSessionShareControls(row: HTMLElement, session: Session): void {
-  const sessionId = session.id;
-  if (!sessionId) return;
-  const current = sessionShares.get(sessionId) ?? { id: sessionId, name: session.name, builtin: false, mcp: false };
-  for (const surface of ["builtin", "mcp"] as ShareSurface[]) {
-    const label = document.createElement("label");
-    label.className = "checkbox-line managed-share";
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.checked = current[surface];
-    input.setAttribute(
-      "aria-label",
-      surface === "builtin"
-        ? `Share ${session.name} with the built-in AI agent`
-        : `Share ${session.name} with MCP`,
-    );
-    input.addEventListener("change", async () => {
-      const before = sessionShares.get(sessionId) ?? current;
-      const next = toggleSessionShare(before, surface, input.checked);
-      input.disabled = true;
-      try {
-        const saved = await desktop.setAgentSessionShare(sessionId, next.builtin, next.mcp);
-        sessionShares.set(sessionId, saved);
-      } catch (error) {
-        input.checked = !input.checked;
-        message(errorMessage(error));
-      } finally {
-        input.disabled = false;
-      }
-    });
-    const text = document.createElement("span");
-    text.textContent = surface === "builtin" ? "Built-in AI" : "MCP";
-    label.append(input, text);
-    row.append(label);
-  }
-}
+const sessionShareControls = bindSessionShareControls({
+  load: () => desktop.agentSessionShares(),
+  save: (sessionId, builtin, mcp) => desktop.setAgentSessionShare(sessionId, builtin, mcp),
+  onError: (text) => message(text),
+  onSettled: () => {
+    if (manager.open) renderSessionManager();
+  },
+});
 const snapshotName = element<HTMLInputElement>("snapshot-name");
 const snapshotList = element<HTMLSelectElement>("workspaces");
 const workspaceError = element("workspace-error");
@@ -2233,7 +2193,7 @@ function renderSessionManager() {
       selectSession(session);
     });
     row.append(check, label);
-    if (session.kind === "ssh") appendSessionShareControls(row, session);
+    if (session.kind === "ssh") sessionShareControls.append(row, session);
     sessionList.append(row);
   }
   if (!visible.length) sessionList.append(make("p", "library-message", needle ? "No matching sessions." : "No sessions."));
@@ -2313,11 +2273,12 @@ element("manage-sessions").addEventListener("click", () => {
   snapshotName.value = "";
   sessionFilter.value = "";
   setWorkspaceError("");
+  sessionShareControls.prepare();
   renderSessionManager();
   renderSnapshots();
   manager.showModal();
   sessionFilter.focus();
-  void refreshSessionShares().then(() => {
+  void sessionShareControls.refresh().then(() => {
     if (manager.open) renderSessionManager();
   });
 });

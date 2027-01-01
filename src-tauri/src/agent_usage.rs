@@ -1005,24 +1005,29 @@ impl UsageTracker {
     }
 
     /// Spending status for the active provider and optional conversation.
+    /// `account_tag` identifies the credential whose account owns the totals;
+    /// `None` skips account observation so an unreadable key never looks like a
+    /// different account and resets the persisted totals.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn spend_view(
         &self,
         profile: &ProviderProfile,
         thread: Option<Uuid>,
         policy: &UsagePolicy,
-        account_tag: &str,
+        account_tag: Option<&str>,
         now_ms: i64,
         max_tokens: u32,
     ) -> Result<AgentSpendView, String> {
         let mut state = self.lock()?;
         normalize_document(&mut state.document, now_ms);
-        let account = ensure_account_locked(&mut state, profile.id, account_tag);
-        if account.spend_changed {
-            let _ = self.persist_spend_locked(&state);
-        }
-        if account.usage_changed {
-            let _ = self.persist_locked(&mut state);
+        if let Some(account_tag) = account_tag {
+            let account = ensure_account_locked(&mut state, profile.id, account_tag);
+            if account.spend_changed {
+                let _ = self.persist_spend_locked(&state);
+            }
+            if account.usage_changed {
+                let _ = self.persist_locked(&mut state);
+            }
         }
         prune_stale_pending(&mut state, now_ms);
         if prune_spend_increases_for_state(&mut state, now_ms) {
@@ -2050,6 +2055,7 @@ fn evaluate_spend(
         }
         if let Some(cache) = state.budgets.get(&profile)
             && let Some(remaining) = cache.remaining_usd
+            && cache.limit_usd.is_none_or(|limit| limit > threshold)
             && remaining <= threshold
         {
             warnings.push(SpendWarningView {
@@ -2400,14 +2406,19 @@ fn active_spend_view(
         return Ok(None);
     };
     let policy = usage_policy_for_state(state)?;
-    let key = state.store().api_key(profile.id).ok().flatten();
-    let tag = account_tag(&profile, key.as_deref().map(String::as_str));
+    let tag = match state.store().api_key(profile.id) {
+        Ok(key) => Some(account_tag(&profile, key.as_deref().map(String::as_str))),
+        Err(message) => {
+            crate::diagnostics::warn(LOG_TARGET, &message);
+            None
+        }
+    };
     let thread_id = session_id.and_then(|session| state.thread_id_for_usage(session));
     let view = state.usage().spend_view(
         &profile,
         thread_id,
         &policy,
-        &tag,
+        tag.as_deref(),
         now_ms,
         crate::agent::MAX_REPLY_TOKENS,
     )?;
@@ -3488,7 +3499,14 @@ mod tests {
             day1(),
         );
         let view = tracker
-            .spend_view(&p, Some(thread), &policy, "account-a", day1() + 1, 2048)
+            .spend_view(
+                &p,
+                Some(thread),
+                &policy,
+                Some("account-a"),
+                day1() + 1,
+                2048,
+            )
             .unwrap();
         assert!(!view.blocked);
         assert!(view.warnings.len() >= 2, "{:?}", view.warnings);
@@ -3570,7 +3588,7 @@ mod tests {
 
         // No reported budget: warnings stay empty and nothing is blocked.
         let view = tracker
-            .spend_view(&p, Some(thread), &policy, "account-a", day1(), 2048)
+            .spend_view(&p, Some(thread), &policy, Some("account-a"), day1(), 2048)
             .unwrap();
         assert!(view.warnings.is_empty());
         assert!(!view.blocked);
@@ -3766,7 +3784,14 @@ mod tests {
                 )
                 .unwrap();
             let view = tracker
-                .spend_view(&p, Some(thread), &policy, "account-a", day1() + 1, 2048)
+                .spend_view(
+                    &p,
+                    Some(thread),
+                    &policy,
+                    Some("account-a"),
+                    day1() + 1,
+                    2048,
+                )
                 .unwrap();
             assert_eq!(view.limits.cost_per_day, Some(1.5));
             assert_eq!(view.limits.cost_per_conversation, Some(1.5));
@@ -3783,7 +3808,7 @@ mod tests {
         assert!(!tracker.lock().unwrap().spend.paused);
         assert!(tracker.lock().unwrap().spend.critical_confirm);
         let view = tracker
-            .spend_view(&p, Some(thread), &policy, "account-a", next_day, 2048)
+            .spend_view(&p, Some(thread), &policy, Some("account-a"), next_day, 2048)
             .unwrap();
         assert_eq!(view.limits.cost_per_day, Some(1.0));
         assert_eq!(view.limits.cost_per_conversation, Some(1.5));
@@ -3791,7 +3816,7 @@ mod tests {
 
         tracker.conversation_reset(thread).unwrap();
         let view = tracker
-            .spend_view(&p, Some(thread), &policy, "account-a", next_day, 2048)
+            .spend_view(&p, Some(thread), &policy, Some("account-a"), next_day, 2048)
             .unwrap();
         assert_eq!(view.limits.cost_per_conversation, Some(1.0));
         assert!(view.increases.is_empty());
@@ -3938,7 +3963,14 @@ mod tests {
             )
             .unwrap();
         let view = tracker
-            .spend_view(&p, Some(thread), &policy, "account-a", day1() + 1, 2048)
+            .spend_view(
+                &p,
+                Some(thread),
+                &policy,
+                Some("account-a"),
+                day1() + 1,
+                2048,
+            )
             .unwrap();
         assert!(
             view.warnings.is_empty(),
@@ -3982,7 +4014,14 @@ mod tests {
             )
             .unwrap();
         let view = tracker
-            .spend_view(&p, Some(thread), &policy, "account-a", day1() + 1, 2048)
+            .spend_view(
+                &p,
+                Some(thread),
+                &policy,
+                Some("account-a"),
+                day1() + 1,
+                2048,
+            )
             .unwrap();
         let warning = view
             .warnings
@@ -4049,7 +4088,7 @@ mod tests {
             )
             .unwrap();
         let view = tracker
-            .spend_view(&p, Some(thread), &policy, "account-a", day1(), 2048)
+            .spend_view(&p, Some(thread), &policy, Some("account-a"), day1(), 2048)
             .unwrap();
         assert_eq!(view.warnings.len(), 1, "{:?}", view.warnings);
         let warning = &view.warnings[0];
@@ -4125,7 +4164,14 @@ mod tests {
             .unwrap();
         tracker.begin_turn(id, thread).unwrap();
         let view = tracker
-            .spend_view(&p, Some(thread), &policy, "account-a", day1() + 1, 2048)
+            .spend_view(
+                &p,
+                Some(thread),
+                &policy,
+                Some("account-a"),
+                day1() + 1,
+                2048,
+            )
             .unwrap();
         let warning = view
             .warnings
@@ -4149,5 +4195,122 @@ mod tests {
             }
             other => panic!("expected pay-as-you-go warning confirmation, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn provider_balance_at_or_below_the_threshold_does_not_warn_or_confirm() {
+        let dir = tempfile::tempdir().unwrap();
+        let tracker = tracker_at(dir.path(), day1());
+        let id = Uuid::new_v4();
+        let thread = Uuid::new_v4();
+        let p = profile(id);
+        let mut policy = spend_policy(crate::agent_policy::UsageLimits::default());
+        policy.warnings = crate::agent_policy::UsageWarnings {
+            remaining_percent: Some(20),
+            remaining_credit: Some(5.0),
+        };
+        tracker
+            .record_budget(
+                id,
+                KeyBudget {
+                    remaining_usd: Some(4.0),
+                    limit_usd: Some(5.0),
+                    windows: Vec::new(),
+                },
+                day1(),
+            )
+            .unwrap();
+        tracker.begin_turn(id, thread).unwrap();
+        tracker.set_critical_confirm(true).unwrap();
+        let view = tracker
+            .spend_view(
+                &p,
+                Some(thread),
+                &policy,
+                Some("account-a"),
+                day1() + 1,
+                2048,
+            )
+            .unwrap();
+        assert!(view.warnings.is_empty(), "{:?}", view.warnings);
+        let allowed = allowance(authorize(&tracker, &p, thread, &policy, day1() + 2, None));
+        tracker.cancel_reserved(allowed.reservation).unwrap();
+
+        // A reported balance without a known limit still warns on credit.
+        tracker
+            .record_budget(
+                id,
+                KeyBudget {
+                    remaining_usd: Some(3.0),
+                    limit_usd: None,
+                    windows: Vec::new(),
+                },
+                day1() + 3,
+            )
+            .unwrap();
+        let view = tracker
+            .spend_view(
+                &p,
+                Some(thread),
+                &policy,
+                Some("account-a"),
+                day1() + 3,
+                2048,
+            )
+            .unwrap();
+        assert!(
+            view.warnings
+                .iter()
+                .any(|warning| warning.code == "remaining_credit"
+                    && warning.scope == "provider_budget"),
+            "{:?}",
+            view.warnings
+        );
+    }
+
+    #[test]
+    fn spend_view_without_an_account_tag_keeps_persisted_totals() {
+        let dir = tempfile::tempdir().unwrap();
+        let tracker = tracker_at(dir.path(), day1());
+        let id = Uuid::new_v4();
+        let thread = Uuid::new_v4();
+        let p = profile(id);
+        let tag = account_tag(&p, Some("account-key"));
+        tracker
+            .record_model_with_account(
+                &p,
+                thread,
+                &tag,
+                &sample_usage(),
+                &RateLimits::default(),
+                day1(),
+            )
+            .unwrap();
+        let limits = crate::agent_policy::UsageLimits {
+            max_cost_per_day: Some(10.0),
+            ..Default::default()
+        };
+        let policy = spend_policy(limits);
+        tracker
+            .add_increase(
+                id,
+                Some(thread),
+                SpendScopeKind::CostPerDay,
+                5.0,
+                true,
+                day1(),
+            )
+            .unwrap();
+        // An unreadable key skips account observation; it must not look like a
+        // new account and wipe the day totals or the granted increase.
+        let view = tracker
+            .spend_view(&p, Some(thread), &policy, None, day1() + 1, 2048)
+            .unwrap();
+        assert_eq!(view.day.requests, 1);
+        assert_eq!(view.increases.len(), 1);
+        assert_eq!(view.limits.cost_per_day, Some(15.0));
+        let stored = tracker.view(&p, Some(thread), day1() + 1).unwrap();
+        assert_eq!(stored.day.requests, 1);
+        assert!(stored.remaining_usd.is_none());
     }
 }

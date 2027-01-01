@@ -121,13 +121,7 @@ export function applyAgentPolicyPreset(presetMarkdown: string, currentText: stri
 export function quoteAgentPolicyPattern(pattern: string): string | null {
   if (!pattern.includes('"')) return `"${pattern}"`;
   if (!pattern.includes("'")) return `'${pattern}'`;
-  let hasComment = false;
-  for (let index = 1; index < pattern.length; index += 1) {
-    if (pattern[index] === "#" && /\s/.test(pattern[index - 1] ?? "")) {
-      hasComment = true;
-      break;
-    }
-  }
+  const hasComment = pattern.startsWith("#") || /\s#/.test(pattern);
   if (
     pattern.length > 0 &&
     !hasComment &&

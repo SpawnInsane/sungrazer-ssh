@@ -502,12 +502,12 @@ function renderLegend(items) {
     (status) =>
       `          <li data-status="${escapeHtml(status)}"><span class="rm-status-dot" aria-hidden="true"></span><span class="rm-legend-label">${escapeHtml(status)}</span><span class="rm-legend-count" aria-hidden="true">${counts.get(status)}</span></li>`,
   );
-  return `        <aside class="roadmap-legend" aria-labelledby="roadmap-legend-title">
+  return `        <aside class="roadmap-legend" data-roadmap-legend aria-labelledby="roadmap-legend-title">
           <p class="roadmap-legend-title" id="roadmap-legend-title">Items by status</p>
-          <div class="rm-legend-bar" role="img" aria-label="Status distribution: ${escapeHtml(summary)}">
+          <div class="rm-legend-bar" data-roadmap-legend-bar role="img" aria-label="Status distribution: ${escapeHtml(summary)}">
 ${bar.join("\n")}
           </div>
-          <ul class="rm-legend-list">
+          <ul class="rm-legend-list" data-roadmap-legend-list>
 ${rows.join("\n")}
           </ul>
           <p class="roadmap-legend-foot">Closing an issue does not mean the feature has shipped.</p>
@@ -591,10 +591,10 @@ ${renderHeader()}
             <div class="roadmap-actions">
 ${heroActions.join("\n")}
             </div>
-            <ul class="roadmap-stats" aria-label="Roadmap at a glance">
-              <li><strong>${milestoneCount}</strong><span>${milestoneCount === 1 ? "milestone" : "milestones"}</span></li>
-              <li><strong>${itemCount}</strong><span>${itemCount === 1 ? "item" : "items"}</span></li>
-              <li><strong>${releasedCount}</strong><span>released</span></li>
+            <ul class="roadmap-stats" data-roadmap-stats aria-label="Roadmap at a glance">
+              <li data-roadmap-stat="milestones"><strong>${milestoneCount}</strong><span>${milestoneCount === 1 ? "milestone" : "milestones"}</span></li>
+              <li data-roadmap-stat="items"><strong>${itemCount}</strong><span>${itemCount === 1 ? "item" : "items"}</span></li>
+              <li data-roadmap-stat="released"><strong>${releasedCount}</strong><span>released</span></li>
             </ul>
           </div>
 ${itemCount ? renderLegend(items) : ""}

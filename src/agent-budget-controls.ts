@@ -146,10 +146,10 @@ export function bindAgentBudgetControls(deps: AgentBudgetDeps): AgentBudgetHandl
 
   function renderStatus(): void {
     let text: string;
-    if (notice) {
-      text = notice;
-    } else if (statusError) {
+    if (statusError) {
       text = `Could not load spending status: ${statusError}`;
+    } else if (notice) {
+      text = notice;
     } else if (!initialized) {
       text = "Loading spending status…";
     } else {
@@ -259,6 +259,8 @@ export function bindAgentBudgetControls(deps: AgentBudgetDeps): AgentBudgetHandl
       if (token !== seq) return;
       statusError = errorMessage(reason);
       initialized = true;
+      view = null;
+      settings = { paused: false, criticalConfirm: false };
     }
     if (token !== seq) return;
     render();
@@ -332,14 +334,22 @@ export function bindAgentBudgetControls(deps: AgentBudgetDeps): AgentBudgetHandl
     notice = null;
     noticeError = false;
     render();
+    const token = ++seq;
+    const requestSession = sessionId;
     try {
-      const next = await deps.increase(sessionId, scope, validation.amount, true);
+      const next = await deps.increase(requestSession, scope, validation.amount, true);
+      if (disposed || requestSession !== sessionId) return;
+      if (token !== seq) {
+        await load(false);
+        return;
+      }
       amountInput.value = "";
       applyView(next);
       setNotice(
         `Increased ${spendScopeLabelLower(scope)} by ${formatSpendLimit(scope, validation.amount)}.`,
       );
     } catch (reason) {
+      if (disposed || requestSession !== sessionId || token !== seq) return;
       setNotice(errorMessage(reason), true);
     } finally {
       pending = null;

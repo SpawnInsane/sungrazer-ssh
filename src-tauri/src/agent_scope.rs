@@ -96,19 +96,20 @@ impl Default for ScopeFile {
     }
 }
 
+/// Serialises every read and write of the local scoped policy file in this
+/// process. One store is built per operation, so the lock cannot live on the
+/// store instance or two overlapping saves would drop each other's changes.
+static SCOPE_FILE_LOCK: Mutex<()> = Mutex::new(());
+
 /// Local store for per-device and per-folder policies.
 #[derive(Clone)]
 pub(crate) struct ScopedPolicyStore {
     directory: PathBuf,
-    lock: std::sync::Arc<Mutex<()>>,
 }
 
 impl ScopedPolicyStore {
     pub(crate) fn new(directory: PathBuf) -> Self {
-        Self {
-            directory,
-            lock: std::sync::Arc::new(Mutex::new(())),
-        }
+        Self { directory }
     }
 
     fn path(&self) -> PathBuf {
@@ -148,8 +149,7 @@ impl ScopedPolicyStore {
     }
 
     fn load(&self) -> Result<ScopeFile, String> {
-        let _lock = self
-            .lock
+        let _lock = SCOPE_FILE_LOCK
             .lock()
             .map_err(|_| "Could not access the local scoped policies.".to_string())?;
         self.read_unlocked()
@@ -161,11 +161,16 @@ impl ScopedPolicyStore {
         let mut text = serde_json::to_string_pretty(file)
             .map_err(|_| "Could not encode the local scoped policies.".to_string())?;
         text.push('\n');
-        let temporary = self.directory.join(format!("{SCOPE_FILE}.tmp"));
+        let temporary = self
+            .directory
+            .join(format!("{SCOPE_FILE}.{}.tmp", Uuid::new_v4()));
         fs::write(&temporary, text)
             .map_err(|err| format!("Could not write the local scoped policies: {err}"))?;
-        fs::rename(&temporary, self.path())
-            .map_err(|err| format!("Could not save the local scoped policies: {err}"))
+        if let Err(err) = fs::rename(&temporary, self.path()) {
+            let _ = fs::remove_file(&temporary);
+            return Err(format!("Could not save the local scoped policies: {err}"));
+        }
+        Ok(())
     }
 
     pub(crate) fn save(&self, raw_key: &str, policy: &str) -> Result<(), String> {
@@ -174,8 +179,7 @@ impl ScopedPolicyStore {
             return Err("A scoped policy file is limited to 64 KiB.".into());
         }
         AgentPolicy::parse(policy).map_err(|error| error.to_string())?;
-        let _lock = self
-            .lock
+        let _lock = SCOPE_FILE_LOCK
             .lock()
             .map_err(|_| "Could not access the local scoped policies.".to_string())?;
         let mut file = self.read_unlocked()?;
@@ -185,8 +189,7 @@ impl ScopedPolicyStore {
 
     pub(crate) fn remove(&self, raw_key: &str) -> Result<(), String> {
         let key = normalize_scope_key(raw_key)?;
-        let _lock = self
-            .lock
+        let _lock = SCOPE_FILE_LOCK
             .lock()
             .map_err(|_| "Could not access the local scoped policies.".to_string())?;
         let mut file = self.read_unlocked()?;
@@ -194,9 +197,11 @@ impl ScopedPolicyStore {
         self.write_unlocked(&file)
     }
 
-    /// Applicable policies from outermost folder folder to the device. Every
-    /// layer is returned so evaluation can take the strictest verdict; an
-    /// invalid policy is an error that callers must turn into a denial.
+    /// Applicable policies from outermost folder to the device. Every layer is
+    /// returned so evaluation can take the strictest verdict; an invalid policy
+    /// or a malformed device folder is an error that callers must turn into a
+    /// denial. An empty folder means the device sits at the root and inherits
+    /// no folder layers.
     pub(crate) fn chain_for(
         &self,
         profile_id: Option<Uuid>,
@@ -205,8 +210,11 @@ impl ScopedPolicyStore {
         let file = self.load()?;
         let mut keys = Vec::new();
         if let Some(folder) = folder
-            && let Ok(path) = normalize_folder_path(folder)
+            && !folder.trim().is_empty()
         {
+            let path = normalize_folder_path(folder).map_err(|reason| {
+                format!("The device folder for the local scoped policies is invalid: {reason}")
+            })?;
             let parts: Vec<&str> = path.split('/').collect();
             for depth in 1..=parts.len() {
                 keys.push(format!("folder:{}", parts[..depth].join("/")));
@@ -1035,6 +1043,91 @@ Restricted device.
         assert!(store.save("folder:Lab", "not a policy").is_err());
         assert!(store.save("nonsense", &folder_policy("")).is_err());
         assert!(store.load().unwrap().assignments.is_empty());
+    }
+
+    #[test]
+    fn malformed_device_folders_fail_closed_instead_of_skipping_folder_layers() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ScopedPolicyStore::new(directory.path().to_owned());
+        let device = Uuid::new_v4();
+        store.save("folder:Prod", &folder_policy("")).unwrap();
+        store
+            .save(&format!("device:{device}"), &folder_policy(""))
+            .unwrap();
+
+        // A malformed folder must not silently drop the folder ancestors.
+        let error = store
+            .chain_for(Some(device), Some("Prod//Core"))
+            .unwrap_err();
+        assert!(error.contains("invalid"), "{error}");
+        let error = store
+            .chain_for(Some(device), Some("Prod/\u{0007}Core"))
+            .unwrap_err();
+        assert!(error.contains("invalid"), "{error}");
+
+        // Root devices (empty or absent folder) still resolve the device layer.
+        for folder in [None, Some(""), Some("  ")] {
+            let chain = store.chain_for(Some(device), folder).unwrap();
+            assert_eq!(chain.len(), 1);
+            assert_eq!(chain[0].0, format!("device:{device}"));
+        }
+    }
+
+    #[test]
+    fn malformed_device_folder_denies_connection_access() {
+        let directory = tempfile::tempdir().unwrap();
+        let dir = directory.path();
+        let device = import_device(dir, "Core", "Prod//Core", "ssh");
+        write_global_connections(dir, GLOBAL_CONNECTIONS);
+        let store = ScopedPolicyStore::new(dir.to_owned());
+        store
+            .save(
+                "folder:Prod",
+                &local_grant(
+                    "connections:\n  list_devices: allow\n  open_session: allow\n  max_concurrent_sessions: 2",
+                ),
+            )
+            .unwrap();
+        assert!(
+            connection_access(dir, device, "open_session").is_err(),
+            "a malformed device folder must fail closed"
+        );
+        assert!(connection_devices(dir, "Prod", true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn concurrent_saves_through_separate_stores_keep_every_assignment() {
+        let directory = tempfile::tempdir().unwrap();
+        let threads = 8;
+        let per_thread = 10;
+        let barrier = std::sync::Barrier::new(threads);
+        std::thread::scope(|scope| {
+            for thread in 0..threads {
+                let dir = directory.path().to_owned();
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    let store = ScopedPolicyStore::new(dir);
+                    for round in 0..per_thread {
+                        store
+                            .save(
+                                &format!("folder:Thread{thread}/Round{round}"),
+                                &folder_policy(""),
+                            )
+                            .unwrap();
+                    }
+                });
+            }
+        });
+        let file = ScopedPolicyStore::new(directory.path().to_owned())
+            .load()
+            .unwrap();
+        for thread in 0..threads {
+            for round in 0..per_thread {
+                let key = format!("folder:Thread{thread}/Round{round}");
+                assert!(file.assignments.contains_key(&key), "missing {key}");
+            }
+        }
     }
 
     #[test]

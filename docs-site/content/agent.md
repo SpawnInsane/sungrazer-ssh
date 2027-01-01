@@ -223,6 +223,8 @@ These filters are pattern-based heuristics, not a guarantee. They can miss unusu
 
 ## Usage, spending controls and the usage bar
 
+If a refresh fails, the compact bar marks the cached reading as **refresh failed**. A temporary credential-store error does not reset spending history.
+
 With an active provider profile, the dock shows a usage bar above the composer. It summarises the lowest reported provider limit — key balance, request/token rate, or subscription window — and a warning badge at low remaining levels; after five minutes without new data the summary is marked stale. **Show usage details** expands key limits, request/token rates with reset countdowns, provider subscription windows with reset countdowns, and local totals for the current turn, conversation, app session, UTC day and UTC month (requests, tool calls, input/output/cached tokens and cost). **Refresh usage** updates the view; collapse hides the details. **Settings → AI Agent** has a **Show the usage bar above the AI Agent composer** checkbox that hides only the dock display — local totals continue to be recorded.
 
 - **Provider-reported data:** token counts, costs and rate limits come from provider responses. Missing values show as **Not reported**, not zero. Provider estimates are labelled. For the messages protocol, total input includes cache reads and writes. The chat profiles support project token limits, effective dollar budgets and five-hour, weekly and monthly subscription windows where available. A budget is not an account balance. The backend queries only supported built-in budget endpoints, without redirects, and reuses snapshots for five minutes unless you press **Refresh**.

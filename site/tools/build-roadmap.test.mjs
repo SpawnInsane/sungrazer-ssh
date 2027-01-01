@@ -21,9 +21,11 @@ import {
   REFRESH_MS,
   RoadmapPayloadError,
   STATUSES as LIVE_STATUSES,
+  applyRoadmapSummary,
   filterItems,
   groupItems,
   normalizePayload,
+  summarizeItems,
 } from "../roadmap-live.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -267,6 +269,13 @@ test("render groups items under milestones and exposes filter hooks", () => {
   assert.ok(html.includes('data-roadmap-toolbar hidden'));
   assert.ok(html.includes('data-filter-status="all" aria-pressed="true"'));
   assert.ok(html.includes('data-filter-status="In development" aria-pressed="false"'));
+  assert.ok(html.includes('data-roadmap-stats'));
+  assert.ok(html.includes('data-roadmap-stat="milestones"'));
+  assert.ok(html.includes('data-roadmap-stat="items"'));
+  assert.ok(html.includes('data-roadmap-stat="released"'));
+  assert.ok(html.includes('data-roadmap-legend'));
+  assert.ok(html.includes('data-roadmap-legend-bar'));
+  assert.ok(html.includes('data-roadmap-legend-list'));
   assert.ok(html.includes('data-filter-status="Researching"') === false, "statuses with no items are not offered");
   assert.ok(html.includes('aria-pressed="false" aria-label="In development, 1 item">In development <span class="rm-count" aria-hidden="true">1</span>'));
   assert.ok(html.includes('<option value="Credentials">Credentials</option>'));
@@ -502,6 +511,204 @@ test("live items group by target version and filter by status and category", () 
   assert.equal(filterItems(items, { category: "Sync accounts" }).length, 2);
   assert.equal(filterItems(items, { status: "Planned", category: "Sync accounts" }).length, 1);
   assert.equal(filterItems(items, { status: "Testing", category: "Stability" }).length, 0);
+});
+
+function matchesSelector(node, selector) {
+  const exact = /^\[([a-z0-9-]+)="([^"]*)"\]$/i.exec(selector);
+  if (exact) return node.getAttribute(exact[1]) === exact[2];
+  const attr = /^\[([a-z0-9-]+)\]$/i.exec(selector);
+  if (attr) return node.getAttribute(attr[1]) !== null;
+  return node.tagName === selector.toUpperCase();
+}
+
+class FakeElement {
+  constructor(tag) {
+    this.tagName = tag.toUpperCase();
+    this.attrs = new Map();
+    this.children = [];
+    this.parentElement = null;
+    this.hidden = false;
+    this._text = "";
+    const classes = new Set();
+    this.classList = {
+      toggle(name, force) {
+        const on = force === undefined ? !classes.has(name) : Boolean(force);
+        if (on) classes.add(name);
+        else classes.delete(name);
+        return on;
+      },
+      contains(name) {
+        return classes.has(name);
+      },
+    };
+  }
+  get textContent() {
+    return this._text + this.children.map((child) => child.textContent).join("");
+  }
+  set textContent(value) {
+    this.children = [];
+    this._text = String(value);
+  }
+  setAttribute(name, value) {
+    this.attrs.set(name, String(value));
+  }
+  getAttribute(name) {
+    return this.attrs.has(name) ? this.attrs.get(name) : null;
+  }
+  append(...nodes) {
+    for (const node of nodes) {
+      if (node === undefined || node === null) continue;
+      node.parentElement = this;
+      this.children.push(node);
+    }
+  }
+  replaceChildren(...nodes) {
+    this.children = [];
+    this._text = "";
+    this.append(...nodes);
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] || null;
+  }
+  querySelectorAll(selector) {
+    const found = [];
+    const visit = (node) => {
+      for (const child of node.children) {
+        if (matchesSelector(child, selector)) found.push(child);
+        visit(child);
+      }
+    };
+    visit(this);
+    return found;
+  }
+}
+
+function createSummaryDocument() {
+  const body = new FakeElement("body");
+  const doc = {
+    body,
+    createElement: (tag) => new FakeElement(tag),
+    createTextNode: (text) => {
+      const node = new FakeElement("#text");
+      node.textContent = text;
+      return node;
+    },
+    querySelector: (selector) => body.querySelector(selector),
+    querySelectorAll: (selector) => body.querySelectorAll(selector),
+  };
+  const hero = new FakeElement("div");
+  hero.classList.toggle("has-legend", true);
+  const stats = doc.createElement("ul");
+  stats.setAttribute("data-roadmap-stats", "");
+  for (const [key, count, label] of [
+    ["milestones", 4, "milestones"],
+    ["items", 14, "items"],
+    ["released", 0, "released"],
+  ]) {
+    const li = doc.createElement("li");
+    li.setAttribute("data-roadmap-stat", key);
+    const strong = doc.createElement("strong");
+    strong.textContent = String(count);
+    const span = doc.createElement("span");
+    span.textContent = label;
+    li.append(strong, span);
+    stats.append(li);
+  }
+  const legend = doc.createElement("aside");
+  legend.setAttribute("data-roadmap-legend", "");
+  const bar = doc.createElement("div");
+  bar.setAttribute("data-roadmap-legend-bar", "");
+  bar.setAttribute("aria-label", "Status distribution: stale");
+  const list = doc.createElement("ul");
+  list.setAttribute("data-roadmap-legend-list", "");
+  legend.append(bar, list);
+  hero.append(stats, legend);
+  body.append(hero);
+  return { doc, hero, legend, bar, list };
+}
+
+const statValue = (doc, key) => {
+  const node = doc.querySelector(`[data-roadmap-stat="${key}"]`);
+  return {
+    count: node.querySelector("strong").textContent,
+    label: node.querySelector("span").textContent,
+  };
+};
+
+test("live summary recomputes milestone, item, released and status counts from the payload", () => {
+  const items = normalizePayload(liveFixture()).items;
+  assert.deepEqual(summarizeItems(items), {
+    milestones: 2,
+    items: 3,
+    released: 0,
+    statuses: [
+      { status: "Planned", count: 1 },
+      { status: "In development", count: 1 },
+      { status: "Testing", count: 1 },
+    ],
+  });
+
+  const { doc, hero, legend, bar, list } = createSummaryDocument();
+  applyRoadmapSummary(doc, items);
+
+  assert.deepEqual(statValue(doc, "milestones"), { count: "2", label: "milestones" });
+  assert.deepEqual(statValue(doc, "items"), { count: "3", label: "items" });
+  assert.deepEqual(statValue(doc, "released"), { count: "0", label: "released" });
+  assert.equal(legend.hidden, false);
+  assert.equal(hero.classList.contains("has-legend"), true);
+  assert.deepEqual(
+    bar.children.map((span) => [span.getAttribute("data-status"), span.getAttribute("style")]),
+    [
+      ["Planned", "flex-grow: 1"],
+      ["In development", "flex-grow: 1"],
+      ["Testing", "flex-grow: 1"],
+    ],
+  );
+  assert.equal(
+    bar.getAttribute("aria-label"),
+    "Status distribution: Planned 1, In development 1, Testing 1",
+  );
+  assert.deepEqual(
+    list.children.map((li) => [
+      li.getAttribute("data-status"),
+      li.children[1].textContent,
+      li.children[2].textContent,
+    ]),
+    [
+      ["Planned", "Planned", "1"],
+      ["In development", "In development", "1"],
+      ["Testing", "Testing", "1"],
+    ],
+  );
+});
+
+test("live summary reflects released items and hides the legend for an empty payload", () => {
+  const { doc, hero, legend, bar, list } = createSummaryDocument();
+  applyRoadmapSummary(doc, [
+    {
+      issue: 9,
+      title: "Shipped",
+      description: "",
+      status: "Released",
+      targetVersion: "1.0",
+      category: "Stability",
+    },
+  ]);
+
+  assert.deepEqual(statValue(doc, "milestones"), { count: "1", label: "milestone" });
+  assert.deepEqual(statValue(doc, "items"), { count: "1", label: "item" });
+  assert.deepEqual(statValue(doc, "released"), { count: "1", label: "released" });
+  assert.equal(bar.children[0].getAttribute("data-status"), "Released");
+  assert.equal(list.children[0].children[2].textContent, "1");
+
+  applyRoadmapSummary(doc, []);
+  assert.deepEqual(statValue(doc, "milestones"), { count: "0", label: "milestones" });
+  assert.deepEqual(statValue(doc, "items"), { count: "0", label: "items" });
+  assert.deepEqual(statValue(doc, "released"), { count: "0", label: "released" });
+  assert.equal(legend.hidden, true);
+  assert.equal(hero.classList.contains("has-legend"), false);
+  assert.equal(bar.children.length, 0);
+  assert.equal(list.children.length, 0);
 });
 
 test("live client renders only text and DOM APIs, never markup injection", () => {

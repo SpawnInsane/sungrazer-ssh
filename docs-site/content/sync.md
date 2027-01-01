@@ -53,6 +53,8 @@ Not synced and kept on each computer: session logs, the diagnostic log, the diag
 
 ## Authenticator-app MFA for Sungrazer Sync
 
+Save the one-time recovery codes before continuing. Cancel and Escape cannot dismiss this step. Rotating the account key invalidates outstanding recovery links.
+
 Authenticator-app MFA applies to the **Sungrazer Sync** relay only; cloud-folder and WebDAV sync are unchanged and never ask for an account key. Device management, MFA management, MFA-aware account-key reset, and hosted billing step-up also apply only to the hosted Sungrazer Sync relay. MFA is staged behind two server switches, both off by default (`MFA_ENABLED` and `MFA_ENROLLMENT_ENABLED`): the relay must have both enabled before enrollment works, and there is no production rollout yet — both switches remain off in production. Where they are off, **Set up MFA** reports that MFA is not available. MFA management, reset and billing step-up require `MFA_ENABLED` with a valid encryption key and fail closed otherwise; an MFA account also cannot receive a reset link while MFA is off or misconfigured. No web page is used for enrollment: the desktop app makes the enrollment requests directly.
 
 ### Turn on MFA

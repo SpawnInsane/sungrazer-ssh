@@ -113,7 +113,7 @@ function readFields(node) {
       throw new Error("Project field value is missing a field name");
     }
     if (value === null || value === undefined) {
-      throw new Error(`Project field "${name}" has no value`);
+      continue;
     }
     fields.set(name, { kind, value });
   }
@@ -154,17 +154,17 @@ function projectItem(node) {
   ) {
     return null;
   }
+  const fields = readFields(node);
+  const visibility = fields.get("Public visibility");
+  if (!visibility || visibility.kind !== "single" || visibility.value !== "Public") {
+    return null;
+  }
+
   if (!Number.isInteger(content.number) || content.number <= 0) {
     throw new Error("Issue project item has an invalid number");
   }
   if (typeof content.title !== "string" || !content.title.trim()) {
     throw new Error(`Issue #${content.number} has no title`);
-  }
-
-  const fields = readFields(node);
-  const visibility = fields.get("Public visibility");
-  if (!visibility || visibility.kind !== "single" || visibility.value !== "Public") {
-    return null;
   }
 
   const status = fields.get("Status");

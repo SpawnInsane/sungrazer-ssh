@@ -674,6 +674,7 @@ export function createD1Storage(db) {
         .prepare('UPDATE mfa_email_challenges SET used = 1 WHERE account_id = ?1 AND used = 0')
         .bind(id)
         .run();
+      await this.invalidateRecoveryTokens(id);
       await db
         .prepare(
           'UPDATE authorized_devices SET revoked_at = ?1, revoked_reason = ?2 WHERE account_id = ?3 AND revoked_at IS NULL'
