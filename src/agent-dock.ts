@@ -15,6 +15,15 @@ export interface AgentDockAttachment {
   kind: string;
 }
 
+export interface AgentDockUsageHooks {
+  opened?(): void;
+  closed?(): void;
+  sessionChanged?(sessionId: string | null): void;
+  turnStarted?(): void;
+  turnEnded?(): void;
+  statusChanged?(providerId: string | null): void;
+}
+
 export interface AgentDockDeps {
   chat(threadId: string, message: string, onEvent: (event: AgentEvent) => void): Promise<void>;
   cancel(threadId: string): Promise<void>;
@@ -31,6 +40,8 @@ export interface AgentDockDeps {
   mcpPendingApprovals(): Promise<McpPendingApproval[]>;
   approveMcp(requestId: string, decision: ApprovalDecision): Promise<void>;
   openExternalUrl(url: string): Promise<void>;
+  /** Optional usage footer lifecycle hooks; absent keeps the dock standalone. */
+  usage?: AgentDockUsageHooks;
 }
 
 export interface AgentDockHandle {
@@ -66,6 +77,12 @@ export type AgentDockEventOp =
       command: string;
       sessionId: string;
       sessionName: string;
+      source: "agent" | "mcp";
+      category: string;
+      rule: string | null;
+      reason: string;
+      expiresAtMs: number;
+      choices: ApprovalDecision[];
     }
   | { kind: "toolEnd"; id: string; status: string; statusLabel: string; output: string | null }
   | { kind: "turnComplete"; cancelled: boolean }
@@ -107,6 +124,108 @@ interface ThreadUi {
 
 const SESSION_ENDED_NOTICE =
   "The attached session ended. Attach to an active SSH tab to continue.";
+
+const AGENT_APPROVAL_CHOICES: ApprovalDecision[] = [
+  "once",
+  "task",
+  "conversation",
+  "15min",
+  "session",
+  "deny",
+];
+const MCP_APPROVAL_CHOICES: ApprovalDecision[] = ["once", "15min", "deny"];
+const ONE_SHOT_APPROVAL_CHOICES: ApprovalDecision[] = ["once", "deny"];
+
+export const AGENT_DOCK_MIN_WIDTH = 280;
+export const AGENT_DOCK_MAX_WIDTH = 560;
+
+/** Keeps the dock wide enough to read while leaving terminal columns on screen. */
+export function clampAgentDockWidth(width: number, viewport = 1280): number {
+  const maximum = Math.max(AGENT_DOCK_MIN_WIDTH, Math.min(AGENT_DOCK_MAX_WIDTH, Math.round(viewport * 0.45)));
+  const value = Number.isFinite(width) ? Math.round(width) : AGENT_DOCK_MIN_WIDTH;
+  return Math.min(Math.max(value, AGENT_DOCK_MIN_WIDTH), maximum);
+}
+
+/**
+ * Usage confirmation, sensitive-output preview and saved-device connection
+ * approvals are one-shot: the operator can allow the next request once or deny
+ * it, never grant a longer-lived allow. Other categories keep the choices
+ * supplied by the caller.
+ */
+export function agentApprovalChoices(
+  category: string,
+  choices: ApprovalDecision[] | undefined,
+  fallback: ApprovalDecision[],
+): ApprovalDecision[] {
+  const normalized = category.trim().toLowerCase();
+  if (
+    normalized === "usage" ||
+    normalized === "sensitive-output" ||
+    normalized.startsWith("connection_")
+  ) {
+    return [...ONE_SHOT_APPROVAL_CHOICES];
+  }
+  return choices && choices.length > 0 ? [...choices] : [...fallback];
+}
+
+const APPROVAL_DECISION_LABELS: Record<string, string> = {
+  once: "Run once",
+  task: "Allow for this task",
+  conversation: "Allow for this conversation",
+  "15min": "Allow for 15 minutes",
+  session: "Allow for this session",
+  deny: "Deny",
+};
+
+function approvalSourceLabel(source: "agent" | "mcp"): string {
+  return source === "mcp" ? "MCP client" : "AI Agent";
+}
+
+function formatApprovalExpiry(expiresAtMs: number): string {
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= 0) return "unknown";
+  try {
+    return new Date(expiresAtMs).toISOString();
+  } catch {
+    return "unknown";
+  }
+}
+
+function appendApprovalMetadata(
+  card: HTMLElement,
+  source: "agent" | "mcp",
+  sessionName: string,
+  category: string,
+  rule: string | null,
+  reason: string,
+  expiresAtMs: number,
+): void {
+  const device = document.createElement("div");
+  device.className = "agent-approval-device";
+  device.textContent = `Session: ${sessionName}`;
+
+  const sourceElement = document.createElement("div");
+  sourceElement.className = "agent-approval-source";
+  sourceElement.textContent = `Source: ${approvalSourceLabel(source)}`;
+
+  const categoryElement = document.createElement("div");
+  categoryElement.className = "agent-approval-category";
+  categoryElement.textContent = `Category: ${category}`;
+
+  const ruleElement = document.createElement("div");
+  ruleElement.className = "agent-approval-rule";
+  ruleElement.textContent = `Rule: ${rule ?? "none"}`;
+
+  const reasonElement = document.createElement("div");
+  reasonElement.className = "agent-approval-reason";
+  reasonElement.textContent = `Reason: ${reason}`;
+
+  const expiryElement = document.createElement("div");
+  expiryElement.className = "agent-approval-expiry";
+  expiryElement.textContent = `Expires: ${formatApprovalExpiry(expiresAtMs)}`;
+  card.dataset.expiresAt = String(expiresAtMs);
+
+  card.append(device, sourceElement, categoryElement, ruleElement, reasonElement, expiryElement);
+}
 
 export function agentDockChipText(sessions: AgentDockAttachment[]): string {
   if (sessions.length === 0) return "No session attached";
@@ -218,6 +337,12 @@ export function reduceAgentDockEvent(event: AgentEvent): AgentDockEventOp {
         command: event.command,
         sessionId: event.sessionId,
         sessionName: event.sessionName,
+        source: event.source ?? "agent",
+        category: event.category ?? "",
+        rule: event.rule ?? null,
+        reason: event.reason ?? "",
+        expiresAtMs: event.expiresAtMs ?? 0,
+        choices: agentApprovalChoices(event.category ?? "", event.choices, AGENT_APPROVAL_CHOICES),
       };
     case "toolEnd":
       return {
@@ -252,6 +377,8 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
 
   const toggleButton = get<HTMLButtonElement>("agent-dock-toggle");
   const panel = get("agent-dock");
+  const resizer = get("agent-dock-resizer");
+  const surface = document.querySelector<HTMLElement>(".terminal-surface");
   const badge = get("agent-dock-badge");
   const minimizeButton = get<HTMLButtonElement>("agent-dock-minimize");
   const chip = get("agent-dock-chip");
@@ -275,10 +402,19 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
   let status: AgentStatus | null = null;
   let flashNotice: string | null = null;
   let activeThreadId: string | null = null;
+  let customWidth: number | null = null;
+  let drag: { pointerId: number; startX: number; startWidth: number } | null = null;
   let syncToken = 0;
+  let usageSessionId: string | null | undefined = undefined;
   const threads = new Map<string, ThreadUi>();
   const pendingMcpApprovals = new Map<string, PendingMcpApproval>();
   const pickerSelected = new Set<string>();
+
+  function notifyUsageSession(sessionId: string | null): void {
+    if (usageSessionId === sessionId) return;
+    usageSessionId = sessionId;
+    deps.usage?.sessionChanged?.(sessionId);
+  }
 
   function errorMessage(reason: unknown): string {
     return reason instanceof Error ? reason.message : String(reason);
@@ -551,6 +687,12 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     command: string,
     sessionId: string,
     sessionName: string,
+    source: "agent" | "mcp",
+    category: string,
+    rule: string | null,
+    reason: string,
+    expiresAtMs: number,
+    choices: ApprovalDecision[],
   ): void {
     const card = document.createElement("div");
     card.className = "agent-approval-card";
@@ -569,10 +711,6 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
       thread.sessions.find((session) => session.id === sessionId)?.name ||
       "unknown";
 
-    const device = document.createElement("div");
-    device.className = "agent-approval-device";
-    device.textContent = `Session: ${resolvedName}`;
-
     const actions = document.createElement("div");
     actions.className = "agent-approval-actions";
 
@@ -584,22 +722,39 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
       card,
       buttons: [],
     };
-    const addButton = (label: string, className: string, decision: ApprovalDecision): void => {
+    const addButton = (choice: ApprovalDecision): void => {
+      const label = APPROVAL_DECISION_LABELS[choice] ?? String(choice);
+      const className =
+        choice === "once" || choice === "runOnce"
+          ? "primary"
+          : choice === "deny"
+            ? "danger"
+            : "secondary";
       const button = document.createElement("button");
       button.type = "button";
       button.className = `button small ${className}`;
       button.textContent = label;
+      button.dataset.decision = String(choice);
       button.addEventListener("click", () => {
-        void decideApproval(thread, pending, decision);
+        void decideApproval(thread, pending, choice);
       });
       pending.buttons.push(button as HTMLButtonElement);
       actions.append(button);
     };
-    addButton("Run once", "primary", "runOnce");
-    addButton("Allow for this run", "secondary", "allowForRun");
-    addButton("Deny", "danger", "deny");
+    const offered = agentApprovalChoices(category, choices, AGENT_APPROVAL_CHOICES);
+    for (const choice of offered) addButton(choice);
 
-    card.append(title, commandElement, device, actions);
+    card.append(title, commandElement);
+    appendApprovalMetadata(
+      card,
+      source,
+      resolvedName,
+      category,
+      rule,
+      reason,
+      expiresAtMs,
+    );
+    card.append(actions);
     thread.pendingApprovals.set(id, pending);
     addNode(thread, card);
   }
@@ -646,10 +801,6 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     commandElement.className = "agent-approval-command";
     commandElement.textContent = info.command;
 
-    const device = document.createElement("div");
-    device.className = "agent-approval-device";
-    device.textContent = `Session: ${info.sessionName}`;
-
     const state = document.createElement("div");
     state.className = "agent-approval-state";
     state.hidden = true;
@@ -658,22 +809,39 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     actions.className = "agent-approval-actions";
 
     const pending: PendingMcpApproval = { info, card, buttons: [], state };
-    const addButton = (label: string, className: string, decision: ApprovalDecision): void => {
+    const addButton = (choice: ApprovalDecision): void => {
+      const label = APPROVAL_DECISION_LABELS[choice] ?? String(choice);
+      const className =
+        choice === "once" || choice === "runOnce"
+          ? "primary"
+          : choice === "deny"
+            ? "danger"
+            : "secondary";
       const button = document.createElement("button");
       button.type = "button";
       button.className = `button small ${className}`;
       button.textContent = label;
+      button.dataset.decision = String(choice);
       button.addEventListener("click", () => {
-        void decideMcpApproval(pending, decision);
+        void decideMcpApproval(pending, choice);
       });
       pending.buttons.push(button as HTMLButtonElement);
       actions.append(button);
     };
-    addButton("Run once", "primary", "runOnce");
-    addButton("Allow for this run", "secondary", "allowForRun");
-    addButton("Deny", "danger", "deny");
+    const offered = agentApprovalChoices(info.category ?? "", info.choices, MCP_APPROVAL_CHOICES);
+    for (const choice of offered) addButton(choice);
 
-    card.append(title, commandElement, device, state, actions);
+    card.append(title, commandElement);
+    appendApprovalMetadata(
+      card,
+      info.source ?? "mcp",
+      info.sessionName,
+      info.category ?? "",
+      info.rule ?? null,
+      info.reason ?? "",
+      info.expiresAtMs ?? 0,
+    );
+    card.append(state, actions);
     pendingMcpApprovals.set(info.id, pending);
     messages.append(card);
     scrollToBottom();
@@ -711,6 +879,12 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
           op.command,
           op.sessionId,
           op.sessionName,
+          op.source,
+          op.category,
+          op.rule,
+          op.reason,
+          op.expiresAtMs,
+          op.choices,
         );
         break;
       }
@@ -724,6 +898,7 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
         if (activeThreadId === thread.threadId) renderComposer();
         if (op.cancelled) appendBubble(thread, "note", "Stopped.");
         void refreshThreadIdentities(thread);
+        deps.usage?.turnEnded?.();
         break;
       case "error":
         appendBubble(thread, "error", op.message);
@@ -828,6 +1003,7 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
       activeThreadId = null;
       if (changed) renderActiveThread();
       render();
+      notifyUsageSession(null);
       return;
     }
     let view: AgentThreadView | null;
@@ -842,9 +1018,11 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
       activeThreadId = null;
       if (changed) renderActiveThread();
       render();
+      notifyUsageSession(session.id);
       return;
     }
     const thread = upsertThread(view, new Map([[session.id, session.kind]]));
+    notifyUsageSession(session.id);
     if (activeThreadId === thread.threadId) {
       render();
       void refreshThreadIdentities(thread);
@@ -957,6 +1135,7 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     input.value = "";
     thread.busy = true;
     if (activeThreadId === thread.threadId) renderComposer();
+    deps.usage?.turnStarted?.();
 
     const threadId = thread.threadId;
     const turnEpoch = thread.epoch;
@@ -978,6 +1157,7 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
       if (threads.get(threadId) === thread && thread.epoch === turnEpoch && !turnEnded) {
         thread.busy = false;
         if (activeThreadId === thread.threadId) renderComposer();
+        deps.usage?.turnEnded?.();
       }
     }
   }
@@ -1006,6 +1186,7 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
       renderActiveThread();
       renderComposer();
     }
+    deps.usage?.turnEnded?.();
     showNotice("New conversation.");
     if (!input.disabled) input.focus();
   }
@@ -1066,9 +1247,30 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
     }
   }
 
+  function applyWidth(): void {
+    if (surface) {
+      if (customWidth === null) surface.style.removeProperty("--agent-dock-width");
+      else surface.style.setProperty("--agent-dock-width", `${clampAgentDockWidth(customWidth, window.innerWidth)}px`);
+    }
+    if (!panel.hidden) {
+      const width = customWidth ?? Math.round(panel.getBoundingClientRect().width);
+      if (width > 0) resizer.setAttribute("aria-valuenow", String(width));
+    } else {
+      resizer.removeAttribute("aria-valuenow");
+    }
+  }
+
+  function applyOpen(): void {
+    const open = !panel.hidden;
+    toggleButton.setAttribute("aria-pressed", String(open));
+    surface?.classList.toggle("agent-dock-open", open);
+    applyWidth();
+  }
+
   function open(): void {
     panel.hidden = false;
-    toggleButton.setAttribute("aria-pressed", "true");
+    applyOpen();
+    deps.usage?.opened?.();
     const pending = refreshStatus();
     void refreshMcpPending();
     renderPicker();
@@ -1081,8 +1283,80 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
 
   function close(): void {
     panel.hidden = true;
-    toggleButton.setAttribute("aria-pressed", "false");
+    applyOpen();
+    deps.usage?.closed?.();
   }
+
+  resizer.addEventListener("pointerdown", (event) => {
+    const pointer = event as PointerEvent;
+    if (pointer.button !== 0 || panel.hidden) return;
+    drag = {
+      pointerId: pointer.pointerId,
+      startX: pointer.clientX,
+      startWidth: panel.getBoundingClientRect().width,
+    };
+    try {
+      resizer.setPointerCapture(pointer.pointerId);
+    } catch {
+      // Pointer capture is best effort; dragging still tracks outside the handle.
+    }
+    surface?.classList.add("agent-dock-resizing");
+    pointer.preventDefault();
+  });
+  resizer.addEventListener("pointermove", (event) => {
+    const pointer = event as PointerEvent;
+    if (!drag || pointer.pointerId !== drag.pointerId) return;
+    customWidth = clampAgentDockWidth(
+      drag.startWidth + drag.startX - pointer.clientX,
+      window.innerWidth,
+    );
+    applyWidth();
+  });
+  function endDrag(event: PointerEvent): void {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    drag = null;
+    try {
+      resizer.releasePointerCapture(event.pointerId);
+    } catch {
+      // The capture may already be gone when the pointer is cancelled.
+    }
+    surface?.classList.remove("agent-dock-resizing");
+  }
+  resizer.addEventListener("pointerup", endDrag);
+  resizer.addEventListener("pointercancel", endDrag);
+  resizer.addEventListener("dblclick", () => {
+    customWidth = null;
+    applyWidth();
+  });
+  resizer.addEventListener("keydown", (event) => {
+    const key = event as KeyboardEvent;
+    const current = customWidth ?? Math.round(panel.getBoundingClientRect().width);
+    const step = key.shiftKey ? 48 : 16;
+    let width = current;
+    if (key.key === "ArrowLeft") width = current + step;
+    else if (key.key === "ArrowRight") width = current - step;
+    else if (key.key === "Home") width = AGENT_DOCK_MIN_WIDTH;
+    else if (key.key === "End") width = AGENT_DOCK_MAX_WIDTH;
+    else if (key.key === "Enter") {
+      key.preventDefault();
+      customWidth = null;
+      applyWidth();
+      return;
+    } else {
+      return;
+    }
+    key.preventDefault();
+    customWidth = clampAgentDockWidth(width, window.innerWidth);
+    applyWidth();
+  });
+  window.addEventListener("resize", () => {
+    if (customWidth === null) return;
+    const next = clampAgentDockWidth(customWidth, window.innerWidth);
+    if (next !== customWidth) {
+      customWidth = next;
+      applyWidth();
+    }
+  });
 
   function toggle(): void {
     if (panel.hidden) open();
@@ -1097,6 +1371,7 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
       flashNotice = errorMessage(reason);
     }
     render();
+    if (status) deps.usage?.statusChanged?.(status.active);
   }
 
   function tabChanged(): void {
@@ -1253,7 +1528,7 @@ export function bindAgentDock(deps: AgentDockDeps): AgentDockHandle {
 
   renderPicker();
   render();
-  toggleButton.setAttribute("aria-pressed", panel.hidden ? "false" : "true");
+  applyOpen();
 
   return {
     open,
