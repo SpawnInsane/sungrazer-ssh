@@ -10,13 +10,13 @@ function parseVersion(value) {
 }
 
 function parseReleaseCandidate(value) {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)-rc\.(\d+)$/.exec(value);
+  const match = /^v?(\d+)\.(\d+)\.(\d+)-(?:pre|rc\.(\d+))$/.exec(value);
   if (!match) {
     return null;
   }
   return {
     version: { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]) },
-    number: Number(match[4]),
+    number: match[4] === undefined ? null : Number(match[4]),
     tag: value,
   };
 }
@@ -40,7 +40,7 @@ function findLatestReleaseCandidate(mergedTags, stableVersion) {
   return mergedTags
     .map(parseReleaseCandidate)
     .filter((candidate) => candidate && compareVersions(candidate.version, stableVersion) > 0)
-    .sort((left, right) => compareVersions(right.version, left.version) || right.number - left.number)[0] || null;
+    .sort((left, right) => compareVersions(right.version, left.version) || (right.number ?? -1) - (left.number ?? -1))[0] || null;
 }
 
 const BUMP_RANK = { patch: 1, minor: 2, major: 3 };
@@ -131,33 +131,30 @@ function buildReleasePlan({ tags, mergedTags, messages, incomingMessages = [], c
       stableVersion: nextStableText,
       newVersion: nextStableText,
       newTag: `v${nextStableText}`,
-      rcNumber: "",
       releaseName: `Release v${nextStableText}`,
     };
   }
 
   let baseVersion = nextStable;
-  let rcNumber = 1;
   if (previousCandidate) {
-    // A commit merged after the previous candidate that asks for a version
-    // bump starts a new candidate line at rc.1 instead of incrementing the
-    // existing candidate's number: rc.2 + feat becomes X.(Y+1).0-rc.1, rc.2 +
-    // fix becomes X.Y.(Z+1)-rc.1. Merges without a bump-worthy commit (for
-    // example a chore or a re-run on the tagged revision) keep the line and
-    // only raise the candidate number.
-    const incomingBump = capMajorBump(detectBump(incomingMessages));
-    const candidateBase = incomingBump
-      ? incrementVersion(previousCandidate.version, incomingBump)
-      : previousCandidate.version;
+    // Without a candidate number, every promotion after the previous candidate
+    // must move to a new version so its immutable tag is never reused. A bump
+    // worthy merge advances by that bump; a program-only merge that asks for no
+    // bump advances the patch component.
+    const incomingBump = capMajorBump(detectBump(incomingMessages)) || "patch";
+    const candidateBase = incrementVersion(previousCandidate.version, incomingBump);
     if (compareVersions(candidateBase, baseVersion) > 0) {
       baseVersion = candidateBase;
     }
-    if (compareVersions(baseVersion, previousCandidate.version) === 0) {
-      rcNumber = previousCandidate.number + 1;
-    }
+  }
+  // A candidate tag can also exist outside the merged history; advance until
+  // the calculated tag is unused so a tag is never rewritten or republished.
+  const existingBases = new Set(tags.map(parseReleaseCandidate).filter(Boolean).map(({ version }) => formatVersion(version)));
+  while (existingBases.has(formatVersion(baseVersion))) {
+    baseVersion = incrementVersion(baseVersion, "patch");
   }
   const baseText = formatVersion(baseVersion);
-  const newVersion = `${baseText}-rc.${rcNumber}`;
+  const newVersion = `${baseText}-pre`;
 
   return {
     channel,
@@ -166,8 +163,7 @@ function buildReleasePlan({ tags, mergedTags, messages, incomingMessages = [], c
     stableVersion: baseText,
     newVersion,
     newTag: `v${newVersion}`,
-    rcNumber: String(rcNumber),
-    releaseName: `Release v${baseText} RC${rcNumber}`,
+    releaseName: `Release v${baseText}`,
   };
 }
 
@@ -208,7 +204,6 @@ function main() {
     stable_version: plan.stableVersion,
     new_version: plan.newVersion,
     new_tag: plan.newTag,
-    rc_number: plan.rcNumber,
     release_name: plan.releaseName,
   })) {
     writeOutput(name, value);

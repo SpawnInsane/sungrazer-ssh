@@ -42,14 +42,14 @@ cd src-tauri && cargo test   # backend tests
 Changes flow through three protected branches:
 
 1. Create your branch from `develop` and open the pull request against `develop`. Pull requests into `pre-release` or `main` are rejected by the required **Branch flow** check.
-2. `develop` is promoted to `pre-release`, which publishes a release candidate (`vX.Y.Z-rc.N`) and its signed installers.
+2. `develop` is promoted to `pre-release`, which publishes a prerelease (`vX.Y.Z-pre`) and its signed installers.
 3. `pre-release` is promoted to `main`, which publishes the stable release.
 
 All three branches require a pull request, require signed commits, and block force pushes and deletion. The `Branch flow` check runs from the default branch (`pull_request_target`) and only allows `develop` → `pre-release` and `pre-release` → `main` promotions. Automated dependency updates (`renovate.json`, `.github/dependabot.yml`) are pinned to `develop` like any other change. See [repository setup](https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/.github/SETUP.md) for the trusted-workflow policy the gate checks depend on.
 
 ## Commit messages
 
-Versioning is automated from [Conventional Commits](https://www.conventionalcommits.org/), so use a conventional subject. A `feat` raises the minor version, a `fix` raises the patch version, and a merge without either only raises the candidate number. Examples:
+Versioning follows [Conventional Commits](https://www.conventionalcommits.org/). A `feat` raises the minor version and a `fix` raises the patch version. Other program changes that need a new prerelease advance the patch instead of numbering builds. Examples:
 
 ```text
 fix: keep search open when a folder collapses

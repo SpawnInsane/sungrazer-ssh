@@ -1,5 +1,7 @@
 # Release notes
 
+- Prerelease titles now show the version without an RC counter. Tags use `-pre` to keep previews distinct from stable updates.
+
 - Agent approval prompts and decision history now reflect device restrictions. Saved-device listings exclude devices added while approval is pending.
 
 - Agent approvals, privacy checks, device permissions and spending alerts now handle policy changes, overlapping updates and provider errors more reliably.

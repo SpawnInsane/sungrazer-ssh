@@ -84,7 +84,7 @@ jobs:
           # candidate's prerelease version here: bump it in a follow-up commit
           # and stop; the push starts a fresh run that publishes the release.
           case "$FILE_TAG" in
-            "$CALCULATED_TAG"-rc.*)
+            "$CALCULATED_TAG"-pre|"$CALCULATED_TAG"-rc.*)
               echo "src/version.json holds prerelease $FILE_TAG; preparing $CALCULATED_TAG."
               echo "prepared=true" >> "$GITHUB_OUTPUT"
               ;;
