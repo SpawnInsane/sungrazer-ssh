@@ -42,8 +42,15 @@ assert.deepEqual(
   new Set(["frontend", "sync_server", "docs"]),
 );
 
-// Unknown paths and classifier changes fail closed to the full matrix.
-for (const unknown of ["mystery.bin", ".github/workflows/pr-ci.yml", ".github/scripts/pr-ci-scope.cjs"]) {
+// Unknown paths and classifier changes fail closed to the full matrix, and so
+// do the stable-promotion helpers and the version sync workflow.
+for (const unknown of [
+  "mystery.bin",
+  ".github/workflows/pr-ci.yml",
+  ".github/scripts/pr-ci-scope.cjs",
+  ".github/scripts/stable-promotion.cjs",
+  ".github/workflows/sync-release-version.yml",
+]) {
   assert.deepEqual(scopeSet([unknown]), new Set(SCOPES), `expected all scopes for ${unknown}`);
 }
 assert.deepEqual(classifyPaths([]), emptyScopes());

@@ -13,6 +13,10 @@ function verifyStablePromotion(context) {
   if (!isStablePromotion(context)) return { promotion: false };
   const { cwd, headSha } = context;
   if (!headSha) throw new Error("Missing promotion head");
+  // Trust note: this runs the checked-out merge tree's copy of
+  // calculate-release-version.cjs, which a pull request can edit. The script is
+  // read-only and only decides whether this read-only check reports the head as
+  // ready; release publication recalculates on the merged commit.
   // Calculate on the merge tree, just as version sync does, but compare the
   // source branch blob: that's the file the sync job would actually change.
   const plan = execFileSync(process.execPath, [".github/scripts/calculate-release-version.cjs", "--channel=stable"], {
