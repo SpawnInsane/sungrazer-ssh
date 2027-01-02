@@ -205,6 +205,30 @@ test("null optional field values are treated as absent and hidden items are skip
   ]);
 });
 
+test("normalizes only the exact leading [Roadmap]: title prefix and preserves other titles", async () => {
+  const cases = [
+    [318, "[Roadmap]: Stability", "Stability"],
+    [319, "[Roadmap]:   Spaced title  ", "Spaced title"],
+    [320, "[Roadmap]:Nested", "Nested"],
+    [321, "[Roadmap]: [Bug]: Keep inner prefix", "[Bug]: Keep inner prefix"],
+    [322, "[Bug]: Review CodeQL", "[Bug]: Review CodeQL"],
+    [323, "[roadmap]: Lowercase", "[roadmap]: Lowercase"],
+    [324, "[Roadmap] Missing colon", "[Roadmap] Missing colon"],
+    [325, " [Roadmap]: Leading space", " [Roadmap]: Leading space"],
+    [326, "Plain title", "Plain title"],
+  ];
+  const { fetchImpl } = mockFetch([
+    pagePayload(cases.map(([number, input]) => item(publicFields(number), issue(number, input)))),
+  ]);
+
+  const items = await refreshFromGitHub(
+    { SNAPSHOTS: new MemoryKV(), GITHUB_TOKEN: "test-token" },
+    { fetchImpl, now: NOW },
+  );
+
+  assert.deepEqual(items.map((projected) => projected.title), cases.map(([, , expected]) => expected));
+});
+
 test("successful refresh stores an ISO updatedAt snapshot in KV", async () => {
   const kv = new MemoryKV();
   const { fetchImpl } = mockFetch([pagePayload([item(publicFields(318), issue(318))])]);
@@ -253,6 +277,8 @@ const failureCases = [
   ["invalid Last updated date", {}, pagePayload([
     item(publicFields(318, { extra: [date("Last updated", "2026-13-40")] }), issue(318)),
   ])],
+  ["blank roadmap title", {}, pagePayload([item(publicFields(318), issue(318, "[Roadmap]:"))])],
+  ["whitespace-only roadmap title", {}, pagePayload([item(publicFields(318), issue(318, "[Roadmap]:   "))])],
   ["missing pagination cursor", {}, pagePayload([], { hasNextPage: true, endCursor: null })],
 ];
 

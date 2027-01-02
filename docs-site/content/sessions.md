@@ -202,7 +202,7 @@ The status bar shows the installed version in the bottom-right corner. Select it
 
 - Check contacts `https://api.github.com/repos/SpawnInsane/sungrazer-ssh/releases` only for metadata; nothing else is fetched.
 - **Check for updates when Sungrazer SSH starts** is on by default. Turn it off to check only on demand.
-- Include pre-release and release-candidate versions opts into `vX.Y.Z-rc.N` builds. Leave off to follow stable releases only.
+- Include pre-release and release-candidate versions opts into `vX.Y.Z-pre` builds. Leave off to follow stable releases only.
 - Install update downloads the signed installer for your platform, verifies it against the update key built into the app, installs it in place, and restarts Sungrazer SSH. It only runs after you confirm the download; nothing is downloaded or executed beforehand.
 - Release page opens the GitHub release for a manual download instead. Older releases published before in-place updates existed have no manifest, offering only the release page.
 - Each release publishes a signed `latest.json` next to the installers. Releases published before in-place updates had no manifest.

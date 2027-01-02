@@ -62,7 +62,7 @@ This page covers practical fixes for common issues in Sungrazer SSH. All fixes a
 ## Updates check/install failures
 
 - **GitHub rate limited (403/429)**: Wait a few minutes and retry. The update check hits `api.github.com/repos/SpawnInsane/sungrazer-ssh/releases?per_page=50` with a 15-second timeout.
-- **No newer release**: The app compares the running version against published GitHub releases. If you are on the latest stable, no update is available. Turn on **Include pre-release and release-candidate versions** in Settings → Updates to see `vX.Y.Z-rc.N` builds.
+- **No newer release**: Turn on **Include pre-release and release-candidate versions** in Settings → Updates to see `vX.Y.Z-pre` builds. Stable updates use `vX.Y.Z` without a suffix.
 - **Install abort**: The in-place installer is verified against the minisign public key compiled into the app. If verification fails, the install aborts and an error is logged. This must not happen under normal circumstances; if it does, contact maintainers.
 
 ## Transcript cleanup

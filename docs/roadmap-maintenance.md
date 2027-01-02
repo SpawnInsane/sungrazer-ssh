@@ -6,6 +6,30 @@ progress. Update it directly even if the work is on an unmerged branch. The
 read the same [feed](https://roadmap.sungrazer.dev/v1/roadmap). Once deployed,
 ordinary changes need no commit, merge, release or site build.
 
+## Future maintainer issues
+
+Create a public issue in this repository for each new roadmap item before adding
+it to the board. Use the title prefix `[Roadmap]: ` and add the `roadmap` label
+plus the category labels:
+
+| Category | Labels | Issue filter |
+| --- | --- | --- |
+| Stability | `stability` | [Stability](https://github.com/SpawnInsane/sungrazer-ssh/issues?q=is%3Aissue+label%3Aroadmap+label%3Astability) |
+| Bug fixes | `bug` | [Bug fixes](https://github.com/SpawnInsane/sungrazer-ssh/issues?q=is%3Aissue+label%3Aroadmap+label%3Abug) |
+| Sync accounts | `sync`, `security` | [Sync accounts](https://github.com/SpawnInsane/sungrazer-ssh/issues?q=is%3Aissue+label%3Aroadmap+label%3Async+label%3Asecurity) |
+| Connectivity | `connectivity`, `security` | [Connectivity](https://github.com/SpawnInsane/sungrazer-ssh/issues?q=is%3Aissue+label%3Aroadmap+label%3Aconnectivity+label%3Asecurity) |
+| Diagnostics | `diagnostics` | [Diagnostics](https://github.com/SpawnInsane/sungrazer-ssh/issues?q=is%3Aissue+label%3Aroadmap+label%3Adiagnostics) |
+| Fleet | `fleet` | [Fleet](https://github.com/SpawnInsane/sungrazer-ssh/issues?q=is%3Aissue+label%3Aroadmap+label%3Afleet) |
+| Research | `research`, `architecture` | [Research](https://github.com/SpawnInsane/sungrazer-ssh/issues?q=is%3Aissue+label%3Aroadmap+label%3Aresearch+label%3Aarchitecture) |
+
+All roadmap issues: [roadmap label filter](https://github.com/SpawnInsane/sungrazer-ssh/issues?q=is%3Aissue+label%3Aroadmap).
+
+Preserve an existing `[Feature]: ` title prefix and issue until the feature is
+formally accepted onto the roadmap; only then rename it to `[Roadmap]: ` and add
+the labels. Statuses belong only on the board's **Status** field, never in the
+issue title or labels. Add the issue to the board and follow the board-first
+steps below.
+
 ## Edit a tracked issue
 
 1. Reuse a public issue in this repository. Check archived items before adding

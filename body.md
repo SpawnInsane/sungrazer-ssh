@@ -1,5 +1,9 @@
 # Release notes
 
+- Update interoperability tests now run on relevant pull requests and always before a prerelease is published.
+
+- Prerelease titles now show the version without an RC counter. Tags use `-pre` to keep previews distinct from stable updates.
+
 - Agent approval prompts and decision history now reflect device restrictions. Saved-device listings exclude devices added while approval is pending.
 
 - Agent approvals, privacy checks, device permissions and spending alerts now handle policy changes, overlapping updates and provider errors more reliably.
@@ -44,3 +48,4 @@
 - MCP clients can now list and manage saved-device SSH sessions when explicitly granted: `list_devices`, `open_session`, `close_session`, and `reconnect_session` are opt-in per client, default off for new, existing, and default-token clients, and additionally require a version 2 `connections` policy section plus a local folder or device connection grant. `open_session` and `reconnect_session` always require one-shot operator approval, use the app's existing saved-device connection workflow, and return a session only after authentication; sessions opened through MCP are owned in memory by that client, shown with an Agent badge, hidden from other MCP clients, and can only be closed or reconnected by the same client under the policy's concurrent session cap.
 - The Policy editor and **Settings → AI access** scope pane now cover the optional `connections` section and local connection grants; local grants stay in `agent-scope.json` and are never synced or exported.
 - The bug report form now lists AI Agent, MCP Server, Sync, and Command Dock among its **Affected area** choices.
+- Maintainer roadmap issues now use a `[Roadmap]: ` title prefix with `roadmap` and category labels, with filtered links for every category. Existing `[Feature]: ` requests keep their prefix until formally accepted, and status remains on the project board.

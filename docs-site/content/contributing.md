@@ -42,14 +42,14 @@ cd src-tauri && cargo test   # backend tests
 Changes flow through three protected branches:
 
 1. Create your branch from `develop` and open the pull request against `develop`. Pull requests into `pre-release` or `main` are rejected by the required **Branch flow** check.
-2. `develop` is promoted to `pre-release`, which publishes a release candidate (`vX.Y.Z-rc.N`) and its signed installers.
+2. `develop` is promoted to `pre-release`, which publishes a prerelease (`vX.Y.Z-pre`) and its signed installers.
 3. `pre-release` is promoted to `main`, which publishes the stable release.
 
 All three branches require a pull request, require signed commits, and block force pushes and deletion. The `Branch flow` check runs from the default branch (`pull_request_target`) and only allows `develop` → `pre-release` and `pre-release` → `main` promotions. Automated dependency updates (`renovate.json`, `.github/dependabot.yml`) are pinned to `develop` like any other change. See [repository setup](https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/.github/SETUP.md) for the trusted-workflow policy the gate checks depend on.
 
 ## Commit messages
 
-Versioning is automated from [Conventional Commits](https://www.conventionalcommits.org/), so use a conventional subject. A `feat` raises the minor version, a `fix` raises the patch version, and a merge without either only raises the candidate number. Examples:
+Versioning follows [Conventional Commits](https://www.conventionalcommits.org/). A `feat` raises the minor version and a `fix` raises the patch version. Other program changes that need a new prerelease advance the patch instead of numbering builds. Examples:
 
 ```text
 fix: keep search open when a folder collapses
@@ -99,6 +99,7 @@ Blocking findings arrive as **changes requested**, and every new commit triggers
 | **Bump version** (`bumpversion.yml`) | On a push to `main`: computes the stable version, verifies `src/version.json`, builds installers, publishes the GitHub release from `body.md`, dispatches the website and docs deploy for the new release, and resets release notes. |
 | **Sync release version** (`sync-release-version.yml`) | On a `pre-release` → `main` pull request: commits the calculated stable version into `pre-release` before the merge. |
 | **Build desktop installers** (`build-installers.yml`) | Reusable packaging job for Windows x64, macOS universal, and Linux x64 installers, signed with `TAURI_SIGNING_PRIVATE_KEY` for the updater. |
+| **Crypto bridge tests** (`crypto-bridge-tests.yml`) | Checks the Node signer against the Rust updater and SSH policy across platforms when relevant inputs change, and before publishing each prerelease. Manual dispatch is also available. |
 | **CodeQL** (`codeql.yml`) | Code scanning of the promotion pull request into `pre-release`, pushes to `pre-release`, and pushes to `main`, for actions, javascript-typescript, and rust. |
 | **Website** (`website.yml`) | Builds `docs-site/` and runs `.github/scripts/check-website.mjs` when `site/`, `docs-site/`, or the checker changes, so broken links or build failures surface on the pull request. |
 | **Deploy website** (`deploy-website.yml`) | On merge to `main` for `site/` or `docs-site/` changes, when the stable release job dispatches it after publishing a release, and on a hand-published stable release, deploys both Cloudflare Pages projects with Wrangler using `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The docs build also regenerates the changelog page from the GitHub Releases feed. |
@@ -108,6 +109,8 @@ Blocking findings arrive as **changes requested**, and every new commit triggers
 The public roadmap is generated from [`roadmap.json`](https://github.com/SpawnInsane/sungrazer-ssh/blob/develop/roadmap.json) into `ROADMAP.md` on GitHub and the [Roadmap](roadmap.md) page on this site. Edit only `roadmap.json`, then run `node scripts/roadmap.mjs` to regenerate both files; do not edit the generated Markdown by hand. `node scripts/roadmap.mjs --check` validates the JSON contract and verifies both generated files are current, and `node --test scripts/roadmap.test.mjs` runs the generator tests.
 
 Roadmap items use the exact statuses `Under consideration`, `Researching`, `Planned`, `In development`, `Testing`, `Release candidate`, `Released`, or `Deferred`. Keep entries free of promises or delivery dates, sensitive information, vendor names, and invented issue numbers; an `issue` is allowed only as a positive integer for a real issue.
+
+Maintainer-tracked roadmap issues use the title prefix `[Roadmap]: ` and the `roadmap` label plus category labels: **Stability** (`stability`), **Bug fixes** (`bug`), **Sync accounts** (`sync`, `security`), **Connectivity** (`connectivity`, `security`), **Diagnostics** (`diagnostics`), **Fleet** (`fleet`), and **Research** (`research`, `architecture`). Preserve an existing `[Feature]: ` title and issue until the feature is formally accepted onto the roadmap, and keep statuses on the project board only. Browse [all roadmap issues](https://github.com/SpawnInsane/sungrazer-ssh/issues?q=is%3Aissue+label%3Aroadmap) or filter by category: [Stability](https://github.com/SpawnInsane/sungrazer-ssh/issues?q=is%3Aissue+label%3Aroadmap+label%3Astability), [Bug fixes](https://github.com/SpawnInsane/sungrazer-ssh/issues?q=is%3Aissue+label%3Aroadmap+label%3Abug), [Sync accounts](https://github.com/SpawnInsane/sungrazer-ssh/issues?q=is%3Aissue+label%3Aroadmap+label%3Async+label%3Asecurity), [Connectivity](https://github.com/SpawnInsane/sungrazer-ssh/issues?q=is%3Aissue+label%3Aroadmap+label%3Aconnectivity+label%3Asecurity), [Diagnostics](https://github.com/SpawnInsane/sungrazer-ssh/issues?q=is%3Aissue+label%3Aroadmap+label%3Adiagnostics), [Fleet](https://github.com/SpawnInsane/sungrazer-ssh/issues?q=is%3Aissue+label%3Aroadmap+label%3Afleet), [Research](https://github.com/SpawnInsane/sungrazer-ssh/issues?q=is%3Aissue+label%3Aroadmap+label%3Aresearch+label%3Aarchitecture).
 
 ## Reporting issues
 
