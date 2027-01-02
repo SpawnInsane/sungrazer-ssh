@@ -35,7 +35,6 @@ for (const path of [
   ".github/scripts/detect-program-changes.cjs",
   ".github/pull_request_template.md",
   ".github/ISSUE_TEMPLATE/bug_report.yml",
-  ".github/dependabot.yml",
   "src/version.json",
   ".vscode/settings.json",
   ".gitattributes",

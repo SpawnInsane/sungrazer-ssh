@@ -24,12 +24,14 @@ Sungrazer SSH is a Tauri 2 desktop client for SSH, SFTP, Telnet, raw TCP, and se
 | `docs-site/content/` | Published Markdown pages (agent.md, ai-agents.md, architecture.md, changelog.md, contributing.md, cli.md, devices.md, getting-started.md, index.md, roadmap.md, security.md, sessions.md, troubleshooting.md) |
 | `src/` | TypeScript frontend source + `*.test.ts` unit tests |
 | `src-tauri/` | Rust backend (Cargo.toml, cli.rs, vault.rs, ssh.rs, diagnostics.rs, mcp.rs, etc.) |
-| `.github/workflows/` | CI: `ai-review.yml`, `branch-flow.yml`, `build-installers.yml`, `bumpversion.yml`, `codeql.yml`, `deploy-website.yml`, `pre-release.yml`, `sync-release-version.yml`, `website.yml` |
+| `.github/workflows/` | CI: `ai-review.yml`, `branch-flow.yml`, `build-installers.yml`, `bumpversion.yml`, `codeql.yml`, `crypto-bridge-tests.yml`, `deploy-website.yml`, `pre-release.yml`, `pr-ci.yml`, `sync-release-version.yml`, `website.yml` |
 | `.github/scripts/` | `detect-program-changes.cjs`, `check-branch-flow.sh`, release automation helpers |
 | `.github/actions/sign-commits` | GPG-signing action imported from `RELEASE_GPG_KEY` secret |
-| `renovate.json` / `.github/dependabot.yml` | Dependency update config (base branch: `develop`) |
+| `renovate.json` | Dependency update config for npm, Cargo, and GitHub Actions (base branch: `develop`; the only dependency-update automation) |
 | `body.md` | Release notes, accumulated between merges from `pre-release` into `main` |
 | `package.json` / `tsconfig.json` / `vitest.config.ts` | Tooling config |
+
+PR CI (`.github/workflows/pr-ci.yml`) is read-only and runs the frontend, Rust sync, sync-server, and docs jobs selected from the complete pull request diff, running every affected job for mixed changes and falling back to all jobs when selection fails. Draft pull requests defer Rust checks until marked ready for review. The docs job includes the website checks, and `.github/workflows/website.yml` is manual-dispatch only. Crypto bridge tests are path-filtered to relevant native, update, signing, and shared build inputs, defer their platform matrix on draft pull requests, and always run all three platforms for manual or prerelease calls.
 
 ## Hard invariants and constraints an agent must respect
 

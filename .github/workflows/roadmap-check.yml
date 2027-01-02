@@ -2,7 +2,7 @@ name: Roadmap check
 
 on:
   pull_request:
-    paths:
+    paths: &roadmap
       - "roadmap.json"
       - "ROADMAP.md"
       - "docs-site/content/roadmap.md"
@@ -15,22 +15,8 @@ on:
       - "docs/roadmap-maintenance.md"
       - ".github/workflows/roadmap*.yml"
   push:
-    branches:
-      - develop
-      - pre-release
-      - main
-    paths:
-      - "roadmap.json"
-      - "ROADMAP.md"
-      - "docs-site/content/roadmap.md"
-      - "scripts/roadmap*"
-      - "site/roadmap.html"
-      - "site/roadmap-live.js"
-      - "site/_headers"
-      - "site/tools/build-roadmap*"
-      - "roadmap-worker/**"
-      - "docs/roadmap-maintenance.md"
-      - ".github/workflows/roadmap*.yml"
+    branches: [main]
+    paths: *roadmap
   workflow_dispatch:
 
 permissions:

@@ -4,6 +4,11 @@ on:
   push:
     branches:
       - pre-release
+    # Every push to pre-release runs this workflow, including brief
+    # version-only commits: the merged pull request gate below stops a push
+    # that did not land through a pull request into pre-release, and
+    # detect-program-changes.cjs treats src/version.json as bookkeeping. No
+    # paths filter is used, so no merged change can ever skip the release gate.
 
 permissions:
   contents: read

@@ -26,17 +26,56 @@ jobs:
     name: Workflow checks
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      frontend: ${{ steps.scope.outputs.frontend }}
+      rust_sync: ${{ steps.scope.outputs.rust_sync }}
+      sync_server: ${{ steps.scope.outputs.sync_server }}
+      docs: ${{ steps.scope.outputs.docs }}
+      crypto_bridge: ${{ steps.scope.outputs.crypto_bridge }}
     steps:
       - name: Check out the pull request
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          # The PR checkout is the synthetic merge commit; its first parent is
+          # the base SHA. Depth 2 keeps that parent available for verification.
+          # Only a same-repository pre-release -> main promotion needs full
+          # history to calculate and verify the stable version head.
+          fetch-depth: ${{ (github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'pre-release' && github.event.pull_request.head.repo.full_name == github.repository) && '0' || '2' }}
           persist-credentials: false
+
+      # Obsolete stable promotion heads fail closed here before the expensive
+      # checks run; the final head prepared by sync-release-version passes.
+      - name: Verify stable promotion head
+        env:
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_REPO_FULL_NAME: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node .github/scripts/stable-promotion.cjs
 
       - name: Validate the PR CI workflow
         run: node .github/scripts/pr-ci-workflow.test.cjs
 
+      - name: Validate native test and release triggers
+        run: node .github/scripts/native-ci-workflow.test.cjs
+
+      - name: Test the PR CI classifier
+        run: node .github/scripts/pr-ci-scope.test.cjs
+
+      - name: Test the stable promotion gate
+        run: node .github/scripts/stable-promotion.test.cjs
+
+      - name: Classify changed paths
+        id: scope
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_MERGE_SHA: ${{ github.sha }}
+        run: node .github/scripts/pr-ci-scope.cjs
+
   frontend:
     name: Frontend tests and build
+    needs: workflow
+    if: needs.workflow.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -65,6 +104,9 @@ jobs:
 
   rust-sync:
     name: Rust sync tests
+    needs: workflow
+    # Marking a draft ready triggers the native tests.
+    if: needs.workflow.outputs.rust_sync == 'true' && github.event.pull_request.draft == false
     # The desktop crate depends on Windows APIs (`windows-sys`) and the Tauri
     # native toolchain. Running on the Windows native build matches the primary
     # installer target and avoids needing WebKitGTK packages on Linux.
@@ -92,6 +134,9 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # A PR cache can only be reused on that PR. Keep it for promotions
+          # that accumulate revisions, not for each short-lived feature branch.
+          save-if: ${{ github.base_ref == 'pre-release' || github.base_ref == 'main' }}
           workspaces: |
             src-tauri -> target
 
@@ -100,8 +145,10 @@ jobs:
 
       # `tauri::generate_context!()` reads the frontendDist directory at compile
       # time, so the frontend must exist before `cargo test` builds the crate.
+      # The frontend job owns the full type-check/build; this job only needs the
+      # local Vite binary and no network access.
       - name: Build the frontend assets
-        run: npm run build
+        run: npm exec --offline -- vite build
 
       # The sync suites touch the Windows credential store. Parallel test
       # threads race there (see `keyring_test_lock` in main.rs), so run the
@@ -112,6 +159,8 @@ jobs:
 
   sync-server:
     name: Sync server tests
+    needs: workflow
+    if: needs.workflow.outputs.sync_server == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -134,6 +183,8 @@ jobs:
 
   docs:
     name: Docs tests and build
+    needs: workflow
+    if: needs.workflow.outputs.docs == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -149,6 +200,9 @@ jobs:
           cache: npm
           cache-dependency-path: docs-site/package-lock.json
 
+      - name: Test the website release stamping
+        run: node .github/scripts/stamp-site-release.test.cjs
+
       - name: Install docs dependencies
         run: npm --prefix docs-site ci --no-audit --no-fund
 
@@ -160,3 +214,16 @@ jobs:
 
       - name: Check the website and docs output
         run: node .github/scripts/check-website.mjs
+
+      - name: Syntax-check the website scripts
+        run: |
+          node --check site/app.js
+          node --check docs-site/assets/docs.js
+
+  crypto-bridge:
+    name: Crypto bridge tests
+    needs: workflow
+    # PRs into main share this workflow's promotion gate and path classifier;
+    # other branches trigger crypto-bridge-tests.yml directly.
+    if: github.event.pull_request.base.ref == 'main' && needs.workflow.outputs.crypto_bridge == 'true'
+    uses: ./.github/workflows/crypto-bridge-tests.yml
