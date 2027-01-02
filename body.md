@@ -1,5 +1,7 @@
 # Release notes
 
+- Update interoperability tests now run on relevant pull requests and always before a prerelease is published.
+
 - Prerelease titles now show the version without an RC counter. Tags use `-pre` to keep previews distinct from stable updates.
 
 - Agent approval prompts and decision history now reflect device restrictions. Saved-device listings exclude devices added while approval is pending.
