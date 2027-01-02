@@ -122,8 +122,13 @@ function buildReleasePlan({ tags, mergedTags, messages, incomingMessages = [], c
     nextStable = previousCandidate.version;
   }
   const nextStableText = formatVersion(nextStable);
+  const existingStables = new Set(tags.map(parseVersion).filter(Boolean).map(formatVersion));
 
   if (channel === "stable") {
+    // Stop rather than advance onto a different release if immutable tags conflict.
+    if (existingStables.has(nextStableText)) {
+      throw new Error(`Stable tag v${nextStableText} already exists`);
+    }
     return {
       channel,
       latestStableTag: latestStable ? latestStable.tag : "",
@@ -149,7 +154,10 @@ function buildReleasePlan({ tags, mergedTags, messages, incomingMessages = [], c
   }
   // A candidate tag can also exist outside the merged history; advance until
   // the calculated tag is unused so a tag is never rewritten or republished.
-  const existingBases = new Set(tags.map(parseReleaseCandidate).filter(Boolean).map(({ version }) => formatVersion(version)));
+  const existingBases = new Set(tags.flatMap((tag) => {
+    const version = parseVersion(tag) || parseReleaseCandidate(tag)?.version;
+    return version ? [formatVersion(version)] : [];
+  }));
   while (existingBases.has(formatVersion(baseVersion))) {
     baseVersion = incrementVersion(baseVersion, "patch");
   }
