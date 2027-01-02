@@ -180,19 +180,22 @@ assert.match(
 assert.match(interop, /cargo test --locked --test update_bridge_interop -- --nocapture/);
 
 // ---------------------------------------------------------------------------
-// Pre-release workflow: version-only pushes are ignored, release gate retained.
+// Pre-release workflow: every push is evaluated, the release gate decides.
 // ---------------------------------------------------------------------------
 const pre = readWorkflow("pre-release.yml");
 assert.match(pre, /^name: Pre-release build$/m);
 const prePush = triggerBlock(pre, "push");
 assert.deepEqual(listItems(prePush, "branches"), ["pre-release"]);
-assert.deepEqual(
-  listItems(prePush, "paths-ignore"),
-  ["src/version.json"],
-  "version-only prerelease pushes must not trigger the release workflow",
-);
+// Version-only commits must still start the workflow: a paths filter could
+// hide a merged pull request whose only change is src/version.json, while the
+// merged pull request gate and path classifier already stop automated
+// version metadata pushes from publishing.
+assert.deepEqual(listItems(prePush, "paths-ignore"), [], "pre-release pushes must not be ignored by path");
+assert.deepEqual(listItems(prePush, "paths"), [], "pre-release pushes must not be narrowed by path");
+assert.doesNotMatch(prePush, /^\s+paths(-ignore)?:/m);
 
 const preCalculate = jobBlock(pre, "calculate_version");
+assert.match(preCalculate, /name: Require a pull request merge into pre-release/);
 assert.match(preCalculate, /node \.github\/scripts\/detect-program-changes\.test\.cjs/);
 assert.match(preCalculate, /node \.github\/scripts\/calculate-release-version\.test\.cjs/);
 assert.match(preCalculate, /node \.github\/scripts\/calculate-release-version\.cjs --channel=rc/);

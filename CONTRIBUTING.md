@@ -61,8 +61,9 @@ Changes flow through three protected branches:
 2. `develop` is promoted to `pre-release`, which publishes a release candidate.
 3. `pre-release` is promoted to `main`, which publishes the stable release.
 
-Commits must be signed, and force pushes are rejected. Keep automated
-dependency updates on `develop` like any other change.
+Commits must be signed, and force pushes are rejected. Automated dependency
+updates come from Renovate (`renovate.json`) and target `develop` like any other
+change; it covers the npm, Cargo, and GitHub Actions dependencies.
 
 ## Pull request checks
 
