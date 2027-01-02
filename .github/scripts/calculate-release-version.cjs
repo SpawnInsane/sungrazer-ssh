@@ -39,7 +39,11 @@ function findLatestStableTag(tags) {
 function findLatestReleaseCandidate(mergedTags, stableVersion) {
   return mergedTags
     .map(parseReleaseCandidate)
-    .filter((candidate) => candidate && compareVersions(candidate.version, stableVersion) > 0)
+    .filter((candidate) => {
+      if (!candidate) return false;
+      // A candidate at or below the published stable is not eligible for promotion.
+      return compareVersions(candidate.version, stableVersion) > 0;
+    })
     .sort((left, right) => compareVersions(right.version, left.version) || (right.number ?? -1) - (left.number ?? -1))[0] || null;
 }
 
