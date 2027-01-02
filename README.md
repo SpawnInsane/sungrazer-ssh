@@ -665,8 +665,10 @@ to point the switches at another library. See the
 
 Follow current work on the [project board](https://github.com/users/SpawnInsane/projects/2),
 [website](https://sungrazer.dev/roadmap) or [documentation roadmap](https://docs.sungrazer.dev/roadmap).
-Progress can change between releases. [ROADMAP.md](ROADMAP.md) is a snapshot,
-not a delivery schedule.
+Browse [roadmap issues](https://github.com/SpawnInsane/sungrazer-ssh/issues?q=is%3Aissue+label%3Aroadmap)
+for the issues behind the items and their category labels. Progress can change
+between releases. [ROADMAP.md](ROADMAP.md) is a snapshot, not a delivery
+schedule.
 
 ## Security and license
 

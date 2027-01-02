@@ -9,9 +9,11 @@ the fixed roadmap JSON shape using a read-only GraphQL query.
 - A Cron Trigger runs every 5 minutes and refreshes a single KV snapshot.
 - A refresh queries every page of project items, keeps only unarchived public
   issues from `SpawnInsane/sungrazer-ssh` whose `Public visibility` is `Public`,
-  validates required fields and optional field types, and writes the snapshot
-  only after the whole projection succeeds. A failed or malformed refresh leaves
-  the previous snapshot untouched.
+  removes an exact leading `[Roadmap]:` prefix from public titles while leaving
+  other titles unchanged, validates required fields and optional field types,
+  and writes the snapshot only after the whole projection succeeds. A failed or
+  malformed refresh leaves the previous snapshot untouched; a blank title after
+  prefix normalization is rejected.
 - Visitor requests read the KV snapshot and never call GitHub. A snapshot older
   than 15 minutes is returned with `"stale": true`; once it is older than
   60 minutes the endpoint returns `503` with no items.
