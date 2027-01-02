@@ -197,21 +197,34 @@ const escalatedStableRelease = buildReleasePlan({
 assert.equal(escalatedStableRelease.newTag, "v0.3.1");
 assert.equal(escalatedStableRelease.newVersion, "0.3.1");
 
-// A candidate for an already published stable version cannot reuse that tag.
-const publishedStableCollision = buildReleasePlan({
+// A stale candidate for an already published stable version is not a candidate:
+// candidates must sort above the latest stable, so this promotes the next patch.
+const publishedStable = buildReleasePlan({
   tags: ["v0.2.1", "v0.3.0", "v0.3.0-pre"],
   mergedTags: ["v0.2.1", "v0.3.0-pre"],
   messages: ["fix: promote after stable publication"],
   channel: "stable",
 });
-assert.equal(publishedStableCollision.newTag, "v0.3.1");
-const publishedCandidateCollision = buildReleasePlan({
+assert.equal(
+  findLatestReleaseCandidate(["v0.3.0-pre"], { major: 0, minor: 3, patch: 0 }),
+  null,
+);
+assert.equal(publishedStable.newTag, "v0.3.1");
+// A published stable also consumes its version on the candidate path.
+const publishedStablePrerelease = buildReleasePlan({
   tags: ["v0.2.1", "v0.3.0", "v0.3.0-pre"],
   mergedTags: ["v0.2.1", "v0.3.0-pre"],
   messages: ["fix: prepare next candidate"],
   channel: "rc",
 });
-assert.equal(publishedCandidateCollision.newTag, "v0.3.1-pre");
+assert.equal(publishedStablePrerelease.newTag, "v0.3.1-pre");
+const stableWithFeatureWithoutCandidateTag = buildReleasePlan({
+  tags: ["v0.2.1", "v0.3.0"],
+  mergedTags: ["v0.2.1"],
+  messages: ["feat: prepare candidate"],
+  channel: "rc",
+});
+assert.equal(stableWithFeatureWithoutCandidateTag.newTag, "v0.4.0-pre");
 
 const repoRoot = path.join(__dirname, "..", "..");
 const workflow = (name) => fs.readFileSync(path.join(repoRoot, ".github", "workflows", name), "utf8").replace(/\r\n/g, "\n");
