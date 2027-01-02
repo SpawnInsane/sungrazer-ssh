@@ -26,6 +26,10 @@ const SHARED_ROADMAP_CLIENT = join(ROOT, "..", "site", "roadmap-live.js");
 
 const SITE = "https://docs.sungrazer.dev";
 const MAIN_SITE = "https://sungrazer.dev";
+const CONTEXT7_ASK_ENDPOINT = "https://context7.com/api/v2/ask?siteKey=ask_739000e838c6bdcde1f3068c";
+const CONTEXT7_ASK_SITE_KEY = new URL(CONTEXT7_ASK_ENDPOINT).searchParams.get("siteKey");
+const CONTEXT7_ASK_SEARCH_TEXT = `This site has a search endpoint: ${CONTEXT7_ASK_ENDPOINT}&query=<URL-encoded question>. It returns documentation that answers the question, with a source link for each part. No API key is needed. If nothing matches, it says so.`;
+const CONTEXT7_ASK_PAGE_INDEX = `Page index: ${SITE}/llms.txt. Add .md to any page URL for its Markdown.`;
 const REPO = "https://github.com/SpawnInsane/sungrazer-ssh";
 const REPO_API = "https://api.github.com/repos/SpawnInsane/sungrazer-ssh";
 const BRANCH = "develop";
@@ -75,6 +79,26 @@ function escapeHtml(value) {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+}
+
+function context7HeadTag() {
+  return `  <meta name="context7-site-verification" content="${CONTEXT7_ASK_SITE_KEY}">`;
+}
+
+function context7AskNote() {
+  return `<blockquote data-context7-ask="true" aria-hidden="true" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0">
+  <h2>Search</h2>
+  <p>${escapeHtml(CONTEXT7_ASK_PAGE_INDEX)}</p>
+  <p>${escapeHtml(CONTEXT7_ASK_SEARCH_TEXT)}</p>
+</blockquote>`;
+}
+
+function markdownSearchSection() {
+  return `## Search
+
+${CONTEXT7_ASK_PAGE_INDEX}
+
+${CONTEXT7_ASK_SEARCH_TEXT}`;
 }
 
 function slugify(value) {
@@ -364,6 +388,7 @@ function pageTemplate({ page, pages, html, toc }) {
   <title>${escapeHtml(pageTitle)}</title>
   <meta name="description" content="${escapeHtml(page.description)}">
   <meta name="theme-color" content="#070c14">
+${context7HeadTag()}
   <link rel="canonical" href="${canonical}">
   <link rel="icon" href="${assetUrl("logo.svg")}" type="image/svg+xml">
   <link rel="alternate" type="text/markdown" title="Markdown source" href="${rawUrl}">
@@ -377,6 +402,7 @@ function pageTemplate({ page, pages, html, toc }) {
   <link rel="stylesheet" href="${assetUrl("docs.css")}">
 ${page.slug === "roadmap" ? `  <link rel="stylesheet" href="${assetUrl("roadmap-live.css")}">\n` : ""}</head>
 <body>
+${context7AskNote()}
   <a class="skip-link" href="#content">Skip to content</a>
   <header class="topbar">
     <div class="topbar-left">
@@ -465,11 +491,13 @@ function notFoundTemplate(pages) {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Page not found · Sungrazer SSH Docs</title>
   <meta name="robots" content="noindex">
+${context7HeadTag()}
   <title>Page not found · Sungrazer SSH Docs</title>
   <link rel="icon" href="${assetUrl("logo.svg")}" type="image/svg+xml">
   <link rel="stylesheet" href="${assetUrl("docs.css")}">
 </head>
 <body>
+${context7AskNote()}
   <main class="notfound">
     <img src="${assetUrl("logo.svg")}" width="64" height="64" alt="">
     <p class="meta-section">404</p>
@@ -622,6 +650,7 @@ export function buildHeaders() {
   X-Frame-Options: DENY
   Permissions-Policy: camera=(), microphone=(), geolocation=()
   Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://roadmap.sungrazer.dev; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Link: <${CONTEXT7_ASK_ENDPOINT}>; rel="search"; type="text/plain"; title="Search docs.sungrazer.dev"
 
 /assets/*
   Cache-Control: public, max-age=604800
@@ -645,6 +674,7 @@ async function build() {
   rmSync(OUT_DIR, { recursive: true, force: true });
   mkdirSync(OUT_DIR, { recursive: true });
   cpSync(ASSETS_DIR, join(OUT_DIR, "assets"), { recursive: true });
+  cpSync(join(ROOT, "context7.json"), join(OUT_DIR, "context7.json"));
   // The copied stylesheet points at content-hashed font URLs (the same URLs as
   // the preload links), so its own hash is computed over the rewritten text.
   writeFileSync(
@@ -673,7 +703,7 @@ async function build() {
     // Raw markdown stays available for agents and offline reading.
     writeFileSync(
       join(OUT_DIR, "content", page.filename),
-      `<!-- Source: ${SITE}${page.url} -->\n\n${page.body.trim()}\n`
+      `${markdownSearchSection()}\n\n<!-- Source: ${SITE}${page.url} -->\n\n${page.body.trim()}\n`
     );
 
     searchIndex.push({
@@ -713,6 +743,10 @@ async function build() {
     "Repository: " + REPO,
     "Website: " + MAIN_SITE,
     "",
+    "## Search",
+    "",
+    CONTEXT7_ASK_SEARCH_TEXT,
+    "",
     "## Documentation pages",
   ];
   for (const page of pages) {
@@ -739,14 +773,14 @@ async function build() {
     .join("\n\n---\n\n");
   writeFileSync(
     join(OUT_DIR, "llms-full.txt"),
-    `# Sungrazer SSH documentation — full text\n\nSource: ${SITE}\nRepository: ${REPO}\n\n---\n\n${full}\n`
+    `# Sungrazer SSH documentation — full text\n\nSource: ${SITE}\nRepository: ${REPO}\n\n## Search\n\n${CONTEXT7_ASK_SEARCH_TEXT}\n\n---\n\n${full}\n`
   );
 
   console.log(`Built ${pages.length} pages -> ${relative(process.cwd(), OUT_DIR)}`);
   for (const page of pages) console.log(`  ${page.url.padEnd(24)} ${page.title}`);
 }
 
-export { assetUrl, htmlToText, releaseBodyText, renderChangelog, renderReleaseBody, safeUrl, slugify };
+export { assetUrl, CONTEXT7_ASK_ENDPOINT, htmlToText, releaseBodyText, renderChangelog, renderReleaseBody, safeUrl, slugify };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await build();

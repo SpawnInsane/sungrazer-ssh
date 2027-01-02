@@ -55,3 +55,4 @@
 - The Policy editor and **Settings → AI access** scope pane now cover the optional `connections` section and local connection grants; local grants stay in `agent-scope.json` and are never synced or exported.
 - The bug report form now lists AI Agent, MCP Server, Sync, and Command Dock among its **Affected area** choices.
 - Maintainer roadmap issues now use a `[Roadmap]: ` title prefix with `roadmap` and category labels, with filtered links for every category. Existing `[Feature]: ` requests keep their prefix until formally accepted, and status remains on the project board.
+- The documentation site now publishes a Context7 Ask search endpoint for AI agents in `llms.txt`, its Markdown pages, hidden page metadata, and response headers, and hosts the `context7.json` ownership file for its Context7 library.
