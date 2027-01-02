@@ -95,14 +95,17 @@ Blocking findings arrive as **changes requested**, and every new commit triggers
 |---|---|
 | **Branch flow** (`branch-flow.yml`) | Required check allowing only `develop` → `pre-release` → `main`; runs from the default branch against the base commit. |
 | **AI review** (`ai-review.yml`) | OpenRouter review of the `develop` → `pre-release` promotion pull request; required on `pre-release`. |
-| **Pre-release build** (`pre-release.yml`) | On a merged pull request into `pre-release`: computes the release-candidate version, commits version metadata, builds and publishes the candidate with signed installers and `latest.json`. |
+| **PR CI** (`pr-ci.yml`) | Runs on pull requests into all three protected branches with read-only permissions and no secrets. Always validates the workflow, then runs the frontend, Rust sync, sync-server, and docs jobs that match the complete pull request diff; mixed changes run every affected job and a failed diff or path selection falls back to all jobs. Draft pull requests defer Rust checks until marked ready for review. The docs job also builds and checks the website. |
+| **Pre-release build** (`pre-release.yml`) | On a merged pull request into `pre-release`: ignores pushes that only update prerelease version metadata, computes the release-candidate version, commits version metadata, builds and publishes the candidate with signed installers and `latest.json`, and runs the crypto bridge tests before publishing. |
 | **Bump version** (`bumpversion.yml`) | On a push to `main`: computes the stable version, verifies `src/version.json`, builds installers, publishes the GitHub release from `body.md`, dispatches the website and docs deploy for the new release, and resets release notes. |
 | **Sync release version** (`sync-release-version.yml`) | On a `pre-release` → `main` pull request: commits the calculated stable version into `pre-release` before the merge. |
 | **Build desktop installers** (`build-installers.yml`) | Reusable packaging job for Windows x64, macOS universal, and Linux x64 installers, signed with `TAURI_SIGNING_PRIVATE_KEY` for the updater. |
-| **Crypto bridge tests** (`crypto-bridge-tests.yml`) | Checks the Node signer against the Rust updater and SSH policy across platforms when relevant inputs change, and before publishing each prerelease. Manual dispatch is also available. |
+| **Crypto bridge tests** (`crypto-bridge-tests.yml`) | Checks the Node signer against the Rust updater and SSH policy across all three platforms when relevant native, update, signing, or shared build inputs change, and before publishing each prerelease. Draft pull requests defer the matrix until marked ready for review; manual dispatch and reusable calls always run all three platforms. |
 | **CodeQL** (`codeql.yml`) | Code scanning of the promotion pull request into `pre-release`, pushes to `pre-release`, and pushes to `main`, for actions, javascript-typescript, and rust. |
-| **Website** (`website.yml`) | Builds `docs-site/` and runs `.github/scripts/check-website.mjs` when `site/`, `docs-site/`, or the checker changes, so broken links or build failures surface on the pull request. |
+| **Website** (`website.yml`) | Manual dispatch only. Builds `docs-site/` and runs the website checks; website checks for pull requests run in the PR CI docs job. |
 | **Deploy website** (`deploy-website.yml`) | On merge to `main` for `site/` or `docs-site/` changes, when the stable release job dispatches it after publishing a release, and on a hand-published stable release, deploys both Cloudflare Pages projects with Wrangler using `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The docs build also regenerates the changelog page from the GitHub Releases feed. |
+
+Pull request checks are selected from the complete pull request diff and fail closed to running every job when the base or diff cannot be read or a changed path is unknown. Draft pull requests defer Rust checks and the crypto bridge matrix until marked ready for review.
 
 ## Roadmap updates
 

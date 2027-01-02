@@ -6,6 +6,7 @@ name: Crypto bridge tests
 
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
     paths:
       - '.github/workflows/crypto-bridge-tests.yml'
       - '.github/workflows/pre-release.yml'
@@ -17,6 +18,7 @@ on:
       - 'src-tauri/src/updates.rs'
       - 'src-tauri/src/update_bridge.rs'
       - 'src-tauri/src/post_quantum.rs'
+      - 'crypto-registry.json'
       - 'src-tauri/src/ssh.rs'
       - 'src-tauri/src/sftp.rs'
       - 'src-tauri/tests/update_bridge_interop.rs'
@@ -24,8 +26,6 @@ on:
       - 'src-tauri/Cargo.lock'
       - 'src-tauri/build.rs'
       - 'src-tauri/tauri.conf.json'
-      - 'package.json'
-      - 'package-lock.json'
   workflow_dispatch:
   workflow_call:
 
@@ -40,6 +40,9 @@ jobs:
   interop:
     name: ML-DSA-65 interop (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # Draft pull requests defer the platform matrix until ready_for_review;
+    # manual and reusable runs always exercise all three platforms.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     timeout-minutes: 30
     permissions:
       contents: read
@@ -63,6 +66,8 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '26'
+          cache: npm
+          cache-dependency-path: package-lock.json
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -82,10 +87,14 @@ jobs:
           workspaces: |
             src-tauri -> target
 
-      - name: Build frontend for the Tauri test binary
-        run: |
-          npm ci
-          npm run build
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+
+      # `tauri::generate_context!()` reads the frontendDist directory at compile
+      # time, so the local Vite assets must exist before `cargo test` builds the
+      # crate. Type checking runs in the PR frontend job instead.
+      - name: Build local Vite assets
+        run: npm exec --offline -- vite build
 
       - name: Verify Node 26 ML-DSA-65 support
         run: node .github/scripts/interop-ml-dsa.cjs probe

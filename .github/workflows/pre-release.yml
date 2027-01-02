@@ -4,6 +4,10 @@ on:
   push:
     branches:
       - pre-release
+    # Version metadata commits push back to pre-release after a candidate is
+    # cut; they cannot change the program and must not start another run.
+    paths-ignore:
+      - src/version.json
 
 permissions:
   contents: read

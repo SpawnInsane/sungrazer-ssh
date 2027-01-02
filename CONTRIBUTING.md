@@ -64,6 +64,23 @@ Changes flow through three protected branches:
 Commits must be signed, and force pushes are rejected. Keep automated
 dependency updates on `develop` like any other change.
 
+## Pull request checks
+
+Pull requests into `develop`, `pre-release`, and `main` run
+`.github/workflows/pr-ci.yml` with read-only permissions and no repository
+secrets. It always runs the workflow validation job, then runs the frontend,
+Rust sync, sync-server, and docs jobs that match the files changed. Mixed
+changes run every affected job, and a missing or unclassifiable diff falls back
+to running all jobs. Draft pull requests defer Rust checks until they are marked
+ready for review.
+
+The docs job also runs the website build and checks, so
+`.github/workflows/website.yml` is manual-dispatch only. Update-signing
+interoperability tests in `.github/workflows/crypto-bridge-tests.yml` run when
+relevant native, update, signing, or shared build inputs change; draft pull
+requests defer that matrix until ready for review, and manual dispatch or
+prerelease publication always runs all three platforms.
+
 ## Commit messages
 
 Versioning is automated from [Conventional Commits](https://www.conventionalcommits.org/),

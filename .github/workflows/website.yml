@@ -1,14 +1,8 @@
 name: Website
 
+# Pull request website checks run in pr-ci.yml's docs job; this workflow remains
+# for manual runs only.
 on:
-  pull_request:
-    paths:
-      - "site/**"
-      - "docs-site/**"
-      - ".github/workflows/website.yml"
-      - ".github/scripts/check-website.mjs"
-      - ".github/scripts/stamp-site-release.cjs"
-      - ".github/scripts/stamp-site-release.test.cjs"
   workflow_dispatch:
 
 permissions:

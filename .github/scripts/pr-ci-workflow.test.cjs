@@ -61,26 +61,49 @@ assert.equal(
   "every checkout must disable persisted credentials",
 );
 
+// The workflow job always runs and classifies the complete pull request diff.
+// Every other job is selected from those outputs.
+const workflow = jobBlock("workflow");
+assert.match(workflow, /outputs:\n\s+frontend: \$\{\{ steps\.scope\.outputs\.frontend \}\}/);
+assert.match(workflow, /^\s+rust_sync: \$\{\{ steps\.scope\.outputs\.rust_sync \}\}$/m);
+assert.match(workflow, /^\s+sync_server: \$\{\{ steps\.scope\.outputs\.sync_server \}\}$/m);
+assert.match(workflow, /^\s+docs: \$\{\{ steps\.scope\.outputs\.docs \}\}$/m);
+assert.match(workflow, /fetch-depth: 2/);
+assert.match(workflow, /run: node \.github\/scripts\/pr-ci-scope\.test\.cjs/);
+assert.match(workflow, /run: node \.github\/scripts\/pr-ci-scope\.cjs/);
+for (const job of ["frontend", "rust-sync", "sync-server", "docs"]) {
+  const block = jobBlock(job);
+  assert.match(block, /needs: workflow/, `${job} depends on classification`);
+}
+
 // Frontend: npm ci, unit tests, and the type-check plus production build.
 const frontend = jobBlock("frontend");
+assert.match(frontend, /if: needs\.workflow\.outputs\.frontend == 'true'/);
 assert.match(frontend, /runs-on: ubuntu-latest/);
 assert.match(frontend, /run: npm ci --no-audit --no-fund/);
 assert.match(frontend, /run: npm test/);
 assert.match(frontend, /run: npm run build/);
 
-// Rust sync tests: Windows native build, frontend assets built first, and the
-// `sync` filter selects the sync module suites.
+// Rust sync tests: Windows native build, frontend assets built first from the
+// local Vite binary, and the `sync` filter selects the sync module suites.
+// Draft pull requests defer this job; ready_for_review runs it.
 const rust = jobBlock("rust-sync");
+assert.match(
+  rust,
+  /if: needs\.workflow\.outputs\.rust_sync == 'true' && github\.event\.pull_request\.draft == false/,
+);
 assert.match(rust, /runs-on: windows-2025/);
 assert.match(rust, /workspaces: \|\n\s+src-tauri -> target/);
 assert.match(rust, /run: npm ci --no-audit --no-fund/);
-assert.match(rust, /run: npm run build/);
+assert.match(rust, /run: npm exec --offline -- vite build/);
+assert.doesNotMatch(rust, /run: npm run build/);
 assert.match(rust, /working-directory: src-tauri/);
 assert.match(rust, /run: cargo test --locked sync -- --test-threads=1/);
 
 // Sync server: the repository's npm test script covers all test files,
 // including the migration parity tests.
 const syncServer = jobBlock("sync-server");
+assert.match(syncServer, /if: needs\.workflow\.outputs\.sync_server == 'true'/);
 assert.match(syncServer, /working-directory: sync-server/);
 assert.match(syncServer, /run: npm test/);
 assert.doesNotMatch(syncServer, /npm ci/);
@@ -103,12 +126,27 @@ for (const migration of ["0003-mfa-foundation.sql", "0004-sync-mfa-devices.sql",
 }
 
 // Docs: install from the docs-site lockfile, run tests, build, and verify the
-// generated output with the repository's website checker.
+// generated output with the repository's website checker. The unique Website
+// PR checks (release stamping and website syntax) run here too.
 const docs = jobBlock("docs");
+assert.match(docs, /if: needs\.workflow\.outputs\.docs == 'true'/);
 assert.match(docs, /run: npm --prefix docs-site ci --no-audit --no-fund/);
 assert.match(docs, /run: npm --prefix docs-site test/);
 assert.match(docs, /run: npm --prefix docs-site run build/);
 assert.match(docs, /run: node \.github\/scripts\/check-website\.mjs/);
+assert.match(docs, /run: node \.github\/scripts\/stamp-site-release\.test\.cjs/);
+assert.match(docs, /node --check site\/app\.js/);
+assert.match(docs, /node --check docs-site\/assets\/docs\.js/);
+
+// The Website workflow is manual only now; its pull request checks live in PR CI.
+const website = fs
+  .readFileSync(path.join(root, ".github", "workflows", "website.yml"), "utf8")
+  .replace(/\r\n/g, "\n")
+  .split("\n")
+  .filter((line) => !line.trimStart().startsWith("#"))
+  .join("\n");
+assert.doesNotMatch(website, /^  pull_request:/m);
+assert.match(website, /^on:\n  workflow_dispatch:/m);
 
 // The commands above must exist in the repository's scripts.
 const rootPkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
