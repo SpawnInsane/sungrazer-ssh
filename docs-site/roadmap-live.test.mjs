@@ -17,8 +17,8 @@ assert.ok(html.includes("<p>Static roadmap snapshot</p>"));
 assert.equal(html.includes("<script"), false, "wrapper must not inject markup or scripts");
 
 const headers = buildHeaders();
-assert.match(headers, /connect-src 'self' https:\/\/roadmap\.sungrazer\.dev;/);
-assert.match(headers, /script-src 'self';/);
+assert.match(headers, /connect-src 'self' https:\/\/roadmap\.sungrazer\.dev https:\/\/context7\.com;/);
+assert.match(headers, /script-src 'self' https:\/\/context7\.com;/);
 assert.match(headers, /Strict-Transport-Security: max-age=31536000; includeSubDomains/);
 
 // Both sites load the same client file; the docs build copies this exact source.

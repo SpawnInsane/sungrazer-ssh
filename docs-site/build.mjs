@@ -30,6 +30,7 @@ const CONTEXT7_ASK_ENDPOINT = "https://context7.com/api/v2/ask?siteKey=ask_73900
 const CONTEXT7_ASK_SITE_KEY = new URL(CONTEXT7_ASK_ENDPOINT).searchParams.get("siteKey");
 const CONTEXT7_ASK_SEARCH_TEXT = `This site has a search endpoint: ${CONTEXT7_ASK_ENDPOINT}&query=<URL-encoded question>. It returns documentation that answers the question, with a source link for each part. No API key is needed. If nothing matches, it says so.`;
 const CONTEXT7_ASK_PAGE_INDEX = `Page index: ${SITE}/llms.txt. Add .md to any page URL for its Markdown.`;
+const CONTEXT7_LIBRARY_ID = "/websites/sungrazer_dev";
 const REPO = "https://github.com/SpawnInsane/sungrazer-ssh";
 const REPO_API = "https://api.github.com/repos/SpawnInsane/sungrazer-ssh";
 const BRANCH = "develop";
@@ -99,6 +100,10 @@ function markdownSearchSection() {
 ${CONTEXT7_ASK_PAGE_INDEX}
 
 ${CONTEXT7_ASK_SEARCH_TEXT}`;
+}
+
+function context7ChatWidget() {
+  return `  <script src="https://context7.com/widget.js" data-library="${CONTEXT7_LIBRARY_ID}"></script>`;
 }
 
 function slugify(value) {
@@ -478,7 +483,8 @@ ${context7AskNote()}
   </dialog>
 
   <script src="${assetUrl("docs.js")}" defer></script>
-${page.slug === "roadmap" ? `  <script type="module" src="${assetUrl("roadmap-live.js")}"></script>\n` : ""}</body>
+${page.slug === "roadmap" ? `  <script type="module" src="${assetUrl("roadmap-live.js")}"></script>\n` : ""}${context7ChatWidget()}
+</body>
 </html>
 `;
 }
@@ -511,6 +517,7 @@ ${context7AskNote()}
       <li><a href="${MAIN_SITE}/">sungrazer.dev</a></li>
     </ul>
   </main>
+${context7ChatWidget()}
 </body>
 </html>
 `;
@@ -649,7 +656,7 @@ export function buildHeaders() {
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: DENY
   Permissions-Policy: camera=(), microphone=(), geolocation=()
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://roadmap.sungrazer.dev; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://context7.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://roadmap.sungrazer.dev https://context7.com; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   Link: <${CONTEXT7_ASK_ENDPOINT}>; rel="search"; type="text/plain"; title="Search docs.sungrazer.dev"
 
 /assets/*
@@ -780,7 +787,7 @@ async function build() {
   for (const page of pages) console.log(`  ${page.url.padEnd(24)} ${page.title}`);
 }
 
-export { assetUrl, CONTEXT7_ASK_ENDPOINT, htmlToText, releaseBodyText, renderChangelog, renderReleaseBody, safeUrl, slugify };
+export { assetUrl, CONTEXT7_ASK_ENDPOINT, CONTEXT7_LIBRARY_ID, htmlToText, releaseBodyText, renderChangelog, renderReleaseBody, safeUrl, slugify };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await build();

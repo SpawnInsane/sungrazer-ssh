@@ -315,6 +315,7 @@ test("page shell carries canonical metadata, nav, skip link and scripts", () => 
   assert.ok(html.includes('<a href="index.html#features">Features</a>'));
   assert.ok(html.includes('<script src="app.js" defer></script>'));
   assert.ok(html.includes('<script type="module" src="roadmap-live.js"></script>'));
+  assert.ok(html.includes('<script src="https://context7.com/widget.js" data-library="/websites/sungrazer_dev"></script>'));
   assert.ok(html.includes('class="roadmap-live" data-roadmap-live'));
   assert.ok(html.includes('data-roadmap-live-view hidden'));
   assert.ok(html.includes('data-roadmap-fallback'));
@@ -718,8 +719,9 @@ test("live client renders only text and DOM APIs, never markup injection", () =>
   assert.ok(source.includes("createElement"));
 });
 
-test("website headers allow the live roadmap origin and scripts stay self-hosted", () => {
+test("website headers allow the live roadmap and Context7 widget origins and scripts stay self-hosted", () => {
   const headers = readFileSync(resolve(HERE, "..", "_headers"), "utf8");
   assert.match(headers, /connect-src [^;]*https:\/\/roadmap\.sungrazer\.dev/);
-  assert.match(headers, /script-src 'self'(?! 'unsafe-inline')/);
+  assert.match(headers, /connect-src [^;]*https:\/\/context7\.com/);
+  assert.match(headers, /script-src 'self' https:\/\/context7\.com(?! 'unsafe-inline')/);
 });
