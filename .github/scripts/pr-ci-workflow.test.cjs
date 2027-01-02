@@ -43,8 +43,9 @@ for (const job of ["workflow", "frontend", "rust-sync", "sync-server", "docs"]) 
   assert.match(jobBlock(job), /timeout-minutes: \d+/, `${job} needs a timeout`);
 }
 const uses = [...text.matchAll(/uses:\s+(\S+)/g)].map((match) => match[1]);
-assert.ok(uses.length > 0, "expected pinned actions");
-for (const action of uses) {
+const actionUses = uses.filter((use) => use !== "./.github/workflows/crypto-bridge-tests.yml");
+assert.ok(actionUses.length > 0, "expected pinned actions");
+for (const action of actionUses) {
   assert.match(action, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}$/, `unpinned action: ${action}`);
 }
 const allowedActions = new Set([
@@ -52,9 +53,13 @@ const allowedActions = new Set([
   "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
   "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0",
 ]);
-for (const action of uses) {
+for (const action of actionUses) {
   assert.ok(allowedActions.has(action), `unexpected action ${action}`);
 }
+assert.ok(
+  uses.includes("./.github/workflows/crypto-bridge-tests.yml"),
+  "main pull requests must call the reusable crypto bridge workflow",
+);
 assert.equal(
   (text.match(/uses: actions\/checkout@/g) || []).length,
   (text.match(/persist-credentials: false/g) || []).length,
@@ -68,13 +73,31 @@ assert.match(workflow, /outputs:\n\s+frontend: \$\{\{ steps\.scope\.outputs\.fro
 assert.match(workflow, /^\s+rust_sync: \$\{\{ steps\.scope\.outputs\.rust_sync \}\}$/m);
 assert.match(workflow, /^\s+sync_server: \$\{\{ steps\.scope\.outputs\.sync_server \}\}$/m);
 assert.match(workflow, /^\s+docs: \$\{\{ steps\.scope\.outputs\.docs \}\}$/m);
-assert.match(workflow, /fetch-depth: 2/);
+assert.match(workflow, /^\s+crypto_bridge: \$\{\{ steps\.scope\.outputs\.crypto_bridge \}\}$/m);
+assert.match(
+  workflow,
+  /fetch-depth: \$\{\{ \(github\.event\.pull_request\.base\.ref == 'main' && github\.event\.pull_request\.head\.ref == 'pre-release' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository\) && '0' \|\| '2' \}\}/,
+  "only same-repository pre-release -> main promotions may fetch full history",
+);
+assert.match(workflow, /PR_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/);
+assert.match(workflow, /run: node \.github\/scripts\/stable-promotion\.cjs/);
+assert.match(workflow, /run: node \.github\/scripts\/stable-promotion\.test\.cjs/);
 assert.match(workflow, /run: node \.github\/scripts\/pr-ci-scope\.test\.cjs/);
 assert.match(workflow, /run: node \.github\/scripts\/pr-ci-scope\.cjs/);
 for (const job of ["frontend", "rust-sync", "sync-server", "docs"]) {
   const block = jobBlock(job);
   assert.match(block, /needs: workflow/, `${job} depends on classification`);
 }
+
+// Main pull requests run the crypto bridge matrix through the reusable workflow
+// so they share the promotion gate and path selection.
+const cryptoBridge = jobBlock("crypto-bridge");
+assert.match(cryptoBridge, /needs: workflow/);
+assert.match(
+  cryptoBridge,
+  /if: github\.event\.pull_request\.base\.ref == 'main' && needs\.workflow\.outputs\.crypto_bridge == 'true'/,
+);
+assert.match(cryptoBridge, /uses: \.\/\.github\/workflows\/crypto-bridge-tests\.yml/);
 
 // Frontend: npm ci, unit tests, and the type-check plus production build.
 const frontend = jobBlock("frontend");

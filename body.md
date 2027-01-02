@@ -1,5 +1,6 @@
 # Release notes
 
+- Contributors see fewer duplicate dependency updates and repeat checks on roadmap changes and release promotions.
 - Contributors get faster feedback from checks tailored to the files they change. Drafts defer native tests until review, and website and documentation checks run together.
 - Update interoperability tests now run on relevant pull requests and always before a prerelease is published.
 

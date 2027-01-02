@@ -6,6 +6,10 @@ name: Crypto bridge tests
 
 on:
   pull_request:
+    # Main PRs run through PR CI so they share its stable promotion gate and
+    # equivalent path selection; other branches use this workflow directly.
+    branches-ignore:
+      - main
     types: [opened, reopened, synchronize, ready_for_review]
     paths:
       - '.github/workflows/crypto-bridge-tests.yml'

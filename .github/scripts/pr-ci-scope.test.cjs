@@ -29,9 +29,11 @@ assert.deepEqual(scopeSet([".github/scripts/check-website.mjs"]), new Set(["docs
 assert.deepEqual(scopeSet([".github/scripts/stamp-site-release.test.cjs"]), new Set(["docs"]));
 
 // Shared inputs trigger every component that actually reads them.
-assert.deepEqual(scopeSet(["crypto-registry.json"]), new Set(["frontend", "rust_sync"]));
+assert.deepEqual(scopeSet(["crypto-registry.json"]), new Set(["frontend", "rust_sync", "crypto_bridge"]));
 assert.deepEqual(scopeSet(["src/version.json"]), new Set(["frontend", "rust_sync"]));
-assert.deepEqual(scopeSet([".github/scripts/interop-ml-dsa.cjs"]), new Set(["rust_sync"]));
+assert.deepEqual(scopeSet([".github/scripts/interop-ml-dsa.cjs"]), new Set(["rust_sync", "crypto_bridge"]));
+assert.deepEqual(scopeSet(["src-tauri/src/updates.rs"]), new Set(["rust_sync", "crypto_bridge"]));
+assert.deepEqual(scopeSet(["src-tauri/src/sync.rs"]), new Set(["rust_sync"]));
 
 // Mixed changes union their scopes.
 assert.deepEqual(
@@ -82,6 +84,7 @@ try {
     rust_sync: false,
     sync_server: true,
     docs: false,
+    crypto_bridge: false,
   });
   assert.throws(() => collectChangedPaths(oldBase, merge, repo), /first parent/);
 } finally {

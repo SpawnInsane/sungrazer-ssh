@@ -75,6 +75,19 @@ assert.doesNotMatch(crypto, /pull_request_target/);
 assert.doesNotMatch(crypto, /^\s+push:/m);
 
 const cryptoPaths = new Set(listItems(cryptoPullRequest, "paths"));
+// Main pull requests use PR CI's reusable call so they inherit the promotion
+// gate; other branches keep the direct trigger.
+assert.deepEqual(
+  listItems(cryptoPullRequest, "branches-ignore"),
+  ["main"],
+  "crypto bridge must defer main pull requests to PR CI",
+);
+const { CRYPTO_BRIDGE_PATHS } = require("./pr-ci-scope.cjs");
+assert.deepEqual(
+  [...CRYPTO_BRIDGE_PATHS].sort(),
+  [...cryptoPaths].sort(),
+  "PR CI crypto bridge path selection must match the crypto bridge workflow paths",
+);
 for (const required of [
   ".github/workflows/crypto-bridge-tests.yml",
   ".github/workflows/pre-release.yml",

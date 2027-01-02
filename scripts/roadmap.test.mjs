@@ -17,6 +17,12 @@ import {
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SCRIPT = join(ROOT, "scripts", "roadmap.mjs");
 
+test("roadmap checks cover PRs, final publication and manual recovery", () => {
+  const workflow = readFileSync(join(ROOT, ".github/workflows/roadmap-check.yml"), "utf8").replaceAll("\r\n", "\n");
+  assert.match(workflow, /  pull_request:\n    paths: &roadmap\n/);
+  assert.match(workflow, /  push:\n    branches: \[main\]\n    paths: \*roadmap\n  workflow_dispatch:/);
+});
+
 function fixture(overrides = {}) {
   return {
     projectUrl: "https://github.com/users/example/projects/1",

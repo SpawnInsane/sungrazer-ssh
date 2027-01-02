@@ -31,14 +31,27 @@ jobs:
       rust_sync: ${{ steps.scope.outputs.rust_sync }}
       sync_server: ${{ steps.scope.outputs.sync_server }}
       docs: ${{ steps.scope.outputs.docs }}
+      crypto_bridge: ${{ steps.scope.outputs.crypto_bridge }}
     steps:
       - name: Check out the pull request
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # The PR checkout is the synthetic merge commit; its first parent is
           # the base SHA. Depth 2 keeps that parent available for verification.
-          fetch-depth: 2
+          # Only a same-repository pre-release -> main promotion needs full
+          # history to calculate and verify the stable version head.
+          fetch-depth: ${{ (github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'pre-release' && github.event.pull_request.head.repo.full_name == github.repository) && '0' || '2' }}
           persist-credentials: false
+
+      # Obsolete stable promotion heads fail closed here before the expensive
+      # checks run; the final head prepared by sync-release-version passes.
+      - name: Verify stable promotion head
+        env:
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_REPO_FULL_NAME: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node .github/scripts/stable-promotion.cjs
 
       - name: Validate the PR CI workflow
         run: node .github/scripts/pr-ci-workflow.test.cjs
@@ -48,6 +61,9 @@ jobs:
 
       - name: Test the PR CI classifier
         run: node .github/scripts/pr-ci-scope.test.cjs
+
+      - name: Test the stable promotion gate
+        run: node .github/scripts/stable-promotion.test.cjs
 
       - name: Classify changed paths
         id: scope
@@ -200,3 +216,11 @@ jobs:
         run: |
           node --check site/app.js
           node --check docs-site/assets/docs.js
+
+  crypto-bridge:
+    name: Crypto bridge tests
+    needs: workflow
+    # PRs into main share this workflow's promotion gate and path classifier;
+    # other branches trigger crypto-bridge-tests.yml directly.
+    if: github.event.pull_request.base.ref == 'main' && needs.workflow.outputs.crypto_bridge == 'true'
+    uses: ./.github/workflows/crypto-bridge-tests.yml

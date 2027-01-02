@@ -2,7 +2,30 @@
 const { appendFileSync } = require("node:fs");
 const { execFileSync } = require("node:child_process");
 
-const SCOPES = ["frontend", "rust_sync", "sync_server", "docs"];
+// Must stay equivalent to the paths filter on crypto-bridge-tests.yml; the
+// native CI contract test enforces the match.
+const CRYPTO_BRIDGE_PATHS = [
+  ".github/workflows/crypto-bridge-tests.yml",
+  ".github/workflows/pre-release.yml",
+  ".github/scripts/interop-ml-dsa.cjs",
+  ".github/scripts/build-update-manifest.cjs",
+  ".github/scripts/build-update-manifest.test.cjs",
+  ".github/scripts/update-manifest-bridge.cjs",
+  ".github/scripts/update-manifest-bridge.test.cjs",
+  "crypto-registry.json",
+  "src-tauri/src/updates.rs",
+  "src-tauri/src/update_bridge.rs",
+  "src-tauri/src/post_quantum.rs",
+  "src-tauri/src/ssh.rs",
+  "src-tauri/src/sftp.rs",
+  "src-tauri/tests/update_bridge_interop.rs",
+  "src-tauri/Cargo.toml",
+  "src-tauri/Cargo.lock",
+  "src-tauri/build.rs",
+  "src-tauri/tauri.conf.json",
+];
+
+const SCOPES = ["frontend", "rust_sync", "sync_server", "docs", "crypto_bridge"];
 const emptyScopes = () => Object.fromEntries(SCOPES.map(key => [key, false]));
 const allScopes = () => Object.fromEntries(SCOPES.map(key => [key, true]));
 
@@ -11,6 +34,9 @@ function classifyPaths(paths) {
   for (const file of paths) {
     // Release notes accompany every change, but are consumed at publication.
     if (file === "body.md") continue;
+    if (CRYPTO_BRIDGE_PATHS.includes(file)) {
+      jobs.crypto_bridge = true;
+    }
     if (file === "crypto-registry.json" || file === "src/version.json") {
       jobs.frontend = jobs.rust_sync = true;
     } else if (file.startsWith("src/") || ["index.html", "package.json", "package-lock.json",
@@ -60,4 +86,11 @@ if (require.main === module) {
   console.log(JSON.stringify({ scopes }));
 }
 
-module.exports = { SCOPES, allScopes, classifyPaths, collectChangedPaths, emptyScopes };
+module.exports = {
+  CRYPTO_BRIDGE_PATHS,
+  SCOPES,
+  allScopes,
+  classifyPaths,
+  collectChangedPaths,
+  emptyScopes,
+};

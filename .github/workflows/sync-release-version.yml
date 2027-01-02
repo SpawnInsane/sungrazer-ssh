@@ -47,7 +47,7 @@ jobs:
             echo "::error::Unable to calculate the next release version."
             exit 1
           fi
-          node -e 'const fs = require("fs"); fs.writeFileSync("src/version.json", JSON.stringify({version: process.env.NEXT_TAG}, null, 2) + "\n");'
+          node -e 'const fs = require("fs"); const { stableVersionFileContent } = require("./.github/scripts/stable-promotion.cjs"); fs.writeFileSync("src/version.json", stableVersionFileContent(process.env.NEXT_TAG));'
 
       - name: Commit updated version
         id: version_commit
