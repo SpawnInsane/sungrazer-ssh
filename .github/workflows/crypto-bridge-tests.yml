@@ -1,12 +1,33 @@
 name: Crypto bridge tests
 
 # Exercises the Node 26 ML-DSA-65 test signer against the Rust updater
-# verifier on pull requests and on demand. Test-only: no secrets, no release
-# artifacts, no publication.
+# verifier when update, signing, dependency or SSH policy inputs change, and
+# before publishing a prerelease. Test-only: no secrets or release artifacts.
 
 on:
   pull_request:
+    paths:
+      - '.github/workflows/crypto-bridge-tests.yml'
+      - '.github/workflows/pre-release.yml'
+      - '.github/scripts/interop-ml-dsa.cjs'
+      - '.github/scripts/build-update-manifest.cjs'
+      - '.github/scripts/build-update-manifest.test.cjs'
+      - '.github/scripts/update-manifest-bridge.cjs'
+      - '.github/scripts/update-manifest-bridge.test.cjs'
+      - 'src-tauri/src/updates.rs'
+      - 'src-tauri/src/update_bridge.rs'
+      - 'src-tauri/src/post_quantum.rs'
+      - 'src-tauri/src/ssh.rs'
+      - 'src-tauri/src/sftp.rs'
+      - 'src-tauri/tests/update_bridge_interop.rs'
+      - 'src-tauri/Cargo.toml'
+      - 'src-tauri/Cargo.lock'
+      - 'src-tauri/build.rs'
+      - 'src-tauri/tauri.conf.json'
+      - 'package.json'
+      - 'package-lock.json'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

@@ -199,11 +199,19 @@ jobs:
     secrets:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
 
+  crypto_interop:
+    needs:
+      - calculate_version
+      - prepare_version
+    if: needs.calculate_version.outputs.publish == 'true'
+    uses: ./.github/workflows/crypto-bridge-tests.yml
+
   release:
     needs:
       - calculate_version
       - prepare_version
       - build_installers
+      - crypto_interop
     runs-on: ubuntu-latest
     # Beats the measured 31s while leaving room for the deliberate API
     # retry backoffs.
