@@ -1,5 +1,6 @@
 # Release notes
 
+- macOS installer rehearsals now verify universal compatibility metadata, DMG integrity, and ephemeral updater signing without publishing artifacts.
 - Routine pull requests no longer upload large native test caches after checks finish.
 - Contributors see fewer duplicate dependency updates and repeat checks on roadmap changes and release promotions.
 - Contributors get faster feedback from checks tailored to the files they change. Drafts defer native tests until review, and website and documentation checks run together.
