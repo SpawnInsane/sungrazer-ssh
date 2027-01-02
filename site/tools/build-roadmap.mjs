@@ -622,6 +622,7 @@ ${renderFooter()}
 
     <script src="app.js" defer></script>
     <script type="module" src="roadmap-live.js"></script>
+    <script src="https://context7.com/widget.js" data-library="/websites/sungrazer_dev"></script>
   </body>
 </html>
 `;
