@@ -19,6 +19,7 @@ export const STATUSES = Object.freeze([
 ]);
 const STATUS_SET = new Set(STATUSES);
 const PRIORITIES = new Set(["Low", "Medium", "High", "Critical"]);
+const ROADMAP_TITLE_PREFIX = "[Roadmap]:";
 
 // Fixed read-only query. Only the pagination cursor varies between requests.
 export const ROADMAP_QUERY = `query RoadmapPage($projectId: ID!, $after: String) {
@@ -137,6 +138,16 @@ function isValidDate(value) {
   return Number.isFinite(time) && new Date(time).toISOString().startsWith(value);
 }
 
+function normalizeTitle(title, issueNumber) {
+  const normalized = title.startsWith(ROADMAP_TITLE_PREFIX)
+    ? title.slice(ROADMAP_TITLE_PREFIX.length).trim()
+    : title;
+  if (!normalized.trim()) {
+    throw new Error(`Issue #${issueNumber} has no title`);
+  }
+  return normalized;
+}
+
 function projectItem(node) {
   if (!isObject(node)) throw new Error("Project item is malformed");
   if (node.isArchived) return null;
@@ -163,9 +174,10 @@ function projectItem(node) {
   if (!Number.isInteger(content.number) || content.number <= 0) {
     throw new Error("Issue project item has an invalid number");
   }
-  if (typeof content.title !== "string" || !content.title.trim()) {
+  if (typeof content.title !== "string") {
     throw new Error(`Issue #${content.number} has no title`);
   }
+  const title = normalizeTitle(content.title, content.number);
 
   const status = fields.get("Status");
   if (!status || status.kind !== "single" || !STATUS_SET.has(status.value)) {
@@ -174,7 +186,7 @@ function projectItem(node) {
 
   const item = {
     issue: content.number,
-    title: content.title,
+    title,
     description: requireText(fields, "Summary", { allowEmpty: true }),
     status: status.value,
     targetVersion: requireText(fields, "Target version"),
