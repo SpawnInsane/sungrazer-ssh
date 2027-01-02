@@ -74,6 +74,12 @@ changes run every affected job, and a missing or unclassifiable diff falls back
 to running all jobs. Draft pull requests defer Rust checks until they are marked
 ready for review.
 
+Native tests on pull requests into `develop` restore available Rust caches but
+do not save them. Repeated runs may recompile dependencies. Promotion pull
+requests can reuse their own test caches across revisions; those caches are
+not shared with installer builds. Worker-only changes use the roadmap check
+instead of building the documentation site.
+
 The docs job also runs the website build and checks, so
 `.github/workflows/website.yml` is manual-dispatch only. Update-signing
 interoperability tests in `.github/workflows/crypto-bridge-tests.yml` run when

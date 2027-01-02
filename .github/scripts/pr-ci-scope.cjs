@@ -34,6 +34,8 @@ function classifyPaths(paths) {
   for (const file of paths) {
     // Release notes accompany every change, but are consumed at publication.
     if (file === "body.md") continue;
+    // The separate roadmap workflow tests the worker, not the docs build.
+    if (file.startsWith("roadmap-worker/")) continue;
     if (CRYPTO_BRIDGE_PATHS.includes(file)) {
       jobs.crypto_bridge = true;
     }
@@ -47,7 +49,7 @@ function classifyPaths(paths) {
       jobs.rust_sync = true;
     } else if (file.startsWith("sync-server/")) {
       jobs.sync_server = true;
-    } else if (/^(docs-site|docs|site|roadmap-worker)\//.test(file) || /^[^/]+\.md$/.test(file) ||
+    } else if (/^(docs-site|docs|site)\//.test(file) || /^[^/]+\.md$/.test(file) ||
                ["roadmap.json", "scripts/roadmap.mjs", "scripts/roadmap.test.mjs",
                 ".github/scripts/check-website.mjs", ".github/scripts/stamp-site-release.cjs",
                 ".github/scripts/stamp-site-release.test.cjs"].includes(file)) {

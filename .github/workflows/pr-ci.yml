@@ -134,6 +134,9 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # A PR cache can only be reused on that PR. Keep it for promotions
+          # that accumulate revisions, not for each short-lived feature branch.
+          save-if: ${{ github.base_ref == 'pre-release' || github.base_ref == 'main' }}
           workspaces: |
             src-tauri -> target
 

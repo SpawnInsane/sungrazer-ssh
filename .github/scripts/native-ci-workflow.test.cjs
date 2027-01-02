@@ -145,6 +145,7 @@ assert.equal(
 // The interop matrix runs all three platforms for manual and reusable calls,
 // while draft pull requests defer the platform matrix until ready_for_review.
 const interop = jobBlock(crypto, "interop");
+assert.ok(interop.includes("save-if: ${{ github.ref == 'refs/heads/pre-release' || github.ref == 'refs/heads/main' || github.base_ref == 'pre-release' || github.base_ref == 'main' }}"));
 assert.match(interop, /name: ML-DSA-65 interop \(\$\{\{ matrix\.os \}\}\)/);
 assert.match(interop, /runs-on: \$\{\{ matrix\.os \}\}/);
 assert.match(interop, /timeout-minutes: \d+/);

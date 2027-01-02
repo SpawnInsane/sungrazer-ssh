@@ -111,6 +111,7 @@ assert.match(frontend, /run: npm run build/);
 // local Vite binary, and the `sync` filter selects the sync module suites.
 // Draft pull requests defer this job; ready_for_review runs it.
 const rust = jobBlock("rust-sync");
+assert.ok(rust.includes("save-if: ${{ github.base_ref == 'pre-release' || github.base_ref == 'main' }}"));
 assert.match(
   rust,
   /if: needs\.workflow\.outputs\.rust_sync == 'true' && github\.event\.pull_request\.draft == false/,

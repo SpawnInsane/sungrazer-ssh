@@ -14,6 +14,7 @@ const scopeSet = (paths) => {
 };
 
 assert.deepEqual(scopeSet([]), new Set());
+assert.deepEqual(scopeSet(["roadmap-worker/src/index.js", "body.md"]), new Set());
 assert.deepEqual(scopeSet(["src/app.ts", "body.md"]), new Set(["frontend"]));
 assert.deepEqual(scopeSet(["README.md", "docs/media/example.png", "roadmap.json", "body.md"]), new Set(["docs"]));
 assert.deepEqual(scopeSet([" src/app.ts"]), new Set(SCOPES));
